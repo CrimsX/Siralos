@@ -44,7 +44,8 @@ impl DeterministicFakeProvider {
 enum Scenario {
     /// 'list files' -> workspace.list {"path": "."}
     List,
-    /// 'read README.md' -> workspace.read {"path": "README.md"}
+    /// 'read README.md' -> `read` {"path": "README.md"} (`workspace.read`
+    /// when that is the name the request projects)
     Read,
     /// 'search <text>' -> workspace.search {"query": <text>, "path": "."}
     Search {
@@ -54,10 +55,26 @@ enum Scenario {
 }
 
 impl Scenario {
-    fn tool_name(&self) -> &'static str {
+    /// The tool name this scenario calls, as this request projects it.
+    ///
+    /// The live registry exposes `read`; the legacy `workspace.read` name
+    /// survives only for pinned replay, so a request that projects it still
+    /// gets served. The selected name is used for both the availability check
+    /// and the emitted call — otherwise the fake asks for a tool the Host
+    /// cannot dispatch and the scenario silently degrades to the echo.
+    fn tool_name(
+        &self,
+        tools: &[siralos_core::provider::ToolDefinition],
+    ) -> &'static str {
         match self {
             Scenario::List => "workspace.list",
-            Scenario::Read => "workspace.read",
+            Scenario::Read => {
+                if is_tool_available(tools, "read") {
+                    "read"
+                } else {
+                    "workspace.read"
+                }
+            }
             Scenario::Search { .. } => "workspace.search",
         }
     }
@@ -135,12 +152,15 @@ impl ModelProvider for DeterministicFakeProvider {
                 find_result_for_call(&request.messages, "call-1")
             {
                 text = Some(format_scenario_response(&scenario, &result));
-            } else if is_tool_available(&request.tools, scenario.tool_name()) {
-                pending_call = Some(ModelEvent::ToolCall {
-                    call_id: "call-1".to_owned(),
-                    tool_name: scenario.tool_name().to_owned(),
-                    input: ToolCallInput::from_value(scenario.input()),
-                });
+            } else {
+                let tool_name = scenario.tool_name(&request.tools);
+                if is_tool_available(&request.tools, tool_name) {
+                    pending_call = Some(ModelEvent::ToolCall {
+                        call_id: "call-1".to_owned(),
+                        tool_name: tool_name.to_owned(),
+                        input: ToolCallInput::from_value(scenario.input()),
+                    });
+                }
             }
         }
         let chunks = match (pending_call.is_some(), text) {
@@ -281,4 +301,57 @@ fn chunk_text(text: &str, size: usize) -> Vec<String> {
         chunks.push(current);
     }
     chunks
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use siralos_core::provider::{CancellationToken, ToolDefinition};
+
+    fn definition(name: &str) -> ToolDefinition {
+        ToolDefinition {
+            name: name.to_owned(),
+            description: String::new(),
+            input_schema: json!({ "type": "object" }),
+        }
+    }
+
+    fn request(prompt: &str, tools: Vec<ToolDefinition>) -> ModelRequest {
+        ModelRequest {
+            messages: vec![ConversationItem::UserMessage {
+                content: prompt.to_owned(),
+            }],
+            tools,
+            system: None,
+        }
+    }
+
+    fn proposed_tool(request: &ModelRequest) -> Option<String> {
+        let provider = DeterministicFakeProvider::new();
+        let token = CancellationToken::new();
+        provider.stream(request, token.signal()).find_map(
+            |event| match event {
+                ProviderEvent::Event(ModelEvent::ToolCall {
+                    tool_name,
+                    ..
+                }) => Some(tool_name),
+                _ => None,
+            },
+        )
+    }
+
+    #[test]
+    fn read_scenario_follows_the_projected_tool_name() {
+        // The live registry projects `read`; the fake must call that name.
+        let live = request("read README.md", vec![definition("read")]);
+        assert_eq!(proposed_tool(&live).as_deref(), Some("read"));
+        // Legacy replay still projects `workspace.read`; the fake serves it.
+        let legacy =
+            request("read README.md", vec![definition("workspace.read")]);
+        assert_eq!(proposed_tool(&legacy).as_deref(), Some("workspace.read"));
+        // Neither name projected: the echo behavior is unchanged.
+        let none =
+            request("read README.md", vec![definition("workspace.list")]);
+        assert_eq!(proposed_tool(&none), None);
+    }
 }

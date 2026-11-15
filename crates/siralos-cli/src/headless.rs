@@ -319,6 +319,28 @@ mod tests {
     }
 
     #[test]
+    fn the_fake_provider_reads_through_the_live_read_tool() {
+        // b6cd944 regression: the fake proposed `workspace.read`, which the
+        // live registry no longer projects, so the read scenario silently
+        // degraded to the echo with zero tool rounds. The fake must select the
+        // name the request actually projects.
+        let root = workspace("live-read");
+        std::fs::write(root.join("README.md"), "# Siralos\n").expect("readme");
+        let (result, out) = run(&root, "read README.md", true);
+        assert!(result.is_ok(), "{result:?}");
+        let value: serde_json::Value =
+            serde_json::from_str(&out).expect("valid JSON");
+        assert_eq!(value["toolRounds"], serde_json::json!(1), "{out}");
+        assert_eq!(
+            value["answer"],
+            serde_json::json!("Siralos read README.md."),
+            "{out}"
+        );
+        assert!(value["failure"].is_null(), "{out}");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
     fn startup_applies_declarations_without_blocking_the_turn() {
         let root = workspace("declarations");
         let mut document = std::fs::read_to_string(root.join("siralos.toml"))
