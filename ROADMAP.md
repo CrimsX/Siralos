@@ -1026,6 +1026,67 @@ The local baseline uses product source at `07ee812`. The Windows
 parity on 351/351 applicable required differential cases, with 4 platform
 skips and 1 accepted informational deviation.
 
-Phase 1 is next. Its first changes give the session ownership of its provider
-and tool registry and consolidate the duplicate read tools.
+**Phase 1 is complete.** The working Host now owns its own session resources,
+tells the truth about reading, and no longer ships replay vocabulary or replay
+fixtures as product surface.
+
+_Session ownership._ `compose_session` takes a callback
+(`run: impl for<'s> FnOnce(SessionComposition<'s>) -> R`) and returns its
+result, so the provider and the tool registry are ordinary locals of the
+composition frame and no session can outlive them. Both production
+`Box::leak` calls are gone from
+`crates/siralos-cli/src/interactive/session.rs`; the `for<'s>` binder is what
+makes the guarantee structural rather than conventional. The stdio loop,
+`run_headless`, `run_evaluation`, and the TUI worker thread all compose inside
+their own callback. Replay-flush ordering and `/model`/`/reload` access to the
+same provider are unchanged, because both now run inside the callback's scope.
+
+Teardown evidence:
+`a_composed_session_releases_its_provider_on_teardown` composes a
+`record-replay` generic-provider profile, asserts the provider holds its own
+recorder clone (`Rc::strong_count >= 2`, so the check cannot pass vacuously),
+returns `Rc::downgrade` from the callback, and asserts `upgrade()` is `None`
+afterwards. Under the old leak the provider kept that clone for the process and
+the assertion failed; the registry and its boxed tools drop at the same scope
+exit.
+
+_One read tool._ The live registry is `workspace.list`, `workspace.search`,
+`read`, `write`, `edit`, `bash` — the duplicate `workspace.read` registration
+is gone. The live `read` schema is exact-only (required `path`, optional
+one-based `startLine` and inclusive `endLine`, optional `mode` accepting only
+`"exact"`), and `structural`, `summary`, and unknown modes are refused with
+`InvalidInput` before any file is opened. The `workspace.read` capability id,
+the `tool.workspace.read` profile key, the exact result fields (including the
+complete-file SHA-256 and the nullable `revision`), and the legacy
+`WorkspaceReadTool` definition are unchanged for pinned replay.
+
+Loopback evidence (the Phase 0 fixture, rerun against this tree): the captured
+request carried `read` exactly once and no `workspace.read`; the run completed
+one real read round and returned `needle in hay`, with `revision: null` and the
+file's SHA-256. Corpus v92, its manifest, the expectation records, and the
+frozen oracle are byte-identical — the pinned read cases drive the legacy
+`WorkspaceReadTool`. Recordings bound to the old six-property `read` schema must
+be recorded again; that is a fixture refresh, not a corpus amendment.
+
+_Replay extraction._ The frozen command catalog moved out of `siralos-core`
+into `harness/src/replay_commands.rs` (51 entries, order, wording, revision
+algorithm, and catalog tests preserved); `siralos-core` no longer exports a
+`commands` module. The four replay fakes and their fixture types moved into a
+private harness module; the real resolver, the real normalization, and the
+deterministic fake provider stay in the adapters. The remaining candidate
+groups carry recorded dispositions in the
+[audit's Phase 1 section](docs/research/2026-11-03-harness-simplification-audit.md#phase-1-extraction-dispositions):
+the task/planning/executor cluster, the unavailable
+visual/interaction/QA/profiling workflows, the remaining
+knowledge/reference/research/doctor code, and the historical security table are
+deferred with their live- and replay-caller evidence.
+
+_Verification._ `npm run check` passes end to end on this tree: format, lint,
+documentation links, documentation truth, project context, identity, public
+hygiene, secret hygiene, the Rust architecture check, the reachability ratchet,
+Rust format, clippy with warnings denied, and the test gate (siralos-core 681,
+siralos-adapters 537, domain-conformance 28, siralos-cli 435, siralos-harness 80
+with 2 ignored — 1,761 passed, 0 failed). `npm run check:differential` holds
+parity on **351/351 applicable required scenarios**, with 4 explicit platform
+skips and 1 accepted informational deviation.
 [Overhaul plan](docs/research/2026-11-04-overhaul-phases.md#L208).

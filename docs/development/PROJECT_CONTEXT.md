@@ -220,7 +220,10 @@ truncation (source-ordered JSON is preserved through a narrow typed-event
 sidecar without changing serde_json canonicalization);
 `siralos-adapters::tool` owns the generic read-only `workspace.list` /
 `workspace.read` / `workspace.search` Tool adapters over the R4
-primitives. The differential corpus gained the `tool-loop` subject with
+primitives. Phase 1 later removed the duplicate live registration: the
+model-facing registry carries one read definition (`read`), while the
+`workspace.read` adapter and its six-property schema remain frozen for pinned
+replay subjects. The differential corpus gained the `tool-loop` subject with
 16 required scenarios, including
 the authorization, displayInput UTF-16, and Tool-result status matrices;
 all required applicable scenarios match. The complete local repository
@@ -489,11 +492,13 @@ inspect exact revision
 Approval binds exact prepared content; changing content invalidates approval.
 Git is not transactional authority. The default `write`/`edit` tools
 mutate behind per-action approval with auto-checkpoint (amended corpus,
-ADR 0038); file deletion, undo surfaces, private run-directory
-management, and process launch remain unavailable where same-user
-pathname substitution cannot be defeated by mechanical primitives
-(`bash` reports typed `sandbox_unavailable`). Another pathname
-recheck, hash window, warning, or private filename is not a fix.
+ADR 0038); file deletion, private run-directory management, and process launch
+remain unavailable where same-user pathname substitution cannot be defeated by
+mechanical primitives (`bash` reports typed `sandbox_unavailable`). Checkpoint
+undo is a user operation — `/undo`, `/undo <id>`, `/undo --last` restore
+verified `write`/`edit` preimages byte-exactly behind an explicit confirmation,
+and the model gets no undo tool. Another pathname recheck, hash window,
+warning, or private filename is not a fix.
 
 ## 9. Context model
 

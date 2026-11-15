@@ -88,11 +88,23 @@ coordination seams; it does not own host semantics.
 
 ## The model-facing surfaces
 
-The tool surface is the seam the model actually reaches. Exactly three tools
-are registered unconditionally, and **all three are read-only**:
-`workspace.list`, `workspace.read`, `workspace.search`. Further read-only
-context tools join them only when the default-off context subsystem is opted
-in. Permission evaluation is allow / ask / deny
+The tool surface is the seam the model actually reaches. The live registry is
+`workspace.list`, `workspace.search`, `read`, `write`, `edit`, `bash` — exactly
+one model-facing read definition, because `read` and the legacy
+`workspace.read` adapter run the same bounded backend and advertise the same
+outcomes. The live `read` schema is exact-only; the six-property
+`workspace.read` definition survives solely so pinned replay subjects keep
+their recorded bytes.
+
+`list`, `search`, and `read` are read-only. `write`/`edit` mutate behind
+containment, protected paths, revision revalidation, auto-checkpoint, and
+per-action approval, and no delete tool exists (D5). `bash` executes only under
+the pinned Sandbox Runtime where its live canary passes and reports typed
+`sandbox_unavailable` everywhere enforcement is unproven, including all of
+Windows by construction. Undo is a user command (`/undo`, `/undo <id>`,
+`/undo --last`), never a model tool. Further read-only context tools join the
+registry only when the default-off context subsystem is opted in. Permission
+evaluation is allow / ask / deny
 ([ADR 0002](docs/adr/0002-provider-neutral-tool-loop.md),
 [ADR 0004](docs/adr/0004-sandbox-and-permission-boundary.md)).
 

@@ -65,7 +65,7 @@ The Anthropic Sandbox Runtime backend is pinned. Linux/macOS availability requir
 - Research is disabled by built-in profiles unless explicitly authorized. `ask` is refused where no approval protocol exists.
 - Architecture checks are developer guardrails, not an OS security boundary.
 - Never expose absolute workspace, cache, mirror, executable, or credential paths to providers or report-safe output.
-- The terminal sanitizer is the single output boundary and the input queue is the single interactive-read owner. The interactive frontend owns the command vocabulary it dispatches (`crates/siralos-cli/src/interactive.rs`); `siralos-core::commands` is a frozen replay vocabulary the differential harness reads to reproduce two pinned subjects, never the product's dispatch source.
+- The terminal sanitizer is the single output boundary and the input queue is the single interactive-read owner. The interactive frontend owns the command vocabulary it dispatches (`crates/siralos-cli/src/interactive.rs`); `harness/src/replay_commands.rs` is a frozen replay vocabulary the differential harness reads to reproduce two pinned subjects, never the product's dispatch source (Phase 1 moved it out of `siralos-core`, which no longer exports a `commands` module).
 - Self-reference and doctor collection are read-only and offline by default: no refresh, live probe, repair, permission broadening, mutation, checkpoint, or secret-bearing report. `ToolProjector` remains authoritative for model-visible tools and `SandboxBackend` for enforcement capability.
 - Project-independent probes never accept project arguments; recovery, check-only, and LSP-only flags remain structurally paired in the frozen replay vocabulary even though no runner exists to dispatch them.
 

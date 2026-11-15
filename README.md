@@ -197,8 +197,8 @@ skills = []                              # declarative guidance by name, e.g. ["
 model_display_name = "OpenRouter"
 
 [profile.permissions]
-"workspace.read" = "allow"               # allow | ask | deny
-"workspace.write" = "deny"
+"workspace.read" = "allow"               # allow | ask | deny; keys are capability ids,
+"workspace.write" = "deny"               #   so this one covers the live read/list/search tools
 "command.run" = "deny"
 ```
 
