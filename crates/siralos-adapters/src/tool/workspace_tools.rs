@@ -211,8 +211,9 @@ impl Tool for WorkspaceReadTool {
 }
 
 /// The default `read` Tool: the bounded workspace read surface projected
-/// under its short name. Same backend, same capability, same outcomes as
-/// `workspace.read`; only the projected definition differs.
+/// under its short name. It shares the bounded backend and the exact-read
+/// path with `workspace.read`; the projected definition differs (this one is
+/// exact-only) and so does its handling of the unsupported modes.
 pub struct ReadTool {
     definition: ToolDefinition,
     capability: CapabilityId,
@@ -663,9 +664,15 @@ mod tests {
         assert_eq!(output["totalLines"], 2);
         assert_eq!(summary, "2 lines");
         // The exact projection carries the complete-file identity and the
-        // nullable revision field the live adapter leaves unset.
+        // nullable revision field the live adapter leaves unset. `get` (not
+        // indexing) so a MISSING field fails this assertion: indexing a
+        // `Value` yields `Null` for an absent key, which would pass silently.
         let omitted = output.clone();
-        assert_eq!(omitted["revision"], serde_json::Value::Null);
+        assert_eq!(
+            omitted.get("revision"),
+            Some(&serde_json::Value::Null),
+            "the revision field is present and null on this surface"
+        );
         // Explicit exact mode is the same read.
         let explicit = tool.execute(
             &json!({ "path": "a.txt", "mode": "exact" }),
