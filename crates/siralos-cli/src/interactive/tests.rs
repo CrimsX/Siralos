@@ -1259,7 +1259,7 @@ fn the_worker_adapter_applies_a_reload_and_returns_the_report() {
         .expect("profile");
     let options =
         InteractiveOptions { workspace_root: Some(&root), config_path: None };
-    let mut session = compose_session(options).expect("compose");
+    compose_session(options, |mut session| {
     assert_eq!(
         session.live_provider.live_model().as_deref(),
         Some("example/model-a"),
@@ -1280,6 +1280,8 @@ fn the_worker_adapter_applies_a_reload_and_returns_the_report() {
         Some("example/model-b"),
         "the NEXT provider request reads the reloaded model"
     );
+    })
+    .expect("compose");
     let _ = remove_dir_all(root);
 }
 
@@ -1294,26 +1296,41 @@ fn a_changed_dangerous_profile_requires_fresh_trusted_approval() {
     };
     write(root.join("siralos.toml"), profile("model-a")).expect("profile");
     let config = write_test_profile_approval(&root);
-    let mut session = compose_session(InteractiveOptions {
-        workspace_root: Some(&root),
-        config_path: Some(&config),
-    })
+    compose_session(
+        InteractiveOptions {
+            workspace_root: Some(&root),
+            config_path: Some(&config),
+        },
+        |mut session| {
+            write(root.join("siralos.toml"), profile("model-b"))
+                .expect("edit");
+            let refused =
+                session.reload().expect("stale approval is a typed refusal");
+            assert!(
+                refused.contains("requires explicit approval"),
+                "{refused}"
+            );
+            assert!(
+                refused.contains(".siralos/config.json"),
+                "the refusal must say where the approval goes, got: {refused}"
+            );
+            assert_eq!(
+                session.live_provider.live_model().as_deref(),
+                Some("model-a")
+            );
+
+            // The refusal revokes the composed authority; a later prompt must not
+            // silently reuse the old credential-bearing session.
+            let denied =
+                session.send_prompt("must not run").expect_err("revoked");
+            assert!(denied.contains("authority was revoked"), "{denied}");
+            assert_eq!(
+                session.live_provider.live_model().as_deref(),
+                Some("model-a")
+            );
+        },
+    )
     .expect("compose");
-
-    write(root.join("siralos.toml"), profile("model-b")).expect("edit");
-    let refused = session.reload().expect("stale approval is a typed refusal");
-    assert!(refused.contains("requires explicit approval"), "{refused}");
-    assert!(
-        refused.contains(".siralos/config.json"),
-        "the refusal must say where the approval goes, got: {refused}"
-    );
-    assert_eq!(session.live_provider.live_model().as_deref(), Some("model-a"));
-
-    // The refusal revokes the composed authority; a later prompt must not
-    // silently reuse the old credential-bearing session.
-    let denied = session.send_prompt("must not run").expect_err("revoked");
-    assert!(denied.contains("authority was revoked"), "{denied}");
-    assert_eq!(session.live_provider.live_model().as_deref(), Some("model-a"));
     let _ = remove_dir_all(root);
 }
 
@@ -1328,20 +1345,28 @@ fn a_freshly_approved_dangerous_profile_reloads_live_once() {
     };
     write(root.join("siralos.toml"), profile("model-a")).expect("profile");
     let config = write_test_profile_approval(&root);
-    let mut session = compose_session(InteractiveOptions {
-        workspace_root: Some(&root),
-        config_path: Some(&config),
-    })
+    compose_session(
+        InteractiveOptions {
+            workspace_root: Some(&root),
+            config_path: Some(&config),
+        },
+        |mut session| {
+            write(root.join("siralos.toml"), profile("model-b"))
+                .expect("edit");
+            write_test_profile_approval(&root);
+            let applied =
+                session.reload().expect("fresh approval permits reload");
+            assert!(
+                applied.contains("applied: model model-a -> model-b"),
+                "{applied}"
+            );
+            assert_eq!(
+                session.live_provider.live_model().as_deref(),
+                Some("model-b")
+            );
+        },
+    )
     .expect("compose");
-
-    write(root.join("siralos.toml"), profile("model-b")).expect("edit");
-    write_test_profile_approval(&root);
-    let applied = session.reload().expect("fresh approval permits reload");
-    assert!(
-        applied.contains("applied: model model-a -> model-b"),
-        "{applied}"
-    );
-    assert_eq!(session.live_provider.live_model().as_deref(), Some("model-b"));
     let _ = remove_dir_all(root);
 }
 
@@ -1380,11 +1405,12 @@ fn module_declaration_edits_do_not_invalidate_profile_approval() {
         format!("{profile}\n[modules.example]\npath = \"modules/example\"\n");
     write(root.join("siralos.toml"), first).expect("profile + module");
     let config = write_test_profile_digest_approval(&root);
-    let mut session = compose_session(InteractiveOptions {
-        workspace_root: Some(&root),
-        config_path: Some(&config),
-    })
-    .expect("compose");
+    compose_session(
+        InteractiveOptions {
+            workspace_root: Some(&root),
+            config_path: Some(&config),
+        },
+        |mut session| {
     assert_eq!(
         session.effective_policy.applied_profile.as_deref(),
         Some("default")
@@ -1405,6 +1431,9 @@ fn module_declaration_edits_do_not_invalidate_profile_approval() {
     let report = session.rebuild().expect("rebuild applies module edits");
     assert!(report.contains("applied second (spec-only)"), "{report}");
     assert!(session.hostless.contains_key("second"));
+    },
+    )
+    .expect("compose");
     let _ = remove_dir_all(root);
 }
 
@@ -1415,11 +1444,12 @@ fn rebuild_applies_modules_but_not_profile_changes() {
     write_spec_module(&root, "example");
     let first = "[profile]\nname = \"default\"\nprovider = \"deterministic-fake\"\nmodel = \"echo\"\n\n[modules.example]\npath = \"modules/example\"\n";
     write(root.join("siralos.toml"), first).expect("profile + module");
-    let mut session = compose_session(InteractiveOptions {
-        workspace_root: Some(&root),
-        config_path: None,
-    })
-    .expect("compose");
+    compose_session(
+        InteractiveOptions {
+            workspace_root: Some(&root),
+            config_path: None,
+        },
+        |mut session| {
     assert_eq!(session.applied_model.as_deref(), Some("echo"));
 
     let second = "[profile]\nname = \"default\"\nprovider = \"deterministic-fake\"\nmodel = \"other\"\n\n[modules.example]\npath = \"modules/example\"\n\n[modules.second]\npath = \"modules/second\"\n";
@@ -1438,6 +1468,9 @@ fn rebuild_applies_modules_but_not_profile_changes() {
         "/rebuild must not write siralos.toml"
     );
     assert!(session.hostless.contains_key("second"));
+    },
+    )
+    .expect("compose");
     let _ = remove_dir_all(root);
 }
 
@@ -1537,27 +1570,34 @@ fn the_status_snapshot_never_carries_the_credential() {
     )
     .expect("profile");
     let config = write_test_profile_approval(&root);
-    let session = compose_session(InteractiveOptions {
-        workspace_root: Some(&root),
-        config_path: Some(&config),
-    })
+    compose_session(
+        InteractiveOptions {
+            workspace_root: Some(&root),
+            config_path: Some(&config),
+        },
+        |session| {
+            let status = session.status();
+            let snapshot = format!("{:?}", status);
+            assert!(
+                !snapshot.contains("super-secret-value"),
+                "the secret must not cross the boundary: {snapshot}"
+            );
+            // `Debug` projects every field (endpoint, protocol and the credential
+            // display all collapse to a marker), so the display form is asserted on
+            // the value that actually crosses -- not on its debug rendering.
+            assert_eq!(
+                status.credential_display.as_deref(),
+                Some("key:***"),
+                "the display form crosses instead, never the secret"
+            );
+            assert_eq!(
+                status.endpoint.as_deref(),
+                Some("https://api.example.com")
+            );
+            assert_eq!(status.protocol, "openai-completions");
+        },
+    )
     .expect("compose");
-    let status = session.status();
-    let snapshot = format!("{:?}", status);
-    assert!(
-        !snapshot.contains("super-secret-value"),
-        "the secret must not cross the boundary: {snapshot}"
-    );
-    // `Debug` projects every field (endpoint, protocol and the credential
-    // display all collapse to a marker), so the display form is asserted on
-    // the value that actually crosses -- not on its debug rendering.
-    assert_eq!(
-        status.credential_display.as_deref(),
-        Some("key:***"),
-        "the display form crosses instead, never the secret"
-    );
-    assert_eq!(status.endpoint.as_deref(), Some("https://api.example.com"));
-    assert_eq!(status.protocol, "openai-completions");
     let _ = remove_dir_all(root);
 }
 
@@ -1571,11 +1611,12 @@ fn the_worker_adapter_reports_the_header_the_frontend_showed() {
     )
     .expect("profile");
     let config = write_test_profile_approval(&root);
-    let mut session = compose_session(InteractiveOptions {
-        workspace_root: Some(&root),
-        config_path: Some(&config),
-    })
-    .expect("compose");
+    compose_session(
+        InteractiveOptions {
+            workspace_root: Some(&root),
+            config_path: Some(&config),
+        },
+        |mut session| {
     let status = session.status();
     assert_eq!(status.provider.as_deref(), Some("example-vendor"));
     assert_eq!(
@@ -1600,6 +1641,9 @@ fn the_worker_adapter_reports_the_header_the_frontend_showed() {
         Some("example/model-b"),
         "the stale display name is dropped, so the header cannot lie"
     );
+    },
+    )
+    .expect("compose");
     let _ = remove_dir_all(root);
 }
 
@@ -1905,7 +1949,7 @@ fn context_before_prompt_is_truthful_and_tools_have_no_stale_projection() {
         "Context projection: not yet computed (send a prompt first)\n"
     ));
     assert!(output.contains("workspace.list"));
-    assert!(output.contains("workspace.read"));
+    assert!(output.contains("  read - "));
     assert!(output.contains("workspace.search"));
     assert!(output.contains("(read-only, allowed)"));
     assert!(output.contains("Tool projection: not yet computed\n"));
@@ -1922,7 +1966,7 @@ fn prompt_then_context_and_tools_render_the_current_projection() {
     assert!(output.contains("Pressure: normal ("));
     assert!(output.contains("Tool ABI: "));
     assert!(
-        output.contains("Tool projection: 4 available, 3 gated, 0 hidden")
+        output.contains("Tool projection: 3 available, 3 gated, 0 hidden")
     );
     let _ = remove_dir_all(root);
 }
@@ -1934,7 +1978,7 @@ fn tool_round_refreshes_the_projection_before_context_rendering() {
     assert!(output.contains("Siralos inspected 0 workspace entries."));
     assert!(output.contains("Context projection (mode generic)\n"));
     assert!(
-        output.contains("Tool projection: 4 available, 3 gated, 0 hidden")
+        output.contains("Tool projection: 3 available, 3 gated, 0 hidden")
     );
     let _ = remove_dir_all(root);
 }
@@ -2048,21 +2092,22 @@ fn component_declaration_is_activated_at_startup() {
         "[modules.godot]\npath = \"modules/godot\"\n",
     )
     .expect("declaration");
-    let session = compose_session(InteractiveOptions {
-        workspace_root: Some(&root),
-        config_path: None,
-    })
+    compose_session(
+        InteractiveOptions { workspace_root: Some(&root), config_path: None },
+        |session| {
+            assert_eq!(
+                session.hosts.get("godot").map(|host| host.state()),
+                Some(LifecycleState::Active),
+                "a declared component is installed, enabled, and activated"
+            );
+            assert!(
+                session.startup_notices.is_empty(),
+                "{:?}",
+                session.startup_notices
+            );
+        },
+    )
     .expect("compose");
-    assert_eq!(
-        session.hosts.get("godot").map(|host| host.state()),
-        Some(LifecycleState::Active),
-        "a declared component is installed, enabled, and activated"
-    );
-    assert!(
-        session.startup_notices.is_empty(),
-        "{:?}",
-        session.startup_notices
-    );
     let _ = remove_dir_all(root);
 }
 
@@ -2414,13 +2459,16 @@ fn t4_compose_session_is_the_single_shared_definition() {
     // once here and require the full bundle (tools snapshot, policy,
     // context wiring) to be present and byte-transparent OFF.
     let root = temporary_directory("compose-shared");
-    let session = compose_session(InteractiveOptions {
-        config_path: None,
-        workspace_root: Some(&root),
-    })
-    .expect("compose");
-    // The composed tool definitions carry the seven default tools in
-    // registration order (context tools absent OFF).
+    compose_session(
+        InteractiveOptions {
+            config_path: None,
+            workspace_root: Some(&root),
+        },
+        |session| {
+    // The composed tool definitions carry the six default tools in
+    // registration order (context tools absent OFF). Phase 1 B: there is
+    // exactly ONE model-facing read tool — the duplicate `workspace.read`
+    // registration is gone from the live registry.
     let names: Vec<&str> = session
         .tool_definitions
         .iter()
@@ -2430,7 +2478,6 @@ fn t4_compose_session_is_the_single_shared_definition() {
         names,
         vec![
             "workspace.list",
-            "workspace.read",
             "workspace.search",
             "read",
             "write",
@@ -2438,9 +2485,33 @@ fn t4_compose_session_is_the_single_shared_definition() {
             "bash"
         ]
     );
+    // The live `read` schema is exact-only: it advertises no mode the bounded
+    // backend cannot deliver (structural/summary are replay-legacy now).
+    let read = session
+        .tool_definitions
+        .iter()
+        .find(|info| info.definition.name == "read")
+        .expect("the live `read` tool");
+    assert_eq!(
+        read.definition.input_schema["properties"]["mode"]["enum"].to_string(),
+        "[\"exact\"]",
+        "only the exact mode is accepted by the live read tool"
+    );
+    assert_eq!(
+        read.definition.input_schema["required"].to_string(),
+        "[\"path\"]",
+        "path stays required"
+    );
+    for unsupported in ["structural", "summary"] {
+        assert!(
+            !read.definition.description.contains(unsupported),
+            "the live read description must not advertise `{unsupported}`: {}",
+            read.definition.description
+        );
+    }
     // Undo is a user operation, never a model tool: the registry
     // must not grow an undo entry (exact list above already pins
-    // the seven; this names the rule).
+    // the six; this names the rule).
     assert!(!names.contains(&"undo"));
     // OFF: no context session, flag off.
     assert!(!session.context_system_enabled);
@@ -2450,11 +2521,63 @@ fn t4_compose_session_is_the_single_shared_definition() {
     // require the deterministic tool list.
     let output = run("/tools\n/exit\n", &root, None);
     assert!(output.contains("workspace.list"));
-    assert!(output.contains("workspace.read"));
     assert!(output.contains("workspace.search"));
+    assert!(output.contains("  read - "));
+    assert!(!output.contains("workspace.read"));
     assert!(output.contains("write"));
     assert!(output.contains("edit"));
     assert!(output.contains("(write, approval required)"));
+    },
+    )
+    .expect("compose");
+    let _ = remove_dir_all(root);
+}
+
+#[test]
+fn a_composed_session_releases_its_provider_on_teardown() {
+    // Phase 1 A: the provider and the registry are owned by the composition
+    // frame, never leaked. The retaining recorder is cloned INTO the provider
+    // (`with_replay_support`), so a weak handle to the session's recorder
+    // proves both owners dropped: under the old `Box::leak` composition the
+    // leaked provider kept its clone alive for the process, and this upgrade
+    // would still succeed. A generic provider is required — the deterministic
+    // fake never holds the recorder, so it would pass without proving
+    // anything.
+    let root = temporary_directory("session-teardown");
+    write(
+        root.join("siralos.toml"),
+        "[profile]\nname = \"default\"\nprovider = \"example-vendor\"\nmodel = \"example/model-a\"\nprotocol = \"openai-completions\"\nrecord-replay = true\n",
+    )
+    .expect("profile");
+    // `record-replay` is a dangerous field: materialize the test-only trust.
+    let config = write_test_profile_digest_approval(&root);
+    let recorder = compose_session(
+        InteractiveOptions {
+            workspace_root: Some(&root),
+            config_path: Some(&config),
+        },
+        |session| {
+            let recorder = session
+                .record_recorder
+                .as_ref()
+                .expect("a record-replay profile installs a recorder");
+            // Self-validating premise: the provider holds its OWN clone of the
+            // recorder (`with_replay_support`), so teardown has something real
+            // to release. Without this the weak check below could pass even if
+            // nothing but the bundle ever held the recorder.
+            assert!(
+                Rc::strong_count(recorder) >= 2,
+                "the provider must hold a recorder clone, else this proves nothing"
+            );
+            Rc::downgrade(recorder)
+        },
+    )
+    .expect("compose");
+    assert!(
+        recorder.upgrade().is_none(),
+        "composition must drop its provider (and that provider's recorder \
+         clone) on scope exit; a live handle is the old leak"
+    );
     let _ = remove_dir_all(root);
 }
 #[test]
@@ -2498,32 +2621,36 @@ fn a_replayed_round_populates_the_footer_metrics_without_inventing_time() {
         .expect("mkdir");
     write_replay_store(&store_path, &recs).expect("write");
 
-    let mut session = compose_session(InteractiveOptions {
-        workspace_root: Some(&root),
-        config_path: Some(&config),
-    })
-    .expect("compose");
-    session.send_prompt("hello").expect("prompt");
-    while session.poll_event().is_some() {}
+    compose_session(
+        InteractiveOptions {
+            workspace_root: Some(&root),
+            config_path: Some(&config),
+        },
+        |mut session| {
+            session.send_prompt("hello").expect("prompt");
+            while session.poll_event().is_some() {}
 
-    let metrics = session.status().metrics;
-    assert_eq!(metrics.input_tokens, Some(10));
-    assert_eq!(metrics.output_tokens, Some(4));
-    assert_eq!(metrics.cached_tokens, None);
-    assert_eq!(
-        metrics.tokens_segment().as_deref(),
-        Some("10/4"),
-        "both reported counts render as the pair"
-    );
-    assert_eq!(
-        metrics.provider_millis, 0,
-        "no round time was observed, so none is invented"
-    );
-    assert_eq!(
-        metrics.tokens_per_second(),
-        None,
-        "tps without a measured round would be fabricated"
-    );
+            let metrics = session.status().metrics;
+            assert_eq!(metrics.input_tokens, Some(10));
+            assert_eq!(metrics.output_tokens, Some(4));
+            assert_eq!(metrics.cached_tokens, None);
+            assert_eq!(
+                metrics.tokens_segment().as_deref(),
+                Some("10/4"),
+                "both reported counts render as the pair"
+            );
+            assert_eq!(
+                metrics.provider_millis, 0,
+                "no round time was observed, so none is invented"
+            );
+            assert_eq!(
+                metrics.tokens_per_second(),
+                None,
+                "tps without a measured round would be fabricated"
+            );
+        },
+    )
+    .expect("compose");
     let _ = remove_dir_all(root);
 }
 #[test]
@@ -2583,17 +2710,18 @@ fn a_multi_round_tool_turn_accumulates_every_round_of_usage() {
         .expect("mkdir");
     write_replay_store(&store_path, &recs).expect("write");
 
-    let mut session = compose_session(InteractiveOptions {
-        workspace_root: Some(&root),
-        config_path: Some(&config),
-    })
-    .expect("compose");
-    session.send_prompt("list the workspace").expect("prompt");
-    let mut events = Vec::new();
-    while let Some(event) = session.poll_event() {
-        events.push(event);
-    }
-    assert!(
+    compose_session(
+        InteractiveOptions {
+            workspace_root: Some(&root),
+            config_path: Some(&config),
+        },
+        |mut session| {
+            session.send_prompt("list the workspace").expect("prompt");
+            let mut events = Vec::new();
+            while let Some(event) = session.poll_event() {
+                events.push(event);
+            }
+            assert!(
         events.iter().any(|event| matches!(
             event,
             siralos_core::tool::ToolLoopEvent::ToolCompleted { tool_name, .. }
@@ -2601,24 +2729,27 @@ fn a_multi_round_tool_turn_accumulates_every_round_of_usage() {
         )),
         "the read-only tool must execute approval-free: {events:?}"
     );
-    let metrics = session.status().metrics;
-    assert_eq!(
-        metrics.input_tokens,
-        Some(13),
-        "round 1 + round 2, never the last round alone"
-    );
-    assert_eq!(metrics.output_tokens, Some(6));
-    assert_eq!(metrics.cached_tokens, None);
-    assert_eq!(
-        metrics.tokens_segment().as_deref(),
-        Some("13/6"),
-        "both rounds render as the pair"
-    );
-    assert_eq!(
-        metrics.provider_millis, 0,
-        "replay verifies the totals without inventing wall time"
-    );
-    assert_eq!(metrics.tokens_per_second(), None);
+            let metrics = session.status().metrics;
+            assert_eq!(
+                metrics.input_tokens,
+                Some(13),
+                "round 1 + round 2, never the last round alone"
+            );
+            assert_eq!(metrics.output_tokens, Some(6));
+            assert_eq!(metrics.cached_tokens, None);
+            assert_eq!(
+                metrics.tokens_segment().as_deref(),
+                Some("13/6"),
+                "both rounds render as the pair"
+            );
+            assert_eq!(
+                metrics.provider_millis, 0,
+                "replay verifies the totals without inventing wall time"
+            );
+            assert_eq!(metrics.tokens_per_second(), None);
+        },
+    )
+    .expect("compose");
     let _ = remove_dir_all(root);
 }
 
@@ -2748,7 +2879,7 @@ fn context_system_off_tools_are_byte_transparent() {
     let root = temporary_directory("context-system-off");
     let output = run("/tools\n/exit\n", &root, None);
     assert!(output.contains("workspace.list"));
-    assert!(output.contains("workspace.read"));
+    assert!(output.contains("  read - "));
     assert!(output.contains("workspace.search"));
     assert!(!output.contains("context.search"));
     assert!(!output.contains("context.inspect"));
@@ -2772,7 +2903,7 @@ fn context_system_optin_registers_exactly_three_context_tools() {
     assert!(output.contains("context.inspect"));
     assert!(output.contains("context.expand"));
     // The workspace tools remain present; no mutation capability appears.
-    assert!(output.contains("workspace.read"));
+    assert!(output.contains("  read - "));
     assert!(!output.contains("workspace.write"));
     assert!(!output.contains("context_system"));
     let _ = remove_dir_all(root);
@@ -3908,8 +4039,8 @@ fn compose_session_before_guard_no_terminal_needed() {
     let root = temporary_directory("compose-ordering");
     let opts =
         InteractiveOptions { workspace_root: Some(&root), config_path: None };
-    let session = compose_session(opts);
-    assert!(session.is_ok(), "compose_session should not need a terminal");
+    let composed = compose_session(opts, |_session| ());
+    assert!(composed.is_ok(), "compose_session should not need a terminal");
     let _ = remove_dir_all(root);
     // C2 step 3 source check: the TUI no longer composes in-thread, so the
     // invariant is now "the worker is spawned AND its header awaited before

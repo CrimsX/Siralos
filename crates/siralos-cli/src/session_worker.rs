@@ -1336,8 +1336,11 @@ pub fn spawn_worker(
             config_path: config_path.as_deref(),
             workspace_root: workspace_root.as_deref(),
         };
-        match crate::interactive::compose_session(options) {
-            Ok(mut session) => {
+        // The worker thread owns its session for the whole loop: composition
+        // runs the callback here, so the provider and registry live exactly as
+        // long as this thread's session does.
+        let composed =
+            crate::interactive::compose_session(options, |mut session| {
                 session.enable_progress_ticks();
                 if let Err(error) = session.set_approval_resolver(
                     crate::interactive::exchange_resolver(thread_exchange),
@@ -1358,7 +1361,9 @@ pub fn spawn_worker(
                     &thread_stop,
                     &mut session,
                 )
-            }
+            });
+        match composed {
+            Ok(outcome) => outcome,
             Err(error) => {
                 let _ = event_tx.send(WorkerEvent::Failed(error.to_string()));
                 let _ = event_tx.send(WorkerEvent::Stopped);

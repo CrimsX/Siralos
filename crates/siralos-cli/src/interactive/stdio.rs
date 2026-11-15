@@ -117,160 +117,165 @@ where
     R: BufRead + 'static,
     W: Write + 'static,
 {
-    let mut session = compose_session(options)?;
-    // The approval hook runs inside the turn drain while the loop is
-    // blocked in it, so the loop's reader and writer are shared
-    // (never doubly borrowed: every use is one brief borrow, and the
-    // hook never runs while the loop holds one).
-    let reader: Rc<RefCell<R>> = Rc::new(RefCell::new(reader));
-    let writer: Rc<RefCell<W>> = Rc::new(RefCell::new(writer));
-    session
-        .application
-        .set_approval_resolver(StdioApprovalPrompter::resolver(
-            Rc::clone(&reader),
-            Rc::clone(&writer),
-        ))
-        .map_err(|error| {
-            InteractiveError::Io(io::Error::other(error.to_string()))
-        })?;
-    let SessionComposition {
-        workspace_root,
-        tool_definitions,
-        policy,
-        mut application,
-        live_provider,
-        mut hosts,
-        mut hostless,
-        mut manifests,
-        effective_policy,
-        context_control,
-        context_system_enabled,
-        mut context_session_holder,
-        mut context_history_len,
-        session_metrics: _,
-        record_recorder,
-        replay_store_path,
-        applied_provider,
-        mut applied_model,
-        mut applied_model_display_name,
-        mut applied_endpoint,
-        credential_present: _,
-        mut applied_credential,
-        mut applied_credential_raw,
-        profile_approval_path,
-        mut applied_protocol_str,
-        mut applied_non_live_digest,
-        mut authority_revoked,
-        startup_notices,
-    } = session;
+    // Composition owns the provider and registry for exactly this scope: the
+    // callback below IS the stdio frontend, so both owners (and the retaining
+    // replay recorder clone the provider holds) drop when the loop finishes.
+    compose_session(options, |mut session| {
+        // The approval hook runs inside the turn drain while the loop is
+        // blocked in it, so the loop's reader and writer are shared
+        // (never doubly borrowed: every use is one brief borrow, and the
+        // hook never runs while the loop holds one).
+        let reader: Rc<RefCell<R>> = Rc::new(RefCell::new(reader));
+        let writer: Rc<RefCell<W>> = Rc::new(RefCell::new(writer));
+        session
+            .application
+            .set_approval_resolver(StdioApprovalPrompter::resolver(
+                Rc::clone(&reader),
+                Rc::clone(&writer),
+            ))
+            .map_err(|error| {
+                InteractiveError::Io(io::Error::other(error.to_string()))
+            })?;
+        let SessionComposition {
+            workspace_root,
+            tool_definitions,
+            policy,
+            mut application,
+            live_provider,
+            mut hosts,
+            mut hostless,
+            mut manifests,
+            effective_policy,
+            context_control,
+            context_system_enabled,
+            mut context_session_holder,
+            mut context_history_len,
+            session_metrics: _,
+            record_recorder,
+            replay_store_path,
+            applied_provider,
+            mut applied_model,
+            mut applied_model_display_name,
+            mut applied_endpoint,
+            credential_present: _,
+            mut applied_credential,
+            mut applied_credential_raw,
+            profile_approval_path,
+            mut applied_protocol_str,
+            mut applied_non_live_digest,
+            mut authority_revoked,
+            startup_notices,
+        } = session;
 
-    // Host-owned startup notices cross the terminal sanitizer to the
-    // owned writer before the first prompt (composition owns no
-    // writer, so it returns them instead of printing them).
-    writer
-        .borrow_mut()
-        .write_all(render_startup_notices(&startup_notices).as_bytes())
-        .map_err(InteractiveError::Io)?;
+        // Host-owned startup notices cross the terminal sanitizer to the
+        // owned writer before the first prompt (composition owns no
+        // writer, so it returns them instead of printing them).
+        writer
+            .borrow_mut()
+            .write_all(render_startup_notices(&startup_notices).as_bytes())
+            .map_err(InteractiveError::Io)?;
 
-    // --- Frontend residual (stdio): prompt loop over reader/writer. ---
-    // All session state above comes from the shared helper; only the
-    // terminal I/O below is per-frontend.
-    // Keep the loop in a fallible closure so a reader/writer/dispatch error
-    // cannot bypass the single replay-store flush below.
-    let loop_result = (|| -> Result<(), InteractiveError> {
-        loop {
-            writer
-                .borrow_mut()
-                .write_all(b"> ")
-                .map_err(InteractiveError::Io)?;
-            writer.borrow_mut().flush().map_err(InteractiveError::Io)?;
-            let Some(bounded) =
-                read_bounded_input_line(&mut *reader.borrow_mut())?
-            else {
-                break;
-            };
-            if bounded.overlong {
-                writer.borrow_mut()
+        // --- Frontend residual (stdio): prompt loop over reader/writer. ---
+        // All session state above comes from the shared helper; only the
+        // terminal I/O below is per-frontend.
+        // Keep the loop in a fallible closure so a reader/writer/dispatch error
+        // cannot bypass the single replay-store flush below.
+        let loop_result = (|| -> Result<(), InteractiveError> {
+            loop {
+                writer
+                    .borrow_mut()
+                    .write_all(b"> ")
+                    .map_err(InteractiveError::Io)?;
+                writer.borrow_mut().flush().map_err(InteractiveError::Io)?;
+                let Some(bounded) =
+                    read_bounded_input_line(&mut *reader.borrow_mut())?
+                else {
+                    break;
+                };
+                if bounded.overlong {
+                    writer.borrow_mut()
                 .write_all(
                     b"input line exceeded the 64 KiB bound; line discarded\n",
                 )
                 .map_err(InteractiveError::Io)?;
-                continue;
+                    continue;
+                }
+                let input = bounded.text.trim_end_matches(['\r', '\n']);
+                if input.trim().is_empty() {
+                    continue;
+                }
+                // T4: one shared parse, one thin stdio writer (the TUI loop calls
+                // the same parser with its sink writer). Q3 (decision 114): the
+                // stdio loop gains the same unknown-command honesty gate the TUI
+                // has, through the single shared helper — unknown slash commands
+                // render the explicit honesty line instead of falling through to
+                // the prompt path.
+                let trimmed = input.trim();
+                if is_unknown_slash_command(trimmed) {
+                    let catalog_names = slash_command_catalog()
+                        .iter()
+                        .map(|(n, _)| *n)
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    let msg = format!(
+                        "unknown command - available: {catalog_names}\n"
+                    );
+                    let sanitized = sanitize_for_display(&msg);
+                    writer
+                        .borrow_mut()
+                        .write_all(sanitized.as_bytes())
+                        .map_err(InteractiveError::Io)?;
+                    continue;
+                }
+                let command = parse_slash_command(trimmed);
+                if dispatch_stdio_command(
+                    &command,
+                    &workspace_root,
+                    &tool_definitions,
+                    &policy,
+                    &mut application,
+                    &writer,
+                    &reader,
+                    &mut hosts,
+                    &mut hostless,
+                    &mut manifests,
+                    &effective_policy,
+                    context_control.as_ref(),
+                    context_system_enabled,
+                    &mut context_session_holder,
+                    &mut context_history_len,
+                    applied_provider.as_deref(),
+                    live_provider,
+                    &mut applied_model,
+                    &mut applied_model_display_name,
+                    &mut applied_credential_raw,
+                    &mut applied_endpoint,
+                    &mut applied_credential,
+                    &profile_approval_path,
+                    &mut applied_protocol_str,
+                    &mut authority_revoked,
+                    &mut applied_non_live_digest,
+                )? {
+                    break;
+                }
             }
-            let input = bounded.text.trim_end_matches(['\r', '\n']);
-            if input.trim().is_empty() {
-                continue;
+            Ok(())
+        })();
+        // Decision 78 B2: the shared record-replay flush both loops call. It is
+        // attempted even when the frontend closure failed.
+        let flush_result =
+            flush_record_replay(record_recorder, &replay_store_path);
+        match (loop_result, flush_result) {
+            (Err(primary), Err(flush)) => Err(InteractiveError::ReplayFlush(
+                format!("{primary}; {flush}"),
+            )),
+            (Err(primary), Ok(_)) => Err(primary),
+            (Ok(()), Err(flush)) => {
+                Err(InteractiveError::ReplayFlush(flush.to_string()))
             }
-            // T4: one shared parse, one thin stdio writer (the TUI loop calls
-            // the same parser with its sink writer). Q3 (decision 114): the
-            // stdio loop gains the same unknown-command honesty gate the TUI
-            // has, through the single shared helper — unknown slash commands
-            // render the explicit honesty line instead of falling through to
-            // the prompt path.
-            let trimmed = input.trim();
-            if is_unknown_slash_command(trimmed) {
-                let catalog_names = slash_command_catalog()
-                    .iter()
-                    .map(|(n, _)| *n)
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                let msg =
-                    format!("unknown command - available: {catalog_names}\n");
-                let sanitized = sanitize_for_display(&msg);
-                writer
-                    .borrow_mut()
-                    .write_all(sanitized.as_bytes())
-                    .map_err(InteractiveError::Io)?;
-                continue;
-            }
-            let command = parse_slash_command(trimmed);
-            if dispatch_stdio_command(
-                &command,
-                &workspace_root,
-                &tool_definitions,
-                &policy,
-                &mut application,
-                &writer,
-                &reader,
-                &mut hosts,
-                &mut hostless,
-                &mut manifests,
-                &effective_policy,
-                context_control.as_ref(),
-                context_system_enabled,
-                &mut context_session_holder,
-                &mut context_history_len,
-                applied_provider.as_deref(),
-                live_provider,
-                &mut applied_model,
-                &mut applied_model_display_name,
-                &mut applied_credential_raw,
-                &mut applied_endpoint,
-                &mut applied_credential,
-                &profile_approval_path,
-                &mut applied_protocol_str,
-                &mut authority_revoked,
-                &mut applied_non_live_digest,
-            )? {
-                break;
-            }
+            (Ok(()), Ok(_)) => Ok(()),
         }
-        Ok(())
-    })();
-    // Decision 78 B2: the shared record-replay flush both loops call. It is
-    // attempted even when the frontend closure failed.
-    let flush_result =
-        flush_record_replay(record_recorder, &replay_store_path);
-    match (loop_result, flush_result) {
-        (Err(primary), Err(flush)) => {
-            Err(InteractiveError::ReplayFlush(format!("{primary}; {flush}")))
-        }
-        (Err(primary), Ok(_)) => Err(primary),
-        (Ok(()), Err(flush)) => {
-            Err(InteractiveError::ReplayFlush(flush.to_string()))
-        }
-        (Ok(()), Ok(_)) => Ok(()),
-    }
+    })?
 }
 
 /// Plan one undo restore, prompt for confirmation on the input

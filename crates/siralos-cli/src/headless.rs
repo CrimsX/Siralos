@@ -126,60 +126,69 @@ pub fn run_headless<W: Write>(
     workspace_root: Option<&Path>,
     out: &mut W,
 ) -> Result<(), HeadlessError> {
-    let mut session = compose_session(InteractiveOptions {
-        config_path: None,
-        workspace_root,
-    })
-    .map_err(|error| HeadlessError::Composition(error.to_string()))?;
-    // Degraded-surface notices go to the owned writer through the
-    // sanitizer before the turn runs (headless dispatches tools, so a
-    // read-only degradation is material to the outcome).
-    if let Err(error) = out
-        .write_all(render_startup_notices(&session.startup_notices).as_bytes())
-    {
-        return Err(HeadlessError::Prompt(error.to_string()));
-    }
-    let status = session.status();
-    let provider =
-        status.provider.clone().unwrap_or_else(|| "(unconfigured)".to_owned());
-    let model = status.model.clone();
-    // The turn and the finalizer are independent observations. Always attempt
-    // the single replay flush, then preserve both causes if either side
-    // failed; a persistence error must not erase a turn/quiesce diagnostic.
-    let turn_result = drive_turn(&mut session, prompt, DEFAULT_TURN_TIMEOUT);
-    let flush_error = replay_flush_error(session.flush_replay());
-    let turn = match turn_result {
-        Ok(turn) => turn,
-        Err(error) => {
-            let turn_error = map_turn_error(error);
-            return final_causes(Some(turn_error), None, flush_error);
-        }
-    };
-    // The turn's OWN outcome is read before anything else can fail. A broken
-    // output stream must not erase "the turn failed" -- the two are
-    // independent observations and both are reported.
-    let turn_error = if let Some(failure) = &turn.failure {
-        Some(HeadlessError::Turn(bounded_failure(failure)))
-    } else if turn.cancelled {
-        Some(HeadlessError::Cancelled)
-    } else {
-        None
-    };
+    compose_session(
+        InteractiveOptions { config_path: None, workspace_root },
+        |mut session| {
+            // Degraded-surface notices go to the owned writer through the
+            // sanitizer before the turn runs (headless dispatches tools, so a
+            // read-only degradation is material to the outcome).
+            if let Err(error) = out.write_all(
+                render_startup_notices(&session.startup_notices).as_bytes(),
+            ) {
+                return Err(HeadlessError::Prompt(error.to_string()));
+            }
+            let status = session.status();
+            let provider = status
+                .provider
+                .clone()
+                .unwrap_or_else(|| "(unconfigured)".to_owned());
+            let model = status.model.clone();
+            // The turn and the finalizer are independent observations. Always attempt
+            // the single replay flush, then preserve both causes if either side
+            // failed; a persistence error must not erase a turn/quiesce diagnostic.
+            let turn_result =
+                drive_turn(&mut session, prompt, DEFAULT_TURN_TIMEOUT);
+            let flush_error = replay_flush_error(session.flush_replay());
+            let turn = match turn_result {
+                Ok(turn) => turn,
+                Err(error) => {
+                    let turn_error = map_turn_error(error);
+                    return final_causes(Some(turn_error), None, flush_error);
+                }
+            };
+            // The turn's OWN outcome is read before anything else can fail. A broken
+            // output stream must not erase "the turn failed" -- the two are
+            // independent observations and both are reported.
+            let turn_error = if let Some(failure) = &turn.failure {
+                Some(HeadlessError::Turn(bounded_failure(failure)))
+            } else if turn.cancelled {
+                Some(HeadlessError::Cancelled)
+            } else {
+                None
+            };
 
-    let answer = sanitize_for_display(&turn.answer);
-    let rendered = if json {
-        record(&provider, model.as_deref(), &answer, &turn)
-    } else {
-        format!("{answer}\n")
-    };
-    if let Err(error) =
-        out.write_all(rendered.as_bytes()).and_then(|()| out.flush())
-    {
-        let output_error = HeadlessError::Prompt(error.to_string());
-        return final_causes(turn_error, Some(output_error), flush_error);
-    }
+            let answer = sanitize_for_display(&turn.answer);
+            let rendered = if json {
+                record(&provider, model.as_deref(), &answer, &turn)
+            } else {
+                format!("{answer}\n")
+            };
+            if let Err(error) =
+                out.write_all(rendered.as_bytes()).and_then(|()| out.flush())
+            {
+                let output_error = HeadlessError::Prompt(error.to_string());
+                return final_causes(
+                    turn_error,
+                    Some(output_error),
+                    flush_error,
+                );
+            }
 
-    final_causes(turn_error, None, flush_error)
+            final_causes(turn_error, None, flush_error)
+        },
+    )
+    .map_err(|error| HeadlessError::Composition(error.to_string()))
+    .and_then(std::convert::identity)
 }
 
 /// Collect the finalizer's failed observations, flattening one cause to itself

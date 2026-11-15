@@ -33,8 +33,8 @@ use siralos_adapters::skills_loader::{
     SkillCatalogLoad, load_workspace_skills,
 };
 use siralos_adapters::tool::{
-    BashTool, EditTool, ReadTool, WorkspaceListTool, WorkspaceReadTool,
-    WorkspaceSearchTool, WriteTool,
+    BashTool, EditTool, ReadTool, WorkspaceListTool, WorkspaceSearchTool,
+    WriteTool,
 };
 use siralos_adapters::workspace::fs::{
     BoundedFileRead, read_complete_file_bounded,

@@ -225,7 +225,7 @@ impl ReadTool {
         Ok(Self {
             definition: ToolDefinition {
                 name: "read".to_owned(),
-                description: "Read one text file inside the workspace. Modes: exact (authoritative source for editing, returns a revision handle), structural (deterministic GDScript declarations), summary (bounded advisory overview). Summaries/structural views are never authoritative source."
+                description: "Read exact text from one workspace file. Returns the requested line range, the complete file's SHA-256, and a nullable revision handle (null on this surface). Read a file before proposing edits."
                     .to_owned(),
                 input_schema: json!({
                     "type": "object",
@@ -237,17 +237,17 @@ impl ReadTool {
                         "startLine": {
                             "type": "integer",
                             "minimum": 1,
-                            "description": "One-based start line (exact mode). Defaults to 1."
+                            "description": "One-based start line. Defaults to 1."
                         },
                         "endLine": {
                             "type": "integer",
                             "minimum": 1,
-                            "description": "Inclusive one-based end line (exact mode). Defaults to the last line."
+                            "description": "Inclusive one-based end line. Defaults to the last line."
                         },
                         "mode": {
                             "type": "string",
-                            "enum": ["exact", "structural", "summary"],
-                            "description": "exact (default), structural, or summary."
+                            "enum": ["exact"],
+                            "description": "Only \"exact\" is accepted; omit or send \"exact\"."
                         }
                     },
                     "required": ["path"],
@@ -274,6 +274,18 @@ impl Tool for ReadTool {
         input: &Value,
         cancellation: CancellationSignal<'_>,
     ) -> ToolExecutionResult {
+        // The live surface is exact-only: every other mode is refused BEFORE
+        // any filesystem work. The rejection lives here, not in
+        // `execute_read`, because the shared backend keeps the legacy
+        // structural/summary dispositions that the frozen `workspace.read`
+        // replay adapter still pins.
+        if let Some(mode) = input.get("mode") {
+            if mode.as_str() != Some("exact") {
+                return ToolExecutionResult::InvalidInput {
+                    message: "read accepts only mode \"exact\".".to_owned(),
+                };
+            }
+        }
         execute_read(&self.root, input, cancellation)
     }
 }
@@ -641,6 +653,7 @@ mod tests {
         assert_eq!(tool.definition().name, "read");
         assert_eq!(tool.capability().as_str(), "workspace.read");
         let token = CancellationToken::new();
+        // Omitted mode: the live default is an exact read.
         let result = tool.execute(&json!({ "path": "a.txt" }), token.signal());
         let ToolExecutionResult::Success { output, summary } = result else {
             panic!("read failed: {result:?}");
@@ -649,11 +662,66 @@ mod tests {
         assert_eq!(output["content"], "hello\nworld");
         assert_eq!(output["totalLines"], 2);
         assert_eq!(summary, "2 lines");
+        // The exact projection carries the complete-file identity and the
+        // nullable revision field the live adapter leaves unset.
+        let omitted = output.clone();
+        assert_eq!(omitted["revision"], serde_json::Value::Null);
+        // Explicit exact mode is the same read.
+        let explicit = tool.execute(
+            &json!({ "path": "a.txt", "mode": "exact" }),
+            token.signal(),
+        );
+        let ToolExecutionResult::Success { output: exact, .. } = explicit
+        else {
+            panic!("explicit exact read failed: {explicit:?}");
+        };
+        assert_eq!(exact, omitted, "the explicit mode changes nothing");
+        // Legacy/unknown modes are refused before any file is opened.
+        for mode in ["structural", "summary", "bogus"] {
+            let rejected = tool.execute(
+                &json!({ "path": "a.txt", "mode": mode }),
+                token.signal(),
+            );
+            assert!(
+                matches!(rejected, ToolExecutionResult::InvalidInput { .. }),
+                "mode `{mode}` must be InvalidInput on the live tool: {rejected:?}"
+            );
+        }
+        // The rejection precedes the read: an unreadable path with a rejected
+        // mode still reports the mode error, not a filesystem outcome.
+        let rejected = tool.execute(
+            &json!({ "path": "missing.txt", "mode": "summary" }),
+            token.signal(),
+        );
+        match rejected {
+            ToolExecutionResult::InvalidInput { message } => {
+                assert!(message.contains("exact"), "{message}");
+            }
+            other => panic!("mode must be rejected before opening: {other:?}"),
+        }
         let rejected = tool.execute(&json!({}), token.signal());
         assert!(
             matches!(rejected, ToolExecutionResult::InvalidInput { .. }),
             "missing path must be rejected: {rejected:?}"
         );
+        fixture.assert_unchanged();
+    }
+
+    #[test]
+    fn workspace_read_keeps_the_legacy_mode_dispositions() {
+        // The frozen `workspace.read` definition is what pinned replay
+        // subjects still project; its advertised modes and its dispositions
+        // must not move with the live tool's exact-only contract.
+        let fixture = Fixture::new();
+        let legacy =
+            WorkspaceReadTool::new(&fixture.root).expect("workspace root");
+        let definition = legacy.definition();
+        assert_eq!(definition.name, "workspace.read");
+        assert_eq!(
+            definition.input_schema["properties"]["mode"]["enum"].to_string(),
+            "[\"exact\",\"structural\",\"summary\"]"
+        );
+        assert!(definition.description.contains("structural"));
         fixture.assert_unchanged();
     }
 

@@ -251,11 +251,12 @@ pub fn run_evaluation(
     let corpus_digest = task_set_digest(corpus)
         .map_err(|error| EvaluationRunError::Corpus(error.message))?;
     let started = Instant::now();
-    let mut session = compose_session(InteractiveOptions {
-        config_path: target.config_path.as_deref(),
-        workspace_root: Some(target.workspace_root.as_path()),
-    })
-    .map_err(|error| EvaluationRunError::Composition(error.to_string()))?;
+    compose_session(
+        InteractiveOptions {
+            config_path: target.config_path.as_deref(),
+            workspace_root: Some(target.workspace_root.as_path()),
+        },
+        |mut session| {
     let status = session.status();
     let mut outcome = RunOutcome {
         provider: status
@@ -358,6 +359,10 @@ pub fn run_evaluation(
             })
         }
     }
+        },
+    )
+    .map_err(|error| EvaluationRunError::Composition(error.to_string()))
+    .and_then(std::convert::identity)
 }
 
 /// Run the task set against every target and compare the records.

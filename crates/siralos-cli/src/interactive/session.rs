@@ -13,9 +13,8 @@ use super::{
     ReplayStoreLoadError, RetainingReplayRecorder,
     SIRALOS_SYSTEM_INSTRUCTIONS, SegmentInput, SessionProvider,
     SiralosApplication, Stability, ToolLoopEvent, ToolRegistry, UiFeedInputs,
-    WorkspaceListTool, WorkspaceProfileLoad, WorkspaceReadTool,
-    WorkspaceSearchTool, WriteTool, apply_reloaded_config,
-    approve_workspace_profile, compose_skills_segment,
+    WorkspaceListTool, WorkspaceProfileLoad, WorkspaceSearchTool, WriteTool,
+    apply_reloaded_config, approve_workspace_profile, compose_skills_segment,
     declare_and_compose_profile, effective_profile_protocol,
     load_replay_store, load_sourced_user_specs, load_user_configuration,
     load_workspace_profile_snapshot, module_ui_state, non_live_state_digest,
@@ -63,19 +62,15 @@ pub(super) fn flush_record_replay(
 /// policy, application, hosts, manifests, profile/context wiring, and the
 /// replay-store flush inputs are all composed once here.
 ///
-/// Sharing note (`unsafe_code = "forbid"`, so no `Rc::from_raw` trick):
-/// `ToolRegistry` holds `Box<dyn Tool>` and is not `Clone`, and
-/// `SiralosApplication::new` borrows the registry — so the application
-/// cannot own it and the bundle cannot clone it. The bundle therefore
-/// carries the composed registry's immutable OBSERVABLE state — the
-/// registration-ordered definitions snapshot (`definitions()` returns
-/// freshly cloned owned values) — and the `/tools` render uses the shared
-/// [`render_tools_segment`] helper both loops call. The live
-/// application keeps borrowing the leaked `&'static` registry (the harness
-/// already uses this leak pattern in
-/// `harness_cli_session::create_application`); the definitions snapshot is
-/// byte-equal to what `registry.definitions()` would return because the
-/// registry is immutable after construction.
+/// Ownership note: `ToolRegistry` holds `Box<dyn Tool>`, is not `Clone`, and
+/// `SiralosApplication::new` borrows it — so the application cannot own it and
+/// the bundle cannot clone it. The bundle therefore carries that borrow
+/// (`application: SiralosApplication<'a, _>`), the composed registry's
+/// immutable OBSERVABLE state — the registration-ordered definitions snapshot
+/// (`definitions()` returns freshly cloned owned values) — and the `/tools`
+/// render uses the shared [`render_tools_segment`] helper both loops call.
+/// Both owners are locals of the [`compose_session`] frame, so the borrow is
+/// bounded by the composition's own scope rather than leaked to `'static`.
 pub(crate) struct SessionComposition<'a> {
     /// Canonical workspace root.
     pub(super) workspace_root: std::path::PathBuf,
@@ -731,9 +726,19 @@ fn accumulate_usage(total: &mut Option<u64>, value: Option<u64>) {
 /// segment, projection config, application, hosts/manifests. The ONLY
 /// per-frontend residual is the terminal I/O each loop owns after this
 /// returns (stdio: `reader`/`writer`; TUI: guard/terminal/state/sink).
-pub(crate) fn compose_session(
+///
+/// The provider and the registry are ordinary locals of this frame and are
+/// only borrowed by the returned bundle, so `run` receives them as
+/// [`SessionComposition<'s>`] and executes while both owners are alive. The
+/// `for<'s>` binder is the ownership contract: `R` cannot name `'s`, so a
+/// caller cannot smuggle a session (or anything borrowing one) past the two
+/// owners' scope. Session teardown is therefore the normal scope exit — the
+/// provider, its replay recorder clone, and the registry with its boxed
+/// tools drop together, with no `Box::leak` and no global lifecycle manager.
+pub(crate) fn compose_session<R>(
     options: InteractiveOptions<'_>,
-) -> Result<SessionComposition<'static>, InteractiveError> {
+    run: impl for<'s> FnOnce(SessionComposition<'s>) -> R,
+) -> Result<R, InteractiveError> {
     // --- The verbatim T1 composition both loops duplicated (one copy now).
     let composed = load_user_configuration(options.config_path)?;
     if composed.review_provider_id != DEFAULT_REVIEW_PROVIDER_ID {
@@ -751,8 +756,10 @@ pub(crate) fn compose_session(
     let workspace_root = resolve_workspace_root(&workspace_root)?;
     let mut tools: Vec<Box<dyn siralos_core::tool::Tool>> = vec![
         Box::new(WorkspaceListTool::new(&workspace_root)?),
-        Box::new(WorkspaceReadTool::new(&workspace_root)?),
         Box::new(WorkspaceSearchTool::new(&workspace_root)?),
+        // ONE model-facing read tool. `WorkspaceReadTool` keeps the frozen
+        // `workspace.read` definition for pinned replay subjects, but the live
+        // registry registers only `read`, which tells the truth: exact text.
         Box::new(ReadTool::new(&workspace_root)?),
     ];
     // ADR 0038: the default mutation tools join the registry with the
@@ -1189,27 +1196,26 @@ pub(crate) fn compose_session(
         segments,
         ..ApplicationProjectionConfig::default()
     };
-    // Choose the provider for this session based on B2 flags. The provider
-    // and registry are borrowed by the application; both are leaked to
-    // `'static` (the harness already uses this pattern in
-    // `harness_cli_session::create_application`). Registries are immutable
-    // after construction, so the definitions snapshot below is byte-equal
-    // to `registry.definitions()` forever.
-    let session_provider: &'static SessionProvider =
-        Box::leak(Box::new(if let Some(rp) = replay_provider_holder {
-            SessionProvider::Replay(rp)
-        } else if let Some(hp) = live_host_provider {
-            SessionProvider::Host(hp)
-        } else {
-            unreachable!("session provider must be present");
-        }));
-    let registry_static: &'static ToolRegistry = Box::leak(Box::new(registry));
+    // Choose the provider for this session based on B2 flags. Both owners are
+    // ordinary locals of this frame: the application and the returned bundle
+    // borrow them, and `run` runs inside their scope. Nothing is leaked, so a
+    // finished session releases its provider (including the retaining replay
+    // recorder clone) and its registry with every boxed tool.
+    let session_provider = if let Some(rp) = replay_provider_holder {
+        SessionProvider::Replay(rp)
+    } else if let Some(hp) = live_host_provider {
+        SessionProvider::Host(hp)
+    } else {
+        unreachable!("session provider must be present");
+    };
+    // Registries are immutable after construction, so this snapshot is
+    // byte-equal to any later `registry.definitions()`.
     let tool_definitions: Vec<
         siralos_core::tool::registry::RegisteredToolInfo,
-    > = registry_static.definitions();
+    > = registry.definitions();
     let application = SiralosApplication::new(
-        session_provider,
-        registry_static,
+        &session_provider,
+        &registry,
         policy.clone(),
         None,
         // Owner bug 2026-09-12: the frozen reference default is 8 rounds,
@@ -1219,12 +1225,12 @@ pub(crate) fn compose_session(
         Some(f64::from(siralos_core::tool::budget::MAX_TOOL_ROUNDS)),
     )
     .with_projection(ProjectionService::new(), projection_config);
-    Ok(SessionComposition {
+    Ok(run(SessionComposition {
         workspace_root,
         tool_definitions,
         policy,
         application,
-        live_provider: session_provider,
+        live_provider: &session_provider,
         hosts,
         hostless,
         manifests,
@@ -1248,7 +1254,7 @@ pub(crate) fn compose_session(
         applied_non_live_digest: non_live_state_digest(&loaded_profile),
         authority_revoked: false,
         startup_notices,
-    })
+    }))
 }
 
 /// T3 shared audit/pane gate — the SAME function both frontends call.
