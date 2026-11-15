@@ -1012,3 +1012,20 @@ managed range empty) occurred while the same code passed before and after.
 Decision 17 records the sibling spawn-timeout flake. No external run covers the
 current in-flight tree, so this observation neither corroborates nor
 contradicts it.
+
+## 11. Harness overhaul
+
+**Phase 0 is complete.** The standard harness contract, platform scope, and
+Windows executable baseline are recorded together. The first reference plugin
+is a read-only Rust source outline built as a WebAssembly component on Linux
+x86-64. The Windows terminal UI is the first target for the permission explorer.
+[Phase 0 contract and baseline](docs/research/2026-11-11-phase-0-contract.md).
+
+The local baseline uses product source at `07ee812`. The Windows
+`npm run check` log records 1,759 passing Rust tests, 2 ignored tests, and
+parity on 351/351 applicable required differential cases, with 4 platform
+skips and 1 accepted informational deviation.
+
+Phase 1 is next. Its first changes give the session ownership of its provider
+and tool registry and consolidate the duplicate read tools.
+[Overhaul plan](docs/research/2026-11-04-overhaul-phases.md#L208).
