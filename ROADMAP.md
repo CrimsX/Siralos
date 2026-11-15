@@ -1043,12 +1043,13 @@ same provider are unchanged, because both now run inside the callback's scope.
 
 Teardown evidence:
 `a_composed_session_releases_its_provider_on_teardown` composes a
-`record-replay` generic-provider profile, asserts the provider holds its own
-recorder clone (`Rc::strong_count >= 2`, so the check cannot pass vacuously),
-returns `Rc::downgrade` from the callback, and asserts `upgrade()` is `None`
-afterwards. Under the old leak the provider kept that clone for the process and
-the assertion failed; the registry and its boxed tools drop at the same scope
-exit.
+`record-replay` generic-provider profile twice; each callback asserts the
+provider holds its own recorder clone (`Rc::strong_count >= 2`, so the check
+cannot pass vacuously) and starts a real turn that is cancelled before the
+first provider poll, and the test verifies recorder release after each
+composition exits. The old `Box::leak` composition would have kept the recorder
+alive for the process — inferred from the old source, not observed by reverting
+it here. The registry and its boxed tools drop at the same scope exit.
 
 _One read tool._ The live registry is `workspace.list`, `workspace.search`,
 `read`, `write`, `edit`, `bash` — the duplicate `workspace.read` registration
@@ -1091,9 +1092,9 @@ deferred with their live- and replay-caller evidence.
 _Verification._ `npm run check` passes end to end on this tree: format, lint,
 documentation links, documentation truth, project context, identity, public
 hygiene, secret hygiene, the Rust architecture check, the reachability ratchet,
-Rust format, clippy with warnings denied, and the test gate (siralos-core 681,
-siralos-adapters 537, domain-conformance 28, siralos-cli 435, siralos-harness 80
-with 2 ignored — 1,761 passed, 0 failed). `npm run check:differential` holds
-parity on **351/351 applicable required scenarios**, with 4 explicit platform
-skips and 1 accepted informational deviation.
+Rust format, clippy with warnings denied, and the test gate (siralos-adapters
+538, domain-conformance 28, siralos-cli 436, siralos-core 681, siralos-harness
+80 with 2 ignored — 1,763 passed, 0 failed). `npm run check:differential` holds
+parity on **351/351 applicable required scenarios**, with four explicit platform
+skips and one accepted informational deviation.
 [Overhaul plan](docs/research/2026-11-04-overhaul-phases.md#L208).

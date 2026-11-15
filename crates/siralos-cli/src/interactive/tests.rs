@@ -2538,9 +2538,10 @@ fn a_composed_session_releases_its_provider_on_teardown() {
     // Phase 1 A: the provider and the registry are owned by the composition
     // frame, never leaked. The retaining recorder is cloned INTO the provider
     // (`with_replay_support`), so a weak handle to the session's recorder
-    // proves both owners dropped. A generic provider is required — the
-    // deterministic fake never holds the recorder, so it would pass without
-    // proving anything.
+    // verifies release of the provider's recorder clone; registry teardown
+    // follows from the same scoped ownership. A generic provider is required —
+    // the deterministic fake never holds the recorder, so it would pass
+    // without proving anything.
     //
     // Coverage note: the Weak probe observes the recorder's release, which is
     // the direct evidence. The old `Box::leak` composition kept the provider

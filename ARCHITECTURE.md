@@ -164,9 +164,9 @@ TypeScript-era oracle is retained only as digest-bound evidence.
 
 Several surfaces intentionally report a typed `unavailable` and perform no
 filesystem mutation or process launch: workspace delete application, private
-run-directory creation or cleanup, Git inspection, and every engine or
-language-server probe. Checkpoint creation happens automatically on the
-approved `write`/`edit` path, with capacity-driven pruning.
+run-directory creation or cleanup, and Git inspection. Checkpoint creation
+happens automatically on the approved `write`/`edit` path, with
+capacity-driven pruning.
 
 Two surfaces that used to sit here are live behind their own gates. `bash`
 executes only under the pinned Sandbox Runtime, where its live canary proves
