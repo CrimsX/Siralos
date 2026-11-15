@@ -11,8 +11,8 @@
 //! order with a content-bound revision digest so the pinned records remain
 //! reproducible.
 
-use crate::identity::{canonicalize_json, sha256_hex_str};
 use serde_json::json;
+use siralos_core::identity::{canonicalize_json, sha256_hex_str};
 
 /// The `session` catalog group.
 pub(crate) const COMMAND_CATALOG_GROUP_SESSION: &str = "session";

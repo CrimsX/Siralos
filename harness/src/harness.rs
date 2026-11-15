@@ -15,6 +15,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
+mod replay_fixtures;
 mod tool_loop;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
@@ -284,15 +285,17 @@ pub fn platform_name() -> &'static str {
     if cfg!(windows) { PLATFORM_WINDOWS } else { PLATFORM_POSIX }
 }
 
+use replay_fixtures::{
+    FakeGodotDocsSource, FakeRepositoryBackend, FakeRepositoryFileFixture,
+    FakeRepositoryFixtureEntry, FakeRepositoryResearchFixture,
+    FakeRepositorySource, GodotDocsFallback, GodotDocsFixture,
+    GodotDocsPageFixture,
+};
 use siralos_adapters::reference::{
-    FakeRepositoryBackend, FakeRepositoryFixtureEntry, LocalDirectoryResolver,
-    ReferenceMaterializer, RepositoryResolver,
+    LocalDirectoryResolver, ReferenceMaterializer, RepositoryResolver,
 };
 use siralos_adapters::research::{
-    BuildResearchDocumentOptions, FakeGodotDocsSource,
-    FakeRepositoryFileFixture, FakeRepositoryResearchFixture,
-    FakeRepositorySource, GodotDocsFallback, GodotDocsFixture,
-    GodotDocsPageFixture, TRUNCATION_MARKER, build_research_document,
+    BuildResearchDocumentOptions, TRUNCATION_MARKER, build_research_document,
     classify_content_type, normalize_json_to_sections,
     normalize_markdown_to_sections, normalize_plain_to_sections,
 };

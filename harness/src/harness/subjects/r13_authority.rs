@@ -1,5 +1,6 @@
 //! R13 authority subjects: security permissions, command catalog, capability doctor, instructions, and knowledge.
 use crate::harness::*;
+use crate::replay_commands;
 
 pub(in crate::harness) fn validate_r13_authority_input(
     subject: &str,
@@ -227,7 +228,7 @@ pub(in crate::harness) fn command_catalog_record(
         NODE_SCRIPT_RUNNER_ID, NPM_SCRIPT_RUNNER_ID, node_script_is_available,
         npm_script_is_available,
     };
-    let catalog = &siralos_core::commands::COMMAND_CATALOG;
+    let catalog = &replay_commands::COMMAND_CATALOG;
     let cases = scenario_array(input, "cases")?;
     let mut records = Vec::new();
     for case in cases {
@@ -246,19 +247,19 @@ pub(in crate::harness) fn command_catalog_record(
                     .collect();
                 json!({
                     "entries": entries,
-                    "revision": siralos_core::commands::command_catalog_revision(),
+                    "revision": replay_commands::command_catalog_revision(),
                 })
             }
             "unknown-command-refusal" => {
                 let probe = scenario_string(case, "probe")?;
-                match siralos_core::commands::catalog_entry(&probe) {
+                match replay_commands::catalog_entry(&probe) {
                     None => json!({ "found": false }),
                     Some(entry) => json!({ "found": true, "id": entry.id }),
                 }
             }
             "known-entry-lookup" => {
                 let probe = scenario_string(case, "probe")?;
-                match siralos_core::commands::catalog_entry(&probe) {
+                match replay_commands::catalog_entry(&probe) {
                     None => json!({ "found": false }),
                     Some(entry) => json!({
                         "found": true,
@@ -272,7 +273,7 @@ pub(in crate::harness) fn command_catalog_record(
             }
             "revision-recomputation" => json!({
                 "stable": true,
-                "ids": siralos_core::commands::command_catalog_ids(),
+                "ids": replay_commands::command_catalog_ids(),
             }),
             "runner-availability" => json!({
                 "nodeScript": {

@@ -2,7 +2,8 @@
 
 Research date: 2026-11-03. Source baseline: `07ee812` (provenance, not a
 milestone-completion claim). Analysis only; no proposed removal has been
-applied.
+applied, except the two extractions recorded in
+[Phase 1 extraction dispositions](#phase-1-extraction-dispositions) below.
 
 Additional proposals under review: simplify the memory-like context system, and
 consider replacing the OS command sandbox with a harness-enforced permission
@@ -193,7 +194,7 @@ generic replacement workflow engine is needed.
 
 **6. Historical product vocabulary and verification fixtures belong in tooling.**
 
-The [frozen core command table](../../crates/siralos-core/src/commands.rs#L1)
+The [frozen command table](../../harness/src/replay_commands.rs#L1)
 explicitly states that no product crate reads it. Its 51 commands reproduce two
 historical subjects. The
 [interactive command catalog](../../crates/siralos-cli/src/interactive/commands.rs#L70)
@@ -728,3 +729,29 @@ Only this research report was added. Product source, existing canonical docs,
 Cargo manifests/locks, and the user's `.reasonix` files remain unchanged.
 The complete gate is not green in this working tree, and no current Rust
 build/test, live sandbox, release-size, or task-quality result is claimed.
+
+## Phase 1 extraction dispositions
+
+Phase 1 of the [overhaul plan](2026-11-04-overhaul-phases.md#L208) executed the
+first two extractions and classified every remaining candidate group by actual
+callers rather than by reachability alone. Source commit for every row:
+`07ee812`. The line counts below were measured for this table (Rust files only,
+including tests, comments, and blank lines); they differ slightly from the audit
+figures above because two groups have since moved.
+
+| Group                                                                                                                                                                        | Disposition                                                            | Live callers (product crates)                                                                                                                                | Replay / bench / test callers                                                                                            | What must be verified before any removal                                                                                                                                           |
+| ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Frozen command catalog — 51 entries (was in `siralos-core`)                                                                                                                  | **EXTRACTED** → `harness/src/replay_commands.rs` (Phase 1 C1)          | None. No `crates/` importer; `siralos-cli` owns its own dispatch vocabulary.                                                                                 | `command-catalog` and `cli-session` differential subjects (`harness_cli_session.rs`, `subjects/r13_authority.rs`).       | Retire those two subjects and re-pin the corpus: the 51 entries, their order, wording, and revision algorithm are digest-bound records.                                            |
+| Production-public test fakes — `FakeRepositoryBackend`, `FakeRepositoryFixtureEntry`, `FakeGodotDocsSource`, `FakeRepositorySource` plus their fixture types                 | **EXTRACTED** → `harness/src/harness/replay_fixtures.rs` (Phase 1 C2)  | None. No product crate, unit test, or public doc imported them; the real resolver and normalization stay in adapters.                                        | `reference-identity` and `research-policy` subjects (`subjects/r13_reference.rs`).                                       | Retire those two subjects. Until then the fixtures are replay-owned; `MUTABLE_REF_REFUSAL_MESSAGE` remains in adapters and is reused, not duplicated.                              |
+| Task/planning/executor cluster — 22 files, 13,531 lines (`task` 9/5,778, `planning` 5/3,178, `executor` 8/4,575)                                                             | **DEFER** — extract its closed graph once the plugins question settles | None. Searching `crates/siralos-cli/src` and `crates/siralos-adapters/src` for `siralos_core::{task,planning,executor}` returns zero importers.              | Differential subjects over the task/planning/executor contracts, plus `crates/siralos-core/benches/task_baseline.rs`.    | Every covering subject retired or re-homed; the external Godot module checked for use of these public interfaces; identity/revision bindings used by approval kept in core.        |
+| Unavailable visual/interaction/QA/profiling workflows — `runtime/{visual,interaction,qa,profiling}.rs` (2,042 lines at audit; `runtime/` now 15 files / 6,150 lines)         | **DEFER** — keep the truthful refusal contracts in place               | None. No `crates/` importer of `runtime::visual`, `runtime::interaction`, `runtime::qa`, or `runtime::profiling`.                                            | `visual-evidence`, `run-interaction`, `qa-workflow`, `run-profile` subjects pin the typed `unavailable` outcomes.        | Each subject retired deliberately (they are the evidence that these paths refuse), and the generic runtime boundary that still serves live gating kept.                            |
+| Knowledge / reference / research / doctor / instructions — 5 files, 5,325 lines (`knowledge` 1,267, `reference` 1,348, `research` 1,181, `doctor` 1,161, `instructions` 368) | **SPLIT** — keep live helpers, extract the replay-only remainder       | Partial. `doctor` redaction is used by `executor/brief.rs` and report rendering; the rest has no `crates/siralos-cli` or `crates/siralos-adapters` importer. | `instructions-resolution`, `knowledge-revisions`, `reference-identity`, `research-policy`, `capability-doctor` subjects. | Separate each module's shared pure helper (identity, bounded text, redaction) from its contract before moving anything; a single sweep named `context` or `knowledge` is not safe. |
+| Historical security profile table — `crates/siralos-core/src/security.rs` (369 lines)                                                                                        | **DEFER** — replay table, no second authority system                   | None. No `crates/` importer; live authority is `tool::permission`, one-time approvals, and profile narrowing.                                                | `security-permissions` subject, `subjects/r13_authority.rs`, plus the `harness.rs` re-exports.                           | The covering subject retired and the live permission model confirmed unchanged; the table's own documentation already says it owns no second authority.                            |
+
+Extraction changes product ownership, not total maintenance: the two moved
+groups reduce what the product crates carry, and the harness still carries them
+until their subjects are retired. None of the `DEFER` rows is blocked on
+contract design; each is blocked on a deliberate corpus/disposition decision,
+which is why they stayed. No row was removed on reachability evidence alone:
+each was checked for actual callers first, and the two executed moves had no
+product consumer at all.

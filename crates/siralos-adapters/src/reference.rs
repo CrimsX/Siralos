@@ -13,8 +13,9 @@
 //! The REAL production repository backend always reports the source
 //! unavailable: repository resolution requires sandboxed git execution,
 //! which is unavailable at this stage — nothing is ever spawned or
-//! fetched. The fake backend is the deterministic, network-free stand-in
-//! for tests and the behavior harness.
+//! fetched. The deterministic fake repository backend is a replay-only
+//! fixture and lives in the harness
+//! (`harness/src/harness/replay_fixtures.rs`).
 
 use serde_json::json;
 use siralos_core::identity::Sha256;
@@ -25,7 +26,7 @@ use siralos_core::reference::{
     ReferenceResolverPort, ReferenceSource, RepositoryRef,
     ResolvedReferenceIdentity,
 };
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap};
 use std::io::Read;
 use std::path::Path;
 use std::sync::Arc;
@@ -55,109 +56,6 @@ impl UnavailableRepositoryBackend {
 /// MUTABLE_REF_REFUSAL_MESSAGE.
 pub const MUTABLE_REF_REFUSAL_MESSAGE: &str =
     "mutable repository ref requires an explicit pinned commit/tag";
-
-/// One fixture entry of the fake repository backend.
-#[derive(Debug, Clone, Default)]
-pub struct FakeRepositoryFixtureEntry {
-    /// Known commit ids (full or abbreviated, exactly as declared).
-    pub commits: BTreeSet<String>,
-    /// Tag -> commit mapping.
-    pub tags: BTreeMap<String, String>,
-    /// Branch -> commit mapping.
-    pub branches: BTreeMap<String, String>,
-}
-
-/// Deterministic, network-free repository backend for tests and the
-/// behavior harness: `origin -> { commits, tags, branches }`. Mutable
-/// refs (branches) are refused unless `allowMutableRefs` is set,
-/// mirroring the registry policy as defense in depth.
-#[derive(Default)]
-pub struct FakeRepositoryBackend {
-    fixture: BTreeMap<String, FakeRepositoryFixtureEntry>,
-}
-
-impl FakeRepositoryBackend {
-    #[must_use]
-    /// new.
-    pub fn new(fixture: BTreeMap<String, FakeRepositoryFixtureEntry>) -> Self {
-        Self { fixture }
-    }
-
-    /// Resolve one declared ref against the fixture with exact reasons.
-    pub fn resolve_commit(
-        &self,
-        origin: &str,
-        r#ref: &RepositoryRef,
-        allow_mutable_refs: bool,
-    ) -> ReferenceResolutionOutcome {
-        let Some(repository) = self.fixture.get(origin) else {
-            return ReferenceResolutionOutcome::Failed {
-                reason: format!("Unknown repository origin \"{origin}\"."),
-            };
-        };
-        match r#ref {
-            RepositoryRef::Commit { commit } => {
-                if !is_commit_sha(commit) {
-                    return ReferenceResolutionOutcome::Failed {
-                        reason: format!("Malformed commit \"{commit}\"."),
-                    };
-                }
-                if !repository.commits.contains(commit) {
-                    return ReferenceResolutionOutcome::Failed {
-                        reason: format!("Unknown commit \"{commit}\"."),
-                    };
-                }
-                ReferenceResolutionOutcome::Resolved {
-                    identity: ResolvedReferenceIdentity::Repository {
-                        origin: origin.to_owned(),
-                        commit: commit.clone(),
-                        requested_ref: r#ref.clone(),
-                    },
-                }
-            }
-            RepositoryRef::Tag { tag } => match repository.tags.get(tag) {
-                None => ReferenceResolutionOutcome::Failed {
-                    reason: format!("Unknown tag \"{tag}\"."),
-                },
-                Some(commit) => ReferenceResolutionOutcome::Resolved {
-                    identity: ResolvedReferenceIdentity::Repository {
-                        origin: origin.to_owned(),
-                        commit: commit.clone(),
-                        requested_ref: r#ref.clone(),
-                    },
-                },
-            },
-            RepositoryRef::Branch { branch } => {
-                if !allow_mutable_refs {
-                    return ReferenceResolutionOutcome::Refused {
-                        reason: MUTABLE_REF_REFUSAL_MESSAGE.to_owned(),
-                    };
-                }
-                match repository.branches.get(branch) {
-                    None => ReferenceResolutionOutcome::Failed {
-                        reason: format!("Unknown branch \"{branch}\"."),
-                    },
-                    Some(commit) => ReferenceResolutionOutcome::Resolved {
-                        identity: ResolvedReferenceIdentity::Repository {
-                            origin: origin.to_owned(),
-                            commit: commit.clone(),
-                            requested_ref: r#ref.clone(),
-                        },
-                    },
-                }
-            }
-        }
-    }
-}
-
-fn is_commit_sha(commit: &str) -> bool {
-    (7..=64).contains(&commit.len())
-        && commit.bytes().all(|b| {
-            b.is_ascii_digit()
-                || (b'a'..=b'f').contains(&b)
-                || (b'A'..=b'F').contains(&b)
-        })
-}
 
 /// Resolver that routes repository sources through a revision backend.
 pub struct RepositoryResolver<B> {

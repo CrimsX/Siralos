@@ -7,8 +7,8 @@
 //! synchronous, deterministic session over the same deterministic fake
 //! provider and sanitizer statefulness.
 
+use crate::replay_commands::COMMAND_CATALOG;
 use serde_json::{Value, json};
-use siralos_core::commands::COMMAND_CATALOG;
 
 use crate::harness::HarnessError;
 use siralos_adapters::provider::DeterministicFakeProvider;

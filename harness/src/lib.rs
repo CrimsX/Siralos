@@ -10,3 +10,4 @@ pub mod context_benchmark;
 pub mod harness;
 pub mod harness_cli_session;
 pub mod harness_r134;
+mod replay_commands;

@@ -11,7 +11,6 @@
 //! see `docs/development/RUST_STYLE.md` and ADR 0032 for the engineering
 //! rules this crate follows.
 
-pub mod commands;
 pub mod composition;
 pub mod context;
 pub mod context_graph;
