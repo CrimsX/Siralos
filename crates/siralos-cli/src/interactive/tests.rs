@@ -2538,11 +2538,15 @@ fn a_composed_session_releases_its_provider_on_teardown() {
     // Phase 1 A: the provider and the registry are owned by the composition
     // frame, never leaked. The retaining recorder is cloned INTO the provider
     // (`with_replay_support`), so a weak handle to the session's recorder
-    // proves both owners dropped: under the old `Box::leak` composition the
-    // leaked provider kept its clone alive for the process, and this upgrade
-    // would still succeed. A generic provider is required — the deterministic
-    // fake never holds the recorder, so it would pass without proving
-    // anything.
+    // proves both owners dropped. A generic provider is required — the
+    // deterministic fake never holds the recorder, so it would pass without
+    // proving anything.
+    //
+    // Coverage note: the Weak probe observes the recorder's release, which is
+    // the direct evidence. The old `Box::leak` composition kept the provider
+    // (and its clone) alive for the process, so the upgrade would have
+    // succeeded — that effect is inferred from the source, not observed by
+    // reverting the fix here.
     let root = temporary_directory("session-teardown");
     write(
         root.join("siralos.toml"),
@@ -2551,33 +2555,51 @@ fn a_composed_session_releases_its_provider_on_teardown() {
     .expect("profile");
     // `record-replay` is a dangerous field: materialize the test-only trust.
     let config = write_test_profile_digest_approval(&root);
-    let recorder = compose_session(
-        InteractiveOptions {
-            workspace_root: Some(&root),
-            config_path: Some(&config),
-        },
-        |session| {
-            let recorder = session
-                .record_recorder
-                .as_ref()
-                .expect("a record-replay profile installs a recorder");
-            // Self-validating premise: the provider holds its OWN clone of the
-            // recorder (`with_replay_support`), so teardown has something real
-            // to release. Without this the weak check below could pass even if
-            // nothing but the bundle ever held the recorder.
-            assert!(
-                Rc::strong_count(recorder) >= 2,
-                "the provider must hold a recorder clone, else this proves nothing"
-            );
-            Rc::downgrade(recorder)
-        },
-    )
-    .expect("compose");
-    assert!(
-        recorder.upgrade().is_none(),
-        "composition must drop its provider (and that provider's recorder \
-         clone) on scope exit; a live handle is the old leak"
-    );
+    // Compose twice: each session runs a real turn that cancels before the
+    // first provider poll (`Duration::ZERO`), so teardown is exercised on
+    // live, cancelled session state — no server, sleeps, or new hooks.
+    for attempt in 0..2 {
+        let recorder = compose_session(
+            InteractiveOptions {
+                workspace_root: Some(&root),
+                config_path: Some(&config),
+            },
+            |mut session| {
+                let weak = {
+                    let recorder = session
+                        .record_recorder
+                        .as_ref()
+                        .expect("a record-replay profile installs a recorder");
+                    // Self-validating premise: the provider holds its OWN clone
+                    // of the recorder, so teardown has something real to
+                    // release. Without this the weak check below could pass
+                    // even if nothing but the bundle ever held the recorder.
+                    assert!(
+                        Rc::strong_count(recorder) >= 2,
+                        "the provider must hold a recorder clone, else this proves nothing"
+                    );
+                    Rc::downgrade(recorder)
+                };
+                let outcome = crate::evaluation::drive_turn(
+                    &mut session,
+                    "hello",
+                    std::time::Duration::ZERO,
+                )
+                .expect("a zero-timeout turn still settles");
+                assert!(
+                    outcome.cancelled,
+                    "attempt {attempt}: a zero-timeout turn must cancel before the first poll"
+                );
+                weak
+            },
+        )
+        .expect("compose");
+        assert!(
+            recorder.upgrade().is_none(),
+            "attempt {attempt}: composition must drop its provider (and that \
+             provider's recorder clone) on scope exit; a live handle is the old leak"
+        );
+    }
     let _ = remove_dir_all(root);
 }
 #[test]
