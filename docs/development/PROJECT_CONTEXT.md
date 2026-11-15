@@ -222,8 +222,9 @@ sidecar without changing serde_json canonicalization);
 `workspace.read` / `workspace.search` Tool adapters over the R4
 primitives. Phase 1 later removed the duplicate live registration: the
 model-facing registry carries one read definition (`read`), while the
-`workspace.read` adapter and its six-property schema remain frozen for pinned
-replay subjects. The differential corpus gained the `tool-loop` subject with
+`workspace.read` adapter and its four-input schema (`path`, `startLine`,
+`endLine`, `mode`) remain frozen for pinned replay subjects. The differential
+corpus gained the `tool-loop` subject with
 16 required scenarios, including
 the authorization, displayInput UTF-16, and Tool-result status matrices;
 all required applicable scenarios match. The complete local repository

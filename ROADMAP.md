@@ -1055,18 +1055,25 @@ _One read tool._ The live registry is `workspace.list`, `workspace.search`,
 is gone. The live `read` schema is exact-only (required `path`, optional
 one-based `startLine` and inclusive `endLine`, optional `mode` accepting only
 `"exact"`), and `structural`, `summary`, and unknown modes are refused with
-`InvalidInput` before any file is opened. The `workspace.read` capability id,
-the `tool.workspace.read` profile key, the exact result fields (including the
-complete-file SHA-256 and the nullable `revision`), and the legacy
-`WorkspaceReadTool` definition are unchanged for pinned replay.
+`InvalidInput` before any file is opened. The `workspace.read` capability id
+(which `[profile.permissions]` addresses by that name, and which governs
+`read`, `workspace.list`, and `workspace.search`), the exact result fields
+(including the complete-file SHA-256 and the nullable `revision`), and the
+legacy `WorkspaceReadTool` definition are unchanged for pinned replay. The
+other two keys follow the same rule: `workspace.write` governs `write` and
+`edit`, and `process.execute` governs `bash`.
 
 Loopback evidence (the Phase 0 fixture, rerun against this tree): the captured
 request carried `read` exactly once and no `workspace.read`; the run completed
 one real read round and returned `needle in hay`, with `revision: null` and the
 file's SHA-256. Corpus v92, its manifest, the expectation records, and the
 frozen oracle are byte-identical — the pinned read cases drive the legacy
-`WorkspaceReadTool`. Recordings bound to the old six-property `read` schema must
-be recorded again; that is a fixture refresh, not a corpus amendment.
+`WorkspaceReadTool`. Route-bound replay recordings produced against the old
+projected tool list no longer match: the request digest covers tool names,
+descriptions, and schemas, so any recording whose request advertised the old
+tool list must be recorded again — including text-only responses, whose
+requests carried that same list. That is a fixture refresh, not a corpus
+amendment, and request-digest validation stays as it is.
 
 _Replay extraction._ The frozen command catalog moved out of `siralos-core`
 into `harness/src/replay_commands.rs` (51 entries, order, wording, revision

@@ -90,11 +90,17 @@ coordination seams; it does not own host semantics.
 
 The tool surface is the seam the model actually reaches. The live registry is
 `workspace.list`, `workspace.search`, `read`, `write`, `edit`, `bash` — exactly
-one model-facing read definition, because `read` and the legacy
-`workspace.read` adapter run the same bounded backend and advertise the same
-outcomes. The live `read` schema is exact-only; the six-property
+one model-facing read definition. `read` and the legacy `workspace.read`
+adapter share the bounded backend and the exact-read path; they part ways on
+the unsupported modes. The live `read` schema is exact-only, with the four
+inputs `path`, `startLine`, `endLine`, and `mode`; the legacy
 `workspace.read` definition survives solely so pinned replay subjects keep
 their recorded bytes.
+
+`[profile.permissions]` keys are capability ids, not tool names:
+`workspace.read` governs `read`, `workspace.list`, and `workspace.search`;
+`workspace.write` governs `write` and `edit`; `process.execute` governs
+`bash`.
 
 `list`, `search`, and `read` are read-only. `write`/`edit` mutate behind
 containment, protected paths, revision revalidation, auto-checkpoint, and
@@ -157,12 +163,18 @@ TypeScript-era oracle is retained only as digest-bound evidence.
 ## Fail-closed posture
 
 Several surfaces intentionally report a typed `unavailable` and perform no
-filesystem mutation or process launch: workspace delete application
-and safe undo (no delete tool exists; `apply_undo` is a tested primitive
-with no wired surface), private run-directory
-creation or cleanup, command execution, Git inspection, and every engine or
+filesystem mutation or process launch: workspace delete application, private
+run-directory creation or cleanup, Git inspection, and every engine or
 language-server probe. Checkpoint creation happens automatically on the
 approved `write`/`edit` path, with capacity-driven pruning.
+
+Two surfaces that used to sit here are live behind their own gates. `bash`
+executes only under the pinned Sandbox Runtime, where its live canary proves
+enforcement on that machine, and reports typed `sandbox_unavailable` wherever
+it does not — including all of Windows by construction. Undo is a user command:
+`/undo`, `/undo <id>`, and `/undo --last` restore verified `write`/`edit`
+preimages byte-exactly behind an explicit confirmation, and the model gets no
+undo tool.
 
 **Why they are closed is a ported-parity decision, not a language limitation.**
 The Rust implementation was ported to byte-match a frozen TypeScript oracle that

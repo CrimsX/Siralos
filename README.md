@@ -197,9 +197,9 @@ skills = []                              # declarative guidance by name, e.g. ["
 model_display_name = "OpenRouter"
 
 [profile.permissions]
-"workspace.read" = "allow"               # allow | ask | deny; keys are capability ids,
-"workspace.write" = "deny"               #   so this one covers the live read/list/search tools
-"command.run" = "deny"
+"workspace.read" = "allow"               # allow | ask | deny; governs read, workspace.list, workspace.search
+"workspace.write" = "deny"               # governs write and edit
+"process.execute" = "deny"               # governs bash
 ```
 
 Every field is validated by the composition parser: an unknown key, a permission
