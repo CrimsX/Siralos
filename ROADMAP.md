@@ -1147,14 +1147,46 @@ before opening the file, and the post-open check compares the handle against
 that snapshot (Unix device/inode, Windows size and modification time), while
 [SECURITY.md](SECURITY.md) already states that canonicalize-then-open does not
 bind the opened object against a same-user substitution between validation and
-open. Identity-bound enforcement is therefore **unknown**, and no scoped route
-is exposed in the CLI. Remaining for 2a: edit, outside-root grants, in-session
-revocation, and the handle-bound read and directory-walk primitive that would
-let enforcement be claimed.
+open. Identity-bound enforcement is therefore **unknown** for that route, and
+no scoped route is exposed in the CLI. Remaining for 2a: edit, outside-root
+grants, in-session revocation, and directory enumeration on the same handle
+basis.
+
+**A handle-bound exact read is now proven on Windows x86-64, tests only.** The
+scoped route starts from a workspace directory handle the fixture opened and
+never re-resolves an authorized name. It walks the parent components one
+validated component per open, each relative to the handle opened before it and
+each refusing a link or reparse point, opens the leaf with no-follow, confirms
+from the opened handle that it is a regular file, and reads the bytes from that
+handle through the existing bounded reader. On Windows every step is a
+root-directory-relative `NtCreateFile` with `FILE_OPEN_REPARSE_POINT`, and a
+reparse point is reported from the opened handle rather than from a fresh
+pathname stat. The authorized object and the source of the bytes are therefore
+the same handle.
+
+The route reuses both projections instead of restating them: `project_read_bytes`
+owns the bytes-to-outcome mapping and `map_read_outcome` the tool-result
+mapping, so line ranges, the complete-file SHA-256, the non-exact dispositions,
+and safe error text are identical by construction. It is `#[cfg(test)]`
+throughout — module, tool adapter, and the `cap-std`/`cap-fs-ext`/
+`cap-primitives` dev-dependencies — so the shipped CLI, the frozen
+`workspace.read` adapter, and pinned replay are untouched, and both lockfiles
+keep their existing 4.0.2 resolution.
+
+Observed on Windows x86-64: an allowed file returns exactly the pathname
+route's result including the complete-file hash of the authorized bytes; a
+policy-denied file and a protected path refuse before the walk begins; a
+junction replacing the parent folder refuses with a denial instead of reading
+the outside content; a redirected leaf never yields content, though Windows
+reports that refusal through a different error than the parent case, so it
+surfaces as a bounded failure rather than a denial.
+
+Unverified for this proof: no Unix run (the slice targets Windows), and the
+leaf-refusal category is not asserted, only that nothing is read.
 
 _Verification._ `npm run check` passes end to end on this tree (siralos-adapters
-543, domain-conformance 28, siralos-cli 436, siralos-core 686, siralos-harness
-80 with 2 ignored — 1,773 passed, 0 failed), and `npm run check:differential`
+547, domain-conformance 28, siralos-cli 436, siralos-core 686, siralos-harness
+80 with 2 ignored — 1,777 passed, 0 failed), and `npm run check:differential`
 holds **351/351 applicable required** v92 parity with four explicit platform
 skips and one accepted informational deviation.
 
