@@ -706,9 +706,10 @@ mod tests {
     };
     use siralos_core::workspace::path::WorkspaceRelativePath;
 
+    #[cfg(windows)]
+    use super::ScopedReadTool;
     use super::{
-        ReadTool, ScopedReadTool, WorkspaceListTool, WorkspaceReadTool,
-        WorkspaceSearchTool,
+        ReadTool, WorkspaceListTool, WorkspaceReadTool, WorkspaceSearchTool,
     };
 
     use crate::test_support::unique;
@@ -1321,15 +1322,13 @@ mod tests {
             "baseline read before the redirect: {baseline:?}"
         );
         // Change the parent between requests: the folder is replaced by a
-        // junction to a directory outside the workspace.
+        // junction to a directory outside the workspace. A missing junction is
+        // a setup failure, not a pass.
         fs::remove_dir_all(fixture.root.join("allowed")).unwrap();
-        if !make_junction(&fixture.root.join("allowed"), &outside) {
-            eprintln!(
-                "fixture: junction creation unavailable; parent-redirect case unverified"
-            );
-            let _ = fs::remove_dir_all(&outside);
-            return;
-        }
+        assert!(
+            make_junction(&fixture.root.join("allowed"), &outside),
+            "SETUP FAILURE: could not create the parent junction fixture"
+        );
         eprintln!(
             "fixture: directory junction replaced the parent between requests"
         );
@@ -1345,35 +1344,44 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn a_held_parent_handle_prevents_directory_replacement() {
+        use cap_fs_ext::DirExt;
+
         let fixture = PolicyFixture::new();
-        // Hold the parent exactly as the scoped read does for its walk.
-        let held = cap_std::fs::Dir::open_ambient_dir(
-            fixture.root.join("allowed"),
+        // Hold the parent exactly as the scoped read does: from the trusted
+        // root handle, one no-follow component open.
+        let root = cap_std::fs::Dir::open_ambient_dir(
+            &fixture.root,
             cap_std::ambient_authority(),
         )
-        .expect("held parent handle");
+        .expect("trusted root handle");
+        let held =
+            root.open_dir_nofollow("allowed").expect("held parent handle");
         let moved = fixture.root.join("allowed-moved");
-        let rename = fs::rename(fixture.root.join("allowed"), &moved);
-        let remove = fs::remove_dir(fixture.root.join("allowed"));
+        let blocked = fs::rename(fixture.root.join("allowed"), &moved);
         drop(held);
-        // Either the platform refuses both, or it allowed a replacement and
-        // this test must say so rather than claim a guarantee.
         assert!(
-            rename.is_err(),
-            "the platform allowed renaming a directory that is held open: {rename:?}"
+            blocked.is_err(),
+            "the platform allowed renaming a directory that is held open: {blocked:?}"
+        );
+        eprintln!(
+            "fixture: rename refused while the parent handle was held ({blocked:?})"
+        );
+        // The same rename succeeds once the handle is dropped, so the refusal
+        // above is the held handle's doing and not a broken fixture.
+        let allowed = fs::rename(fixture.root.join("allowed"), &moved);
+        assert!(
+            allowed.is_ok(),
+            "the rename must succeed after the handle is dropped: {allowed:?}"
         );
         assert!(
-            remove.is_err(),
-            "the platform allowed removing a directory that is held open: {remove:?}"
-        );
-        assert!(
-            fixture.root.join("allowed/note.txt").exists(),
-            "the held parent's contents must be unchanged"
+            moved.join("note.txt").exists(),
+            "the moved parent keeps its contents"
         );
     }
 
     #[cfg(windows)]
     #[test]
+    #[ignore = "needs a Windows host where creating a file symlink is permitted; run with --ignored"]
     fn the_handle_bound_read_refuses_a_redirected_leaf() {
         let fixture = PolicyFixture::new();
         let outside = scratch_dir("outside-leaf");
@@ -1381,14 +1389,11 @@ mod tests {
         fs::write(&target, b"outside secret\n").unwrap();
         let link = fixture.root.join("link.txt");
         // The claim under test is a FILE link, so a directory junction is not
-        // an acceptable substitute for this fixture.
-        if std::os::windows::fs::symlink_file(&target, &link).is_err() {
-            eprintln!(
-                "fixture: file-symlink creation unavailable (privilege); leaf-redirect case unverified"
-            );
-            let _ = fs::remove_dir_all(&outside);
-            return;
-        }
+        // an acceptable substitute, and a missing symlink is a setup failure.
+        std::os::windows::fs::symlink_file(&target, &link).expect(
+            "SETUP FAILURE: this host cannot create a file symlink, so the \
+             leaf-redirect fixture cannot run",
+        );
         eprintln!("fixture: file symlink created for the redirected leaf");
         let token = CancellationToken::new();
         let tool = scoped(&fixture.root, ReadPolicy::allow_all());
