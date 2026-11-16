@@ -1764,12 +1764,15 @@ mod tests {
         .expect("held directory handle");
         let first = handle_dir::entries(&dir, 10).expect("first scan");
         let second = handle_dir::entries(&dir, 10).expect("second scan");
+        // The kernel's entry order is not part of the guarantee, so each scan's
+        // names are sorted before they are compared with the expected list and
+        // with each other.
         let names =
             |scan: &(Vec<crate::workspace::handle_dir::HandleEntry>, bool)| {
-                scan.0
-                    .iter()
-                    .map(|entry| entry.name.clone())
-                    .collect::<Vec<_>>()
+                let mut names: Vec<String> =
+                    scan.0.iter().map(|entry| entry.name.clone()).collect();
+                names.sort();
+                names
             };
         assert!(!first.0.is_empty(), "the fixture must list entries");
         assert_eq!(
@@ -1902,6 +1905,21 @@ mod tests {
         assert!(
             over_ceiling.to_string().contains("exceeds its ceiling"),
             "{over_ceiling}"
+        );
+        // Both limits must be multiples of eight before anything is allocated.
+        let unaligned_initial =
+            handle_dir::entries_with_limits(&dir, 10, 1023, 4096)
+                .expect_err("unaligned initial buffer");
+        assert!(
+            unaligned_initial.to_string().contains("multiples of eight"),
+            "{unaligned_initial}"
+        );
+        let unaligned_ceiling =
+            handle_dir::entries_with_limits(&dir, 10, 4096, 4095)
+                .expect_err("unaligned ceiling");
+        assert!(
+            unaligned_ceiling.to_string().contains("multiples of eight"),
+            "{unaligned_ceiling}"
         );
     }
 
