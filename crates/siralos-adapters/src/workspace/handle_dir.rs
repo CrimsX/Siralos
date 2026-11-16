@@ -107,6 +107,11 @@ pub(crate) fn entries_with_limits(
             "directory enumeration initial buffer is below the minimum",
         ));
     }
+    if initial_bytes % 8 != 0 || max_bytes % 8 != 0 {
+        return Err(io::Error::other(
+            "directory enumeration buffer limits must be multiples of eight",
+        ));
+    }
     if initial_bytes > max_bytes {
         return Err(io::Error::other(
             "directory enumeration initial buffer exceeds its ceiling",
@@ -120,6 +125,7 @@ pub(crate) fn entries_with_limits(
     let mut entries: Vec<HandleEntry> = Vec::new();
     let mut truncated = false;
     let mut restarted = false;
+    let mut budget = max_entries;
     'scan: loop {
         let class = if restarted {
             FileIdBothDirectoryInfo
@@ -159,9 +165,9 @@ pub(crate) fn entries_with_limits(
         }
         restarted = true;
         let view = words_to_bytes(&buffer, bytes);
-        let (parsed, reached_cap) =
-            walk_batch(&view, max_entries, &mut entries)?;
-        if reached_cap {
+        let (parsed, exhausted) =
+            walk_batch(&view, &mut budget, &mut entries)?;
+        if exhausted {
             truncated = true;
             break 'scan;
         }
@@ -180,14 +186,17 @@ fn words_to_bytes(words: &[u64], bytes: usize) -> Vec<u8> {
     words.iter().flat_map(|word| word.to_ne_bytes()).take(bytes).collect()
 }
 
-/// Walk every record in one filled buffer, appending entries to `entries`.
+/// Walk every record in one filled buffer, appending representable entries.
 ///
-/// Returns how many records were examined and whether `max_entries` was
-/// reached. Every record advances the cursor, including one whose name cannot
-/// be decoded, so a single bad name cannot end the batch.
+/// `budget` is the scan's remaining record budget, shared across every batch.
+/// One slot is charged for each record except `.` and `..` — including a record
+/// whose name cannot be decoded — so the bound counts records examined, not
+/// names returned. Returns how many records were examined and whether the
+/// budget is now exhausted. End-of-enumeration detection uses `parsed`, so a
+/// batch of skipped names still does not look like the end of the scan.
 fn walk_batch(
     bytes: &[u8],
-    max_entries: usize,
+    budget: &mut usize,
     entries: &mut Vec<HandleEntry>,
 ) -> io::Result<(usize, bool)> {
     let mut parsed = 0usize;
@@ -197,16 +206,22 @@ fn walk_batch(
             break;
         };
         parsed += 1;
-        if let Some(name) = record.name {
-            if name != "." && name != ".." {
+        let dot_entry =
+            matches!(record.name.as_deref(), Some(".") | Some(".."));
+        if !dot_entry {
+            if *budget == 0 {
+                return Ok((parsed, true));
+            }
+            *budget -= 1;
+            if let Some(name) = record.name {
                 entries.push(HandleEntry {
                     name,
                     attributes: record.attributes,
                     size: record.size,
                 });
-                if entries.len() == max_entries {
-                    return Ok((parsed, true));
-                }
+            }
+            if *budget == 0 {
+                return Ok((parsed, true));
             }
         }
         if record.next == 0 {
@@ -345,7 +360,9 @@ mod tests {
         let next = (second - first) as u32;
         bytes[first..first + 4].copy_from_slice(&next.to_ne_bytes());
         let mut entries = Vec::new();
-        let (parsed, capped) = walk_batch(&bytes, 10, &mut entries).unwrap();
+        let mut budget = 10;
+        let (parsed, capped) =
+            walk_batch(&bytes, &mut budget, &mut entries).unwrap();
         assert_eq!(parsed, 2);
         assert!(!capped);
         let names: Vec<&str> =
@@ -358,7 +375,9 @@ mod tests {
         let mut bytes = Vec::new();
         push_record(&mut bytes, 0, &name("first.txt"));
         bytes[0..4].copy_from_slice(&3u32.to_ne_bytes());
-        let error = walk_batch(&bytes, 10, &mut Vec::new()).unwrap_err();
+        let mut budget = 10;
+        let error =
+            walk_batch(&bytes, &mut budget, &mut Vec::new()).unwrap_err();
         assert!(error.to_string().contains("unaligned"), "{error}");
     }
 
@@ -370,18 +389,27 @@ mod tests {
         // header allows.
         let next = (bytes.len() - 8) as u32;
         bytes[0..4].copy_from_slice(&next.to_ne_bytes());
-        let error = walk_batch(&bytes, 10, &mut Vec::new()).unwrap_err();
+        let mut budget = 10;
+        let error =
+            walk_batch(&bytes, &mut budget, &mut Vec::new()).unwrap_err();
         assert!(error.to_string().contains("no room"), "{error}");
     }
 
     #[test]
     fn a_name_that_overruns_its_record_is_rejected() {
         let mut bytes = Vec::new();
-        let start = push_record(&mut bytes, 0, &name("first.txt"));
-        // Claim a name longer than the record holds.
-        let overlong = ((bytes.len() - FILE_NAME_OFFSET) + 8) as u32;
-        bytes[start + 60..start + 64].copy_from_slice(&overlong.to_ne_bytes());
-        let error = walk_batch(&bytes, 10, &mut Vec::new()).unwrap_err();
+        let first = push_record(&mut bytes, 0, &name("first.txt"));
+        let second = push_record(&mut bytes, 0, &name("second.txt"));
+        let next = (second - first) as u32;
+        bytes[first..first + 4].copy_from_slice(&next.to_ne_bytes());
+        // The first record claims a name that runs past its own boundary into
+        // the second record, while still fitting inside the buffer overall, so
+        // only the record-local bound can reject it.
+        let crossing = (next as usize - FILE_NAME_OFFSET + 8) as u32;
+        bytes[first + 60..first + 64].copy_from_slice(&crossing.to_ne_bytes());
+        let mut budget = 10;
+        let error =
+            walk_batch(&bytes, &mut budget, &mut Vec::new()).unwrap_err();
         assert!(error.to_string().contains("outside its record"), "{error}");
     }
 
@@ -393,11 +421,49 @@ mod tests {
         let next = (second - first) as u32;
         bytes[first..first + 4].copy_from_slice(&next.to_ne_bytes());
         let mut entries = Vec::new();
-        let (parsed, capped) = walk_batch(&bytes, 10, &mut entries).unwrap();
+        let mut budget = 10;
+        let (parsed, capped) =
+            walk_batch(&bytes, &mut budget, &mut entries).unwrap();
         assert_eq!(parsed, 2, "the skipped record still advances the cursor");
         assert!(!capped);
         let names: Vec<&str> =
             entries.iter().map(|entry| entry.name.as_str()).collect();
         assert_eq!(names, vec!["after.txt"]);
+    }
+
+    #[test]
+    fn the_record_budget_is_shared_across_batches() {
+        // Batch one: an undecodable record followed by a representable one.
+        let mut first = Vec::new();
+        let undecodable = push_record(&mut first, 0, &[0xD800]);
+        let keep = push_record(&mut first, 0, &name("keep.txt"));
+        let next = (keep - undecodable) as u32;
+        first[undecodable..undecodable + 4]
+            .copy_from_slice(&next.to_ne_bytes());
+        // Batch two: a separate buffer, as the next kernel call would supply.
+        let mut second = Vec::new();
+        push_record(&mut second, 0, &name("second.txt"));
+
+        let mut budget = 3;
+        let mut entries = Vec::new();
+        let (parsed_first, exhausted_first) =
+            walk_batch(&first, &mut budget, &mut entries).unwrap();
+        assert_eq!(parsed_first, 2);
+        assert!(!exhausted_first);
+        assert_eq!(
+            budget, 1,
+            "an undecodable record must consume a budget slot"
+        );
+        let (parsed_second, exhausted_second) =
+            walk_batch(&second, &mut budget, &mut entries).unwrap();
+        assert_eq!(parsed_second, 1);
+        assert!(
+            exhausted_second,
+            "the second batch may only use the remaining slot"
+        );
+        assert_eq!(budget, 0);
+        let names: Vec<&str> =
+            entries.iter().map(|entry| entry.name.as_str()).collect();
+        assert_eq!(names, vec!["keep.txt", "second.txt"]);
     }
 }
