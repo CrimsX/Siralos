@@ -418,8 +418,14 @@ fn read_record(root: &Path, input: &Value) -> Result<Value, HarnessError> {
             entry.get("path").and_then(Value::as_str).unwrap_or("").to_owned();
         match parse_read_input(entry) {
             Ok(parsed) => {
-                let outcome =
-                    read_file(root, &parsed, &WORKSPACE_LIMITS, None, true, &ReadPolicy::allow_all());
+                let outcome = read_file(
+                    root,
+                    &parsed,
+                    &WORKSPACE_LIMITS,
+                    None,
+                    true,
+                    &ReadPolicy::allow_all(),
+                );
                 match outcome {
                     ReadOutcome::Cancelled => {
                         reads.push(json!({ "path": request_path, "status": "cancelled" }));
@@ -448,7 +454,12 @@ fn list_record(root: &Path, input: &Value) -> Result<Value, HarnessError> {
                 continue;
             }
         };
-        let outcome = list_directory(root, &requested, &WORKSPACE_LIMITS, &ReadPolicy::allow_all());
+        let outcome = list_directory(
+            root,
+            &requested,
+            &WORKSPACE_LIMITS,
+            &ReadPolicy::allow_all(),
+        );
         match outcome {
             ListOutcome::Success { path, entries, truncated } => {
                 let entries: Vec<Value> = entries
@@ -523,7 +534,13 @@ fn search_record(root: &Path, input: &Value) -> Result<Value, HarnessError> {
                 continue;
             }
         };
-        let outcome = search(root, &parsed, &WORKSPACE_LIMITS, false, &ReadPolicy::allow_all());
+        let outcome = search(
+            root,
+            &parsed,
+            &WORKSPACE_LIMITS,
+            false,
+            &ReadPolicy::allow_all(),
+        );
         match outcome {
             SearchOutcome::Success {
                 query,
