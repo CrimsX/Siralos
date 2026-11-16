@@ -13,17 +13,20 @@
 //! and returns owned entry records. No pathname is reconstructed, reopened, or
 //! re-checked here.
 //!
+//! The only unsafe operation is the Win32 query itself; the record bytes are
+//! copied into a plain byte buffer and every field is decoded with safe
+//! `from_ne_bytes` reads, so the parser is unit-testable without a kernel.
+//!
 //! Cursor ownership: Windows resumes enumeration on the handle across calls, so
-//! every scan starts with `FileIdBothDirectoryRestartInfo`. Two scans over one
-//! handle therefore both begin at the first entry.
+//! every scan starts with `FileIdBothDirectoryRestartInfo`. Sequential scans
+//! over one held handle therefore both begin at the first entry.
 //!
 //! Buffer: 8-byte aligned and bounded. It grows only on `ERROR_MORE_DATA`, up to
-//! [`MAX_BUFFER_BYTES`], after which the call fails with a typed error instead
-//! of growing without limit.
+//! the scan's ceiling (1 MiB by default), after which the call fails with a
+//! typed error instead of growing without limit.
 
 use std::io;
 use std::os::windows::io::AsRawHandle;
-use std::ptr;
 
 use cap_std::fs::Dir;
 use windows_sys::Win32::Foundation::{
@@ -36,9 +39,12 @@ use windows_sys::Win32::Storage::FileSystem::{
 
 /// The initial enumeration buffer: one page is plenty for a first batch.
 const INITIAL_BUFFER_BYTES: usize = 4096;
-/// The ceiling the buffer may grow to on `ERROR_MORE_DATA`.
-pub(crate) const MAX_BUFFER_BYTES: usize = 1 << 20;
-/// Offset of `FileName` inside a `FILE_ID_BOTH_DIR_INFO` record.
+/// The default ceiling the buffer may grow to on `ERROR_MORE_DATA`.
+pub(crate) const DEFAULT_MAX_BUFFER_BYTES: usize = 1 << 20;
+/// The smallest buffer Windows accepts: one fixed record header.
+const MIN_BUFFER_BYTES: usize = std::mem::size_of::<FILE_ID_BOTH_DIR_INFO>();
+/// Offset of `FileName` inside a `FILE_ID_BOTH_DIR_INFO` record; also the size
+/// of the fixed header every record must contain.
 const FILE_NAME_OFFSET: usize =
     std::mem::offset_of!(FILE_ID_BOTH_DIR_INFO, FileName);
 /// `FILE_ATTRIBUTE_DIRECTORY` and `FILE_ATTRIBUTE_REPARSE_POINT`.
@@ -77,21 +83,40 @@ pub(crate) fn entries(
     dir: &Dir,
     max_entries: usize,
 ) -> io::Result<(Vec<HandleEntry>, bool)> {
-    entries_with_initial_buffer(dir, max_entries, INITIAL_BUFFER_BYTES)
+    entries_with_limits(
+        dir,
+        max_entries,
+        INITIAL_BUFFER_BYTES,
+        DEFAULT_MAX_BUFFER_BYTES,
+    )
 }
 
-/// [`entries`] with an explicit first buffer size, so the `ERROR_MORE_DATA`
-/// retry can be forced deterministically in a test.
-pub(crate) fn entries_with_initial_buffer(
+/// [`entries`] with explicit buffer limits.
+///
+/// `initial_bytes` must be at least [`MIN_BUFFER_BYTES`] and no larger than
+/// `max_bytes`; both are checked before anything is allocated, so a bad size is
+/// a typed refusal here instead of `ERROR_BAD_LENGTH` from the kernel.
+pub(crate) fn entries_with_limits(
     dir: &Dir,
     max_entries: usize,
     initial_bytes: usize,
+    max_bytes: usize,
 ) -> io::Result<(Vec<HandleEntry>, bool)> {
+    if initial_bytes < MIN_BUFFER_BYTES {
+        return Err(io::Error::other(
+            "directory enumeration initial buffer is below the minimum",
+        ));
+    }
+    if initial_bytes > max_bytes {
+        return Err(io::Error::other(
+            "directory enumeration initial buffer exceeds its ceiling",
+        ));
+    }
     let file = dir.try_clone()?.into_std_file();
     let handle = file.as_raw_handle() as HANDLE;
     // `u64` keeps the buffer 8-byte aligned, which is the alignment the
     // FILE_ID_BOTH_DIR_INFO contract requires.
-    let mut buffer: Vec<u64> = vec![0; initial_bytes.max(8).div_ceil(8)];
+    let mut buffer: Vec<u64> = vec![0; initial_bytes.div_ceil(8)];
     let mut entries: Vec<HandleEntry> = Vec::new();
     let mut truncated = false;
     let mut restarted = false;
@@ -119,12 +144,12 @@ pub(crate) fn entries_with_initial_buffer(
             match error.raw_os_error().map(|code| code as u32) {
                 Some(ERROR_MORE_DATA) => {
                     // Nothing was consumed, so a restart call is still correct.
-                    if bytes >= MAX_BUFFER_BYTES {
+                    if bytes >= max_bytes {
                         return Err(io::Error::other(
                             "directory enumeration exceeded its buffer bound",
                         ));
                     }
-                    let grown = (bytes * 2).min(MAX_BUFFER_BYTES);
+                    let grown = (bytes * 2).min(max_bytes);
                     buffer.resize(grown.div_ceil(8), 0);
                     continue 'scan;
                 }
@@ -133,34 +158,12 @@ pub(crate) fn entries_with_initial_buffer(
             }
         }
         restarted = true;
-        let mut parsed = 0usize;
-        let mut offset = 0usize;
-        while offset + FILE_NAME_OFFSET <= bytes {
-            let Some(record) = read_record(&buffer, bytes, offset)? else {
-                break;
-            };
-            parsed += 1;
-            if record.name != "." && record.name != ".." {
-                entries.push(HandleEntry {
-                    name: record.name,
-                    attributes: record.attributes,
-                    size: record.size,
-                });
-                if entries.len() == max_entries {
-                    truncated = true;
-                    break 'scan;
-                }
-            }
-            if record.next == 0 {
-                break;
-            }
-            let next_offset = offset + record.next as usize;
-            if next_offset <= offset || next_offset >= bytes {
-                return Err(io::Error::other(
-                    "directory enumeration returned a malformed record chain",
-                ));
-            }
-            offset = next_offset;
+        let view = words_to_bytes(&buffer, bytes);
+        let (parsed, reached_cap) =
+            walk_batch(&view, max_entries, &mut entries)?;
+        if reached_cap {
+            truncated = true;
+            break 'scan;
         }
         if parsed == 0 {
             break 'scan;
@@ -169,84 +172,232 @@ pub(crate) fn entries_with_initial_buffer(
     Ok((entries, truncated))
 }
 
+/// The native-endian byte view of the words the kernel filled.
+///
+/// A copy rather than a pointer cast: the parser then works on plain bytes and
+/// needs no unsafe code of its own.
+fn words_to_bytes(words: &[u64], bytes: usize) -> Vec<u8> {
+    words.iter().flat_map(|word| word.to_ne_bytes()).take(bytes).collect()
+}
+
+/// Walk every record in one filled buffer, appending entries to `entries`.
+///
+/// Returns how many records were examined and whether `max_entries` was
+/// reached. Every record advances the cursor, including one whose name cannot
+/// be decoded, so a single bad name cannot end the batch.
+fn walk_batch(
+    bytes: &[u8],
+    max_entries: usize,
+    entries: &mut Vec<HandleEntry>,
+) -> io::Result<(usize, bool)> {
+    let mut parsed = 0usize;
+    let mut offset = 0usize;
+    while offset + FILE_NAME_OFFSET <= bytes.len() {
+        let Some(record) = read_record(bytes, offset)? else {
+            break;
+        };
+        parsed += 1;
+        if let Some(name) = record.name {
+            if name != "." && name != ".." {
+                entries.push(HandleEntry {
+                    name,
+                    attributes: record.attributes,
+                    size: record.size,
+                });
+                if entries.len() == max_entries {
+                    return Ok((parsed, true));
+                }
+            }
+        }
+        if record.next == 0 {
+            break;
+        }
+        offset += record.next as usize;
+    }
+    Ok((parsed, false))
+}
+
 /// One decoded record, plus where the chain goes next.
 struct Record {
     next: u32,
-    name: String,
+    /// `None` when the name is not valid UTF-16; the caller skips the name but
+    /// still advances.
+    name: Option<String>,
     attributes: u32,
     size: u64,
 }
 
+/// A safe native-endian read of one field at `offset`.
+fn field<const N: usize>(bytes: &[u8], offset: usize) -> [u8; N] {
+    let mut value = [0u8; N];
+    value.copy_from_slice(&bytes[offset..offset + N]);
+    value
+}
+
 /// Decode one `FILE_ID_BOTH_DIR_INFO` record at `offset`.
 ///
-/// `Ok(None)` means the buffer ended before a complete header; the caller stops
-/// walking. A record that claims a name extending past the buffer, or a chain
-/// offset that cannot advance, is an error rather than a silent truncation.
-fn read_record(
-    buffer: &[u64],
-    bytes: usize,
-    offset: usize,
-) -> io::Result<Option<Record>> {
-    if offset + FILE_NAME_OFFSET > bytes {
+/// `Ok(None)` means the buffer ended before a complete header. A nonzero next
+/// offset that is misaligned, does not advance, or leaves no room for the next
+/// header is an error, as is a name that overruns its own record.
+fn read_record(bytes: &[u8], offset: usize) -> io::Result<Option<Record>> {
+    if offset + FILE_NAME_OFFSET > bytes.len() {
         return Ok(None);
     }
-    // SAFETY: `offset + FILE_NAME_OFFSET <= bytes` was just checked, so the
-    // fixed header (which ends at FILE_NAME_OFFSET) lies inside the allocation
-    // the API wrote. Each read is unaligned by type but the address is within
-    // bounds, and every scalar is read from its declared field offset.
-    let (next, attributes, size, name_length) = unsafe {
-        let base = buffer.as_ptr().cast::<u8>().add(offset);
-        let next = ptr::read_unaligned(
-            base.add(std::mem::offset_of!(
-                FILE_ID_BOTH_DIR_INFO,
-                NextEntryOffset
-            ))
-            .cast::<u32>(),
-        );
-        let attributes = ptr::read_unaligned(
-            base.add(std::mem::offset_of!(
-                FILE_ID_BOTH_DIR_INFO,
-                FileAttributes
-            ))
-            .cast::<u32>(),
-        );
-        let size = ptr::read_unaligned(
-            base.add(std::mem::offset_of!(FILE_ID_BOTH_DIR_INFO, EndOfFile))
-                .cast::<i64>(),
-        );
-        let name_length = ptr::read_unaligned(
-            base.add(std::mem::offset_of!(
-                FILE_ID_BOTH_DIR_INFO,
-                FileNameLength
-            ))
-            .cast::<u32>(),
-        );
-        (next, attributes, size, name_length)
+    let next = u32::from_ne_bytes(field::<4>(
+        bytes,
+        offset + std::mem::offset_of!(FILE_ID_BOTH_DIR_INFO, NextEntryOffset),
+    ));
+    let attributes = u32::from_ne_bytes(field::<4>(
+        bytes,
+        offset + std::mem::offset_of!(FILE_ID_BOTH_DIR_INFO, FileAttributes),
+    ));
+    let size = i64::from_ne_bytes(field::<8>(
+        bytes,
+        offset + std::mem::offset_of!(FILE_ID_BOTH_DIR_INFO, EndOfFile),
+    ));
+    let name_length = u32::from_ne_bytes(field::<4>(
+        bytes,
+        offset + std::mem::offset_of!(FILE_ID_BOTH_DIR_INFO, FileNameLength),
+    )) as usize;
+
+    // The record's own extent: the next record, or the end of the buffer.
+    let record_end = if next == 0 {
+        bytes.len()
+    } else {
+        let next_offset =
+            offset.checked_add(next as usize).ok_or_else(|| {
+                io::Error::other(
+                    "directory enumeration returned a malformed record chain",
+                )
+            })?;
+        if next_offset % 8 != 0 {
+            return Err(io::Error::other(
+                "directory enumeration returned an unaligned record chain",
+            ));
+        }
+        if next_offset <= offset {
+            return Err(io::Error::other(
+                "directory enumeration returned a record chain that cannot advance",
+            ));
+        }
+        if next_offset + FILE_NAME_OFFSET > bytes.len() {
+            return Err(io::Error::other(
+                "directory enumeration returned a record chain with no room for the next header",
+            ));
+        }
+        next_offset
     };
-    let name_length = name_length as usize;
-    if name_length % 2 != 0 || offset + FILE_NAME_OFFSET + name_length > bytes
+    if name_length % 2 != 0
+        || offset + FILE_NAME_OFFSET + name_length > record_end
     {
         return Err(io::Error::other(
-            "directory enumeration returned a malformed entry name",
+            "directory enumeration returned a record name outside its record",
         ));
     }
-    // SAFETY: the name range was just bounded against `bytes`, the buffer is
-    // 8-byte aligned so the u16 start is a valid aligned offset for a u16
-    // slice, and the slice lives only for this call.
-    let units = unsafe {
-        std::slice::from_raw_parts(
-            buffer
-                .as_ptr()
-                .cast::<u8>()
-                .add(offset + FILE_NAME_OFFSET)
-                .cast::<u16>(),
-            name_length / 2,
-        )
-    };
-    let Ok(name) = String::from_utf16(units) else {
+    let name_start = offset + FILE_NAME_OFFSET;
+    let units: Vec<u16> = (0..name_length / 2)
+        .map(|index| {
+            u16::from_ne_bytes(field::<2>(bytes, name_start + index * 2))
+        })
+        .collect();
+    Ok(Some(Record {
+        next,
         // A name that is not valid UTF-16 cannot be addressed by the string
         // surfaces above this module, so it is skipped rather than altered.
-        return Ok(None);
-    };
-    Ok(Some(Record { next, name, attributes, size: size as u64 }))
+        name: String::from_utf16(&units).ok(),
+        attributes,
+        size: size as u64,
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{FILE_NAME_OFFSET, walk_batch};
+
+    /// Append one record, padded to the 8-byte chain alignment the API uses.
+    fn push_record(out: &mut Vec<u8>, next: u32, name: &[u16]) -> usize {
+        let start = out.len();
+        let mut record = vec![0u8; FILE_NAME_OFFSET];
+        record[0..4].copy_from_slice(&next.to_ne_bytes());
+        record[56..60].copy_from_slice(&0u32.to_ne_bytes());
+        record[60..64]
+            .copy_from_slice(&((name.len() as u32) * 2).to_ne_bytes());
+        for unit in name {
+            record.extend_from_slice(&unit.to_ne_bytes());
+        }
+        while record.len() % 8 != 0 {
+            record.push(0);
+        }
+        out.extend_from_slice(&record);
+        start
+    }
+
+    fn name(value: &str) -> Vec<u16> {
+        value.encode_utf16().collect()
+    }
+
+    #[test]
+    fn a_valid_chain_walks_every_record() {
+        let mut bytes = Vec::new();
+        let first = push_record(&mut bytes, 0, &name("first.txt"));
+        let second = push_record(&mut bytes, 0, &name("second.txt"));
+        // Link the first record to the second.
+        let next = (second - first) as u32;
+        bytes[first..first + 4].copy_from_slice(&next.to_ne_bytes());
+        let mut entries = Vec::new();
+        let (parsed, capped) = walk_batch(&bytes, 10, &mut entries).unwrap();
+        assert_eq!(parsed, 2);
+        assert!(!capped);
+        let names: Vec<&str> =
+            entries.iter().map(|entry| entry.name.as_str()).collect();
+        assert_eq!(names, vec!["first.txt", "second.txt"]);
+    }
+
+    #[test]
+    fn a_misaligned_next_offset_is_rejected() {
+        let mut bytes = Vec::new();
+        push_record(&mut bytes, 0, &name("first.txt"));
+        bytes[0..4].copy_from_slice(&3u32.to_ne_bytes());
+        let error = walk_batch(&bytes, 10, &mut Vec::new()).unwrap_err();
+        assert!(error.to_string().contains("unaligned"), "{error}");
+    }
+
+    #[test]
+    fn a_next_offset_with_no_room_for_a_header_is_rejected() {
+        let mut bytes = Vec::new();
+        push_record(&mut bytes, 0, &name("first.txt"));
+        // Aligned and advancing, but nearer the end of the buffer than a whole
+        // header allows.
+        let next = (bytes.len() - 8) as u32;
+        bytes[0..4].copy_from_slice(&next.to_ne_bytes());
+        let error = walk_batch(&bytes, 10, &mut Vec::new()).unwrap_err();
+        assert!(error.to_string().contains("no room"), "{error}");
+    }
+
+    #[test]
+    fn a_name_that_overruns_its_record_is_rejected() {
+        let mut bytes = Vec::new();
+        let start = push_record(&mut bytes, 0, &name("first.txt"));
+        // Claim a name longer than the record holds.
+        let overlong = ((bytes.len() - FILE_NAME_OFFSET) + 8) as u32;
+        bytes[start + 60..start + 64].copy_from_slice(&overlong.to_ne_bytes());
+        let error = walk_batch(&bytes, 10, &mut Vec::new()).unwrap_err();
+        assert!(error.to_string().contains("outside its record"), "{error}");
+    }
+
+    #[test]
+    fn an_undecodable_name_is_skipped_and_scanning_continues() {
+        let mut bytes = Vec::new();
+        let first = push_record(&mut bytes, 0, &[0xD800]);
+        let second = push_record(&mut bytes, 0, &name("after.txt"));
+        let next = (second - first) as u32;
+        bytes[first..first + 4].copy_from_slice(&next.to_ne_bytes());
+        let mut entries = Vec::new();
+        let (parsed, capped) = walk_batch(&bytes, 10, &mut entries).unwrap();
+        assert_eq!(parsed, 2, "the skipped record still advances the cursor");
+        assert!(!capped);
+        let names: Vec<&str> =
+            entries.iter().map(|entry| entry.name.as_str()).collect();
+        assert_eq!(names, vec!["after.txt"]);
+    }
 }
