@@ -1156,37 +1156,46 @@ basis.
 scoped route starts from a workspace directory handle the fixture opened and
 never re-resolves an authorized name. It walks the parent components one
 validated component per open, each relative to the handle opened before it and
-each refusing a link or reparse point, opens the leaf with no-follow, confirms
-from the opened handle that it is a regular file, and reads the bytes from that
-handle through the existing bounded reader. On Windows every step is a
-root-directory-relative `NtCreateFile` with `FILE_OPEN_REPARSE_POINT`, and a
-reparse point is reported from the opened handle rather than from a fresh
-pathname stat. The authorized object and the source of the bytes are therefore
-the same handle.
+each checked for a reparse point through its own handle metadata before it is
+used for traversal. The leaf is opened with no-follow, checked through its
+handle for a reparse point and for being a regular file, and its
+workspace-relative name is derived from the held root and leaf handles
+(`winx::file::get_file_path`) before any content read; that derived name — not
+the requested spelling — is re-gated against exclusion, protected paths, and
+the scope policy, and non-normal, non-UTF-8, or stream/device spellings are
+refused. Bytes come from that same verified handle. On Windows every step is a
+root-directory-relative `NtCreateFile` with `FILE_OPEN_REPARSE_POINT`, so the
+authorized object and the source of the bytes are the same handle.
 
 The route reuses both projections instead of restating them: `project_read_bytes`
 owns the bytes-to-outcome mapping and `map_read_outcome` the tool-result
 mapping, so line ranges, the complete-file SHA-256, the non-exact dispositions,
 and safe error text are identical by construction. It is `#[cfg(test)]`
 throughout — module, tool adapter, and the `cap-std`/`cap-fs-ext`/
-`cap-primitives` dev-dependencies — so the shipped CLI, the frozen
-`workspace.read` adapter, and pinned replay are untouched, and both lockfiles
-keep their existing 4.0.2 resolution.
+`cap-primitives` and Windows-only `winx` dev-dependencies — so the shipped CLI,
+the frozen `workspace.read` adapter, and pinned replay are untouched. The
+workspace lock resolves the cap crates at 4.0.2 and the separate, excluded
+harness lock at 4.0.3.
 
 Observed on Windows x86-64: an allowed file returns exactly the pathname
 route's result including the complete-file hash of the authorized bytes; a
-policy-denied file and a protected path refuse before the walk begins; a
-junction replacing the parent folder refuses with a denial instead of reading
-the outside content; a redirected leaf never yields content, though Windows
-reports that refusal through a different error than the parent case, so it
-surfaces as a bounded failure rather than a denial.
+policy-denied file and a protected path refuse before the walk begins; with
+the trusted root handle acquired first and a normal read proven, a junction
+replacing the parent folder between requests refuses with a denial instead of
+reading the outside content; and a held parent handle makes Windows refuse both
+renaming and removing that directory, so it cannot be replaced while a scoped
+read holds it.
 
-Unverified for this proof: no Unix run (the slice targets Windows), and the
-leaf-refusal category is not asserted, only that nothing is read.
+Unverified for this proof: no Unix run (the slice targets Windows, and no
+supported handle-to-name query is used there, so the route refuses by
+construction); and the redirected-leaf case could not be exercised on this
+machine — creating a file symlink needs a privilege it does not have, and a
+directory junction is not a valid substitute for a file-link claim, so that row
+is unverified rather than passed.
 
 _Verification._ `npm run check` passes end to end on this tree (siralos-adapters
-547, domain-conformance 28, siralos-cli 436, siralos-core 686, siralos-harness
-80 with 2 ignored — 1,777 passed, 0 failed), and `npm run check:differential`
+548, domain-conformance 28, siralos-cli 436, siralos-core 686, siralos-harness
+80 with 2 ignored — 1,778 passed, 0 failed), and `npm run check:differential`
 holds **351/351 applicable required** v92 parity with four explicit platform
 skips and one accepted informational deviation.
 
