@@ -1217,24 +1217,41 @@ The receiving call is
 directory handle the scoped walk opened, and `FileIdBothDirectoryInfo` for later
 batches of the same scan — never a pathname. Each scan owns its cursor by
 restarting, so Windows' per-handle resume cannot leak position between scans.
-The buffer is 8-byte aligned and bounded, growing only on `ERROR_MORE_DATA` up
-to 1 MiB, after which the call fails with a typed error.
+The buffer is 8-byte aligned and bounded: the initial size is validated before
+allocation (below the API minimum or above the ceiling is a typed refusal, not
+`ERROR_BAD_LENGTH` from the kernel), it grows only on `ERROR_MORE_DATA`, and it
+refuses once the ceiling is reached (1 MiB by default).
 
-Observed on Windows x86-64 through the test-only `ScopedListTool`: listing an
-allowed directory returns exactly the pathname route's result (names, relative
-paths, kinds, sizes, and summary); a policy-denied child is omitted; protected
-configuration (`.git`) is omitted under an allow-everything policy; a junction
-replacing the listed directory between requests refuses with a denial; two
-consecutive scans of the same directory return the same entries; and a
-200-byte-first-buffer scan of a long-named entry completes, which is the
-`ERROR_MORE_DATA` growth path (an 8-byte buffer is rejected by Windows with
-`ERROR_BAD_LENGTH`, so the retry test is sized above that minimum).
+Record parsing is safe code over a byte view: a nonzero next offset must be
+8-byte aligned, must advance, and must leave room for the next header; every
+name is bounded by its own record before any typed slice is built; and a record
+whose name is not valid UTF-16 is skipped while the cursor still advances, so
+one bad name cannot end the batch.
+
+Observed on Windows x86-64 through the test-only `ScopedListTool` and the parser
+tests: listing an allowed directory returns exactly the pathname route's result
+(names, relative paths, kinds, sizes, and summary); a policy-denied child is
+omitted; protected configuration (`.git`) is omitted under an allow-everything
+policy; a junction replacing the listed directory between requests refuses with
+a denial; two sequential scans of one **held** handle both return the expected
+nonempty listing; a 200-byte-first-buffer scan of a long-named entry completes
+(the `ERROR_MORE_DATA` growth path) while the same fixture at a 200-byte ceiling
+refuses with the typed buffer-bound error; and the parser rejects a misaligned
+chain, a chain with no room for the next header, and a name that overruns its
+record, while an undecodable name is skipped and scanning continues. The list
+projection still observes cancellation after enumeration, so a listing that
+completes is reported as cancelled rather than as success.
 
 _Verification._ `npm run check` passes end to end on this tree (siralos-adapters
-553 with 1 ignored, domain-conformance 28, siralos-cli 436, siralos-core 686,
-siralos-harness 80 with 2 ignored — 1,783 passed, 3 ignored, 0 failed), and
+561 with 1 ignored, domain-conformance 28, siralos-cli 436, siralos-core 686,
+siralos-harness 80 with 2 ignored — 1,791 passed, 3 ignored, 0 failed), and
 `npm run check:differential` holds **351/351 applicable required** v92 parity
 with four explicit platform skips and one accepted informational deviation.
+
+Still unverified for the listing slice: the redirected-leaf row (Windows cannot
+create the file symlink on this host, `os error 1314`), no Unix run (the route
+is Windows-only and refuses by construction elsewhere), and the handle-bound
+listing remains `#[cfg(test)]` with no CLI route.
 
 Unverified platform behavior: the Windows case-variant denial is exercised by a
 Windows-only adapter test; Unix and macOS case folding is covered only by the

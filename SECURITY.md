@@ -157,6 +157,16 @@ reconciliation file-state reads resolve the canonical parent inside the
 workspace and fail closed (`sha256: null`) on any escape, exactly like a
 linked target.
 
+One exception to the workspace-wide unsafe prohibition is accepted for the
+same guarantee: [ADR 0041](docs/adr/0041-adapter-scoped-unsafe-waiver.md)
+permits a single audited, Windows-only file in `siralos-adapters` to call
+`GetFileInformationByHandleEx`, so a directory listing can be enumerated from
+an already-authorized handle instead of a reconstructed pathname. The workspace
+lint stays `forbid`, the exception is one file at `deny`, and the architecture
+check enforces the crate, the value, the path, the Windows gate, and a `SAFETY:`
+note per unsafe block. The handle-bound listing it enables is proven in tests
+only; the name-based read routes keep the limits described above.
+
 ## Instructions, knowledge, and security authority (ADR 0017)
 
 Instructions, knowledge, history/evidence, and security policy are distinct authority classes and are never interchangeable:

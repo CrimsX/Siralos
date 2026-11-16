@@ -49,13 +49,21 @@ pinned today.
 ## Decision
 
 The workspace keeps `unsafe_code = "forbid"`. One crate, `siralos-adapters`,
-opts down to `deny` through an explicit lint table that still inherits every
-other workspace lint:
+opts down to `deny` through an explicit lint table that restates every workspace
+lint (Cargo cannot mix `lints.workspace = true` with an override, so the table is
+written out):
 
 ```toml
-[lints]
-workspace = true
-rust.unsafe_code = "deny"
+[lints.rust]
+missing_docs = "deny"
+unsafe_code = "deny"
+
+[lints.rustdoc]
+broken_intra_doc_links = "deny"
+
+[lints.clippy]
+dbg_macro = "deny"
+todo = "deny"
 ```
 
 Exactly one file may then carry `#[allow(unsafe_code)]`:
