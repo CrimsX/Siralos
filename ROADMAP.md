@@ -1103,50 +1103,55 @@ skips and one accepted informational deviation.
 reaches the real `read`, `workspace.list`, and `workspace.search` tools.
 
 `ReadPolicy` in `siralos-core::tool::permission` is one root rule plus explicit
-file and folder rules, matched by path components so a rule for a folder covers
-everything beneath it and never a sibling whose name merely starts the same way.
-The most specific explicit rule wins, and a folder rule is
-inherited by descendants including files created after the policy was built,
-because the decision is derived per request from the target's components. It
-only narrows: capability policy and the protected-path classifiers stay their
-own gates.
+rules. An exact file rule matches only its own path components; a folder rule
+matches its own path and every descendant, including files created after the
+policy was built, because the decision is derived per request from the target's
+components. Matching is by component, so a folder rule covers everything
+beneath it and never a sibling whose name merely starts the same way. The most
+specific explicit rule wins, and the root rule is the fallback. It only
+narrows: capability policy and the protected-path classifiers stay their own
+gates.
 
 `read_file`, `list_directory`, and `search` decide the resolved
 workspace-relative path right after the excluded-directory and protected-path
-checks. A denied target is reported before any filesystem work, a denied child
-is dropped from listing output before it is statted, and search skips a denied
-directory before descending and a denied file before opening it, so denied
-content is never read. The tools gained `with_read_policy`; `new()` stays
-allow-all, so the CLI defaults are unchanged and the frozen `workspace.read`
-adapter is byte-identical. Module host effects and the UI feeds pass allow-all
-explicitly: they are gated by capability grants, not by this policy. Rules come
-from the trusted fixture only — no profile syntax, persistence, UI, or command
-surface was added.
+checks. A denied target is rejected before any content read and before descent
+into a denied directory; canonical resolution can touch the filesystem before
+that decision, and the bounded reader takes its `symlink_metadata` snapshot
+after authorization and before opening. A denied child is dropped from listing
+output before it is statted, and search skips a denied directory before
+descending and a denied file before it is opened. The tools gained
+`with_read_policy`; `new()` stays allow-all, so the CLI defaults are unchanged
+and the frozen `workspace.read` adapter is byte-identical. Module host effects
+and the UI feeds pass allow-all explicitly: they are gated by capability
+grants, not by this policy. Rules come from the trusted fixture only — no
+profile syntax, persistence, UI, or command surface was added.
 
-Coverage: four core decision tests and four adapter fixture tests drive the real
-tool execute paths. An allowed file is read, listed, and found; a file
+Coverage: five core decision tests and five adapter tests drive the real tool
+execute paths and the bridge. An allowed file is read, listed, and found; a file
 explicitly denied inside the same allowed folder is denied by direct read,
 absent from the listing, and absent from search with `scannedFiles` proving it
-was never opened; a file created after the policy inherits its folder rule; the
-lookalike sibling folder stays denied by the root rule; a policy that allows
-everything still cannot widen protected paths or containment; a Windows case
-variant cannot address the denied file.
+was never opened; an exact file allow covers that path and not a child beneath
+it; a file created after the policy inherits its folder rule; the lookalike
+sibling folder stays denied by the root rule; a policy that allows everything
+still cannot widen protected paths or containment; a Windows case variant cannot
+address the denied file; and the identity policy keeps a name the validator
+would refuse, such as `a:notes.txt`, visible to listing and search.
 
 **Claim boundary.** This records policy application at the effect boundary, not
-scoped enforcement. The decision uses the same resolved path the security
-checks use, but nothing binds the opened object to that path: the post-open
-check compares the handle against the pre-authorization `symlink_metadata`
-(Unix device/inode, Windows size and modification time), and
+identity-bound enforcement. The decision uses the same resolved path the
+security checks use, but nothing binds the opened object to that path: the
+post-open check compares the handle against the pre-authorization
+`symlink_metadata` (Unix device/inode, Windows size and modification time), and
 [SECURITY.md](SECURITY.md) already states that canonicalize-then-open does not
 bind the opened object against a same-user substitution between validation and
-open. Scoped enforcement is therefore **unknown**, and the route stays out of
-the CLI. Remaining for 2a: edit, outside-root grants, in-session revocation, and
-the handle-bound read and directory-walk primitive that would let enforcement
-be claimed.
+open. Identity-bound enforcement is therefore **unknown**, and no scoped route
+is exposed in the CLI. Remaining for 2a: edit, outside-root grants, in-session
+revocation, and the handle-bound read and directory-walk primitive that would
+let enforcement be claimed.
 
 _Verification._ `npm run check` passes end to end on this tree (siralos-adapters
-542, domain-conformance 28, siralos-cli 436, siralos-core 685, siralos-harness
-80 with 2 ignored — 1,771 passed, 0 failed), and `npm run check:differential`
+543, domain-conformance 28, siralos-cli 436, siralos-core 686, siralos-harness
+80 with 2 ignored — 1,773 passed, 0 failed), and `npm run check:differential`
 holds **351/351 applicable required** v92 parity with four explicit platform
 skips and one accepted informational deviation.
 
