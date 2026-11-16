@@ -1325,8 +1325,12 @@ mod tests {
         // junction to a directory outside the workspace. A missing junction is
         // a setup failure, not a pass.
         fs::remove_dir_all(fixture.root.join("allowed")).unwrap();
+        let junction = make_junction(&fixture.root.join("allowed"), &outside);
+        if !junction {
+            let _ = fs::remove_dir_all(&outside);
+        }
         assert!(
-            make_junction(&fixture.root.join("allowed"), &outside),
+            junction,
             "SETUP FAILURE: could not create the parent junction fixture"
         );
         eprintln!(
@@ -1390,10 +1394,14 @@ mod tests {
         let link = fixture.root.join("link.txt");
         // The claim under test is a FILE link, so a directory junction is not
         // an acceptable substitute, and a missing symlink is a setup failure.
-        std::os::windows::fs::symlink_file(&target, &link).expect(
-            "SETUP FAILURE: this host cannot create a file symlink, so the \
-             leaf-redirect fixture cannot run",
-        );
+        if let Err(error) = std::os::windows::fs::symlink_file(&target, &link)
+        {
+            let _ = fs::remove_dir_all(&outside);
+            panic!(
+                "SETUP FAILURE: this host cannot create a file symlink, so the \
+                 leaf-redirect fixture cannot run: {error:?}"
+            );
+        }
         eprintln!("fixture: file symlink created for the redirected leaf");
         let token = CancellationToken::new();
         let tool = scoped(&fixture.root, ReadPolicy::allow_all());
