@@ -88,8 +88,9 @@ overrides `unsafe_code`, or any second waiver file, fails the check.
   reconstructed, reopened, or re-checked by name.
 - **Cursor ownership.** Windows resumes enumeration per handle, so the first
   call of each scan uses `FileIdBothDirectoryRestartInfo` and later calls use
-  `FileIdBothDirectoryInfo`. Two scans over one handle therefore both begin at
-  the first entry; the scan owns its cursor rather than inheriting position.
+  `FileIdBothDirectoryInfo`. The observed guarantee is **sequential restart on
+  one held handle**: two scans of the same open handle both begin at the first
+  entry, because each scan restarts rather than inheriting position.
 - **Bounded, aligned buffer.** The buffer is 8-byte aligned and bounded; it
   grows only on `ERROR_MORE_DATA`, up to a ceiling, after which the call fails
   with a typed error instead of growing without limit. The retry path is

@@ -1226,25 +1226,32 @@ Record parsing is safe code over a byte view: a nonzero next offset must be
 8-byte aligned, must advance, and must leave room for the next header; every
 name is bounded by its own record before any typed slice is built; and a record
 whose name is not valid UTF-16 is skipped while the cursor still advances, so
-one bad name cannot end the batch.
+one bad name cannot end the batch. The record budget is charged per record
+(except `.` and `..`) and carried across batches, so an undecodable record
+consumes a slot even though it returns no name, and end-of-enumeration is
+detected from the record count rather than from the number of names returned.
+Both buffer limits must be multiples of eight and are validated before
+allocation.
 
 Observed on Windows x86-64 through the test-only `ScopedListTool` and the parser
 tests: listing an allowed directory returns exactly the pathname route's result
 (names, relative paths, kinds, sizes, and summary); a policy-denied child is
 omitted; protected configuration (`.git`) is omitted under an allow-everything
 policy; a junction replacing the listed directory between requests refuses with
-a denial; two sequential scans of one **held** handle both return the expected
-nonempty listing; a 200-byte-first-buffer scan of a long-named entry completes
-(the `ERROR_MORE_DATA` growth path) while the same fixture at a 200-byte ceiling
-refuses with the typed buffer-bound error; and the parser rejects a misaligned
-chain, a chain with no room for the next header, and a name that overruns its
-record, while an undecodable name is skipped and scanning continues. The list
+a denial; two sequential scans of one **held** handle restart at the first entry
+(the sequential-restart guarantee), including when a batch contains a record
+whose name cannot be decoded; a 200-byte-first-buffer scan of a long-named entry
+completes (the `ERROR_MORE_DATA` growth path) while the same fixture at a
+200-byte ceiling refuses with the typed buffer-bound error; and the parser
+rejects a misaligned chain, a chain with no room for the next header, and a name
+that overruns its record, while an undecodable name is skipped and scanning
+continues. The list
 projection still observes cancellation after enumeration, so a listing that
 completes is reported as cancelled rather than as success.
 
 _Verification._ `npm run check` passes end to end on this tree (siralos-adapters
-561 with 1 ignored, domain-conformance 28, siralos-cli 436, siralos-core 686,
-siralos-harness 80 with 2 ignored — 1,791 passed, 3 ignored, 0 failed), and
+562 with 1 ignored, domain-conformance 28, siralos-cli 436, siralos-core 686,
+siralos-harness 80 with 2 ignored — 1,792 passed, 3 ignored, 0 failed), and
 `npm run check:differential` holds **351/351 applicable required** v92 parity
 with four explicit platform skips and one accepted informational deviation.
 

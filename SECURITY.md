@@ -475,11 +475,18 @@ No general shell, arbitrary executable runner, writable command execution, packa
 The Rust candidate implementation inherits the security contract of this
 document. Its foundation additionally enforces, mechanically:
 
-- **Unsafe Rust is forbidden.** The workspace lint
+- **Unsafe Rust is forbidden, with one accepted exception.** The workspace lint
   (`unsafe_code = "forbid"`) and the architecture check
-  (`npm run check:rust`) reject `unsafe` code; any future exception
-  requires an evidenced requirement and the isolation/documentation/
-  testing/benchmarking protocol in `docs/development/RUST_STYLE.md`.
+  (`npm run check:rust`) reject `unsafe` code. `siralos-adapters` restates the
+  workspace lint table with `unsafe_code = "deny"`, and exactly one Windows-only,
+  test-only file (`workspace/handle_dir.rs`) may carry
+  `#[allow(unsafe_code)]` for the `GetFileInformationByHandleEx` enumeration
+  call — see [ADR 0041](docs/adr/0041-adapter-scoped-unsafe-waiver.md). The check
+  enforces the crate, the value, the exact path, the Windows gate, a `SAFETY:`
+  note per unsafe block, and that no other crate weakens the workspace posture.
+  Any further exception requires an evidenced requirement and the isolation/
+  documentation/testing/benchmarking protocol in
+  `docs/development/RUST_STYLE.md`.
 - **No UTF-8 assumption for filesystem identity.** Paths stay in
   `Path`/`PathBuf`/`OsStr`/`OsString`; lossy conversion is never used
   for authoritative identity, revision, security, comparison, or
