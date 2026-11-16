@@ -58,9 +58,10 @@ pub(crate) fn authorize_read(
     policy: &ReadPolicy,
 ) -> Result<(), String> {
     // Identity policy: the CLI default and every route that has no path rules.
-    // Returning before the parse keeps names the validator would refuse (a
-    // Windows filename such as a:notes.txt parses as a drive-prefixed path)
-    // listed and searched exactly as they were before the policy existed.
+    // Returning before the parse keeps names the request parser would refuse
+    // listed and searched exactly as they were before the policy existed:
+    // a:notes.txt is a valid POSIX filename, but the parser reads the colon as
+    // a drive prefix.
     if policy.root_rule() == PermissionRule::Allow && policy.rules().is_empty()
     {
         return Ok(());

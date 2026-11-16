@@ -1134,14 +1134,17 @@ was never opened; an exact file allow covers that path and not a child beneath
 it; a file created after the policy inherits its folder rule; the lookalike
 sibling folder stays denied by the root rule; a policy that allows everything
 still cannot widen protected paths or containment; a Windows case variant cannot
-address the denied file; and the identity policy keeps a name the validator
-would refuse, such as `a:notes.txt`, visible to listing and search.
+address the denied file; and a portable test verifies that the allow-all helper
+accepts `a:notes.txt`, a valid POSIX filename the request parser reads as
+drive-prefixed. Preservation of Unix list and search results is inferred from
+the call sites; Unix filesystem behavior remains unverified.
 
 **Claim boundary.** This records policy application at the effect boundary, not
 identity-bound enforcement. The decision uses the same resolved path the
 security checks use, but nothing binds the opened object to that path: the
-post-open check compares the handle against the pre-authorization
-`symlink_metadata` (Unix device/inode, Windows size and modification time), and
+bounded reader captures its `symlink_metadata` snapshot after authorization and
+before opening the file, and the post-open check compares the handle against
+that snapshot (Unix device/inode, Windows size and modification time), while
 [SECURITY.md](SECURITY.md) already states that canonicalize-then-open does not
 bind the opened object against a same-user substitution between validation and
 open. Identity-bound enforcement is therefore **unknown**, and no scoped route
