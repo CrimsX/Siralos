@@ -351,16 +351,14 @@ fn execute_read(
             message: "Reading was cancelled.".to_owned(),
         };
     }
-    match read_file(
+    map_read_outcome(read_file(
         root,
         &parsed,
         &WORKSPACE_LIMITS,
         None,
         cancellation.is_cancelled(),
         policy,
-    ) {
-        outcome => map_read_outcome(outcome),
-    }
+    ))
 }
 
 /// Project one [`ReadOutcome`] onto the tool result surface.
