@@ -359,6 +359,16 @@ fn execute_read(
         cancellation.is_cancelled(),
         policy,
     ) {
+        outcome => map_read_outcome(outcome),
+    }
+}
+
+/// Project one [`ReadOutcome`] onto the tool result surface.
+///
+/// The ordinary and handle-bound routes share this, so their JSON shape,
+/// summaries, and refusal mapping cannot drift apart.
+fn map_read_outcome(outcome: ReadOutcome) -> ToolExecutionResult {
+    match outcome {
         ReadOutcome::InvalidInput { message } => {
             ToolExecutionResult::InvalidInput { message }
         }
@@ -423,6 +433,90 @@ fn execute_read(
                 ),
             }
         }
+    }
+}
+
+/// Test-only `read` adapter that serves exact reads through the handle-bound
+/// route instead of the pathname route (Phase 2a proof).
+///
+/// It shares the live `read` definition, capability, policy, and result
+/// mapping, so the only difference is which read path produces the bytes. The
+/// scoped route stays out of the product: this type exists under `cfg(test)`.
+#[cfg(test)]
+pub struct ScopedReadTool {
+    inner: ReadTool,
+    workspace: cap_std::fs::Dir,
+    policy: ReadPolicy,
+}
+
+#[cfg(test)]
+impl ScopedReadTool {
+    /// Open the workspace directory handle and bind it to a scoped read.
+    pub fn new(
+        root: &Path,
+        policy: ReadPolicy,
+    ) -> Result<Self, WorkspaceRootError> {
+        let workspace = cap_std::fs::Dir::open_ambient_dir(
+            root,
+            cap_std::ambient_authority(),
+        )
+        .map_err(|_| {
+            WorkspaceRootError::NotAccessible(
+                "workspace handle cannot be opened".to_owned(),
+            )
+        })?;
+        Ok(Self {
+            inner: ReadTool::with_read_policy(root, policy.clone())?,
+            workspace,
+            policy,
+        })
+    }
+}
+
+#[cfg(test)]
+impl Tool for ScopedReadTool {
+    fn definition(&self) -> ToolDefinition {
+        self.inner.definition()
+    }
+
+    fn capability(&self) -> &CapabilityId {
+        self.inner.capability()
+    }
+
+    fn execute(
+        &self,
+        input: &Value,
+        cancellation: CancellationSignal<'_>,
+    ) -> ToolExecutionResult {
+        // The live surface is exact-only, checked before any filesystem work.
+        if let Some(mode) = input.get("mode") {
+            if mode.as_str() != Some("exact") {
+                return ToolExecutionResult::InvalidInput {
+                    message: "read accepts only mode \"exact\".".to_owned(),
+                };
+            }
+        }
+        let parsed = match parse_read_input(input) {
+            Ok(parsed) => parsed,
+            Err(error) => {
+                return ToolExecutionResult::InvalidInput {
+                    message: read_input_error_message(error),
+                };
+            }
+        };
+        if cancellation.is_cancelled() {
+            return ToolExecutionResult::Cancelled {
+                message: "Reading was cancelled.".to_owned(),
+            };
+        }
+        map_read_outcome(
+            crate::workspace::handle_read::read_file_handle_bound(
+                &self.workspace,
+                &parsed,
+                &WORKSPACE_LIMITS,
+                &self.policy,
+            ),
+        )
     }
 }
 
@@ -615,7 +709,8 @@ mod tests {
     use siralos_core::workspace::path::WorkspaceRelativePath;
 
     use super::{
-        ReadTool, WorkspaceListTool, WorkspaceReadTool, WorkspaceSearchTool,
+        ReadTool, ScopedReadTool, WorkspaceListTool, WorkspaceReadTool,
+        WorkspaceSearchTool,
     };
 
     use crate::test_support::unique;
@@ -1128,6 +1223,144 @@ mod tests {
         assert!(
             matches!(denied, ToolExecutionResult::Denied { .. }),
             "a case variant must not reach the denied file: {denied:?}"
+        );
+    }
+
+    /// The scoped (handle-bound) read adapter over one fixture workspace.
+    fn scoped(root: &std::path::Path, policy: ReadPolicy) -> ScopedReadTool {
+        ScopedReadTool::new(root, policy).expect("workspace handle")
+    }
+
+    #[test]
+    fn the_handle_bound_read_matches_the_pathname_read() {
+        let fixture = PolicyFixture::new();
+        let token = CancellationToken::new();
+        let ordinary =
+            ReadTool::with_read_policy(&fixture.root, ReadPolicy::allow_all())
+                .unwrap();
+        let by_handle = scoped(&fixture.root, ReadPolicy::allow_all());
+        let request = json!({ "path": "allowed/note.txt" });
+        let by_name = ordinary.execute(&request, token.signal());
+        let handle_result = by_handle.execute(&request, token.signal());
+        let ToolExecutionResult::Success { output, .. } = &handle_result
+        else {
+            panic!("handle-bound read failed: {handle_result:?}");
+        };
+        // The complete-file identity is taken over the bytes read from the
+        // authorized handle.
+        let expected = siralos_core::identity::sha256_hex(b"needle in note\n");
+        assert_eq!(output["sha256"], expected.as_str());
+        assert_eq!(
+            handle_result, by_name,
+            "both read routes must project identically"
+        );
+    }
+
+    #[test]
+    fn the_handle_bound_read_refuses_denied_and_protected_targets() {
+        let fixture = PolicyFixture::new();
+        let token = CancellationToken::new();
+        let denied = scoped(&fixture.root, PolicyFixture::policy());
+        let result = denied
+            .execute(&json!({ "path": "allowed/secret.txt" }), token.signal());
+        assert!(
+            matches!(result, ToolExecutionResult::Denied { .. }),
+            "the policy denial must precede the walk: {result:?}"
+        );
+        let protected = scoped(&fixture.root, ReadPolicy::allow_all());
+        let result = protected
+            .execute(&json!({ "path": ".git/config" }), token.signal());
+        assert!(
+            matches!(result, ToolExecutionResult::Denied { .. }),
+            "the protected-path refusal must precede the walk: {result:?}"
+        );
+    }
+
+    /// Create a directory junction without requiring Developer Mode.
+    #[cfg(windows)]
+    fn make_junction(
+        link: &std::path::Path,
+        target: &std::path::Path,
+    ) -> bool {
+        std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(link)
+            .arg(target)
+            .output()
+            .map(|output| output.status.success())
+            .unwrap_or(false)
+    }
+
+    #[cfg(windows)]
+    fn scratch_dir(label: &str) -> std::path::PathBuf {
+        let path = std::env::temp_dir().join(format!(
+            "siralos-handle-{label}-{}-{}",
+            std::process::id(),
+            unique()
+        ));
+        let _ = fs::remove_dir_all(&path);
+        fs::create_dir_all(&path).unwrap();
+        path
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_handle_bound_read_refuses_a_redirected_parent() {
+        let fixture = PolicyFixture::new();
+        let outside = scratch_dir("outside-parent");
+        fs::write(outside.join("note.txt"), b"outside content\n").unwrap();
+        // Replace the real folder with a junction to a directory outside the
+        // workspace. The walk must refuse rather than read outside content.
+        fs::remove_dir_all(fixture.root.join("allowed")).unwrap();
+        if !make_junction(&fixture.root.join("allowed"), &outside) {
+            eprintln!(
+                "junction creation unavailable here; parent-redirect case unverified"
+            );
+            let _ = fs::remove_dir_all(&outside);
+            return;
+        }
+        let token = CancellationToken::new();
+        let tool = scoped(&fixture.root, ReadPolicy::allow_all());
+        let result = tool
+            .execute(&json!({ "path": "allowed/note.txt" }), token.signal());
+        let _ = fs::remove_dir_all(&outside);
+        assert!(
+            matches!(result, ToolExecutionResult::Denied { .. }),
+            "a redirected parent must refuse, not read outside: {result:?}"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_handle_bound_read_refuses_a_redirected_leaf() {
+        let fixture = PolicyFixture::new();
+        let outside = scratch_dir("outside-leaf");
+        fs::write(outside.join("secret.txt"), b"outside secret\n").unwrap();
+        let link = fixture.root.join("link.txt");
+        let created = std::os::windows::fs::symlink_file(
+            outside.join("secret.txt"),
+            &link,
+        )
+        .is_ok()
+            || make_junction(&link, &outside);
+        if !created {
+            eprintln!(
+                "link creation unavailable here; leaf-redirect case unverified"
+            );
+            let _ = fs::remove_dir_all(&outside);
+            return;
+        }
+        let token = CancellationToken::new();
+        let tool = scoped(&fixture.root, ReadPolicy::allow_all());
+        let result =
+            tool.execute(&json!({ "path": "link.txt" }), token.signal());
+        let _ = fs::remove_dir_all(&outside);
+        // A leaf reparse is refused at the open: Windows reports the refusal
+        // through a different error than the parent case, so the guarantee
+        // asserted here is that nothing is read through the link.
+        assert!(
+            !matches!(result, ToolExecutionResult::Success { .. }),
+            "a redirected leaf must never yield content: {result:?}"
         );
     }
 }

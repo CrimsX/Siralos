@@ -209,7 +209,7 @@ pub fn read_file(
     root: &Path,
     input: &ReadInput,
     limits: &WorkspaceLimits,
-    mut revisions: Option<&mut WorkspaceRevisionRegistry>,
+    revisions: Option<&mut WorkspaceRevisionRegistry>,
     cancelled: bool,
     policy: &ReadPolicy,
 ) -> ReadOutcome {
@@ -298,7 +298,7 @@ pub fn read_file(
 /// the binary/UTF-8 refusals, the complete-file SHA-256, revision issuance,
 /// the non-exact mode dispositions, and the line-range projection are
 /// identical by construction rather than by a parallel implementation.
-fn project_read_bytes(
+pub(crate) fn project_read_bytes(
     bytes: &[u8],
     relative: String,
     input: &ReadInput,

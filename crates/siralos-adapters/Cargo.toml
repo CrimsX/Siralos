@@ -55,6 +55,15 @@ reqwest = { version = "0.12", default-features = false, features = [
 # inserted between validation and open cannot be followed or block the host.
 libc = "=0.2.189"
 
+[dev-dependencies]
+# Handle-relative, no-follow opens for the handle-bound exact-read proof. The
+# route is `#[cfg(test)]` only, and both crates are already resolved in the
+# lockfiles at these exact versions (as transitive dependencies of
+# `wasmtime-wasi`), so nothing new is fetched and no other version moves.
+cap-std = "=4.0.2"
+cap-fs-ext = "=4.0.2"
+cap-primitives = "=4.0.2"
+
 [features]
 # Harness-only feature for the differential harness's HostCredential test helper
 # (`from_bytes_for_test` with `#[cfg(any(test, feature = "differential-harness"))]`).
