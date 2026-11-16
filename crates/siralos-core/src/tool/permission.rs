@@ -12,6 +12,7 @@
 use std::collections::BTreeMap;
 
 use crate::tool::capability::CapabilityId;
+use crate::workspace::path::WorkspaceRelativePath;
 
 /// One Host permission rule.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -167,13 +168,144 @@ pub fn evaluate_permission(
     }
 }
 
+/// One explicit path-scoped Read rule.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReadRule {
+    /// The file or folder the rule targets, relative to the workspace root.
+    pub path: WorkspaceRelativePath,
+    /// The Host decision for that target and, for a folder, its descendants.
+    pub rule: PermissionRule,
+}
+
+/// Host-supplied path policy for workspace reads.
+///
+/// One root rule plus explicit file and folder rules. Matching is by PATH
+/// COMPONENTS, so a rule for `docs` covers `docs/x` but never `docs2/x`. The
+/// most specific explicit rule wins, and a folder rule is inherited by every
+/// descendant, including files created after the policy was built: the
+/// decision is derived per request from the target's components, never from a
+/// snapshot of the tree.
+///
+/// The policy can only NARROW. Capability policy
+/// ([`evaluate_permission`]) and the protected-path classifiers remain their
+/// own gates, and nothing here widens what either permits. This type performs
+/// no I/O; every filesystem effect stays in the adapters.
+///
+/// Enforcement limit: the decision is taken at the effect boundary against
+/// the resolved workspace-relative path, which is the same path the
+/// containment resolver and the protected-path checks use. It does not bind
+/// the opened object to that path — see `SECURITY.md`, "Workspace read
+/// containment". A denial therefore prevents the effect from being attempted;
+/// it does not prove the object a concurrent same-user process substitutes
+/// could never be reached by a lower-level read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReadPolicy {
+    root: PermissionRule,
+    rules: Vec<ReadRule>,
+}
+
+impl ReadPolicy {
+    /// The CLI default: every workspace read the capability policy allows.
+    #[must_use]
+    pub fn allow_all() -> Self {
+        Self { root: PermissionRule::Allow, rules: Vec::new() }
+    }
+
+    /// Build a policy from one root rule and its explicit path rules.
+    #[must_use]
+    pub fn new(
+        root: PermissionRule,
+        rules: impl IntoIterator<Item = ReadRule>,
+    ) -> Self {
+        Self { root, rules: rules.into_iter().collect() }
+    }
+
+    /// The root rule, applied when no explicit rule matches.
+    #[must_use]
+    pub fn root_rule(&self) -> PermissionRule {
+        self.root
+    }
+
+    /// The explicit rules in declaration order.
+    #[must_use]
+    pub fn rules(&self) -> &[ReadRule] {
+        &self.rules
+    }
+
+    /// The decision for one target.
+    ///
+    /// `fold` follows the platform case policy the protected-path classifiers
+    /// use (Windows and macOS fold, Unix does not), so a case variant cannot
+    /// address a path the policy denied.
+    #[must_use]
+    pub fn decide(
+        &self,
+        target: &WorkspaceRelativePath,
+        fold: bool,
+    ) -> PermissionDecision {
+        let target_components = folded_components(&target.components(), fold);
+        let mut best: Option<(usize, PermissionRule)> = None;
+        for rule in &self.rules {
+            let rule_components =
+                folded_components(&rule.path.components(), fold);
+            if rule_components.len() > target_components.len() {
+                continue;
+            }
+            let covers = rule_components
+                .iter()
+                .zip(target_components.iter())
+                .all(|(rule_component, target_component)| {
+                    rule_component == target_component
+                });
+            if !covers {
+                continue;
+            }
+            // Most specific wins: the longest component prefix. Equal lengths
+            // cannot both cover the same target with different rules unless
+            // one is a case variant of the other, and folding already made
+            // that identical; the first declaration keeps its place.
+            if best.is_none_or(|(length, _)| rule_components.len() > length) {
+                best = Some((rule_components.len(), rule.rule));
+            }
+        }
+        match best.map(|(_, rule)| rule).unwrap_or(self.root) {
+            PermissionRule::Allow => PermissionDecision::Allow,
+            PermissionRule::Deny => PermissionDecision::Deny {
+                reason: "Path is denied by the Host read policy.".to_owned(),
+            },
+            // Read tools have no approval protocol (`PermissionDecision::Ask`
+            // documents the same limit for plain tools), so a path-level ask
+            // carries its reason to the caller, which refuses it.
+            PermissionRule::Ask => PermissionDecision::Ask {
+                reason: "Host read policy requires approval for this path."
+                    .to_owned(),
+            },
+        }
+    }
+}
+
+/// Fold path components under the platform case policy.
+fn folded_components(components: &[&str], fold: bool) -> Vec<String> {
+    components
+        .iter()
+        .map(|component| {
+            if fold {
+                component.to_lowercase()
+            } else {
+                (*component).to_owned()
+            }
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
         PermissionDecision, PermissionPolicy, PermissionRule, PolicyRule,
-        evaluate_permission,
+        ReadPolicy, ReadRule, evaluate_permission,
     };
     use crate::tool::capability::CapabilityId;
+    use crate::workspace::path::WorkspaceRelativePath;
 
     fn id(value: &str) -> CapabilityId {
         CapabilityId::parse(value).unwrap()
@@ -243,6 +375,97 @@ mod tests {
             evaluate_permission(&capability, &policy),
             PermissionDecision::Deny {
                 reason: "Policy denies a.b.".to_owned(),
+            }
+        );
+    }
+
+    fn path(value: &str) -> WorkspaceRelativePath {
+        WorkspaceRelativePath::parse(value).expect("valid path")
+    }
+
+    fn read_rule(value: &str, rule: PermissionRule) -> ReadRule {
+        ReadRule { path: path(value), rule }
+    }
+
+    #[test]
+    fn read_policy_default_allows_and_root_deny_covers_everything() {
+        assert_eq!(
+            ReadPolicy::allow_all().decide(&path("src/main.rs"), true),
+            PermissionDecision::Allow
+        );
+        let denied = ReadPolicy::new(PermissionRule::Deny, []);
+        assert_eq!(
+            denied.decide(&path("src/main.rs"), true),
+            PermissionDecision::Deny {
+                reason: "Path is denied by the Host read policy.".to_owned(),
+            }
+        );
+    }
+
+    #[test]
+    fn read_policy_inherits_folders_and_lets_the_most_specific_rule_win() {
+        // Root deny, one allowed folder, one denied file inside it.
+        let policy = ReadPolicy::new(
+            PermissionRule::Deny,
+            [
+                read_rule("workspace", PermissionRule::Allow),
+                read_rule("workspace/secret.txt", PermissionRule::Deny),
+            ],
+        );
+        assert_eq!(
+            policy.decide(&path("workspace/notes.txt"), true),
+            PermissionDecision::Allow
+        );
+        // A file created after the policy was built inherits its folder rule:
+        // the decision is derived from components, not from a tree snapshot.
+        assert_eq!(
+            policy.decide(&path("workspace/deep/new.txt"), true),
+            PermissionDecision::Allow
+        );
+        assert_eq!(
+            policy.decide(&path("workspace/secret.txt"), true),
+            PermissionDecision::Deny {
+                reason: "Path is denied by the Host read policy.".to_owned(),
+            }
+        );
+        // A sibling with a similar name matches by component, not by prefix.
+        assert_eq!(
+            policy.decide(&path("workspace2/notes.txt"), true),
+            PermissionDecision::Deny {
+                reason: "Path is denied by the Host read policy.".to_owned(),
+            }
+        );
+    }
+
+    #[test]
+    fn read_policy_folds_case_only_where_the_platform_does() {
+        let policy = ReadPolicy::new(
+            PermissionRule::Allow,
+            [read_rule("docs/secret.md", PermissionRule::Deny)],
+        );
+        // Windows and macOS fold: a case variant cannot address the denial.
+        assert!(matches!(
+            policy.decide(&path("DOCS/Secret.md"), true),
+            PermissionDecision::Deny { .. }
+        ));
+        // Unix does not fold: the same spelling is a different file.
+        assert_eq!(
+            policy.decide(&path("DOCS/Secret.md"), false),
+            PermissionDecision::Allow
+        );
+    }
+
+    #[test]
+    fn read_policy_ask_carries_its_reason_for_the_caller_to_refuse() {
+        let policy = ReadPolicy::new(
+            PermissionRule::Allow,
+            [read_rule("notes", PermissionRule::Ask)],
+        );
+        assert_eq!(
+            policy.decide(&path("notes/a.txt"), true),
+            PermissionDecision::Ask {
+                reason: "Host read policy requires approval for this path."
+                    .to_owned(),
             }
         );
     }
