@@ -610,7 +610,7 @@ mod tests {
     use siralos_core::provider::{CancellationToken, ToolExecutionResult};
     use siralos_core::tool::Tool;
     use siralos_core::tool::permission::{
-        PermissionRule, ReadPolicy, ReadRule,
+        PermissionRule, ReadPolicy, ReadRule, ReadRuleScope,
     };
     use siralos_core::workspace::path::WorkspaceRelativePath;
 
@@ -934,15 +934,28 @@ mod tests {
 
         /// Root deny, one allowed folder, one denied file inside it.
         fn policy() -> ReadPolicy {
-            let rule = |path: &str, rule: PermissionRule| ReadRule {
-                path: WorkspaceRelativePath::parse(path).expect("rule path"),
-                rule,
-            };
+            let rule =
+                |path: &str, scope: ReadRuleScope, rule: PermissionRule| {
+                    ReadRule {
+                        path: WorkspaceRelativePath::parse(path)
+                            .expect("rule path"),
+                        scope,
+                        rule,
+                    }
+                };
             ReadPolicy::new(
                 PermissionRule::Deny,
                 [
-                    rule("allowed", PermissionRule::Allow),
-                    rule("allowed/secret.txt", PermissionRule::Deny),
+                    rule(
+                        "allowed",
+                        ReadRuleScope::Folder,
+                        PermissionRule::Allow,
+                    ),
+                    rule(
+                        "allowed/secret.txt",
+                        ReadRuleScope::File,
+                        PermissionRule::Deny,
+                    ),
                 ],
             )
         }
