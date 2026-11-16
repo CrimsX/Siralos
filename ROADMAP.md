@@ -1198,9 +1198,41 @@ counting a missing fixture as a pass. On a host where file symlinks are
 permitted: `cargo test --locked -p siralos-adapters --lib
 the_handle_bound_read_refuses_a_redirected_leaf -- --ignored --nocapture`.
 
+**A handle-bound `workspace.list` is now proven on Windows x86-64, tests only.**
+The pinned primitives cannot do this: `cap_std::fs::Dir::entries()` reaches
+`cap_primitives::fs::read_base_dir`, which on Windows rebuilds a pathname with
+`concatenate` and calls `std::fs::read_dir(full_path)`
+(`cap-primitives-4.0.2/src/windows/fs/read_dir_inner.rs:21-30`; 4.0.3 is
+identical). No locked crate enumerates a directory from a handle, so
+[ADR 0041](docs/adr/0041-adapter-scoped-unsafe-waiver.md) authorizes one
+audited file: the workspace keeps `unsafe_code = "forbid"`,
+`siralos-adapters` restates the workspace lint table with `unsafe_code = "deny"`
+(Cargo cannot mix inheritance with an override), and exactly one Windows-only
+file may carry the waiver. The architecture check enforces the crate, the
+value, the drift from the workspace table, the exact path, the Windows gate, and
+a `SAFETY:` note per unsafe block.
+
+The receiving call is
+`GetFileInformationByHandleEx(handle, FileIdBothDirectoryRestartInfo, …)` on the
+directory handle the scoped walk opened, and `FileIdBothDirectoryInfo` for later
+batches of the same scan — never a pathname. Each scan owns its cursor by
+restarting, so Windows' per-handle resume cannot leak position between scans.
+The buffer is 8-byte aligned and bounded, growing only on `ERROR_MORE_DATA` up
+to 1 MiB, after which the call fails with a typed error.
+
+Observed on Windows x86-64 through the test-only `ScopedListTool`: listing an
+allowed directory returns exactly the pathname route's result (names, relative
+paths, kinds, sizes, and summary); a policy-denied child is omitted; protected
+configuration (`.git`) is omitted under an allow-everything policy; a junction
+replacing the listed directory between requests refuses with a denial; two
+consecutive scans of the same directory return the same entries; and a
+200-byte-first-buffer scan of a long-named entry completes, which is the
+`ERROR_MORE_DATA` growth path (an 8-byte buffer is rejected by Windows with
+`ERROR_BAD_LENGTH`, so the retry test is sized above that minimum).
+
 _Verification._ `npm run check` passes end to end on this tree (siralos-adapters
-547 with 1 ignored, domain-conformance 28, siralos-cli 436, siralos-core 686,
-siralos-harness 80 with 2 ignored — 1,777 passed, 3 ignored, 0 failed), and
+553 with 1 ignored, domain-conformance 28, siralos-cli 436, siralos-core 686,
+siralos-harness 80 with 2 ignored — 1,783 passed, 3 ignored, 0 failed), and
 `npm run check:differential` holds **351/351 applicable required** v92 parity
 with four explicit platform skips and one accepted informational deviation.
 
