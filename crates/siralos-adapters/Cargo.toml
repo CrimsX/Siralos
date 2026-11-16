@@ -68,6 +68,12 @@ cap-primitives = "=4.0.2"
 # Handle-to-name query for the name verification the scoped read performs
 # before reading content. Already resolved in both lockfiles at 0.36.4.
 winx = "=0.36.4"
+# The one Win32 enumeration call ADR 0041 permits in the waiver file
+# (`workspace/handle_dir.rs`). Already resolved in both lockfiles at 0.61.2.
+windows-sys = { version = "=0.61.2", features = [
+    "Win32_Foundation",
+    "Win32_Storage_FileSystem",
+] }
 
 [features]
 # Harness-only feature for the differential harness's HostCredential test helper
@@ -75,5 +81,18 @@ winx = "=0.36.4"
 # No production code is gated by this feature.
 differential-harness = []
 
-[lints]
-workspace = true
+[lints.rust]
+# ADR 0041: Cargo cannot mix `lints.workspace = true` with an override, so this
+# crate restates the workspace lint table by hand and lowers `unsafe_code` from
+# the workspace's `forbid` to `deny` for the one audited Windows-only file
+# (`workspace/handle_dir.rs`). The architecture check compares this table to the
+# workspace one and refuses both drift and any extra lint.
+missing_docs = "deny"
+unsafe_code = "deny"
+
+[lints.rustdoc]
+broken_intra_doc_links = "deny"
+
+[lints.clippy]
+dbg_macro = "deny"
+todo = "deny"

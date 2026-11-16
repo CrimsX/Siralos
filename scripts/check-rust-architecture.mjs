@@ -57,6 +57,27 @@ const FORBIDDEN_CORE_LANGUAGE_SEMANTIC_PATTERN =
 const UNSAFE_PATTERN = /\bunsafe\s+(fn|impl|trait|extern|\{)/;
 
 /**
+ * ADR 0041: the single file allowed to contain unsafe Rust.
+ *
+ * The workspace keeps `unsafe_code = "forbid"`. `siralos-adapters` opts down to
+ * `deny` so this one audited, Windows-only module can host the Win32 directory
+ * enumeration call that has no safe wrapper on the pinned toolchain. Everything
+ * about the exception is enforced here: the crate, the value, the exact path,
+ * the Windows gate, and a `SAFETY:` note per unsafe block.
+ */
+const UNSAFE_WAIVER_CRATE = "crates/siralos-adapters";
+const UNSAFE_WAIVER_FILE = "crates/siralos-adapters/src/workspace/handle_dir.rs";
+const UNSAFE_WAIVER_ALLOW_PATTERN = /#!?\[allow\(unsafe_code\)\]/;
+const SAFETY_COMMENT_PATTERN = /\/\/\s*SAFETY:/g;
+const UNSAFE_BLOCK_PATTERN = /\bunsafe\s*\{/g;
+/** Workspace lint tables the waiver crate must restate exactly. */
+const WORKSPACE_LINT_TABLES = [
+  ["workspace.lints.rust", "rust"],
+  ["workspace.lints.rustdoc", "rustdoc"],
+  ["workspace.lints.clippy", "clippy"],
+];
+
+/**
  * `dead_code` suppressions anywhere under `crates/`.
  *
  * `RUST_STYLE.md` puts the fix before the suppression and forbids suppressing
@@ -131,6 +152,42 @@ function tomlSectionKeys(content, section) {
   const end = rest.search(/^\s*\[/m);
   const block = end === -1 ? rest : rest.slice(0, end);
   return [...block.matchAll(/^\s*([A-Za-z0-9_-]+)\s*=/gm)].map((match) => match[1]);
+}
+
+/**
+ * Extract `key = value` entries from a TOML `[section]` block.
+ *
+ * Like [`tomlSectionKeys`], but keeps the literal value so a lint table can be
+ * compared exactly.
+ */
+function tomlSectionEntries(content, section) {
+  const match = content.match(new RegExp(`^\\s*\\[${section}\\]\\s*$`, "m"));
+  if (match === null) {
+    return [];
+  }
+  const newline = content.indexOf("\n", match.index + match[0].length);
+  if (newline === -1) {
+    return [];
+  }
+  const rest = content.slice(newline + 1);
+  const end = rest.search(/^\s*\[/m);
+  const block = end === -1 ? rest : rest.slice(0, end);
+  return [...block.matchAll(/^\s*([A-Za-z0-9_-]+)\s*=\s*(.+)$/gm)].map((match) => [
+    match[1],
+    match[2].trim(),
+  ]);
+}
+
+/** Workspace lint tables, as `<table>.<key>`, for exact comparison. */
+function workspaceLintEntries(root) {
+  const workspace = readFileSync(join(root, "Cargo.toml"), "utf8");
+  const entries = new Map();
+  for (const [section, table] of WORKSPACE_LINT_TABLES) {
+    for (const [key, value] of tomlSectionEntries(workspace, section)) {
+      entries.set(`${table}.${key}`, value);
+    }
+  }
+  return entries;
 }
 
 /**
@@ -311,8 +368,52 @@ export function runChecks(root) {
     if (!/^\s*edition\.workspace\s*=\s*true\s*$/m.test(cargoText)) {
       errors.push(`${crate}: edition must come from the workspace (edition 2024)`);
     }
-    if (!hasWorkspaceLints(cargoText)) {
+    if (crate === UNSAFE_WAIVER_CRATE) {
+      // ADR 0041: Cargo cannot mix `lints.workspace = true` with an override,
+      // so the waiver crate restates the workspace lint table by hand with
+      // `unsafe_code` lowered to `deny`. Any drift from the workspace table,
+      // any missing lint, or any extra lint fails here — the inheritance the
+      // other crates get automatically is checked explicitly for this one.
+      if (hasWorkspaceLints(cargoText)) {
+        errors.push(
+          `${crate}: the ADR 0041 waiver crate must restate the workspace lints, not inherit them`,
+        );
+      }
+      const expected = workspaceLintEntries(root);
+      expected.set("rust.unsafe_code", '"deny"');
+      const actual = new Map();
+      for (const [section, table] of [
+        ["lints.rust", "rust"],
+        ["lints.rustdoc", "rustdoc"],
+        ["lints.clippy", "clippy"],
+      ]) {
+        for (const [key, value] of tomlSectionEntries(cargoText, section)) {
+          actual.set(`${table}.${key}`, value);
+        }
+      }
+      for (const [key, value] of expected) {
+        if (actual.get(key) !== value) {
+          errors.push(
+            `${crate}: ADR 0041 lint ${key} must be ${value}, found ${actual.get(key) ?? "nothing"}`,
+          );
+        }
+      }
+      for (const key of actual.keys()) {
+        if (!expected.has(key)) {
+          errors.push(`${crate}: ADR 0041 lint table must not add ${key}`);
+        }
+      }
+    } else if (!hasWorkspaceLints(cargoText)) {
       errors.push(`${crate}: workspace lints must be enabled`);
+    }
+    for (const [, value] of cargoText.matchAll(
+      /^\s*(?:rust\.)?unsafe_code\s*=\s*"([^"]+)"\s*$/gm,
+    )) {
+      if (crate !== UNSAFE_WAIVER_CRATE || value !== "deny") {
+        errors.push(
+          `${crate}: only ${UNSAFE_WAIVER_CRATE} may set unsafe_code, and only to "deny" (ADR 0041); found "${value}"`,
+        );
+      }
     }
     if (!/^\s*publish\s*=\s*false\s*$/m.test(cargoText)) {
       errors.push(`${crate}: private crates must set publish = false`);
@@ -443,8 +544,35 @@ export function runChecks(root) {
           `${source}: siralos-core language modules must stay GDScript-semantic-neutral (GDScript/Godot vocabulary present)`,
         );
       }
-      if (UNSAFE_PATTERN.test(content)) {
+      const waiverSource = relative(root, source).split(/[\\/]/).join("/");
+      if (UNSAFE_PATTERN.test(content) && waiverSource !== UNSAFE_WAIVER_FILE) {
         errors.push(`${source}: unsafe Rust is forbidden in the Siralos foundation`);
+      }
+      // ADR 0041: the waiver is one exact file, Windows-only, with a SAFETY
+      // note per unsafe block. A second file carrying the attribute, a waiver
+      // outside Windows, or an unannotated unsafe block all fail here.
+      if (UNSAFE_WAIVER_ALLOW_PATTERN.test(content) && waiverSource !== UNSAFE_WAIVER_FILE) {
+        errors.push(`${source}: only ${UNSAFE_WAIVER_FILE} may allow unsafe_code (ADR 0041)`);
+      }
+      if (waiverSource === UNSAFE_WAIVER_FILE) {
+        if (!UNSAFE_WAIVER_ALLOW_PATTERN.test(content)) {
+          errors.push(`${source}: the ADR 0041 waiver file must declare #[allow(unsafe_code)]`);
+        }
+        if (!/#!?\[cfg\(windows\)\]/.test(content)) {
+          errors.push(`${source}: the ADR 0041 waiver file must be gated to Windows`);
+        }
+        const unsafeBlocks = (content.match(UNSAFE_BLOCK_PATTERN) ?? []).length;
+        const safetyNotes = (content.match(SAFETY_COMMENT_PATTERN) ?? []).length;
+        if (unsafeBlocks === 0) {
+          errors.push(
+            `${source}: the ADR 0041 waiver file declares the allowance but contains no unsafe block`,
+          );
+        }
+        if (safetyNotes < unsafeBlocks) {
+          errors.push(
+            `${source}: every unsafe block in the ADR 0041 waiver file needs a // SAFETY: note (${safetyNotes} notes for ${unsafeBlocks} blocks)`,
+          );
+        }
       }
       if (DEAD_CODE_ALLOW_PATTERN.test(content)) {
         errors.push(
