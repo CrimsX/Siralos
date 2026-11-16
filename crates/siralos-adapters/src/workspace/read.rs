@@ -282,15 +282,39 @@ pub fn read_file(
             };
         }
     };
+    project_read_bytes(
+        &bytes,
+        resolved.workspace_relative_path,
+        input,
+        limits,
+        revisions,
+        cancelled,
+    )
+}
+
+/// Project already-read file bytes into the exact-read outcome.
+///
+/// The ordinary pathname route and the handle-bound route both call this, so
+/// the binary/UTF-8 refusals, the complete-file SHA-256, revision issuance,
+/// the non-exact mode dispositions, and the line-range projection are
+/// identical by construction rather than by a parallel implementation.
+fn project_read_bytes(
+    bytes: &[u8],
+    relative: String,
+    input: &ReadInput,
+    limits: &WorkspaceLimits,
+    mut revisions: Option<&mut WorkspaceRevisionRegistry>,
+    cancelled: bool,
+) -> ReadOutcome {
     if cancelled {
         return ReadOutcome::Cancelled;
     }
-    if looks_binary(&bytes) {
+    if looks_binary(bytes) {
         return ReadOutcome::Failed {
             message: "File appears to be binary.".to_owned(),
         };
     }
-    let text = match decode_utf8(&bytes) {
+    let text = match decode_utf8(bytes) {
         Some(text) => text,
         None => {
             return ReadOutcome::Failed {
@@ -298,8 +322,7 @@ pub fn read_file(
             };
         }
     };
-    let sha256 = siralos_core::identity::sha256_hex(&bytes);
-    let relative = resolved.workspace_relative_path.clone();
+    let sha256 = siralos_core::identity::sha256_hex(bytes);
     let revision =
         revisions.as_mut().map(|registry| registry.issue(&relative, &sha256));
     if let Some(registry) = revisions.as_mut() {
