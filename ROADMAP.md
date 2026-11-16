@@ -1182,22 +1182,27 @@ route's result including the complete-file hash of the authorized bytes; a
 policy-denied file and a protected path refuse before the walk begins; with
 the trusted root handle acquired first and a normal read proven, a junction
 replacing the parent folder between requests refuses with a denial instead of
-reading the outside content; and a held parent handle makes Windows refuse both
-renaming and removing that directory, so it cannot be replaced while a scoped
-read holds it.
+reading the outside content; and holding the parent with a no-follow open from
+the trusted root makes the platform refuse a rename of that directory with a
+sharing violation (`os error 32`), while the same rename succeeds once the
+handle is dropped.
 
 Unverified for this proof: no Unix run (the slice targets Windows, and no
 supported handle-to-name query is used there, so the route refuses by
-construction); and the redirected-leaf case could not be exercised on this
-machine — creating a file symlink needs a privilege it does not have, and a
-directory junction is not a valid substitute for a file-link claim, so that row
-is unverified rather than passed.
+construction); and the redirected-leaf case, which is an opt-in ignored test
+because the claim needs a real file symlink. On this host that fixture cannot
+even be created — the opt-in run fails with `os error 1314` ("a required
+privilege is not held by the client") — so the row stays unverified rather than
+passing, and the ignored test fails loudly with a setup message instead of
+counting a missing fixture as a pass. On a host where file symlinks are
+permitted: `cargo test --locked -p siralos-adapters --lib
+the_handle_bound_read_refuses_a_redirected_leaf -- --ignored --nocapture`.
 
 _Verification._ `npm run check` passes end to end on this tree (siralos-adapters
-548, domain-conformance 28, siralos-cli 436, siralos-core 686, siralos-harness
-80 with 2 ignored — 1,778 passed, 0 failed), and `npm run check:differential`
-holds **351/351 applicable required** v92 parity with four explicit platform
-skips and one accepted informational deviation.
+547 with 1 ignored, domain-conformance 28, siralos-cli 436, siralos-core 686,
+siralos-harness 80 with 2 ignored — 1,777 passed, 3 ignored, 0 failed), and
+`npm run check:differential` holds **351/351 applicable required** v92 parity
+with four explicit platform skips and one accepted informational deviation.
 
 Unverified platform behavior: the Windows case-variant denial is exercised by a
 Windows-only adapter test; Unix and macOS case folding is covered only by the
