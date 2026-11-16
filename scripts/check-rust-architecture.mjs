@@ -178,16 +178,53 @@ function tomlSectionEntries(content, section) {
   ]);
 }
 
-/** Workspace lint tables, as `<table>.<key>`, for exact comparison. */
-function workspaceLintEntries(root) {
-  const workspace = readFileSync(join(root, "Cargo.toml"), "utf8");
-  const entries = new Map();
+/**
+ * ADR 0041 lint-table rule.
+ *
+ * The workspace must keep `unsafe_code = "forbid"`; the waiver crate must
+ * restate every workspace lint with `unsafe_code` lowered to `deny`, add no
+ * lint of its own, and drift from no other value. A missing or different root
+ * value fails even when the crate table looks right — the exception is only
+ * valid under the forbid posture.
+ *
+ * Pure over the two manifests so the rule can be exercised against fixtures.
+ */
+export function unsafeWaiverLintErrors(workspaceCargoText, crateCargoText) {
+  const errors = [];
+  const expected = new Map();
   for (const [section, table] of WORKSPACE_LINT_TABLES) {
-    for (const [key, value] of tomlSectionEntries(workspace, section)) {
-      entries.set(`${table}.${key}`, value);
+    for (const [key, value] of tomlSectionEntries(workspaceCargoText, section)) {
+      expected.set(`${table}.${key}`, value);
     }
   }
-  return entries;
+  const rootRule = expected.get("rust.unsafe_code");
+  if (rootRule !== '"forbid"') {
+    errors.push(
+      `Cargo.toml must keep rust.unsafe_code = "forbid" for the ADR 0041 exception to be valid (found ${rootRule ?? "nothing"})`,
+    );
+  }
+  expected.set("rust.unsafe_code", '"deny"');
+  const actual = new Map();
+  for (const [section, table] of [
+    ["lints.rust", "rust"],
+    ["lints.rustdoc", "rustdoc"],
+    ["lints.clippy", "clippy"],
+  ]) {
+    for (const [key, value] of tomlSectionEntries(crateCargoText, section)) {
+      actual.set(`${table}.${key}`, value);
+    }
+  }
+  for (const [key, value] of expected) {
+    if (actual.get(key) !== value) {
+      errors.push(`ADR 0041 lint ${key} must be ${value}, found ${actual.get(key) ?? "nothing"}`);
+    }
+  }
+  for (const key of actual.keys()) {
+    if (!expected.has(key)) {
+      errors.push(`ADR 0041 lint table must not add ${key}`);
+    }
+  }
+  return errors;
 }
 
 /**
@@ -371,37 +408,15 @@ export function runChecks(root) {
     if (crate === UNSAFE_WAIVER_CRATE) {
       // ADR 0041: Cargo cannot mix `lints.workspace = true` with an override,
       // so the waiver crate restates the workspace lint table by hand with
-      // `unsafe_code` lowered to `deny`. Any drift from the workspace table,
-      // any missing lint, or any extra lint fails here — the inheritance the
-      // other crates get automatically is checked explicitly for this one.
+      // `unsafe_code` lowered to `deny`.
       if (hasWorkspaceLints(cargoText)) {
         errors.push(
           `${crate}: the ADR 0041 waiver crate must restate the workspace lints, not inherit them`,
         );
       }
-      const expected = workspaceLintEntries(root);
-      expected.set("rust.unsafe_code", '"deny"');
-      const actual = new Map();
-      for (const [section, table] of [
-        ["lints.rust", "rust"],
-        ["lints.rustdoc", "rustdoc"],
-        ["lints.clippy", "clippy"],
-      ]) {
-        for (const [key, value] of tomlSectionEntries(cargoText, section)) {
-          actual.set(`${table}.${key}`, value);
-        }
-      }
-      for (const [key, value] of expected) {
-        if (actual.get(key) !== value) {
-          errors.push(
-            `${crate}: ADR 0041 lint ${key} must be ${value}, found ${actual.get(key) ?? "nothing"}`,
-          );
-        }
-      }
-      for (const key of actual.keys()) {
-        if (!expected.has(key)) {
-          errors.push(`${crate}: ADR 0041 lint table must not add ${key}`);
-        }
+      const workspaceText = readFileSync(join(root, "Cargo.toml"), "utf8");
+      for (const message of unsafeWaiverLintErrors(workspaceText, cargoText)) {
+        errors.push(`${crate}: ${message}`);
       }
     } else if (!hasWorkspaceLints(cargoText)) {
       errors.push(`${crate}: workspace lints must be enabled`);
