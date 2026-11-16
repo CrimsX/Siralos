@@ -104,20 +104,28 @@ impl Tool for WorkspaceListTool {
                 message: "Listing was cancelled.".to_owned(),
             };
         }
-        map_list_outcome(list_directory(
-            &self.root,
-            &requested,
-            &WORKSPACE_LIMITS,
-            &self.policy,
-        ))
+        map_list_outcome(
+            list_directory(
+                &self.root,
+                &requested,
+                &WORKSPACE_LIMITS,
+                &self.policy,
+            ),
+            cancellation,
+        )
     }
 }
 
 /// Project one [`ListOutcome`] onto the tool result surface.
 ///
 /// The pathname listing and the handle-bound listing share this, so entry JSON,
-/// the summary, and the truncated flag cannot drift apart.
-fn map_list_outcome(outcome: ListOutcome) -> ToolExecutionResult {
+/// the summary, and the truncated flag cannot drift apart. Cancellation is
+/// checked in the success arm only: the frontends must still receive a denial
+/// or failure that was decided before the signal arrived.
+fn map_list_outcome(
+    outcome: ListOutcome,
+    cancellation: CancellationSignal<'_>,
+) -> ToolExecutionResult {
     match outcome {
         ListOutcome::Denied { message } => {
             ToolExecutionResult::Denied { message }
@@ -126,6 +134,11 @@ fn map_list_outcome(outcome: ListOutcome) -> ToolExecutionResult {
             ToolExecutionResult::Failed { message }
         }
         ListOutcome::Success { path, entries, truncated } => {
+            if cancellation.is_cancelled() {
+                return ToolExecutionResult::Cancelled {
+                    message: "Listing was cancelled.".to_owned(),
+                };
+            }
             let output_entries: Vec<Value> = entries
                 .into_iter()
                 .map(|entry| match entry.kind {
@@ -739,7 +752,7 @@ impl Tool for ScopedListTool {
                 message: "Listing was cancelled.".to_owned(),
             };
         }
-        map_list_outcome(self.list_handle_bound(&requested))
+        map_list_outcome(self.list_handle_bound(&requested), cancellation)
     }
 }
 
@@ -1738,19 +1751,40 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn the_handle_bound_list_starts_each_scan_at_the_first_entry() {
-        // Windows resumes enumeration per handle, so a second scan that did
-        // not restart would return a short or empty list.
+        use crate::workspace::handle_dir;
+
+        // Windows resumes enumeration on the same handle across calls, so two
+        // sequential scans of ONE held handle must both begin at the first
+        // entry. Two tool calls would open two handles and prove nothing.
         let fixture = PolicyFixture::new();
-        let token = CancellationToken::new();
-        let tool = scoped_list(&fixture.root, ReadPolicy::allow_all());
-        let first = scoped_listed_names(
-            tool.execute(&json!({ "path": "allowed" }), token.signal()),
+        let dir = cap_std::fs::Dir::open_ambient_dir(
+            fixture.root.join("allowed"),
+            cap_std::ambient_authority(),
+        )
+        .expect("held directory handle");
+        let first = handle_dir::entries(&dir, 10).expect("first scan");
+        let second = handle_dir::entries(&dir, 10).expect("second scan");
+        let names =
+            |scan: &(Vec<crate::workspace::handle_dir::HandleEntry>, bool)| {
+                scan.0
+                    .iter()
+                    .map(|entry| entry.name.clone())
+                    .collect::<Vec<_>>()
+            };
+        assert!(!first.0.is_empty(), "the fixture must list entries");
+        assert_eq!(
+            names(&first),
+            names(&second),
+            "a sequential scan of a held handle must restart at the first entry"
         );
-        let second = scoped_listed_names(
-            tool.execute(&json!({ "path": "allowed" }), token.signal()),
+        assert_eq!(
+            names(&first),
+            vec![
+                "note.txt".to_owned(),
+                "secret.txt".to_owned(),
+                "sub".to_owned()
+            ]
         );
-        assert!(!first.is_empty(), "the fixture must list entries");
-        assert_eq!(first, second);
     }
 
     #[cfg(windows)]
@@ -1797,7 +1831,7 @@ mod tests {
         // A long name makes the single record larger than the first buffer, so
         // the call must report ERROR_MORE_DATA instead of returning a partial
         // listing. The buffer is still above the API's minimum length, which is
-        // a different rejection (`ERROR_BAD_LENGTH`).
+        // a different rejection.
         let long_name = format!("{}.txt", "n".repeat(120));
         fs::write(root.join(&long_name), b"payload").unwrap();
         let dir = cap_std::fs::Dir::open_ambient_dir(
@@ -1805,12 +1839,93 @@ mod tests {
             cap_std::ambient_authority(),
         )
         .expect("directory handle");
-        let (entries, _) =
-            handle_dir::entries_with_initial_buffer(&dir, 10, 200)
-                .expect("the buffer must grow and the scan must finish");
+        let (entries, _) = handle_dir::entries_with_limits(
+            &dir,
+            10,
+            200,
+            handle_dir::DEFAULT_MAX_BUFFER_BYTES,
+        )
+        .expect("the buffer must grow and the scan must finish");
         let names: Vec<&str> =
             entries.iter().map(|entry| entry.name.as_str()).collect();
         let _ = fs::remove_dir_all(&root);
         assert_eq!(names, vec![long_name.as_str()]);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_handle_enumeration_refuses_when_the_ceiling_is_reached() {
+        use crate::workspace::handle_dir;
+
+        let root = scratch_dir("enumeration-ceiling");
+        // Same long-named record as the growth test, but with a ceiling equal
+        // to the first buffer: Windows asks for more space and the scan refuses
+        // instead of growing past its bound.
+        let long_name = format!("{}.txt", "n".repeat(120));
+        fs::write(root.join(&long_name), b"payload").unwrap();
+        let dir = cap_std::fs::Dir::open_ambient_dir(
+            &root,
+            cap_std::ambient_authority(),
+        )
+        .expect("directory handle");
+        let error = handle_dir::entries_with_limits(&dir, 10, 200, 200)
+            .expect_err("the ceiling must refuse growth");
+        let _ = fs::remove_dir_all(&root);
+        assert!(
+            error.to_string().contains("exceeded its buffer bound"),
+            "{error}"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_handle_enumeration_validates_the_initial_buffer_first() {
+        use crate::workspace::handle_dir;
+
+        let fixture = PolicyFixture::new();
+        let dir = cap_std::fs::Dir::open_ambient_dir(
+            fixture.root.join("allowed"),
+            cap_std::ambient_authority(),
+        )
+        .expect("directory handle");
+        // Below the API minimum, and above the ceiling: both refuse before any
+        // allocation or kernel call.
+        let too_small = handle_dir::entries_with_limits(&dir, 10, 8, 4096)
+            .expect_err("below the minimum");
+        assert!(
+            too_small.to_string().contains("below the minimum"),
+            "{too_small}"
+        );
+        let over_ceiling =
+            handle_dir::entries_with_limits(&dir, 10, 4096, 1024)
+                .expect_err("above the ceiling");
+        assert!(
+            over_ceiling.to_string().contains("exceeds its ceiling"),
+            "{over_ceiling}"
+        );
+    }
+
+    #[test]
+    fn a_cancelled_signal_after_enumeration_reports_cancelled() {
+        // The success arm checks the signal after enumeration and before the
+        // result is projected, so a listing that completed is not reported as
+        // success once the frontend cancelled.
+        let token = CancellationToken::new();
+        token.cancel();
+        let outcome = crate::workspace::ListOutcome::Success {
+            path: ".".to_owned(),
+            entries: Vec::new(),
+            truncated: false,
+        };
+        match super::map_list_outcome(outcome, token.signal()) {
+            ToolExecutionResult::Cancelled { message } => {
+                assert_eq!(message, "Listing was cancelled.");
+            }
+            other => {
+                panic!(
+                    "a cancelled listing must report cancellation: {other:?}"
+                );
+            }
+        }
     }
 }
