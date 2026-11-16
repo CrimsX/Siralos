@@ -14,6 +14,7 @@ use crate::workspace::fs::{
 };
 use crate::workspace::resolve::resolve_workspace_path;
 
+use siralos_core::tool::permission::ReadPolicy;
 use siralos_core::workspace::bounds::WorkspaceLimits;
 
 use std::path::Path;
@@ -74,6 +75,7 @@ pub fn list_directory(
     root: &Path,
     requested: &str,
     limits: &WorkspaceLimits,
+    policy: &ReadPolicy,
 ) -> ListOutcome {
     let resolved = match resolve_workspace_path(root, requested) {
         Ok(resolved) => resolved,
@@ -97,6 +99,14 @@ pub fn list_directory(
                 "Path is protected from model-facing workspace inspection."
                     .to_owned(),
         };
+    }
+    // Host read policy: the requested directory is decided before it is
+    // opened, and each child is decided before it is even statted.
+    if let Err(reason) = crate::workspace::authorize_read(
+        &resolved.workspace_relative_path,
+        policy,
+    ) {
+        return ListOutcome::Denied { message: reason };
     }
     let metadata = match std::fs::symlink_metadata(&resolved.absolute_path) {
         Ok(metadata) => metadata,
@@ -127,7 +137,10 @@ pub fn list_directory(
             } else {
                 format!("{}/{}", resolved.workspace_relative_path, name)
             };
+            let permitted =
+                crate::workspace::authorize_read(&relative, policy).is_ok();
             if !excluded
+                && permitted
                 && !name.starts_with(MUTATION_TEMP_PREFIX)
                 && !is_model_protected_workspace_path(&relative)
             {
@@ -235,6 +248,7 @@ fn enumerate_bounded(
 mod tests {
     use super::{EntryKind, ListOutcome, list_directory};
     use crate::test_support::unique;
+    use siralos_core::tool::permission::ReadPolicy;
     use siralos_core::workspace::bounds::WORKSPACE_LIMITS;
 
     #[test]
@@ -251,7 +265,12 @@ mod tests {
         std::fs::create_dir_all(base.join("node_modules")).unwrap();
         std::fs::write(base.join("node_modules/pkg.js"), b"z").unwrap();
         std::fs::write(base.join(".siralos-mutation-x.tmp"), b"t").unwrap();
-        let outcome = list_directory(&base, ".", &WORKSPACE_LIMITS);
+        let outcome = list_directory(
+            &base,
+            ".",
+            &WORKSPACE_LIMITS,
+            &ReadPolicy::allow_all(),
+        );
         let ListOutcome::Success { entries, truncated, path } = outcome else {
             panic!("listing failed: {outcome:?}");
         };
@@ -275,11 +294,21 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
         std::fs::create_dir_all(&base).unwrap();
         assert!(matches!(
-            list_directory(&base, "node_modules", &WORKSPACE_LIMITS),
+            list_directory(
+                &base,
+                "node_modules",
+                &WORKSPACE_LIMITS,
+                &ReadPolicy::allow_all()
+            ),
             ListOutcome::Denied { .. },
         ));
         assert!(matches!(
-            list_directory(&base, "../x", &WORKSPACE_LIMITS),
+            list_directory(
+                &base,
+                "../x",
+                &WORKSPACE_LIMITS,
+                &ReadPolicy::allow_all()
+            ),
             ListOutcome::Denied { .. },
         ));
         let _ = std::fs::remove_dir_all(&base);
@@ -298,9 +327,12 @@ mod tests {
         std::fs::write(base.join(".env"), b"SECRET=value").unwrap();
         std::fs::write(base.join("visible.txt"), b"ok").unwrap();
 
-        let ListOutcome::Success { entries, .. } =
-            list_directory(&base, ".", &WORKSPACE_LIMITS)
-        else {
+        let ListOutcome::Success { entries, .. } = list_directory(
+            &base,
+            ".",
+            &WORKSPACE_LIMITS,
+            &ReadPolicy::allow_all(),
+        ) else {
             panic!("listing failed");
         };
         assert_eq!(
@@ -311,7 +343,12 @@ mod tests {
             vec!["visible.txt"]
         );
         assert!(matches!(
-            list_directory(&base, "siralos.toml", &WORKSPACE_LIMITS),
+            list_directory(
+                &base,
+                "siralos.toml",
+                &WORKSPACE_LIMITS,
+                &ReadPolicy::allow_all()
+            ),
             ListOutcome::Denied { .. }
         ));
         let _ = std::fs::remove_dir_all(&base);

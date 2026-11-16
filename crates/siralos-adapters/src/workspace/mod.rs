@@ -36,3 +36,30 @@ pub use read::{ReadInput, ReadMode, ReadOutcome, read_file};
 pub use resolve::{ResolvedWorkspacePath, resolve_workspace_path};
 pub use root::{WorkspaceRootError, resolve_workspace_root};
 pub use search::{SearchOutcome, TruncationReason, search};
+
+use siralos_core::tool::permission::{PermissionDecision, ReadPolicy};
+use siralos_core::workspace::path::WorkspaceRelativePath;
+
+/// Apply one Host read policy to a resolved workspace-relative path.
+///
+/// This is the single bridge between the core decision and every workspace
+/// read adapter: `read_file`, `list_directory`, and `search` all call it with
+/// the path the containment resolver produced, so the rule is evaluated
+/// against the same path the existing security checks use. `Err` carries the
+/// decision's own reason; the caller reports it as a denial and performs no
+/// I/O.
+///
+/// It narrows only. Containment, excluded directories, and the protected-path
+/// classifiers are decided before this call and are unaffected by it.
+pub(crate) fn authorize_read(
+    relative: &str,
+    policy: &ReadPolicy,
+) -> Result<(), String> {
+    let target = WorkspaceRelativePath::parse(relative).map_err(|_| {
+        "Path is not a valid workspace-relative path.".to_owned()
+    })?;
+    match policy.decide(&target, fs::is_case_insensitive_platform()) {
+        PermissionDecision::Allow => Ok(()),
+        decision => Err(decision.reason().to_owned()),
+    }
+}

@@ -16,6 +16,7 @@ use crate::workspace::fs::{
 use crate::workspace::resolve::resolve_workspace_path;
 
 use siralos_core::provider::CancellationSignal;
+use siralos_core::tool::permission::ReadPolicy;
 use siralos_core::workspace::bounds::WorkspaceLimits;
 
 use std::path::{Path, PathBuf};
@@ -195,9 +196,10 @@ pub fn search(
     input: &SearchInput,
     limits: &WorkspaceLimits,
     cancelled: bool,
+    policy: &ReadPolicy,
 ) -> SearchOutcome {
     let control = FrozenSearchCancellation(cancelled);
-    search_with_control(root, input, limits, &control)
+    search_with_control(root, input, limits, &control, policy)
 }
 
 /// Search while observing a live Host cancellation signal.
@@ -209,8 +211,9 @@ pub(crate) fn search_with_cancellation(
     input: &SearchInput,
     limits: &WorkspaceLimits,
     cancellation: CancellationSignal<'_>,
+    policy: &ReadPolicy,
 ) -> SearchOutcome {
-    search_with_control(root, input, limits, &cancellation)
+    search_with_control(root, input, limits, &cancellation, policy)
 }
 
 fn search_with_control<C: SearchCancellation>(
@@ -218,6 +221,7 @@ fn search_with_control<C: SearchCancellation>(
     input: &SearchInput,
     limits: &WorkspaceLimits,
     control: &C,
+    policy: &ReadPolicy,
 ) -> SearchOutcome {
     let resolved = match resolve_workspace_path(root, &input.path) {
         Ok(resolved) => resolved,
@@ -241,6 +245,13 @@ fn search_with_control<C: SearchCancellation>(
                 "Path is protected from model-facing workspace inspection."
                     .to_owned(),
         };
+    }
+    // Host read policy: the requested subtree is decided before traversal.
+    if let Err(reason) = crate::workspace::authorize_read(
+        &resolved.workspace_relative_path,
+        policy,
+    ) {
+        return SearchOutcome::Denied { message: reason };
     }
     if control.is_cancelled() {
         return SearchOutcome::Cancelled;
@@ -354,6 +365,13 @@ fn search_with_control<C: SearchCancellation>(
             }
             let relative = child_relative_path(&directory.relative, &name);
             if is_model_protected_workspace_path(&relative) {
+                skipped_files += 1;
+                continue;
+            }
+            // Host read policy: a denied directory is never descended into
+            // and a denied file is never opened. Both are skipped here, before
+            // the metadata read and long before any content read.
+            if crate::workspace::authorize_read(&relative, policy).is_err() {
                 skipped_files += 1;
                 continue;
             }
@@ -521,6 +539,7 @@ mod tests {
         parse_search_input, search, search_with_control,
     };
     use crate::test_support::unique;
+    use siralos_core::tool::permission::ReadPolicy;
     use siralos_core::workspace::bounds::WORKSPACE_LIMITS;
     use std::cell::Cell;
 
@@ -554,9 +573,13 @@ mod tests {
             path: ".".to_owned(),
             max_results: WORKSPACE_LIMITS.max_search_matches,
         };
-        let SearchOutcome::Success { matches, truncated, .. } =
-            search(&base, &input, &WORKSPACE_LIMITS, false)
-        else {
+        let SearchOutcome::Success { matches, truncated, .. } = search(
+            &base,
+            &input,
+            &WORKSPACE_LIMITS,
+            false,
+            &ReadPolicy::allow_all(),
+        ) else {
             panic!("search failed");
         };
         assert!(!truncated);
@@ -583,7 +606,13 @@ mod tests {
             truncation_reason,
             matches,
             ..
-        } = search(&base, &limited, &WORKSPACE_LIMITS, false)
+        } = search(
+            &base,
+            &limited,
+            &WORKSPACE_LIMITS,
+            false,
+            &ReadPolicy::allow_all(),
+        )
         else {
             panic!("search failed");
         };
@@ -621,6 +650,7 @@ mod tests {
             &input,
             &WORKSPACE_LIMITS,
             &cancellation,
+            &ReadPolicy::allow_all(),
         );
         assert!(matches!(outcome, SearchOutcome::Cancelled));
         assert!(cancellation.checks.get() > 16);
@@ -636,7 +666,13 @@ mod tests {
             max_results: 10,
         };
         assert!(matches!(
-            search(&base, &excluded, &WORKSPACE_LIMITS, false),
+            search(
+                &base,
+                &excluded,
+                &WORKSPACE_LIMITS,
+                false,
+                &ReadPolicy::allow_all()
+            ),
             SearchOutcome::Denied { .. },
         ));
         assert!(

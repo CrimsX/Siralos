@@ -254,6 +254,9 @@ impl EffectMediator {
                     &limits,
                     None,
                     self.cancelled,
+                    // Module host effects are gated by capability grants, not
+                    // by the model-facing path policy.
+                    &siralos_core::tool::permission::ReadPolicy::allow_all(),
                 ) {
                     crate::workspace::read::ReadOutcome::Success {
                         content,

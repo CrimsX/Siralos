@@ -339,6 +339,7 @@ fn read_record(root: &Path, input: &Value) -> Result<Value, HarnessError> {
             &WORKSPACE_LIMITS,
             Some(&mut registry),
             false,
+            &ReadPolicy::allow_all(),
         );
         match outcome {
             ReadOutcome::Success {
@@ -418,7 +419,7 @@ fn read_record(root: &Path, input: &Value) -> Result<Value, HarnessError> {
         match parse_read_input(entry) {
             Ok(parsed) => {
                 let outcome =
-                    read_file(root, &parsed, &WORKSPACE_LIMITS, None, true);
+                    read_file(root, &parsed, &WORKSPACE_LIMITS, None, true, &ReadPolicy::allow_all());
                 match outcome {
                     ReadOutcome::Cancelled => {
                         reads.push(json!({ "path": request_path, "status": "cancelled" }));
@@ -447,7 +448,7 @@ fn list_record(root: &Path, input: &Value) -> Result<Value, HarnessError> {
                 continue;
             }
         };
-        let outcome = list_directory(root, &requested, &WORKSPACE_LIMITS);
+        let outcome = list_directory(root, &requested, &WORKSPACE_LIMITS, &ReadPolicy::allow_all());
         match outcome {
             ListOutcome::Success { path, entries, truncated } => {
                 let entries: Vec<Value> = entries
@@ -522,7 +523,7 @@ fn search_record(root: &Path, input: &Value) -> Result<Value, HarnessError> {
                 continue;
             }
         };
-        let outcome = search(root, &parsed, &WORKSPACE_LIMITS, false);
+        let outcome = search(root, &parsed, &WORKSPACE_LIMITS, false, &ReadPolicy::allow_all());
         match outcome {
             SearchOutcome::Success {
                 query,
@@ -622,6 +623,7 @@ fn prepare_record(root: &Path, input: &Value) -> Result<Value, HarnessError> {
         &WORKSPACE_LIMITS,
         None,
         false,
+        &ReadPolicy::allow_all(),
     );
     let workspace_sha256 = match verify {
         ReadOutcome::Success { sha256, .. } => sha256,
@@ -692,6 +694,7 @@ fn apply_record(root: &Path, input: &Value) -> Result<Value, HarnessError> {
         &WORKSPACE_LIMITS,
         None,
         false,
+        &ReadPolicy::allow_all(),
     );
     let workspace_sha256 = match verify {
         ReadOutcome::Success { sha256, .. } => sha256,

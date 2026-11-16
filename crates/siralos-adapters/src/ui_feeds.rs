@@ -10,6 +10,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use siralos_core::tool::permission::ReadPolicy;
 use siralos_core::tool::{
     PermissionDecision, PermissionPolicy, RegisteredToolInfo,
     evaluate_permission,
@@ -174,8 +175,12 @@ fn resolve_list(
 ) -> Result<Vec<String>, FeedError> {
     reject_unknown_params(params, &["path"], "workspace.list")?;
     let requested = param(params, "path").unwrap_or(".");
-    match list_directory(context.workspace_root, requested, &WORKSPACE_LIMITS)
-    {
+    match list_directory(
+        context.workspace_root,
+        requested,
+        &WORKSPACE_LIMITS,
+        &ReadPolicy::allow_all(),
+    ) {
         ListOutcome::Denied { message } => Err(FeedError::Denied(message)),
         ListOutcome::Failed { message } => Err(FeedError::Denied(message)),
         ListOutcome::Success { path, entries, truncated } => {
@@ -215,7 +220,13 @@ fn resolve_search(
         path: param(params, "path").unwrap_or(".").to_owned(),
         max_results: WORKSPACE_LIMITS.max_search_matches,
     };
-    match search(context.workspace_root, &input, &WORKSPACE_LIMITS, false) {
+    match search(
+        context.workspace_root,
+        &input,
+        &WORKSPACE_LIMITS,
+        false,
+        &ReadPolicy::allow_all(),
+    ) {
         SearchOutcome::InvalidInput { message }
         | SearchOutcome::Denied { message } => Err(FeedError::Denied(message)),
         SearchOutcome::Cancelled => {
