@@ -57,12 +57,17 @@ libc = "=0.2.189"
 
 [dev-dependencies]
 # Handle-relative, no-follow opens for the handle-bound exact-read proof. The
-# route is `#[cfg(test)]` only, and both crates are already resolved in the
-# lockfiles at these exact versions (as transitive dependencies of
-# `wasmtime-wasi`), so nothing new is fetched and no other version moves.
+# route is `#[cfg(test)]` only. The cap crates are already resolved in both
+# lockfiles at compatible versions (the workspace lock resolves 4.0.2, the
+# excluded harness lock resolves 4.0.3), so nothing new is fetched.
 cap-std = "=4.0.2"
 cap-fs-ext = "=4.0.2"
 cap-primitives = "=4.0.2"
+
+[target.'cfg(windows)'.dev-dependencies]
+# Handle-to-name query for the name verification the scoped read performs
+# before reading content. Already resolved in both lockfiles at 0.36.4.
+winx = "=0.36.4"
 
 [features]
 # Harness-only feature for the differential harness's HostCredential test helper

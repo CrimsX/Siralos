@@ -2603,6 +2603,7 @@ dependencies = [
  "toml",
  "wasmtime",
  "wasmtime-wasi",
+ "winx",
 ]
 
 [[package]]
