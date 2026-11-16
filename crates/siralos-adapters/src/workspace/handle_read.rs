@@ -185,21 +185,29 @@ pub(crate) fn read_file_handle_bound(
 
 /// Apply the exclusion, protected-path, and Host read-policy gates.
 fn gate(relative: &str, policy: &ReadPolicy) -> Option<ReadOutcome> {
+    gate_reason(relative, policy)
+        .map(|reason| ReadOutcome::Denied { message: reason })
+}
+
+/// The reason a relative path is refused, if it is.
+///
+/// Shared by the handle-bound read and the handle-bound listing so both apply
+/// the same exclusion, protected-path, and policy gates to the name they
+/// verified against the opened handle.
+pub(crate) fn gate_reason(
+    relative: &str,
+    policy: &ReadPolicy,
+) -> Option<String> {
     if excluded_component(relative, &DEFAULT_EXCLUDED_DIRECTORIES).is_some() {
-        return Some(ReadOutcome::Denied {
-            message: "Path is inside the excluded directory.".to_owned(),
-        });
+        return Some("Path is inside the excluded directory.".to_owned());
     }
     if is_model_protected_workspace_path(relative) {
-        return Some(ReadOutcome::Denied {
-            message:
-                "Path is protected from model-facing workspace inspection."
-                    .to_owned(),
-        });
+        return Some(
+            "Path is protected from model-facing workspace inspection."
+                .to_owned(),
+        );
     }
-    authorize_read(relative, policy)
-        .err()
-        .map(|reason| ReadOutcome::Denied { message: reason })
+    authorize_read(relative, policy).err()
 }
 
 /// Metadata of an OPENED directory handle.
@@ -215,7 +223,7 @@ fn directory_handle_metadata(directory: &Dir) -> Option<std::fs::Metadata> {
 /// non-normal component, or an alternate-data-stream/device spelling. Every
 /// one of those is refused by the caller.
 #[cfg(windows)]
-fn handle_relative_name(
+pub(crate) fn handle_relative_name(
     workspace: &Dir,
     file: &std::fs::File,
 ) -> Option<WorkspaceRelativePath> {
@@ -243,7 +251,7 @@ fn handle_relative_name(
 
 /// No supported handle-to-name query here, so the route refuses.
 #[cfg(not(windows))]
-fn handle_relative_name(
+pub(crate) fn handle_relative_name(
     _workspace: &Dir,
     _file: &std::fs::File,
 ) -> Option<WorkspaceRelativePath> {

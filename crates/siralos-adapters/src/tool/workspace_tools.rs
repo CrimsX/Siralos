@@ -104,62 +104,65 @@ impl Tool for WorkspaceListTool {
                 message: "Listing was cancelled.".to_owned(),
             };
         }
-        match list_directory(
+        map_list_outcome(list_directory(
             &self.root,
             &requested,
             &WORKSPACE_LIMITS,
             &self.policy,
-        ) {
-            ListOutcome::Denied { message } => {
-                ToolExecutionResult::Denied { message }
-            }
-            ListOutcome::Failed { message } => {
-                ToolExecutionResult::Failed { message }
-            }
-            ListOutcome::Success { path, entries, truncated } => {
-                if cancellation.is_cancelled() {
-                    return ToolExecutionResult::Cancelled {
-                        message: "Listing was cancelled.".to_owned(),
-                    };
-                }
-                let output_entries: Vec<Value> = entries
-                    .into_iter()
-                    .map(|entry| match entry.kind {
-                        EntryKind::File { size } => json!({
-                            "name": entry.name,
-                            "path": entry.path,
-                            "type": "file",
-                            "size": size,
-                        }),
-                        EntryKind::Directory => json!({
-                            "name": entry.name,
-                            "path": entry.path,
-                            "type": "directory",
-                        }),
-                        EntryKind::Symlink => json!({
-                            "name": entry.name,
-                            "path": entry.path,
-                            "type": "symlink",
-                        }),
-                        EntryKind::Other => json!({
-                            "name": entry.name,
-                            "path": entry.path,
-                            "type": "other",
-                        }),
-                    })
-                    .collect();
-                let count = output_entries.len();
-                ToolExecutionResult::Success {
-                    output: json!({
-                        "path": path,
-                        "entries": output_entries,
-                        "truncated": truncated,
+        ))
+    }
+}
+
+/// Project one [`ListOutcome`] onto the tool result surface.
+///
+/// The pathname listing and the handle-bound listing share this, so entry JSON,
+/// the summary, and the truncated flag cannot drift apart.
+fn map_list_outcome(outcome: ListOutcome) -> ToolExecutionResult {
+    match outcome {
+        ListOutcome::Denied { message } => {
+            ToolExecutionResult::Denied { message }
+        }
+        ListOutcome::Failed { message } => {
+            ToolExecutionResult::Failed { message }
+        }
+        ListOutcome::Success { path, entries, truncated } => {
+            let output_entries: Vec<Value> = entries
+                .into_iter()
+                .map(|entry| match entry.kind {
+                    EntryKind::File { size } => json!({
+                        "name": entry.name,
+                        "path": entry.path,
+                        "type": "file",
+                        "size": size,
                     }),
-                    summary: format!(
-                        "{count} entries{}",
-                        if truncated { " (truncated)" } else { "" }
-                    ),
-                }
+                    EntryKind::Directory => json!({
+                        "name": entry.name,
+                        "path": entry.path,
+                        "type": "directory",
+                    }),
+                    EntryKind::Symlink => json!({
+                        "name": entry.name,
+                        "path": entry.path,
+                        "type": "symlink",
+                    }),
+                    EntryKind::Other => json!({
+                        "name": entry.name,
+                        "path": entry.path,
+                        "type": "other",
+                    }),
+                })
+                .collect();
+            let count = output_entries.len();
+            ToolExecutionResult::Success {
+                output: json!({
+                    "path": path,
+                    "entries": output_entries,
+                    "truncated": truncated,
+                }),
+                summary: format!(
+                    "{count} entries{}",
+                    if truncated { " (truncated)" } else { "" }
+                ),
             }
         }
     }
@@ -518,6 +521,238 @@ impl Tool for ScopedReadTool {
     }
 }
 
+/// Test-only `workspace.list` adapter that enumerates from the opened
+/// directory handle instead of a reconstructed pathname (Phase 2a proof).
+///
+/// It shares the live `workspace.list` definition, capability, policy, and
+/// result mapping. The only difference is the route: the walk holds a directory
+/// handle, that handle's real name is verified and gated, and the entries come
+/// from `GetFileInformationByHandleEx` on that handle through the ADR 0041
+/// waiver module.
+#[cfg(all(test, windows))]
+pub struct ScopedListTool {
+    inner: WorkspaceListTool,
+    workspace: cap_std::fs::Dir,
+    policy: ReadPolicy,
+}
+
+#[cfg(all(test, windows))]
+impl ScopedListTool {
+    /// Open the workspace directory handle and bind it to a scoped listing.
+    pub fn new(
+        root: &Path,
+        policy: ReadPolicy,
+    ) -> Result<Self, WorkspaceRootError> {
+        let workspace = cap_std::fs::Dir::open_ambient_dir(
+            root,
+            cap_std::ambient_authority(),
+        )
+        .map_err(|_| {
+            WorkspaceRootError::NotAccessible(
+                "workspace handle cannot be opened".to_owned(),
+            )
+        })?;
+        Ok(Self {
+            inner: WorkspaceListTool::with_read_policy(root, policy.clone())?,
+            workspace,
+            policy,
+        })
+    }
+
+    /// Walk to the requested directory and enumerate it from the handle.
+    fn list_handle_bound(&self, requested: &str) -> ListOutcome {
+        use crate::workspace::handle_dir;
+        use crate::workspace::handle_read::{
+            gate_reason, handle_relative_name,
+        };
+        use cap_fs_ext::DirExt;
+
+        let parsed =
+            match siralos_core::workspace::path::WorkspaceRelativePath::parse(
+                requested,
+            ) {
+                Ok(path) => path,
+                Err(rejection) => {
+                    return ListOutcome::Denied {
+                        message: rejection.to_string(),
+                    };
+                }
+            };
+        let requested_name = parsed.as_str().to_owned();
+        if let Some(reason) = gate_reason(&requested_name, &self.policy) {
+            return ListOutcome::Denied { message: reason };
+        }
+
+        // One validated component per no-follow open, verified from the handle.
+        let components = parsed.components();
+        let mut current: Option<cap_std::fs::Dir> = None;
+        for component in &components {
+            let opened = match current.as_ref() {
+                None => self.workspace.open_dir_nofollow(component),
+                Some(directory) => directory.open_dir_nofollow(component),
+            };
+            let directory = match opened {
+                Ok(directory) => directory,
+                Err(error) => {
+                    return ListOutcome::Denied {
+                        message: list_open_refusal(&error),
+                    };
+                }
+            };
+            let metadata = match directory
+                .try_clone()
+                .ok()
+                .and_then(|clone| clone.into_std_file().metadata().ok())
+            {
+                Some(metadata) => metadata,
+                None => {
+                    return ListOutcome::Failed {
+                        message: "Cannot inspect directory.".to_owned(),
+                    };
+                }
+            };
+            if crate::workspace::fs::is_link_or_reparse(&metadata) {
+                return ListOutcome::Denied {
+                    message: "Path crosses a link or reparse point."
+                        .to_owned(),
+                };
+            }
+            if !metadata.is_dir() {
+                return ListOutcome::Failed {
+                    message: "Target is not a directory.".to_owned(),
+                };
+            }
+            current = Some(directory);
+        }
+        let directory = match current.as_ref() {
+            Some(directory) => directory,
+            None => &self.workspace,
+        };
+
+        // Verify the directory's real name from the handle, then gate it.
+        let verified = if components.is_empty() {
+            ".".to_owned()
+        } else {
+            let handle_file = match directory
+                .try_clone()
+                .ok()
+                .map(|clone| clone.into_std_file())
+            {
+                Some(file) => file,
+                None => {
+                    return ListOutcome::Failed {
+                        message: "Cannot inspect directory.".to_owned(),
+                    };
+                }
+            };
+            match handle_relative_name(&self.workspace, &handle_file) {
+                Some(name) => name.as_str().to_owned(),
+                None => {
+                    return ListOutcome::Denied {
+                        message:
+                            "Path cannot be verified from the opened handle."
+                                .to_owned(),
+                    };
+                }
+            }
+        };
+        if let Some(reason) = gate_reason(&verified, &self.policy) {
+            return ListOutcome::Denied { message: reason };
+        }
+
+        // Enumerate the verified handle, then gate each child before it is
+        // named in the result.
+        let bound = WORKSPACE_LIMITS.max_directory_entries;
+        let (found, mut truncated) =
+            match handle_dir::entries(directory, bound + 1) {
+                Ok(found) => found,
+                Err(_) => {
+                    return ListOutcome::Failed {
+                        message: "Cannot list directory.".to_owned(),
+                    };
+                }
+            };
+        let mut names: Vec<(String, String, crate::workspace::EntryKind)> =
+            Vec::new();
+        for entry in found {
+            if entry
+                .name
+                .starts_with(crate::workspace::fs::MUTATION_TEMP_PREFIX)
+            {
+                continue;
+            }
+            let child = if verified == "." {
+                entry.name.clone()
+            } else {
+                format!("{verified}/{}", entry.name)
+            };
+            if gate_reason(&child, &self.policy).is_some() {
+                continue;
+            }
+            let kind = if entry.is_reparse_point() {
+                crate::workspace::EntryKind::Symlink
+            } else if entry.is_directory() {
+                crate::workspace::EntryKind::Directory
+            } else {
+                crate::workspace::EntryKind::File { size: entry.size }
+            };
+            names.push((entry.name, child, kind));
+        }
+        names.sort_by(|left, right| left.0.cmp(&right.0));
+        truncated = truncated || names.len() > bound;
+        names.truncate(bound);
+        let entries: Vec<crate::workspace::ListEntry> = names
+            .into_iter()
+            .map(|(name, path, kind)| crate::workspace::ListEntry {
+                name,
+                path,
+                kind,
+            })
+            .collect();
+        ListOutcome::Success { path: verified, entries, truncated }
+    }
+}
+
+#[cfg(all(test, windows))]
+impl Tool for ScopedListTool {
+    fn definition(&self) -> ToolDefinition {
+        self.inner.definition()
+    }
+
+    fn capability(&self) -> &CapabilityId {
+        self.inner.capability()
+    }
+
+    fn execute(
+        &self,
+        input: &Value,
+        cancellation: CancellationSignal<'_>,
+    ) -> ToolExecutionResult {
+        let requested = match parse_list_input(input) {
+            Ok(path) => path,
+            Err(message) => {
+                return ToolExecutionResult::InvalidInput { message };
+            }
+        };
+        if cancellation.is_cancelled() {
+            return ToolExecutionResult::Cancelled {
+                message: "Listing was cancelled.".to_owned(),
+            };
+        }
+        map_list_outcome(self.list_handle_bound(&requested))
+    }
+}
+
+/// Map one walk/open failure onto the listing surface.
+#[cfg(all(test, windows))]
+fn list_open_refusal(error: &std::io::Error) -> String {
+    match error.raw_os_error() {
+        // ERROR_STOPPED_ON_SYMLINK
+        Some(681) => "Path crosses a link or reparse point.".to_owned(),
+        _ => "Cannot open directory handle-relative.".to_owned(),
+    }
+}
+
 /// The `workspace.search` Tool adapter.
 pub struct WorkspaceSearchTool {
     definition: ToolDefinition,
@@ -706,6 +941,8 @@ mod tests {
     };
     use siralos_core::workspace::path::WorkspaceRelativePath;
 
+    #[cfg(windows)]
+    use super::ScopedListTool;
     #[cfg(windows)]
     use super::ScopedReadTool;
     use super::{
@@ -1415,5 +1652,165 @@ mod tests {
             !matches!(result, ToolExecutionResult::Success { .. }),
             "a redirected leaf must never yield content: {result:?}"
         );
+    }
+
+    /// The scoped (handle-bound) listing adapter over one fixture workspace.
+    #[cfg(windows)]
+    fn scoped_list(
+        root: &std::path::Path,
+        policy: ReadPolicy,
+    ) -> ScopedListTool {
+        ScopedListTool::new(root, policy).expect("workspace handle")
+    }
+
+    /// Names from one successful listing.
+    #[cfg(windows)]
+    fn scoped_listed_names(result: ToolExecutionResult) -> Vec<String> {
+        let ToolExecutionResult::Success { output, .. } = result else {
+            panic!("listing failed: {result:?}");
+        };
+        output["entries"]
+            .as_array()
+            .expect("entries")
+            .iter()
+            .map(|entry| entry["name"].as_str().expect("name").to_owned())
+            .collect()
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_handle_bound_list_matches_the_pathname_list() {
+        // Entries come from `GetFileInformationByHandleEx` on the directory
+        // handle the walk opened (`FileIdBothDirectoryRestartInfo` for the
+        // first call of each scan), not from a reconstructed pathname.
+        let fixture = PolicyFixture::new();
+        let token = CancellationToken::new();
+        let by_name = WorkspaceListTool::with_read_policy(
+            &fixture.root,
+            ReadPolicy::allow_all(),
+        )
+        .unwrap()
+        .execute(&json!({ "path": "allowed" }), token.signal());
+        let by_handle = scoped_list(&fixture.root, ReadPolicy::allow_all())
+            .execute(&json!({ "path": "allowed" }), token.signal());
+        assert_eq!(
+            by_handle, by_name,
+            "both listing routes must project identically"
+        );
+        assert_eq!(
+            scoped_listed_names(by_handle),
+            vec![
+                "note.txt".to_owned(),
+                "secret.txt".to_owned(),
+                "sub".to_owned()
+            ]
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_handle_bound_list_omits_denied_children() {
+        let fixture = PolicyFixture::new();
+        let token = CancellationToken::new();
+        let tool = scoped_list(&fixture.root, PolicyFixture::policy());
+        let names = scoped_listed_names(
+            tool.execute(&json!({ "path": "allowed" }), token.signal()),
+        );
+        assert_eq!(names, vec!["note.txt".to_owned(), "sub".to_owned()]);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_handle_bound_list_omits_protected_entries() {
+        let fixture = PolicyFixture::new();
+        let token = CancellationToken::new();
+        let tool = scoped_list(&fixture.root, ReadPolicy::allow_all());
+        let names = scoped_listed_names(
+            tool.execute(&json!({ "path": "." }), token.signal()),
+        );
+        assert!(names.contains(&"allowed".to_owned()), "{names:?}");
+        assert!(
+            !names.contains(&".git".to_owned()),
+            "protected configuration must stay out of the listing: {names:?}"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_handle_bound_list_starts_each_scan_at_the_first_entry() {
+        // Windows resumes enumeration per handle, so a second scan that did
+        // not restart would return a short or empty list.
+        let fixture = PolicyFixture::new();
+        let token = CancellationToken::new();
+        let tool = scoped_list(&fixture.root, ReadPolicy::allow_all());
+        let first = scoped_listed_names(
+            tool.execute(&json!({ "path": "allowed" }), token.signal()),
+        );
+        let second = scoped_listed_names(
+            tool.execute(&json!({ "path": "allowed" }), token.signal()),
+        );
+        assert!(!first.is_empty(), "the fixture must list entries");
+        assert_eq!(first, second);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_handle_bound_list_refuses_a_redirected_directory() {
+        let fixture = PolicyFixture::new();
+        let outside = scratch_dir("outside-list");
+        fs::write(outside.join("leak.txt"), b"outside content\n").unwrap();
+        let token = CancellationToken::new();
+        let tool = scoped_list(&fixture.root, ReadPolicy::allow_all());
+        let baseline =
+            tool.execute(&json!({ "path": "allowed" }), token.signal());
+        assert!(
+            matches!(baseline, ToolExecutionResult::Success { .. }),
+            "baseline listing before the redirect: {baseline:?}"
+        );
+        fs::remove_dir_all(fixture.root.join("allowed")).unwrap();
+        let junction = make_junction(&fixture.root.join("allowed"), &outside);
+        if !junction {
+            let _ = fs::remove_dir_all(&outside);
+        }
+        assert!(
+            junction,
+            "SETUP FAILURE: could not create the directory junction fixture"
+        );
+        eprintln!(
+            "fixture: directory junction replaced the listed directory between requests"
+        );
+        let result =
+            tool.execute(&json!({ "path": "allowed" }), token.signal());
+        let _ = fs::remove_dir_all(&outside);
+        assert!(
+            matches!(result, ToolExecutionResult::Denied { .. }),
+            "a redirected directory must refuse, not list outside: {result:?}"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_handle_enumeration_grows_its_buffer_on_more_data() {
+        use crate::workspace::handle_dir;
+
+        let root = scratch_dir("enumeration-retry");
+        // A long name makes the single record larger than the first buffer, so
+        // the call must report ERROR_MORE_DATA instead of returning a partial
+        // listing. The buffer is still above the API's minimum length, which is
+        // a different rejection (`ERROR_BAD_LENGTH`).
+        let long_name = format!("{}.txt", "n".repeat(120));
+        fs::write(root.join(&long_name), b"payload").unwrap();
+        let dir = cap_std::fs::Dir::open_ambient_dir(
+            &root,
+            cap_std::ambient_authority(),
+        )
+        .expect("directory handle");
+        let (entries, _) =
+            handle_dir::entries_with_initial_buffer(&dir, 10, 200)
+                .expect("the buffer must grow and the scan must finish");
+        let names: Vec<&str> =
+            entries.iter().map(|entry| entry.name.as_str()).collect();
+        let _ = fs::remove_dir_all(&root);
+        assert_eq!(names, vec![long_name.as_str()]);
     }
 }

@@ -19,6 +19,8 @@ pub mod checkpoint_lifecycle;
 pub mod effects;
 pub mod fs;
 pub mod git;
+#[cfg(all(test, windows))]
+pub(crate) mod handle_dir;
 #[cfg(test)]
 pub(crate) mod handle_read;
 pub mod list;
