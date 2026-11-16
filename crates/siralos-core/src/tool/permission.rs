@@ -168,23 +168,38 @@ pub fn evaluate_permission(
     }
 }
 
+/// What one explicit Read rule targets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReadRuleScope {
+    /// One exact path: the rule matches only when every component matches.
+    File,
+    /// One folder subtree: the rule matches its own path and every descendant.
+    Folder,
+}
+
 /// One explicit path-scoped Read rule.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReadRule {
     /// The file or folder the rule targets, relative to the workspace root.
     pub path: WorkspaceRelativePath,
+    /// Whether the rule covers one exact path or a folder subtree.
+    pub scope: ReadRuleScope,
     /// The Host decision for that target and, for a folder, its descendants.
     pub rule: PermissionRule,
 }
 
 /// Host-supplied path policy for workspace reads.
 ///
-/// One root rule plus explicit file and folder rules. Matching is by PATH
-/// COMPONENTS, so a rule for `docs` covers `docs/x` but never `docs2/x`. The
-/// most specific explicit rule wins, and a folder rule is inherited by every
-/// descendant, including files created after the policy was built: the
-/// decision is derived per request from the target's components, never from a
-/// snapshot of the tree.
+/// One root rule plus explicit file and folder rules, matched by PATH
+/// COMPONENTS. A [`ReadRuleScope::File`] rule matches its exact path only; a
+/// [`ReadRuleScope::Folder`] rule matches its own path and every descendant,
+/// including files created after the policy was built, because the decision is
+/// derived per request from the target's components rather than from a
+/// snapshot of the tree. Matching by components means a folder rule for a
+/// directory covers everything beneath it and never a sibling whose name
+/// merely starts the same way.
+///
+/// The most specific explicit rule wins, and the root rule is the fallback.
 ///
 /// The policy can only NARROW. Capability policy
 /// ([`evaluate_permission`]) and the protected-path classifiers remain their
@@ -195,9 +210,7 @@ pub struct ReadRule {
 /// the resolved workspace-relative path, which is the same path the
 /// containment resolver and the protected-path checks use. It does not bind
 /// the opened object to that path — see `SECURITY.md`, "Workspace read
-/// containment". A denial therefore prevents the effect from being attempted;
-/// it does not prove the object a concurrent same-user process substitutes
-/// could never be reached by a lower-level read.
+/// containment".
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReadPolicy {
     root: PermissionRule,
@@ -248,22 +261,29 @@ impl ReadPolicy {
         for rule in &self.rules {
             let rule_components =
                 folded_components(&rule.path.components(), fold);
-            if rule_components.len() > target_components.len() {
+            let matches = match rule.scope {
+                // One exact path: same components, no more, no fewer.
+                ReadRuleScope::File => {
+                    rule_components.len() == target_components.len()
+                }
+                // The folder itself and every descendant.
+                ReadRuleScope::Folder => {
+                    rule_components.len() <= target_components.len()
+                }
+            };
+            if !matches
+                || !rule_components.iter().zip(target_components.iter()).all(
+                    |(rule_component, target_component)| {
+                        rule_component == target_component
+                    },
+                )
+            {
                 continue;
             }
-            let covers = rule_components
-                .iter()
-                .zip(target_components.iter())
-                .all(|(rule_component, target_component)| {
-                    rule_component == target_component
-                });
-            if !covers {
-                continue;
-            }
-            // Most specific wins: the longest component prefix. Equal lengths
-            // cannot both cover the same target with different rules unless
-            // one is a case variant of the other, and folding already made
-            // that identical; the first declaration keeps its place.
+            // Most specific wins: the longest matched component prefix. Equal
+            // lengths cannot both cover the same target with different rules
+            // unless one is a case variant of the other, and folding already
+            // made that identical; the first declaration keeps its place.
             if best.is_none_or(|(length, _)| rule_components.len() > length) {
                 best = Some((rule_components.len(), rule.rule));
             }
@@ -302,7 +322,7 @@ fn folded_components(components: &[&str], fold: bool) -> Vec<String> {
 mod tests {
     use super::{
         PermissionDecision, PermissionPolicy, PermissionRule, PolicyRule,
-        ReadPolicy, ReadRule, evaluate_permission,
+        ReadPolicy, ReadRule, ReadRuleScope, evaluate_permission,
     };
     use crate::tool::capability::CapabilityId;
     use crate::workspace::path::WorkspaceRelativePath;
@@ -383,8 +403,12 @@ mod tests {
         WorkspaceRelativePath::parse(value).expect("valid path")
     }
 
-    fn read_rule(value: &str, rule: PermissionRule) -> ReadRule {
-        ReadRule { path: path(value), rule }
+    fn file_rule(value: &str, rule: PermissionRule) -> ReadRule {
+        ReadRule { path: path(value), scope: ReadRuleScope::File, rule }
+    }
+
+    fn folder_rule(value: &str, rule: PermissionRule) -> ReadRule {
+        ReadRule { path: path(value), scope: ReadRuleScope::Folder, rule }
     }
 
     #[test]
@@ -403,13 +427,33 @@ mod tests {
     }
 
     #[test]
+    fn a_file_rule_covers_only_its_exact_path() {
+        // Deny by default, one exact file allowed.
+        let policy = ReadPolicy::new(
+            PermissionRule::Deny,
+            [file_rule("docs/note.txt", PermissionRule::Allow)],
+        );
+        assert_eq!(
+            policy.decide(&path("docs/note.txt"), true),
+            PermissionDecision::Allow
+        );
+        // An exact file rule never authorizes anything beneath it.
+        assert_eq!(
+            policy.decide(&path("docs/note.txt/child.txt"), true),
+            PermissionDecision::Deny {
+                reason: "Path is denied by the Host read policy.".to_owned(),
+            }
+        );
+    }
+
+    #[test]
     fn read_policy_inherits_folders_and_lets_the_most_specific_rule_win() {
         // Root deny, one allowed folder, one denied file inside it.
         let policy = ReadPolicy::new(
             PermissionRule::Deny,
             [
-                read_rule("workspace", PermissionRule::Allow),
-                read_rule("workspace/secret.txt", PermissionRule::Deny),
+                folder_rule("workspace", PermissionRule::Allow),
+                file_rule("workspace/secret.txt", PermissionRule::Deny),
             ],
         );
         assert_eq!(
@@ -441,7 +485,7 @@ mod tests {
     fn read_policy_folds_case_only_where_the_platform_does() {
         let policy = ReadPolicy::new(
             PermissionRule::Allow,
-            [read_rule("docs/secret.md", PermissionRule::Deny)],
+            [file_rule("docs/secret.md", PermissionRule::Deny)],
         );
         // Windows and macOS fold: a case variant cannot address the denial.
         assert!(matches!(
@@ -459,7 +503,7 @@ mod tests {
     fn read_policy_ask_carries_its_reason_for_the_caller_to_refuse() {
         let policy = ReadPolicy::new(
             PermissionRule::Allow,
-            [read_rule("notes", PermissionRule::Ask)],
+            [folder_rule("notes", PermissionRule::Ask)],
         );
         assert_eq!(
             policy.decide(&path("notes/a.txt"), true),
