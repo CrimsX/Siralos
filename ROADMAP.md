@@ -1300,9 +1300,64 @@ an undecodable in-budget record followed by a representable lookahead yields one
 skip, and a representable record followed by an undecodable lookahead yields
 none.
 
+**An identity-bound edit of an existing file is blocked on Windows x86-64; the
+evidence is a test-only fixture.** The live commit (`execute_edit` →
+`StagedWrite::commit_if_digest`) checks the parent's retained identity, refuses
+a target that is not a regular file, compares the caller's preimage digest
+against whatever the target pathname currently names, and re-verifies the
+staged object's identity and bytes. All of that is advisory with respect to the
+replacement itself: the final `std::fs::rename` takes a destination pathname,
+so no check names the object that occupies it when the rename runs.
+
+The candidate assessed was `FILE_RENAME_INFO` through
+`SetFileInformationByHandle` (`FileRenameInfo`, and `FileRenameInfoEx` with its
+flags), judged from Microsoft's contract and the pinned `windows-sys` binding;
+the evidence below drives the live `std::fs::rename` route, not that API. Its
+contract binds the staged source by handle, the destination parent by
+`RootDirectory` handle, the destination name, and replace-if-exists. It has no
+field for the identity or revision expected at the destination, so it cannot
+express "replace only if the current entry is still the approved object"; the
+extended flags add POSIX replacement plus pin-state and storage-reserve policy,
+not a destination condition. An OS-backed exclusion on the destination is
+delete sharing: while a holder withholds `FILE_SHARE_DELETE`, a rename over
+that name is refused, and a holder that shares delete no longer excludes a
+POSIX-semantics replacement (`FileRenameInfoEx` with replace-if-exists and
+POSIX semantics), though a plain rename can still fail while the handle is
+open. `ReplaceFileW` is path-based for the same reason.
+
+The OS-backed exclusion available here is a held destination handle without
+`FILE_SHARE_DELETE`, and it excludes the authorized commit as well. Observed on
+Windows x86-64, driving the real `commit_if_digest` route against test-owned
+files: a same-bytes substitution of the target is committed — writing through a
+witness hard link then changes the target, so the committed target is the
+staged object, while the approved object, kept observable through another hard
+link, still holds the preimage — so the digest gate is content-bound rather
+than identity-bound; a stale target is refused as `TargetChanged` and keeps its
+bytes; and while the target is held without delete sharing the same commit is
+refused as `ReplaceFailed` (observed `os error 5`, access denied, preimage
+intact) and then succeeds once the handle is dropped, so the refusal is the
+exclusion and not a fixture defect.
+
+Decision required: this is not reachable with the pinned production
+dependencies — `windows-sys` is a Windows dev-dependency, so production would
+need it promoted to a target dependency and a second audited unsafe site, which
+requires amending [ADR 0041](docs/adr/0041-adapter-scoped-unsafe-waiver.md) and
+its architecture check — and even then the Windows contract offers no
+destination-identity condition, so the race would only narrow. Accepting a
+content-bound commit (documented as such) or authorizing that
+dependency-and-unsafe change are the owner's decisions, and both are outside
+this slice. The recommended next Phase 2a slice is the one-time outside-folder
+read grant, which applies the proven handle-bound read route to a grant the
+user approves and needs no new package or unsafe site; it would promote the
+crate's existing cap and winx dev-dependencies to production. Unverified: no
+Unix run, so the same question is open there; the candidate itself was not
+exercised in-repo; no concurrent-process interleaving beyond the deterministic
+substitution and hold cases; and edit approval and checkpoint integration was
+not exercised.
+
 _Verification._ `npm run check` passes end to end on this tree (siralos-adapters
-573 with 1 ignored, domain-conformance 28, siralos-cli 436, siralos-core 686,
-siralos-harness 80 with 2 ignored — 1,803 passed, 3 ignored, 0 failed), and
+576 with 1 ignored, domain-conformance 28, siralos-cli 436, siralos-core 686,
+siralos-harness 80 with 2 ignored — 1,806 passed, 3 ignored, 0 failed), and
 `npm run check:differential` holds **351/351 applicable required** v92 parity
 with four explicit platform skips and one accepted informational deviation.
 
