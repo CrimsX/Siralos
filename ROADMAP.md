@@ -1455,9 +1455,27 @@ session-wide grants, revocation of retained context, and outside-folder edits
 remain later slices. The route stays test-only under `#[cfg(test)]` with a
 Windows gate (`#![cfg(windows)]`) and no CLI registration.
 
+**A Windows x86-64 fixture now covers Read revocation between completed
+turns.** `read_revocation_between_completed_turns_drops_old_context` drives one
+successful handle-bound read in an application with `ProjectionService`
+enabled and a projection segment derived from the file, then ends that idle
+application and drops its registry. A fresh application, approval ledger,
+projection service, and safe-guidance-only config rebuild against the same
+workspace with a `ReadPolicy` that denies `revoked.txt` and still allows
+`sibling.txt`; the capability policy stays allowed. Observed: before the
+cutover the revoked file marker appeared in the raw successful result, the
+provider's follow-up request, and the file-derived system segment; after the
+cutover the old call id and both revoked markers were absent from every new
+request's messages and system text; the revoked read was a typed denial from
+the file rule (`Path is denied by the Host read policy.`), and the sibling read
+succeeded with its marker in the follow-up request. This is idle-session state
+replacement in a Windows fixture, not live explorer control, active-turn
+cancellation, child-process revocation, persisted context, or recall of
+already transmitted bytes; Phase 2a stays open.
+
 _Verification._ `npm run check` passes end to end on this tree (siralos-adapters
-595 with 1 ignored, domain-conformance 28, siralos-cli 436, siralos-core 686,
-siralos-harness 80 with 2 ignored — 1,825 passed, 3 ignored, 0 failed), and
+596 with 1 ignored, domain-conformance 28, siralos-cli 436, siralos-core 686,
+siralos-harness 80 with 2 ignored — 1,826 passed, 3 ignored, 0 failed), and
 `npm run check:differential` holds **351/351 applicable required** v92 parity
 with four explicit platform skips and one accepted informational deviation.
 
