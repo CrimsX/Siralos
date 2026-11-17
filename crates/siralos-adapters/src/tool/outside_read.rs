@@ -1,15 +1,15 @@
 //! One-time outside-folder read proof (Phase 2a; tests only, Windows x86-64).
 //!
-//! The Host prepares one external file in trusted state: it opens the trusted
-//! external parent and the file with no-follow, handle-relative opens, verifies
-//! the opened object through the same handle, derives the real name and full
-//! path from the held handles, applies the existing excluded/protected-path
-//! rules to that full path, checks it is outside the original workspace, and
-//! keeps the file handle. The parent and leaf handles are opened with delete
-//! sharing withheld, so the displayed name cannot be repointed while the
-//! request is pending; a final handle-path recheck refuses an ancestor change
-//! before any bytes are read. The model receives only a fresh opaque
-//! identifier; no ambient pathname is accepted from the model.
+//! The fixture opens and retains the trusted external parent by path, then
+//! opens the leaf relative to that parent handle with no-follow and delete
+//! sharing withheld. It verifies the opened object through the same handle,
+//! derives the real name and full path from the held handles, applies the
+//! existing excluded/protected-path rules to that exact UTF-8 full path,
+//! checks it is outside the original workspace, and keeps the leaf handle.
+//! The displayed name cannot be repointed while the request is pending; a
+//! supplementary handle-path recheck refuses a stale displayed path before any
+//! bytes are read. The model receives only a fresh opaque identifier; no
+//! ambient pathname is accepted from the model.
 //!
 //! One fixture-only tool asks for a one-time approval. Its preview is the only
 //! place the verified absolute target path appears: the provider input carries
@@ -18,8 +18,9 @@
 //! input, and task revision; the one pending slot binds that same request to
 //! the retained handle, the identifier, and the fixture-local policy revision.
 //! Approval preparation is observational; the slot is consumed before any
-//! content read, and the trusted dispatch lifecycle settles any unspent slot
-//! after a refusal or cancellation.
+//! content read. A decline settles the slot inside the fixture resolver before
+//! the verdict returns, and the dispatch lifecycle settles any request left
+//! unspent after a refusal or cancellation.
 //!
 //! The route never widens the workspace: the original root (and its list,
 //! search, and read authority) is used only to establish the outside
@@ -83,7 +84,8 @@ enum PrepareRefusal {
     OutsideWorkspace,
     /// The verified full path is excluded or protected from model inspection.
     ProtectedName,
-    /// The handle-derived name or path did not match the supplied name.
+    /// The handle-derived name or path did not match the supplied name, or the
+    /// full path is not exact UTF-8 text.
     NameMismatch,
 }
 
@@ -94,8 +96,10 @@ struct PreparedRead {
     file: File,
     /// The name derived from the parent and leaf handles.
     verified_name: String,
-    /// The handle-derived absolute path shown to the trusted frontend.
+    /// The handle-derived absolute path used for identity checks.
     trusted_path: PathBuf,
+    /// The exact same path as UTF-8 text, shown to the trusted frontend.
+    trusted_path_text: String,
     /// The fixture-local policy revision this request was prepared under.
     policy_revision: u64,
     /// Metadata size used by the trusted preview.
@@ -208,14 +212,19 @@ impl OutsideReadHost {
         }
         // Apply the existing exclusion/protected-path rules to the FULL
         // handle-derived path, normalized to the classifiers' separator, so an
-        // ordinary filename under a protected parent is refused too.
-        let full_path = trusted_path.to_string_lossy().replace('\\', "/");
-        if excluded_component(&full_path, &DEFAULT_EXCLUDED_DIRECTORIES)
+        // ordinary filename under a protected parent is refused too. The path
+        // must be exact UTF-8 text before the identifier is minted.
+        let Some(full_path) = trusted_path.to_str() else {
+            return Err(PrepareRefusal::NameMismatch);
+        };
+        let normalized = full_path.replace('\\', "/");
+        if excluded_component(&normalized, &DEFAULT_EXCLUDED_DIRECTORIES)
             .is_some()
-            || is_model_protected_workspace_path(&full_path)
+            || is_model_protected_workspace_path(&normalized)
         {
             return Err(PrepareRefusal::ProtectedName);
         }
+        let trusted_path_text = full_path.to_owned();
 
         let policy_revision = self.0.borrow().policy_revision;
         // Fresh and opaque: a process-local counter, never a path or name.
@@ -229,6 +238,7 @@ impl OutsideReadHost {
                 file,
                 verified_name: derived.as_str().to_owned(),
                 trusted_path,
+                trusted_path_text,
                 policy_revision,
                 size: metadata.len(),
             },
@@ -253,6 +263,16 @@ impl OutsideReadHost {
             .map(|pending| pending.prepared.trusted_path.clone())
     }
 
+    /// The exact UTF-8 target path shown to the trusted frontend.
+    fn trusted_path_text(&self, id: &str) -> Option<String> {
+        self.0
+            .borrow()
+            .pending
+            .as_ref()
+            .filter(|pending| pending.id == id)
+            .map(|pending| pending.prepared.trusted_path_text.clone())
+    }
+
     fn verified_name(&self, id: &str) -> Option<String> {
         self.0
             .borrow()
@@ -268,10 +288,15 @@ impl OutsideReadHost {
         let mut state = self.0.borrow_mut();
         if let Some(pending) = state.pending.as_mut() {
             if pending.id == id {
-                pending.prepared.trusted_path = pending
+                let poisoned = pending
                     .prepared
                     .trusted_path
                     .with_file_name("stale-target.txt");
+                pending.prepared.trusted_path_text = poisoned
+                    .to_str()
+                    .expect("the poisoned fixture path is UTF-8")
+                    .to_owned();
+                pending.prepared.trusted_path = poisoned;
             }
         }
     }
@@ -369,7 +394,7 @@ impl Tool for OutsideReadTool {
         Some(ApprovalPreview {
             title: "Read outside-folder resource".to_owned(),
             lines: vec![
-                format!("Target: {}", prepared.trusted_path.display()),
+                format!("Target: {}", prepared.trusted_path_text),
                 "Operation: Read".to_owned(),
                 "Scope: Once".to_owned(),
                 format!("Size: {} bytes", prepared.size),
@@ -679,13 +704,20 @@ mod tests {
         })
     }
 
-    fn drive<P: ModelProvider>(
+    /// Drive one dispatch while observing each event, then settle any request
+    /// the tool never consumed. The turn-end cleanup covers cancellation and
+    /// refusals that happen before execution.
+    fn drive_dispatch_observing<P: ModelProvider>(
         app: &mut SiralosApplication<'_, P>,
+        host: &OutsideReadHost,
+        mut observe: impl FnMut(&ToolLoopEvent),
     ) -> Vec<ToolLoopEvent> {
         let mut events = Vec::new();
         while let Some(event) = app.poll_event() {
+            observe(&event);
             events.push(event);
         }
+        host.settle_unspent();
         events
     }
 
@@ -695,9 +727,26 @@ mod tests {
         app: &mut SiralosApplication<'_, P>,
         host: &OutsideReadHost,
     ) -> Vec<ToolLoopEvent> {
-        let events = drive(app);
-        host.settle_unspent();
-        events
+        drive_dispatch_observing(app, host, |_| {})
+    }
+
+    /// Fixture-owned resolver wrapper: a decline settles the one pending slot
+    /// before the verdict reaches the Host, so the same model turn cannot
+    /// re-present the declined request. Presentation stays observational.
+    fn settling_resolver(
+        host: &OutsideReadHost,
+        mut decide: impl FnMut(&ApprovalRequest) -> ApprovalVerdict + 'static,
+    ) -> SharedApprovalResolver {
+        let host = host.clone();
+        SharedApprovalResolver::new(move |request| {
+            let verdict = decide(request);
+            if verdict == ApprovalVerdict::Deny
+                && request.tool_name == CAPABILITY
+            {
+                host.settle_unspent();
+            }
+            verdict
+        })
     }
 
     fn result_in_history<'a>(
@@ -788,8 +837,8 @@ mod tests {
     fn an_approved_outside_read_runs_once_and_replay_is_refused() {
         let fixture = OutsideFixture::new("approved");
         let id = fixture.prepare("outside.txt").expect("prepare target");
-        let path = fixture.host.trusted_path(&id).expect("trusted path");
-        let path_text = path.display().to_string();
+        let path_text =
+            fixture.host.trusted_path_text(&id).expect("trusted path text");
         assert!(!id.contains("outside.txt"), "the identifier is opaque");
         assert_eq!(
             fixture.host.verified_name(&id).as_deref(),
@@ -918,6 +967,7 @@ mod tests {
         let provider = ScriptProvider::new(vec![
             vec![
                 tool_call("c1", json!({"resource": id.clone()})),
+                tool_call("c2", json!({"resource": id.clone()})),
                 completed(),
             ],
             vec![text("done"), completed()],
@@ -932,35 +982,53 @@ mod tests {
         let prompts = Rc::new(Cell::new(0usize));
         let count = prompts.clone();
         let host = fixture.host.clone();
-        let path = fixture.host.trusted_path(&id).expect("trusted path");
-        let path_text = path.display().to_string();
-        app.set_approval_resolver(SharedApprovalResolver::new(
+        let path_text =
+            fixture.host.trusted_path_text(&id).expect("trusted path text");
+        app.set_approval_resolver(settling_resolver(
+            &fixture.host,
             move |request| {
                 count.set(count.get() + 1);
                 recorded_preview(request, &path_text);
                 assert_eq!(
                     host.pending_len(),
                     1,
-                    "presentation is observational; the slot is settled later"
+                    "presentation is observational; the wrapper settles after the verdict"
                 );
                 ApprovalVerdict::Deny
             },
         ))
         .expect("install resolver");
         app.send_prompt("read it".to_owned()).expect("prompt");
-        drive_dispatch(&mut app, &fixture.host);
+        let first_denial = Rc::new(Cell::new(false));
+        let observed = first_denial.clone();
+        let observed_host = fixture.host.clone();
+        drive_dispatch_observing(&mut app, &fixture.host, move |event| {
+            if matches!(
+                event,
+                ToolLoopEvent::ToolFailed { call_id, .. } if call_id == "c1"
+            ) {
+                assert_eq!(
+                    observed_host.pending_len(),
+                    0,
+                    "the decline settles before the next call"
+                );
+                observed.set(true);
+            }
+        });
 
-        assert_eq!(prompts.get(), 1);
+        assert!(first_denial.get(), "the first terminal denial was observed");
+        assert_eq!(prompts.get(), 1, "exactly one resolver invocation");
         assert_eq!(fixture.host.reads(), 0);
-        assert_eq!(
-            fixture.host.pending_len(),
-            0,
-            "the dispatch lifecycle settles the declined request"
-        );
+        assert_eq!(fixture.host.pending_len(), 0);
         assert!(matches!(
             result_in_history(app.history(), "c1"),
             ToolExecutionResult::Denied { message }
                 if message.contains("the host denied the request")
+        ));
+        assert!(matches!(
+            result_in_history(app.history(), "c2"),
+            ToolExecutionResult::Denied { message }
+                if message.contains("reviewable")
         ));
     }
 
@@ -1131,8 +1199,8 @@ mod tests {
         // revision, then approves. Execution must refuse the now-stale slot.
         let fixture = OutsideFixture::new("stale-during-approval");
         let id = fixture.prepare("outside.txt").expect("prepare");
-        let path = fixture.host.trusted_path(&id).expect("trusted path");
-        let path_text = path.display().to_string();
+        let path_text =
+            fixture.host.trusted_path_text(&id).expect("trusted path text");
         let registry = fixture.registry();
         let provider = ScriptProvider::new(vec![
             vec![
@@ -1262,8 +1330,8 @@ mod tests {
             None,
             None,
         );
-        let path = fixture.host.trusted_path(&id).expect("trusted path");
-        let path_text = path.display().to_string();
+        let path_text =
+            fixture.host.trusted_path_text(&id).expect("trusted path text");
         let prompts = Rc::new(Cell::new(0usize));
         let count = prompts.clone();
         app.set_approval_resolver(SharedApprovalResolver::new(
@@ -1292,8 +1360,8 @@ mod tests {
         let id = fixture.prepare("outside.txt").expect("prepare");
         let substitute = write_substitute(&fixture);
         let target = fixture.target.clone();
-        let path = fixture.host.trusted_path(&id).expect("trusted path");
-        let path_text = path.display().to_string();
+        let path_text =
+            fixture.host.trusted_path_text(&id).expect("trusted path text");
         let registry = fixture.registry();
         let provider = ScriptProvider::new(vec![
             vec![
@@ -1348,8 +1416,8 @@ mod tests {
      {
         let fixture = OutsideFixture::new("ancestor-after");
         let id = fixture.prepare("outside.txt").expect("prepare");
-        let path = fixture.host.trusted_path(&id).expect("trusted path");
-        let path_text = path.display().to_string();
+        let path_text =
+            fixture.host.trusted_path_text(&id).expect("trusted path text");
         let moved = fixture.base.parent().expect("temp parent").join(format!(
             "{}-moved",
             fixture.base.file_name().expect("base name").to_string_lossy()
@@ -1449,8 +1517,8 @@ mod tests {
     fn the_absolute_path_appears_only_in_the_trusted_approval() {
         let fixture = OutsideFixture::new("path-only");
         let id = fixture.prepare("outside.txt").expect("prepare");
-        let path = fixture.host.trusted_path(&id).expect("trusted path");
-        let path_text = path.display().to_string();
+        let path_text =
+            fixture.host.trusted_path_text(&id).expect("trusted path text");
         let registry = fixture.registry();
         let provider = ScriptProvider::new(vec![
             vec![
@@ -1564,7 +1632,10 @@ mod tests {
     #[test]
     fn an_ordinary_file_under_a_protected_parent_is_refused() {
         let fixture = OutsideFixture::new("protected-parent");
-        for parent in [".git", "node_modules"] {
+        // `.siralos` is protected but not in the default exclusion list;
+        // `node_modules` is excluded but not protected, so the pair exercises
+        // each predicate independently.
+        for parent in [".siralos", "node_modules"] {
             let directory = fixture.external.join(parent);
             fs::create_dir_all(&directory).expect("protected parent");
             fs::write(directory.join("notes.txt"), b"protected\n")
