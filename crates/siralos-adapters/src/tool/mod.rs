@@ -15,6 +15,10 @@ pub mod context_events;
 pub mod mutation_tools;
 pub mod workspace_tools;
 
+/// Test-only outside-folder read fixture (Phase 2a proof, Windows x86-64).
+#[cfg(test)]
+mod outside_read;
+
 pub use bash_tool::BashTool;
 pub use context::{
     ContextExpandTool, ContextInspectTool, ContextSearchTool, ContextToolState,

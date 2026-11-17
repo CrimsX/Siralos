@@ -381,7 +381,7 @@ fn execute_read(
 ///
 /// The ordinary and handle-bound routes share this, so their JSON shape,
 /// summaries, and refusal mapping cannot drift apart.
-fn map_read_outcome(outcome: ReadOutcome) -> ToolExecutionResult {
+pub(super) fn map_read_outcome(outcome: ReadOutcome) -> ToolExecutionResult {
     match outcome {
         ReadOutcome::InvalidInput { message } => {
             ToolExecutionResult::InvalidInput { message }
