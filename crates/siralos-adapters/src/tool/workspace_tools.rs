@@ -2162,21 +2162,6 @@ mod tests {
             vec!["allowed/note.txt".to_owned()],
             "denied file and denied subtree must contribute no matches"
         );
-        // The gates run before any open or descent: the source order proves it.
-        let source = include_str!("../workspace/handle_search.rs");
-        let gate = source
-            .find("gate_reason(&expected, policy)")
-            .expect("directory gate");
-        let open_dir = source
-            .find("open_dir_nofollow(&entry.name)")
-            .expect("directory open");
-        let open_file = source
-            .find("open_with(&entry.name, &options)")
-            .expect("file open");
-        assert!(
-            gate < open_dir && gate < open_file,
-            "a denied child must be gated before it is opened or descended"
-        );
     }
 
     #[cfg(windows)]

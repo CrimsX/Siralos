@@ -84,6 +84,28 @@ pub(crate) struct ScanResult {
     /// Record slots charged against the caller's budget: every non-dot record
     /// examined, including records whose name could not be decoded.
     pub(crate) records: usize,
+    /// Charged records whose name could not be decoded. They consume a slot
+    /// and yield no entry; a caller accounting for skipped work adds them to
+    /// its skipped count.
+    pub(crate) undecodable: usize,
+}
+
+/// Why a scan stopped between batches.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ScanStop {
+    /// The caller's cancellation signal fired.
+    Cancelled,
+    /// The caller's deadline passed.
+    Deadline,
+}
+
+/// A scan that either finished or stopped between batches.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ScanOutcome {
+    /// The scan ran to its own end.
+    Complete(ScanResult),
+    /// The caller's stop check fired between batches.
+    Stopped(ScanStop),
 }
 
 /// Enumerate one directory from its already-open handle.
@@ -116,12 +138,12 @@ pub(crate) fn entries_with_limits(
 /// [`entries`] keeping the charged record count, so a traversal that shares one
 /// budget across directories can debit the work it actually caused.
 pub(crate) fn scan(dir: &Dir, max_entries: usize) -> io::Result<ScanResult> {
-    scan_with_limits(
-        dir,
-        max_entries,
-        INITIAL_BUFFER_BYTES,
-        DEFAULT_MAX_BUFFER_BYTES,
-    )
+    match scan_with_stop(dir, max_entries, &|| None)? {
+        ScanOutcome::Complete(result) => Ok(result),
+        ScanOutcome::Stopped(_) => Err(io::Error::other(
+            "directory enumeration stopped without a stop check",
+        )),
+    }
 }
 
 impl ScanResult {
@@ -131,6 +153,25 @@ impl ScanResult {
     }
 }
 
+/// [`scan`] that polls a synchronous stop check between Win32 batches.
+///
+/// The check runs before every query, again before a `ERROR_MORE_DATA` retry,
+/// and once more before a completed batch is handled — so a stop is observed
+/// even when the batch came back empty or exactly filled the record budget.
+pub(crate) fn scan_with_stop(
+    dir: &Dir,
+    max_entries: usize,
+    stop: &dyn Fn() -> Option<ScanStop>,
+) -> io::Result<ScanOutcome> {
+    scan_with_limits_and_stop(
+        dir,
+        max_entries,
+        INITIAL_BUFFER_BYTES,
+        DEFAULT_MAX_BUFFER_BYTES,
+        stop,
+    )
+}
+
 /// [`scan`] with explicit buffer limits.
 pub(crate) fn scan_with_limits(
     dir: &Dir,
@@ -138,6 +179,27 @@ pub(crate) fn scan_with_limits(
     initial_bytes: usize,
     max_bytes: usize,
 ) -> io::Result<ScanResult> {
+    match scan_with_limits_and_stop(
+        dir,
+        max_entries,
+        initial_bytes,
+        max_bytes,
+        &|| None,
+    )? {
+        ScanOutcome::Complete(result) => Ok(result),
+        ScanOutcome::Stopped(_) => Err(io::Error::other(
+            "directory enumeration stopped without a stop check",
+        )),
+    }
+}
+
+fn scan_with_limits_and_stop(
+    dir: &Dir,
+    max_entries: usize,
+    initial_bytes: usize,
+    max_bytes: usize,
+    stop: &dyn Fn() -> Option<ScanStop>,
+) -> io::Result<ScanOutcome> {
     if initial_bytes < MIN_BUFFER_BYTES {
         return Err(io::Error::other(
             "directory enumeration initial buffer is below the minimum",
@@ -161,8 +223,12 @@ pub(crate) fn scan_with_limits(
     let mut entries: Vec<HandleEntry> = Vec::new();
     let mut truncated = false;
     let mut restarted = false;
+    let mut undecodable = 0usize;
     let mut budget = max_entries;
     'scan: loop {
+        if let Some(reason) = stop() {
+            return Ok(ScanOutcome::Stopped(reason));
+        }
         let class = if restarted {
             FileIdBothDirectoryInfo
         } else {
@@ -191,6 +257,9 @@ pub(crate) fn scan_with_limits(
                             "directory enumeration exceeded its buffer bound",
                         ));
                     }
+                    if let Some(reason) = stop() {
+                        return Ok(ScanOutcome::Stopped(reason));
+                    }
                     let grown = (bytes * 2).min(max_bytes);
                     buffer.resize(grown.div_ceil(8), 0);
                     continue 'scan;
@@ -200,9 +269,14 @@ pub(crate) fn scan_with_limits(
             }
         }
         restarted = true;
+        // A completed batch still observes the stop, even when it is empty or
+        // the record budget is now exactly exhausted.
+        if let Some(reason) = stop() {
+            return Ok(ScanOutcome::Stopped(reason));
+        }
         let view = words_to_bytes(&buffer, bytes);
         let (parsed, exhausted) =
-            walk_batch(&view, &mut budget, &mut entries)?;
+            walk_batch(&view, &mut budget, &mut undecodable, &mut entries)?;
         if exhausted {
             truncated = true;
             break 'scan;
@@ -211,11 +285,12 @@ pub(crate) fn scan_with_limits(
             break 'scan;
         }
     }
-    Ok(ScanResult {
+    Ok(ScanOutcome::Complete(ScanResult {
         entries,
         truncated,
         records: max_entries.saturating_sub(budget),
-    })
+        undecodable,
+    }))
 }
 
 /// The native-endian byte view of the words the kernel filled.
@@ -237,6 +312,7 @@ fn words_to_bytes(words: &[u64], bytes: usize) -> Vec<u8> {
 fn walk_batch(
     bytes: &[u8],
     budget: &mut usize,
+    undecodable: &mut usize,
     entries: &mut Vec<HandleEntry>,
 ) -> io::Result<(usize, bool)> {
     let mut parsed = 0usize;
@@ -253,12 +329,15 @@ fn walk_batch(
                 return Ok((parsed, true));
             }
             *budget -= 1;
-            if let Some(name) = record.name {
-                entries.push(HandleEntry {
+            match record.name {
+                Some(name) => entries.push(HandleEntry {
                     name,
                     attributes: record.attributes,
                     size: record.size,
-                });
+                }),
+                // A charged record that yields no entry. The caller adds it to
+                // its skipped accounting; it still consumed a budget slot.
+                None => *undecodable += 1,
             }
             if *budget == 0 {
                 return Ok((parsed, true));
@@ -367,7 +446,11 @@ fn read_record(bytes: &[u8], offset: usize) -> io::Result<Option<Record>> {
 
 #[cfg(test)]
 mod tests {
-    use super::{FILE_NAME_OFFSET, walk_batch};
+    use super::{
+        FILE_NAME_OFFSET, ScanOutcome, ScanStop, scan_with_stop, walk_batch,
+    };
+    use crate::test_support::unique;
+    use std::cell::Cell;
 
     /// Append one record, padded to the 8-byte chain alignment the API uses.
     fn push_record(out: &mut Vec<u8>, next: u32, name: &[u16]) -> usize {
@@ -401,8 +484,10 @@ mod tests {
         bytes[first..first + 4].copy_from_slice(&next.to_ne_bytes());
         let mut entries = Vec::new();
         let mut budget = 10;
+        let mut undecodable = 0usize;
         let (parsed, capped) =
-            walk_batch(&bytes, &mut budget, &mut entries).unwrap();
+            walk_batch(&bytes, &mut budget, &mut undecodable, &mut entries)
+                .unwrap();
         assert_eq!(parsed, 2);
         assert!(!capped);
         let names: Vec<&str> =
@@ -416,8 +501,10 @@ mod tests {
         push_record(&mut bytes, 0, &name("first.txt"));
         bytes[0..4].copy_from_slice(&3u32.to_ne_bytes());
         let mut budget = 10;
+        let mut undecodable = 0usize;
         let error =
-            walk_batch(&bytes, &mut budget, &mut Vec::new()).unwrap_err();
+            walk_batch(&bytes, &mut budget, &mut undecodable, &mut Vec::new())
+                .unwrap_err();
         assert!(error.to_string().contains("unaligned"), "{error}");
     }
 
@@ -430,8 +517,10 @@ mod tests {
         let next = (bytes.len() - 8) as u32;
         bytes[0..4].copy_from_slice(&next.to_ne_bytes());
         let mut budget = 10;
+        let mut undecodable = 0usize;
         let error =
-            walk_batch(&bytes, &mut budget, &mut Vec::new()).unwrap_err();
+            walk_batch(&bytes, &mut budget, &mut undecodable, &mut Vec::new())
+                .unwrap_err();
         assert!(error.to_string().contains("no room"), "{error}");
     }
 
@@ -448,8 +537,10 @@ mod tests {
         let crossing = (next as usize - FILE_NAME_OFFSET + 8) as u32;
         bytes[first + 60..first + 64].copy_from_slice(&crossing.to_ne_bytes());
         let mut budget = 10;
+        let mut undecodable = 0usize;
         let error =
-            walk_batch(&bytes, &mut budget, &mut Vec::new()).unwrap_err();
+            walk_batch(&bytes, &mut budget, &mut undecodable, &mut Vec::new())
+                .unwrap_err();
         assert!(error.to_string().contains("outside its record"), "{error}");
     }
 
@@ -462,8 +553,10 @@ mod tests {
         bytes[first..first + 4].copy_from_slice(&next.to_ne_bytes());
         let mut entries = Vec::new();
         let mut budget = 10;
+        let mut undecodable = 0usize;
         let (parsed, capped) =
-            walk_batch(&bytes, &mut budget, &mut entries).unwrap();
+            walk_batch(&bytes, &mut budget, &mut undecodable, &mut entries)
+                .unwrap();
         assert_eq!(parsed, 2, "the skipped record still advances the cursor");
         assert!(!capped);
         let names: Vec<&str> =
@@ -485,17 +578,24 @@ mod tests {
         push_record(&mut second, 0, &name("second.txt"));
 
         let mut budget = 3;
+        let mut undecodable = 0usize;
         let mut entries = Vec::new();
         let (parsed_first, exhausted_first) =
-            walk_batch(&first, &mut budget, &mut entries).unwrap();
+            walk_batch(&first, &mut budget, &mut undecodable, &mut entries)
+                .unwrap();
         assert_eq!(parsed_first, 2);
         assert!(!exhausted_first);
         assert_eq!(
             budget, 1,
             "an undecodable record must consume a budget slot"
         );
+        assert_eq!(
+            undecodable, 1,
+            "the undecodable record is still counted for skipped accounting"
+        );
         let (parsed_second, exhausted_second) =
-            walk_batch(&second, &mut budget, &mut entries).unwrap();
+            walk_batch(&second, &mut budget, &mut undecodable, &mut entries)
+                .unwrap();
         assert_eq!(parsed_second, 1);
         assert!(
             exhausted_second,
@@ -505,5 +605,56 @@ mod tests {
         let names: Vec<&str> =
             entries.iter().map(|entry| entry.name.as_str()).collect();
         assert_eq!(names, vec!["keep.txt", "second.txt"]);
+    }
+
+    #[test]
+    fn a_scan_stop_is_observed_between_batches() {
+        let base = std::env::temp_dir().join(format!(
+            "siralos-handle-stop-{}-{}",
+            std::process::id(),
+            unique()
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        // Enough entries that the default 4 KiB buffer needs several batches.
+        for index in 0..120 {
+            std::fs::write(base.join(format!("f{index:03}.txt")), b"x")
+                .unwrap();
+        }
+        let dir = cap_std::fs::Dir::open_ambient_dir(
+            &base,
+            cap_std::ambient_authority(),
+        )
+        .expect("directory handle");
+        let complete = scan_with_stop(&dir, 1000, &|| None).unwrap();
+        let ScanOutcome::Complete(result) = complete else {
+            panic!("the control scan must not stop");
+        };
+        assert_eq!(
+            result.entries.len(),
+            120,
+            "the fixture must need more than one batch"
+        );
+        // Poll one and two happen around the first batch; poll three happens
+        // before the second batch, so the scan has already enumerated a real
+        // batch when it stops.
+        for expected in [ScanStop::Cancelled, ScanStop::Deadline] {
+            let polls = Cell::new(0usize);
+            let stop = || {
+                polls.set(polls.get() + 1);
+                if polls.get() > 2 { Some(expected) } else { None }
+            };
+            let outcome = scan_with_stop(&dir, 1000, &stop).unwrap();
+            assert!(
+                polls.get() >= 3,
+                "the stop check must run between batches"
+            );
+            assert_eq!(
+                outcome,
+                ScanOutcome::Stopped(expected),
+                "both stop reasons travel the same seam"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

@@ -198,13 +198,37 @@ pub(crate) fn search_handle_bound(
         if directory.depth > limits.max_search_depth {
             stop_search!(TruncationReason::DepthBudget);
         }
-        // One entry budget across every directory and batch; the scan reports
-        // the records it charged, including undecodable ones.
+        // One entry budget across every directory and batch. The scan is asked
+        // for one record beyond the remaining budget: that lookahead can only
+        // establish that a real record exceeds the budget, so a directory that
+        // ends exactly at the budget is still processed.
         let remaining = limits
             .max_search_entries
             .saturating_sub(entries_examined as usize);
-        let scan = match handle_dir::scan(&directory.directory, remaining) {
-            Ok(scan) => scan,
+        let lookahead = remaining.saturating_add(1);
+        let stop = || {
+            if cancellation.is_cancelled() {
+                Some(handle_dir::ScanStop::Cancelled)
+            } else if Instant::now() >= deadline {
+                Some(handle_dir::ScanStop::Deadline)
+            } else {
+                None
+            }
+        };
+        let scan = match handle_dir::scan_with_stop(
+            &directory.directory,
+            lookahead,
+            &stop,
+        ) {
+            Ok(handle_dir::ScanOutcome::Complete(scan)) => scan,
+            Ok(handle_dir::ScanOutcome::Stopped(
+                handle_dir::ScanStop::Cancelled,
+            )) => return SearchOutcome::Cancelled,
+            Ok(handle_dir::ScanOutcome::Stopped(
+                handle_dir::ScanStop::Deadline,
+            )) => {
+                stop_search!(TruncationReason::TimeBudget);
+            }
             Err(_) => {
                 if cancellation.is_cancelled() {
                     return SearchOutcome::Cancelled;
@@ -215,11 +239,13 @@ pub(crate) fn search_handle_bound(
         };
         entries_examined =
             entries_examined.saturating_add(scan.records as u64);
-        if scan.truncated
-            || entries_examined >= limits.max_search_entries as u64
-        {
+        if scan.records > remaining {
+            // A real non-dot record exceeded the remaining budget.
             stop_search!(TruncationReason::EntryBudget);
         }
+        // Charged records with undecodable names yield no entry and are
+        // reported as skipped work.
+        skipped_files = skipped_files.saturating_add(scan.undecodable as u64);
         let mut entries = scan.entries;
         entries.sort_by(|left, right| left.name.cmp(&right.name));
         for entry in entries {
@@ -335,6 +361,11 @@ pub(crate) fn search_handle_bound(
             scanned_files += 1;
             if cancellation.is_cancelled() {
                 return SearchOutcome::Cancelled;
+            }
+            // The deadline is checked before the bytes are read, not only
+            // between batches.
+            if Instant::now() >= deadline {
+                stop_search!(TruncationReason::TimeBudget);
             }
             let mut file = file;
             let bytes = match read_complete_bounded(
@@ -559,5 +590,65 @@ mod tests {
             run(&base, &input("needle", 10), &WORKSPACE_LIMITS, &token);
         let _ = std::fs::remove_dir_all(&base);
         assert!(matches!(outcome, SearchOutcome::Cancelled), "{outcome:?}");
+    }
+
+    /// One directory holding exactly one matching file.
+    fn flat_workspace() -> PathBuf {
+        let base = std::env::temp_dir().join(format!(
+            "siralos-handle-flat-{}-{}",
+            std::process::id(),
+            unique()
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        std::fs::write(base.join("note.txt"), b"needle here\n").unwrap();
+        base
+    }
+
+    #[test]
+    fn the_handle_bound_search_keeps_an_exact_fit_entry_budget() {
+        let base = flat_workspace();
+        let token = CancellationToken::new();
+        // One record, one-record budget: the lookahead may not turn this into
+        // an overflow.
+        let limits =
+            WorkspaceLimits { max_search_entries: 1, ..WORKSPACE_LIMITS };
+        let request = input("needle", 10);
+        let scoped = run(&base, &request, &limits, &token);
+        let live = crate::workspace::search::search(
+            &base,
+            &request,
+            &limits,
+            false,
+            &ReadPolicy::allow_all(),
+        );
+        let _ = std::fs::remove_dir_all(&base);
+        assert_eq!(
+            scoped, live,
+            "an exact-fit budget must match the live route exactly"
+        );
+        let SearchOutcome::Success {
+            matches, scanned_files, truncated, ..
+        } = scoped
+        else {
+            panic!("expected a successful search: {scoped:?}");
+        };
+        assert_eq!(matches.len(), 1);
+        assert_eq!(scanned_files, 1);
+        assert!(!truncated, "an exact fit is not truncation");
+    }
+
+    #[test]
+    fn the_handle_bound_search_reports_the_time_budget() {
+        let base = workspace();
+        let token = CancellationToken::new();
+        let limits =
+            WorkspaceLimits { max_search_duration_ms: 0, ..WORKSPACE_LIMITS };
+        let outcome = run(&base, &input("needle", 10), &limits, &token);
+        let _ = std::fs::remove_dir_all(&base);
+        let SearchOutcome::Success { truncation_reason, .. } = outcome else {
+            panic!("expected a successful search: {outcome:?}");
+        };
+        assert_eq!(truncation_reason, Some(TruncationReason::TimeBudget));
     }
 }
