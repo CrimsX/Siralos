@@ -1233,25 +1233,52 @@ detected from the record count rather than from the number of names returned.
 Both buffer limits must be multiples of eight and are validated before
 allocation.
 
-Observed on Windows x86-64 through the test-only `ScopedListTool` and the parser
-tests: listing an allowed directory returns exactly the pathname route's result
-(names, relative paths, kinds, sizes, and summary); a policy-denied child is
-omitted; protected configuration (`.git`) is omitted under an allow-everything
-policy; a junction replacing the listed directory between requests refuses with
-a denial; two sequential scans of one **held** handle restart at the first entry
-(the sequential-restart guarantee), including when a batch contains a record
-whose name cannot be decoded; a 200-byte-first-buffer scan of a long-named entry
-completes (the `ERROR_MORE_DATA` growth path) while the same fixture at a
-200-byte ceiling refuses with the typed buffer-bound error; and the parser
-rejects a misaligned chain, a chain with no room for the next header, and a name
-that overruns its record, while an undecodable name is skipped and scanning
-continues. The list
-projection still observes cancellation after enumeration, so a listing that
+Observed on Windows x86-64 through the test-only `ScopedListTool`: listing an
+allowed directory returns exactly the pathname route's result (names, relative
+paths, kinds, sizes, and summary); a policy-denied child is omitted; protected
+configuration (`.git`) is omitted under an allow-everything policy; a junction
+replacing the listed directory between requests refuses with a denial; the
+**sequential-restart** test scans one held directory handle twice and both scans
+return the expected nonempty listing; a 200-byte-first-buffer scan of a
+long-named entry completes (the `ERROR_MORE_DATA` growth path) while the same
+fixture at a 200-byte ceiling refuses with the typed buffer-bound error; and the
+list projection still observes cancellation after enumeration, so a listing that
 completes is reported as cancelled rather than as success.
 
+The **synthetic parser tests** are separate from that restart test: they build
+record buffers directly and pin the record budget (two batches sharing one
+budget, with an undecodable record consuming a slot), the record-local name
+bound (a name crossing its own record while fitting the buffer), the aligned and
+advancing chain rules, the skip-and-continue behavior for an undecodable name,
+and the unaligned-limit refusals.
+
+**A handle-bound `workspace.search` is now proven on Windows x86-64, tests
+only.** The test-only `ScopedSearchTool` opens one trusted workspace `Dir`, walks
+the requested root one component per no-follow open, verifies each opened object
+through its handle, and gates the workspace-relative name derived from that
+handle. Inside the walk, every directory is enumerated with
+`handle_dir`/`GetFileInformationByHandleEx` on its own handle
+(`FileIdBothDirectoryRestartInfo` for the first batch), each child is gated
+before it is opened, and each file's bytes come from
+`read_complete_bounded` on the verified file handle. Matching, ordering,
+counters, limits, and truncation come from the live search module: the
+`scan_file_lines` line scanner, `compare_matches` ordering, `WorkspaceLimits`,
+and `TruncationReason` are the same code the pathname route runs. One entry
+budget is carried across directories and debited from the enumerator's charged
+record count, so undecodable and policy-filtered records consume work.
+
+Observed on Windows x86-64: the complete ordinary and scoped results are equal
+for a nested allowed tree with several matches; a denied file and a denied
+subtree contribute no matches and `scannedFiles` reports only the allowed file
+(the source order pins the gate before both the directory open and the file
+open); a junction replacing a searched subtree contributes no matches while the
+rest of the tree still searches; a three-entry budget spanning directories
+reports `EntryBudget`; `maxResults` reports `MatchLimit`; and a deterministic
+pre-cancelled signal reports cancellation.
+
 _Verification._ `npm run check` passes end to end on this tree (siralos-adapters
-562 with 1 ignored, domain-conformance 28, siralos-cli 436, siralos-core 686,
-siralos-harness 80 with 2 ignored — 1,792 passed, 3 ignored, 0 failed), and
+568 with 1 ignored, domain-conformance 28, siralos-cli 436, siralos-core 686,
+siralos-harness 80 with 2 ignored — 1,798 passed, 3 ignored, 0 failed), and
 `npm run check:differential` holds **351/351 applicable required** v92 parity
 with four explicit platform skips and one accepted informational deviation.
 
