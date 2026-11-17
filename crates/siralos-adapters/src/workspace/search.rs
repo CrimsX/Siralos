@@ -457,37 +457,20 @@ fn search_with_control<C: SearchCancellation>(
             if control.is_cancelled() {
                 return SearchOutcome::Cancelled;
             }
-            let relative_path = relative;
-            let lines = split_into_lines(&text);
-            for (line_index, line) in lines.iter().enumerate() {
-                if (line_index & 63) == 0 {
-                    if control.is_cancelled() {
-                        return SearchOutcome::Cancelled;
-                    }
-                    if Instant::now() >= deadline {
-                        stop_search!(TruncationReason::TimeBudget);
-                    }
-                }
-                if let Some(column) = utf16_index_of(line, &input.query) {
-                    let match_text =
-                        utf16_slice(line, limits.max_search_line_length_chars);
-                    let next_output_bytes =
-                        output_bytes.saturating_add(match_text.len() as u64);
-                    if next_output_bytes
-                        > limits.max_search_output_bytes as u64
-                    {
-                        stop_search!(TruncationReason::OutputBudget);
-                    }
-                    output_bytes = next_output_bytes;
-                    matches.push(SearchMatch {
-                        path: relative_path.clone(),
-                        line: line_index as u64 + 1,
-                        column: column as u64 + 1,
-                        text: match_text.to_owned(),
-                    });
-                    if matches.len() >= input.max_results {
-                        stop_search!(TruncationReason::MatchLimit);
-                    }
+            match scan_file_lines(
+                &text,
+                &relative,
+                input,
+                limits,
+                &mut output_bytes,
+                &mut matches,
+                &|| control.is_cancelled(),
+                deadline,
+            ) {
+                FileScan::Done => {}
+                FileScan::Cancelled => return SearchOutcome::Cancelled,
+                FileScan::Truncated(reason) => {
+                    stop_search!(reason);
                 }
             }
         }
@@ -506,6 +489,66 @@ fn search_with_control<C: SearchCancellation>(
         truncation_reason,
     }
 }
+/// How one file's line scan ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FileScan {
+    /// Every line was scanned.
+    Done,
+    /// Cancellation was observed.
+    Cancelled,
+    /// A bound stopped the scan.
+    Truncated(TruncationReason),
+}
+
+/// Append one file's matches, honoring the per-file and result bounds.
+///
+/// The pathname route and the handle-bound route share this, so matching,
+/// column reporting, line-length truncation, the output-byte budget, the
+/// result limit, and the cancellation/deadline cadence are one implementation.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn scan_file_lines(
+    text: &str,
+    relative: &str,
+    input: &SearchInput,
+    limits: &WorkspaceLimits,
+    output_bytes: &mut u64,
+    matches: &mut Vec<SearchMatch>,
+    cancelled: &dyn Fn() -> bool,
+    deadline: Instant,
+) -> FileScan {
+    let lines = split_into_lines(text);
+    for (line_index, line) in lines.iter().enumerate() {
+        if (line_index & 63) == 0 {
+            if cancelled() {
+                return FileScan::Cancelled;
+            }
+            if Instant::now() >= deadline {
+                return FileScan::Truncated(TruncationReason::TimeBudget);
+            }
+        }
+        if let Some(column) = utf16_index_of(line, &input.query) {
+            let match_text =
+                utf16_slice(line, limits.max_search_line_length_chars);
+            let next_output_bytes =
+                output_bytes.saturating_add(match_text.len() as u64);
+            if next_output_bytes > limits.max_search_output_bytes as u64 {
+                return FileScan::Truncated(TruncationReason::OutputBudget);
+            }
+            *output_bytes = next_output_bytes;
+            matches.push(SearchMatch {
+                path: relative.to_owned(),
+                line: line_index as u64 + 1,
+                column: column as u64 + 1,
+                text: match_text.to_owned(),
+            });
+            if matches.len() >= input.max_results {
+                return FileScan::Truncated(TruncationReason::MatchLimit);
+            }
+        }
+    }
+    FileScan::Done
+}
+
 /// One pending directory in the bounded traversal.
 struct PendingDirectory {
     absolute: PathBuf,
@@ -519,7 +562,7 @@ fn fold_component_platform() -> bool {
 }
 
 /// Child relative path with `/` separators (`"."` root handling).
-fn child_relative_path(directory_path: &str, name: &str) -> String {
+pub(crate) fn child_relative_path(directory_path: &str, name: &str) -> String {
     if directory_path == "." {
         name.to_owned()
     } else {
@@ -528,7 +571,10 @@ fn child_relative_path(directory_path: &str, name: &str) -> String {
 }
 
 /// Deterministic match ordering: path, then line, then column.
-fn compare_matches(a: &SearchMatch, b: &SearchMatch) -> std::cmp::Ordering {
+pub(crate) fn compare_matches(
+    a: &SearchMatch,
+    b: &SearchMatch,
+) -> std::cmp::Ordering {
     a.path.cmp(&b.path).then(a.line.cmp(&b.line)).then(a.column.cmp(&b.column))
 }
 

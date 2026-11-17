@@ -849,61 +849,160 @@ impl Tool for WorkspaceSearchTool {
                 message: "Search was cancelled.".to_owned(),
             };
         }
-        match search_with_cancellation(
-            &self.root,
-            &parsed,
-            &WORKSPACE_LIMITS,
+        map_search_outcome(
+            search_with_cancellation(
+                &self.root,
+                &parsed,
+                &WORKSPACE_LIMITS,
+                cancellation,
+                &self.policy,
+            ),
             cancellation,
-            &self.policy,
-        ) {
-            SearchOutcome::InvalidInput { message } => {
-                ToolExecutionResult::InvalidInput { message }
+        )
+    }
+}
+
+/// Project one [`SearchOutcome`] onto the tool result surface.
+///
+/// The pathname search and the handle-bound search share this, so match JSON,
+/// counters, the truncation reason, and the summary cannot drift apart.
+fn map_search_outcome(
+    outcome: SearchOutcome,
+    cancellation: CancellationSignal<'_>,
+) -> ToolExecutionResult {
+    match outcome {
+        SearchOutcome::InvalidInput { message } => {
+            ToolExecutionResult::InvalidInput { message }
+        }
+        SearchOutcome::Denied { message } => {
+            ToolExecutionResult::Denied { message }
+        }
+        SearchOutcome::Cancelled => ToolExecutionResult::Cancelled {
+            message: "Search was cancelled.".to_owned(),
+        },
+        SearchOutcome::Success {
+            query,
+            path,
+            matches,
+            scanned_files,
+            skipped_files,
+            truncated,
+            truncation_reason,
+        } => {
+            if cancellation.is_cancelled() {
+                return ToolExecutionResult::Cancelled {
+                    message: "Search was cancelled.".to_owned(),
+                };
             }
-            SearchOutcome::Denied { message } => {
-                ToolExecutionResult::Denied { message }
-            }
-            SearchOutcome::Cancelled => ToolExecutionResult::Cancelled {
-                message: "Search was cancelled.".to_owned(),
-            },
-            SearchOutcome::Success {
-                query,
-                path,
-                matches,
-                scanned_files,
-                skipped_files,
-                truncated,
-                truncation_reason,
-            } => {
-                let count = matches.len();
-                let output_matches: Vec<Value> = matches
-                    .into_iter()
-                    .map(|entry| {
-                        json!({
-                            "path": entry.path,
-                            "line": entry.line,
-                            "column": entry.column,
-                            "text": entry.text,
-                        })
+            let count = matches.len();
+            let output_matches: Vec<Value> = matches
+                .into_iter()
+                .map(|entry| {
+                    json!({
+                        "path": entry.path,
+                        "line": entry.line,
+                        "column": entry.column,
+                        "text": entry.text,
                     })
-                    .collect();
-                ToolExecutionResult::Success {
-                    output: json!({
-                        "query": query,
-                        "path": path,
-                        "matches": output_matches,
-                        "scannedFiles": scanned_files,
-                        "skippedFiles": skipped_files,
-                        "truncated": truncated,
-                        "truncationReason": truncation_reason
-                            .map(|reason| reason.as_str()),
-                    }),
-                    summary: format!(
-                        "{count} matches{}",
-                        if truncated { " (truncated)" } else { "" }
-                    ),
-                }
+                })
+                .collect();
+            ToolExecutionResult::Success {
+                output: json!({
+                    "query": query,
+                    "path": path,
+                    "matches": output_matches,
+                    "scannedFiles": scanned_files,
+                    "skippedFiles": skipped_files,
+                    "truncated": truncated,
+                    "truncationReason": truncation_reason
+                        .map(|reason| reason.as_str()),
+                }),
+                summary: format!(
+                    "{count} matches{}",
+                    if truncated { " (truncated)" } else { "" }
+                ),
             }
         }
+    }
+}
+
+/// Test-only `workspace.search` adapter that enumerates and reads authorized
+/// handles instead of pathnames (Phase 2a proof).
+///
+/// It shares the live `workspace.search` definition, capability, policy, result
+/// mapper, matching routine, limits, and truncation vocabulary. The traversal
+/// is the only new part: every directory is enumerated from its verified
+/// handle and every file is read from its verified handle.
+#[cfg(all(test, windows))]
+pub struct ScopedSearchTool {
+    inner: WorkspaceSearchTool,
+    workspace: cap_std::fs::Dir,
+    policy: ReadPolicy,
+}
+
+#[cfg(all(test, windows))]
+impl ScopedSearchTool {
+    /// Open the workspace directory handle and bind it to a scoped search.
+    pub fn new(
+        root: &Path,
+        policy: ReadPolicy,
+    ) -> Result<Self, WorkspaceRootError> {
+        let workspace = cap_std::fs::Dir::open_ambient_dir(
+            root,
+            cap_std::ambient_authority(),
+        )
+        .map_err(|_| {
+            WorkspaceRootError::NotAccessible(
+                "workspace handle cannot be opened".to_owned(),
+            )
+        })?;
+        Ok(Self {
+            inner: WorkspaceSearchTool::with_read_policy(
+                root,
+                policy.clone(),
+            )?,
+            workspace,
+            policy,
+        })
+    }
+}
+
+#[cfg(all(test, windows))]
+impl Tool for ScopedSearchTool {
+    fn definition(&self) -> ToolDefinition {
+        self.inner.definition()
+    }
+
+    fn capability(&self) -> &CapabilityId {
+        self.inner.capability()
+    }
+
+    fn execute(
+        &self,
+        input: &Value,
+        cancellation: CancellationSignal<'_>,
+    ) -> ToolExecutionResult {
+        let parsed = match parse_search_input(input, &WORKSPACE_LIMITS) {
+            Ok(parsed) => parsed,
+            Err(message) => {
+                return ToolExecutionResult::InvalidInput { message };
+            }
+        };
+        if cancellation.is_cancelled() {
+            return ToolExecutionResult::Cancelled {
+                message: "Search was cancelled.".to_owned(),
+            };
+        }
+        map_search_outcome(
+            crate::workspace::handle_search::search_handle_bound(
+                &self.workspace,
+                &parsed,
+                &WORKSPACE_LIMITS,
+                &self.policy,
+                cancellation,
+            ),
+            cancellation,
+        )
     }
 }
 
@@ -958,6 +1057,8 @@ mod tests {
     use super::ScopedListTool;
     #[cfg(windows)]
     use super::ScopedReadTool;
+    #[cfg(windows)]
+    use super::ScopedSearchTool;
     use super::{
         ReadTool, WorkspaceListTool, WorkspaceReadTool, WorkspaceSearchTool,
     };
@@ -1945,5 +2046,176 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// The scoped (handle-bound) search adapter over one fixture workspace.
+    #[cfg(windows)]
+    fn scoped_search(
+        root: &std::path::Path,
+        policy: ReadPolicy,
+    ) -> ScopedSearchTool {
+        ScopedSearchTool::new(root, policy).expect("workspace handle")
+    }
+
+    /// Match paths from one successful search.
+    #[cfg(windows)]
+    fn scoped_match_paths(result: &ToolExecutionResult) -> Vec<String> {
+        let ToolExecutionResult::Success { output, .. } = result else {
+            panic!("search failed: {result:?}");
+        };
+        output["matches"]
+            .as_array()
+            .expect("matches")
+            .iter()
+            .map(|hit| hit["path"].as_str().expect("path").to_owned())
+            .collect()
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_handle_bound_search_matches_the_pathname_search() {
+        let fixture = PolicyFixture::new();
+        fs::write(
+            fixture.root.join("allowed").join("other.txt"),
+            b"needle other\n",
+        )
+        .unwrap();
+        fs::write(
+            fixture.root.join("allowed").join("sub").join("deep.txt"),
+            b"needle deep\n",
+        )
+        .unwrap();
+        let token = CancellationToken::new();
+        let request = json!({ "query": "needle", "path": "allowed" });
+        let by_name = WorkspaceSearchTool::with_read_policy(
+            &fixture.root,
+            ReadPolicy::allow_all(),
+        )
+        .unwrap()
+        .execute(&request, token.signal());
+        let by_handle = scoped_search(&fixture.root, ReadPolicy::allow_all())
+            .execute(&request, token.signal());
+        assert_eq!(
+            by_handle, by_name,
+            "both search routes must produce the same result"
+        );
+        let paths = scoped_match_paths(&by_handle);
+        assert!(
+            paths.len() >= 3,
+            "the fixture must exercise several matches: {paths:?}"
+        );
+        assert!(paths.contains(&"allowed/note.txt".to_owned()), "{paths:?}");
+        assert!(
+            paths.contains(&"allowed/sub/deep.txt".to_owned()),
+            "{paths:?}"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_handle_bound_search_omits_denied_files_and_subtrees() {
+        let fixture = PolicyFixture::new();
+        fs::write(
+            fixture.root.join("allowed").join("sub").join("deep.txt"),
+            b"needle deep\n",
+        )
+        .unwrap();
+        // Root deny, `allowed` allowed, one denied file and one denied subtree
+        // inside it, each holding matching text.
+        let rule = |path: &str, scope: ReadRuleScope, rule: PermissionRule| {
+            ReadRule {
+                path: WorkspaceRelativePath::parse(path).expect("rule path"),
+                scope,
+                rule,
+            }
+        };
+        let policy = ReadPolicy::new(
+            PermissionRule::Deny,
+            [
+                rule("allowed", ReadRuleScope::Folder, PermissionRule::Allow),
+                rule(
+                    "allowed/secret.txt",
+                    ReadRuleScope::File,
+                    PermissionRule::Deny,
+                ),
+                rule(
+                    "allowed/sub",
+                    ReadRuleScope::Folder,
+                    PermissionRule::Deny,
+                ),
+            ],
+        );
+        let token = CancellationToken::new();
+        let request = json!({ "query": "needle", "path": "allowed" });
+        let result = scoped_search(&fixture.root, policy.clone())
+            .execute(&request, token.signal());
+        let ToolExecutionResult::Success { output, .. } = &result else {
+            panic!("search failed: {result:?}");
+        };
+        assert_eq!(
+            output["scannedFiles"],
+            serde_json::json!(1),
+            "only the allowed file may be scanned: {output:?}"
+        );
+        assert_eq!(
+            scoped_match_paths(&result),
+            vec!["allowed/note.txt".to_owned()],
+            "denied file and denied subtree must contribute no matches"
+        );
+        // The gates run before any open or descent: the source order proves it.
+        let source = include_str!("../workspace/handle_search.rs");
+        let gate = source
+            .find("gate_reason(&expected, policy)")
+            .expect("directory gate");
+        let open_dir = source
+            .find("open_dir_nofollow(&entry.name)")
+            .expect("directory open");
+        let open_file = source
+            .find("open_with(&entry.name, &options)")
+            .expect("file open");
+        assert!(
+            gate < open_dir && gate < open_file,
+            "a denied child must be gated before it is opened or descended"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_handle_bound_search_ignores_a_redirected_subtree() {
+        let fixture = PolicyFixture::new();
+        let outside = scratch_dir("outside-search");
+        fs::write(outside.join("leak.txt"), b"needle outside\n").unwrap();
+        let token = CancellationToken::new();
+        let tool = scoped_search(&fixture.root, ReadPolicy::allow_all());
+        let request = json!({ "query": "needle", "path": "allowed" });
+        let baseline = tool.execute(&request, token.signal());
+        assert!(
+            matches!(baseline, ToolExecutionResult::Success { .. }),
+            "baseline search: {baseline:?}"
+        );
+        // Replace the (empty) subdirectory with a junction to an outside
+        // directory that holds matching text.
+        fs::remove_dir(fixture.root.join("allowed").join("sub")).unwrap();
+        let junction =
+            make_junction(&fixture.root.join("allowed").join("sub"), &outside);
+        if !junction {
+            let _ = fs::remove_dir_all(&outside);
+        }
+        assert!(
+            junction,
+            "SETUP FAILURE: could not create the search junction fixture"
+        );
+        eprintln!("fixture: junction replaced the searched subtree");
+        let redirected = tool.execute(&request, token.signal());
+        let _ = fs::remove_dir_all(&outside);
+        let paths = scoped_match_paths(&redirected);
+        assert!(
+            !paths.iter().any(|path| path.starts_with("allowed/sub")),
+            "a redirected subtree must contribute no matches: {paths:?}"
+        );
+        assert!(
+            paths.contains(&"allowed/note.txt".to_owned()),
+            "the rest of the tree must still be searched: {paths:?}"
+        );
     }
 }

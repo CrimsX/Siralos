@@ -74,6 +74,18 @@ impl HandleEntry {
     }
 }
 
+/// One scan's result, including the record work it charged.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ScanResult {
+    /// The representable entries, in kernel order.
+    pub(crate) entries: Vec<HandleEntry>,
+    /// Whether the record budget was exhausted.
+    pub(crate) truncated: bool,
+    /// Record slots charged against the caller's budget: every non-dot record
+    /// examined, including records whose name could not be decoded.
+    pub(crate) records: usize,
+}
+
 /// Enumerate one directory from its already-open handle.
 ///
 /// Returns at most `max_entries` names plus whether the bound truncated the
@@ -83,12 +95,7 @@ pub(crate) fn entries(
     dir: &Dir,
     max_entries: usize,
 ) -> io::Result<(Vec<HandleEntry>, bool)> {
-    entries_with_limits(
-        dir,
-        max_entries,
-        INITIAL_BUFFER_BYTES,
-        DEFAULT_MAX_BUFFER_BYTES,
-    )
+    Ok(scan(dir, max_entries)?.into_pair())
 }
 
 /// [`entries`] with explicit buffer limits.
@@ -102,6 +109,35 @@ pub(crate) fn entries_with_limits(
     initial_bytes: usize,
     max_bytes: usize,
 ) -> io::Result<(Vec<HandleEntry>, bool)> {
+    Ok(scan_with_limits(dir, max_entries, initial_bytes, max_bytes)?
+        .into_pair())
+}
+
+/// [`entries`] keeping the charged record count, so a traversal that shares one
+/// budget across directories can debit the work it actually caused.
+pub(crate) fn scan(dir: &Dir, max_entries: usize) -> io::Result<ScanResult> {
+    scan_with_limits(
+        dir,
+        max_entries,
+        INITIAL_BUFFER_BYTES,
+        DEFAULT_MAX_BUFFER_BYTES,
+    )
+}
+
+impl ScanResult {
+    /// The list route's shape: entries plus the truncation flag.
+    fn into_pair(self) -> (Vec<HandleEntry>, bool) {
+        (self.entries, self.truncated)
+    }
+}
+
+/// [`scan`] with explicit buffer limits.
+pub(crate) fn scan_with_limits(
+    dir: &Dir,
+    max_entries: usize,
+    initial_bytes: usize,
+    max_bytes: usize,
+) -> io::Result<ScanResult> {
     if initial_bytes < MIN_BUFFER_BYTES {
         return Err(io::Error::other(
             "directory enumeration initial buffer is below the minimum",
@@ -175,7 +211,11 @@ pub(crate) fn entries_with_limits(
             break 'scan;
         }
     }
-    Ok((entries, truncated))
+    Ok(ScanResult {
+        entries,
+        truncated,
+        records: max_entries.saturating_sub(budget),
+    })
 }
 
 /// The native-endian byte view of the words the kernel filled.

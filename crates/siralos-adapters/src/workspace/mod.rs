@@ -23,6 +23,8 @@ pub mod git;
 pub(crate) mod handle_dir;
 #[cfg(test)]
 pub(crate) mod handle_read;
+#[cfg(all(test, windows))]
+pub(crate) mod handle_search;
 pub mod list;
 pub mod read;
 pub mod resolve;
