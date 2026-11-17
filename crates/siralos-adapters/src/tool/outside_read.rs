@@ -1,21 +1,25 @@
 //! One-time outside-folder read proof (Phase 2a; tests only, Windows x86-64).
 //!
 //! The Host prepares one external file in trusted state: it opens the trusted
-//! external parent and the file with a no-follow handle-relative open, verifies
-//! the opened object through the same handle, derives the real name from the
-//! held handles, applies the existing excluded/protected-path rules to that
-//! verified name, checks the handle-derived path is outside the original
-//! workspace, and keeps the file handle. The model receives only a fresh
-//! opaque identifier; no ambient pathname is accepted from the model.
+//! external parent and the file with no-follow, handle-relative opens, verifies
+//! the opened object through the same handle, derives the real name and full
+//! path from the held handles, applies the existing excluded/protected-path
+//! rules to that full path, checks it is outside the original workspace, and
+//! keeps the file handle. The parent and leaf handles are opened with delete
+//! sharing withheld, so the displayed name cannot be repointed while the
+//! request is pending; a final handle-path recheck refuses an ancestor change
+//! before any bytes are read. The model receives only a fresh opaque
+//! identifier; no ambient pathname is accepted from the model.
 //!
 //! One fixture-only tool asks for a one-time approval. Its preview is the only
 //! place the verified absolute target path appears: the provider input carries
 //! the identifier, the tool result carries the identifier, and the denial
 //! messages carry neither. The Host ledger binds the tool name, canonical
-//! input, and task revision; the pending entry binds that same request to the
-//! retained handle, the identifier, and the fixture-local policy revision.
-//! The pending entry is consumed before any content read, and a stale,
-//! declined, cancelled, or spent request releases the handle.
+//! input, and task revision; the one pending slot binds that same request to
+//! the retained handle, the identifier, and the fixture-local policy revision.
+//! Approval preparation is observational; the slot is consumed before any
+//! content read, and the trusted dispatch lifecycle settles any unspent slot
+//! after a refusal or cancellation.
 //!
 //! The route never widens the workspace: the original root (and its list,
 //! search, and read authority) is used only to establish the outside
@@ -24,7 +28,6 @@
 #![cfg(windows)]
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -32,21 +35,22 @@ use std::rc::Rc;
 use cap_fs_ext::OpenOptionsFollowExt;
 use cap_primitives::fs::FollowSymlinks;
 use cap_std::fs::Dir;
+use cap_std::fs::OpenOptionsExt;
 use serde_json::{Value, json};
 
 use siralos_core::provider::{
     CancellationSignal, ToolDefinition, ToolExecutionResult,
 };
-use siralos_core::tool::{
-    ApprovalPreview, CapabilityId, Tool, permission::ReadPolicy,
-};
+use siralos_core::tool::{ApprovalPreview, CapabilityId, Tool};
 use siralos_core::workspace::bounds::WORKSPACE_LIMITS;
 use siralos_core::workspace::path::WorkspaceRelativePath;
 
 use crate::workspace::fs::{
-    BoundedReadOutcome, is_link_or_reparse, read_complete_bounded,
+    BoundedReadOutcome, DEFAULT_EXCLUDED_DIRECTORIES, is_link_or_reparse,
+    is_model_protected_workspace_path, read_complete_bounded,
 };
-use crate::workspace::handle_read::{gate_reason, handle_relative_name};
+use crate::workspace::handle_read::handle_relative_name;
+use crate::workspace::list::excluded_component;
 use crate::workspace::read::{ReadInput, ReadMode, project_read_bytes};
 
 use super::workspace_tools::map_read_outcome;
@@ -54,9 +58,17 @@ use super::workspace_tools::map_read_outcome;
 /// The fixture capability the approval policy addresses.
 const CAPABILITY: &str = "outside.read";
 
+/// Windows sharing flags: the retained parent and leaf handles share read and
+/// write but never delete, so another writer cannot repoint the displayed name
+/// while the request is pending.
+const FILE_SHARE_READ: u32 = 0x0000_0001;
+const FILE_SHARE_WRITE: u32 = 0x0000_0002;
+
 /// Why trusted preparation refused to create a resource.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PrepareRefusal {
+    /// A request is already pending; the fixture keeps one slot.
+    RequestPending,
     /// The supplied name is not one validated normal component.
     InvalidName,
     /// The external parent could not be opened or inspected.
@@ -69,7 +81,7 @@ enum PrepareRefusal {
     LinkOrReparse,
     /// The verified path is inside the original workspace.
     OutsideWorkspace,
-    /// The verified name is excluded or protected from model inspection.
+    /// The verified full path is excluded or protected from model inspection.
     ProtectedName,
     /// The handle-derived name or path did not match the supplied name.
     NameMismatch,
@@ -77,9 +89,10 @@ enum PrepareRefusal {
 
 /// One prepared, not yet approved outside read.
 struct PreparedRead {
-    /// The retained handle: the same object the approval preview describes.
+    /// The retained handle, opened with delete sharing withheld: the same
+    /// object the approval preview describes.
     file: File,
-    /// The name derived from the parent and leaf handles and re-gated.
+    /// The name derived from the parent and leaf handles.
     verified_name: String,
     /// The handle-derived absolute path shown to the trusted frontend.
     trusted_path: PathBuf,
@@ -89,11 +102,17 @@ struct PreparedRead {
     size: u64,
 }
 
+/// The one pending request slot and its Host policy state.
+struct PendingRequest {
+    id: String,
+    prepared: PreparedRead,
+}
+
 #[derive(Default)]
 struct HostState {
     policy_revision: u64,
-    pending: BTreeMap<String, PreparedRead>,
-    hard_denied: BTreeSet<String>,
+    pending: Option<PendingRequest>,
+    hard_denied: bool,
     reads: usize,
 }
 
@@ -117,6 +136,9 @@ impl OutsideReadHost {
         external_parent: &Dir,
         file_name: &str,
     ) -> Result<String, PrepareRefusal> {
+        if self.0.borrow().pending.is_some() {
+            return Err(PrepareRefusal::RequestPending);
+        }
         let parsed = WorkspaceRelativePath::parse(file_name)
             .map_err(|_| PrepareRefusal::InvalidName)?;
         if parsed.components().len() != 1 {
@@ -153,6 +175,9 @@ impl OutsideReadHost {
         let mut options = cap_std::fs::OpenOptions::new();
         options.read(true);
         options.follow(FollowSymlinks::No);
+        // Withholding delete sharing pins the displayed name: no other writer
+        // can rename or replace this leaf while the request is pending.
+        options.share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE);
         let file = external_parent
             .open_with(Path::new(file_name), &options)
             .map_err(|_| PrepareRefusal::NotRegular)?
@@ -181,28 +206,38 @@ impl OutsideReadHost {
         if trusted_path.strip_prefix(&workspace_path).is_ok() {
             return Err(PrepareRefusal::OutsideWorkspace);
         }
-        if gate_reason(derived.as_str(), &ReadPolicy::allow_all()).is_some() {
+        // Apply the existing exclusion/protected-path rules to the FULL
+        // handle-derived path, normalized to the classifiers' separator, so an
+        // ordinary filename under a protected parent is refused too.
+        let full_path = trusted_path.to_string_lossy().replace('\\', "/");
+        if excluded_component(&full_path, &DEFAULT_EXCLUDED_DIRECTORIES)
+            .is_some()
+            || is_model_protected_workspace_path(&full_path)
+        {
             return Err(PrepareRefusal::ProtectedName);
         }
 
         let policy_revision = self.0.borrow().policy_revision;
         // Fresh and opaque: a process-local counter, never a path or name.
         let id = format!("outside-resource-{}", crate::test_support::unique());
-        self.0.borrow_mut().pending.insert(
-            id.clone(),
-            PreparedRead {
+        let mut state = self.0.borrow_mut();
+        debug_assert!(state.pending.is_none());
+        state.hard_denied = false;
+        state.pending = Some(PendingRequest {
+            id: id.clone(),
+            prepared: PreparedRead {
                 file,
                 verified_name: derived.as_str().to_owned(),
                 trusted_path,
                 policy_revision,
                 size: metadata.len(),
             },
-        );
+        });
         Ok(id)
     }
 
     fn pending_len(&self) -> usize {
-        self.0.borrow().pending.len()
+        usize::from(self.0.borrow().pending.is_some())
     }
 
     fn reads(&self) -> usize {
@@ -213,35 +248,54 @@ impl OutsideReadHost {
         self.0
             .borrow()
             .pending
-            .get(id)
-            .map(|prepared| prepared.trusted_path.clone())
+            .as_ref()
+            .filter(|pending| pending.id == id)
+            .map(|pending| pending.prepared.trusted_path.clone())
     }
 
     fn verified_name(&self, id: &str) -> Option<String> {
         self.0
             .borrow()
             .pending
-            .get(id)
-            .map(|prepared| prepared.verified_name.clone())
+            .as_ref()
+            .filter(|pending| pending.id == id)
+            .map(|pending| pending.prepared.verified_name.clone())
     }
 
-    /// Release one pending request. The trusted frontend settles a declined
-    /// request by calling this; the popup slice owns that hook in the product.
-    fn release(&self, id: &str) {
-        self.0.borrow_mut().pending.remove(id);
+    /// Test-only direct-adapter simulation: replace the displayed path with
+    /// one the retained handle does not match, so execution must refuse.
+    fn poison_path(&self, id: &str) {
+        let mut state = self.0.borrow_mut();
+        if let Some(pending) = state.pending.as_mut() {
+            if pending.id == id {
+                pending.prepared.trusted_path = pending
+                    .prepared
+                    .trusted_path
+                    .with_file_name("stale-target.txt");
+            }
+        }
     }
 
-    fn release_all(&self) {
-        self.0.borrow_mut().pending.clear();
+    /// Settle any unspent request. The trusted dispatch lifecycle calls this
+    /// after every response, whether the tool ran, was denied, or the response
+    /// was cancelled before execution.
+    fn settle_unspent(&self) {
+        let mut state = self.0.borrow_mut();
+        state.pending = None;
+        state.hard_denied = false;
     }
 
-    /// A hard Host denial: the identifier stays denied and never prompts.
+    /// A hard Host denial of the pending request: it never prompts, and
+    /// execution refuses even a pre-recorded ledger approval.
     fn hard_deny(&self, id: &str) {
-        self.0.borrow_mut().hard_denied.insert(id.to_owned());
+        let mut state = self.0.borrow_mut();
+        if state.pending.as_ref().is_some_and(|pending| pending.id == id) {
+            state.hard_denied = true;
+        }
     }
 
-    /// Advance the fixture-local policy revision. Prepared requests are now
-    /// stale; the next presentation or execution refuses and releases them.
+    /// Advance the fixture-local policy revision. The pending request becomes
+    /// stale; presentation and execution refuse it.
     fn advance_policy_revision(&self) {
         self.0.borrow_mut().policy_revision += 1;
     }
@@ -301,24 +355,17 @@ impl Tool for OutsideReadTool {
 
     fn approval_preview(&self, input: &Value) -> Option<ApprovalPreview> {
         let id = Self::resource_id(input)?;
-        let mut state = self.host.0.borrow_mut();
-        if state.hard_denied.contains(id) {
-            // A hard denial is settled here: no prompt, no retained handle.
-            state.pending.remove(id);
+        // Observational: presentation never consumes or settles the slot. The
+        // Host lifecycle settles an unspent request after the dispatch.
+        let state = self.host.0.borrow();
+        let pending = state.pending.as_ref()?;
+        if pending.id != id
+            || state.hard_denied
+            || pending.prepared.policy_revision != state.policy_revision
+        {
             return None;
         }
-        let revision = state.policy_revision;
-        match state.pending.get(id) {
-            Some(prepared) if prepared.policy_revision == revision => {}
-            Some(_) => {
-                // Revocation invalidates the prepared request before any
-                // presentation; release the retained handle.
-                state.pending.remove(id);
-                return None;
-            }
-            None => return None,
-        }
-        let prepared = state.pending.get(id)?;
+        let prepared = &pending.prepared;
         Some(ApprovalPreview {
             title: "Read outside-folder resource".to_owned(),
             lines: vec![
@@ -340,15 +387,24 @@ impl Tool for OutsideReadTool {
                 message: "outside.read accepts exactly one opaque resource identifier.".to_owned(),
             };
         };
-        // Consume the pending request before any content I/O: a replay finds
-        // nothing, and every later refusal still releases the handle.
-        let prepared = { self.host.0.borrow_mut().pending.remove(id) };
-        let Some(mut prepared) = prepared else {
+        // Consume the one pending slot only when the call names it. A replay,
+        // unknown identifier, or different id leaves the slot untouched (and
+        // usually finds none); any later refusal drops the consumed handle.
+        let pending = {
+            let mut state = self.host.0.borrow_mut();
+            let matches =
+                state.pending.as_ref().is_some_and(|pending| pending.id == id);
+            if matches { state.pending.take() } else { None }
+        };
+        let Some(pending) = pending else {
             return ToolExecutionResult::Denied {
                 message: "Unknown or spent outside-folder resource; no request was made and nothing was read.".to_owned(),
             };
         };
-        if self.host.0.borrow().hard_denied.contains(id) {
+        let PendingRequest { prepared, .. } = pending;
+        let PreparedRead { mut file, trusted_path, policy_revision, .. } =
+            prepared;
+        if self.host.0.borrow().hard_denied {
             // A pre-recorded ledger approval cannot revive a hard denial.
             return ToolExecutionResult::Denied {
                 message: "The outside-folder resource is denied by host policy; no read was performed.".to_owned(),
@@ -361,12 +417,32 @@ impl Tool for OutsideReadTool {
         }
         // Final revision and request checks immediately before I/O.
         let revision = self.host.0.borrow().policy_revision;
-        if prepared.policy_revision != revision {
+        if policy_revision != revision {
             return ToolExecutionResult::Denied {
                 message: "The outside-folder request is stale; no read was performed.".to_owned(),
             };
         }
-        let metadata = match prepared.file.metadata() {
+        // Tie the preview's target path to the retained object. This is a
+        // supplementary check: the delete-sharing guard on the parent and leaf
+        // is what prevents a repoint during the approval window, and this
+        // recheck also refuses an ancestor rename before any bytes are read.
+        let current_path = match winx::file::get_file_path(&file) {
+            Ok(path) => path,
+            Err(_) => {
+                return ToolExecutionResult::Failed {
+                    message: "The approved resource path cannot be verified."
+                        .to_owned(),
+                };
+            }
+        };
+        if current_path != trusted_path {
+            return ToolExecutionResult::Denied {
+                message:
+                    "The approved target path changed; no read was performed."
+                        .to_owned(),
+            };
+        }
+        let metadata = match file.metadata() {
             Ok(metadata) => metadata,
             Err(_) => {
                 return ToolExecutionResult::Failed {
@@ -384,7 +460,7 @@ impl Tool for OutsideReadTool {
 
         self.host.0.borrow_mut().reads += 1;
         let bytes = match read_complete_bounded(
-            &mut prepared.file,
+            &mut file,
             WORKSPACE_LIMITS.max_read_file_size_bytes,
         ) {
             Ok(BoundedReadOutcome::Complete(bytes)) => bytes,
@@ -419,7 +495,8 @@ impl Tool for OutsideReadTool {
 #[cfg(test)]
 mod tests {
     use super::{
-        CAPABILITY, OutsideReadHost, OutsideReadTool, PrepareRefusal,
+        CAPABILITY, FILE_SHARE_READ, FILE_SHARE_WRITE, OutsideReadHost,
+        OutsideReadTool, PrepareRefusal,
     };
     use crate::test_support::unique;
     use siralos_core::identity::sha256_hex;
@@ -435,8 +512,12 @@ mod tests {
         ToolRegistry, action_digest, canonical_input_json,
     };
 
+    use crate::workspace::fs::{BoundedReadOutcome, read_complete_bounded};
+
     use std::cell::{Cell, RefCell};
     use std::fs;
+    use std::io;
+    use std::os::windows::fs::OpenOptionsExt as StdOpenOptionsExt;
     use std::path::PathBuf;
     use std::rc::Rc;
 
@@ -475,11 +556,7 @@ mod tests {
                 cap_std::ambient_authority(),
             )
             .expect("workspace handle");
-            let external_dir = cap_std::fs::Dir::open_ambient_dir(
-                &external,
-                cap_std::ambient_authority(),
-            )
-            .expect("external handle");
+            let external_dir = open_protected_dir(&external);
             let target = external.join("outside.txt");
             Self {
                 base,
@@ -513,11 +590,38 @@ mod tests {
 
     impl Drop for OutsideFixture {
         fn drop(&mut self) {
-            self.host.release_all();
+            self.host.settle_unspent();
             self.workspace_dir.take();
             self.external_dir.take();
             let _ = fs::remove_dir_all(&self.base);
         }
+    }
+
+    /// A directory handle that withholds delete sharing, like the trusted
+    /// external parent the Host supplies for a pending request.
+    fn open_protected_dir(path: &std::path::Path) -> cap_std::fs::Dir {
+        const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+        let mut options = std::fs::OpenOptions::new();
+        options
+            .read(true)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS);
+        cap_std::fs::Dir::from_std_file(
+            options.open(path).expect("protected directory handle"),
+        )
+    }
+
+    fn sharing_refused(result: io::Result<()>) -> bool {
+        matches!(
+            result,
+            Err(error) if matches!(error.raw_os_error(), Some(5 | 32))
+        )
+    }
+
+    fn write_substitute(fixture: &OutsideFixture) -> PathBuf {
+        let path = fixture.external.join("replacement.txt");
+        fs::write(&path, b"substitute bytes\n").expect("substitute file");
+        path
     }
 
     struct ScriptProvider {
@@ -582,6 +686,17 @@ mod tests {
         while let Some(event) = app.poll_event() {
             events.push(event);
         }
+        events
+    }
+
+    /// Drive one Host dispatch and settle any request the tool never consumed.
+    /// This is the fixture's dispatch lifecycle, not a per-test release.
+    fn drive_dispatch<P: ModelProvider>(
+        app: &mut SiralosApplication<'_, P>,
+        host: &OutsideReadHost,
+    ) -> Vec<ToolLoopEvent> {
+        let events = drive(app);
+        host.settle_unspent();
         events
     }
 
@@ -714,7 +829,7 @@ mod tests {
         ))
         .expect("install resolver");
         app.send_prompt("read the resource".to_owned()).expect("send prompt");
-        drive(&mut app);
+        drive_dispatch(&mut app, &fixture.host);
 
         assert_eq!(prompts.get(), 1, "exactly one prompt");
         assert_eq!(fixture.host.reads(), 1, "exactly one bounded read");
@@ -744,6 +859,19 @@ mod tests {
                 "the provider request must not carry the target path"
             );
         }
+
+        // Direct adapter check: the spent identifier is refused by the tool
+        // even when the preview is bypassed.
+        let tool = OutsideReadTool::new(fixture.host.clone());
+        let outcome = tool.execute(
+            &json!({"resource": id.clone()}),
+            CancellationToken::new().signal(),
+        );
+        assert!(matches!(
+            outcome,
+            ToolExecutionResult::Denied { message } if message.contains("spent")
+        ));
+        assert_eq!(fixture.host.reads(), 1);
     }
 
     #[test]
@@ -766,7 +894,7 @@ mod tests {
             None,
         );
         app.send_prompt("read it".to_owned()).expect("prompt");
-        drive(&mut app);
+        drive_dispatch(&mut app, &fixture.host);
 
         assert_eq!(fixture.host.reads(), 0);
         let ToolExecutionResult::Denied { message } =
@@ -775,10 +903,11 @@ mod tests {
             panic!("missing approval must deny");
         };
         assert!(message.contains("no matching approval"));
-        assert_eq!(fixture.host.pending_len(), 1);
-        // The Host settles an unapproved request by releasing its handle.
-        fixture.host.release(&id);
-        assert_eq!(fixture.host.pending_len(), 0);
+        assert_eq!(
+            fixture.host.pending_len(),
+            0,
+            "the dispatch lifecycle settles the unspent request"
+        );
     }
 
     #[test]
@@ -803,19 +932,31 @@ mod tests {
         let prompts = Rc::new(Cell::new(0usize));
         let count = prompts.clone();
         let host = fixture.host.clone();
-        let released = id.clone();
-        app.set_approval_resolver(SharedApprovalResolver::new(move |_| {
-            count.set(count.get() + 1);
-            host.release(&released);
-            ApprovalVerdict::Deny
-        }))
+        let path = fixture.host.trusted_path(&id).expect("trusted path");
+        let path_text = path.display().to_string();
+        app.set_approval_resolver(SharedApprovalResolver::new(
+            move |request| {
+                count.set(count.get() + 1);
+                recorded_preview(request, &path_text);
+                assert_eq!(
+                    host.pending_len(),
+                    1,
+                    "presentation is observational; the slot is settled later"
+                );
+                ApprovalVerdict::Deny
+            },
+        ))
         .expect("install resolver");
         app.send_prompt("read it".to_owned()).expect("prompt");
-        drive(&mut app);
+        drive_dispatch(&mut app, &fixture.host);
 
         assert_eq!(prompts.get(), 1);
         assert_eq!(fixture.host.reads(), 0);
-        assert_eq!(fixture.host.pending_len(), 0);
+        assert_eq!(
+            fixture.host.pending_len(),
+            0,
+            "the dispatch lifecycle settles the declined request"
+        );
         assert!(matches!(
             result_in_history(app.history(), "c1"),
             ToolExecutionResult::Denied { message }
@@ -826,7 +967,6 @@ mod tests {
     #[test]
     fn unknown_identifiers_and_workspace_paths_never_prompt() {
         let fixture = OutsideFixture::new("unknown");
-        let id = fixture.prepare("outside.txt").expect("prepare");
         let registry = fixture.registry();
         let provider = ScriptProvider::new(vec![
             vec![
@@ -855,11 +995,11 @@ mod tests {
         }))
         .expect("install resolver");
         app.send_prompt("read it".to_owned()).expect("prompt");
-        drive(&mut app);
+        drive_dispatch(&mut app, &fixture.host);
 
         assert_eq!(prompts.get(), 0, "unknown targets never prompt");
         assert_eq!(fixture.host.reads(), 0);
-        assert_eq!(fixture.host.pending_len(), 1);
+        assert_eq!(fixture.host.pending_len(), 0);
         for call in ["c1", "c2", "c3"] {
             assert!(matches!(
                 result_in_history(app.history(), call),
@@ -870,7 +1010,6 @@ mod tests {
             !format!("{:?}", app.history()).contains("workspace denied"),
             "the workspace path was never read through this grant"
         );
-        fixture.host.release(&id);
     }
 
     #[test]
@@ -901,9 +1040,10 @@ mod tests {
         }))
         .expect("install resolver");
         app.send_prompt("read it".to_owned()).expect("prompt");
-        drive(&mut app);
+        drive_dispatch(&mut app, &fixture.host);
         assert_eq!(prompts.get(), 0);
         assert_eq!(fixture.host.reads(), 0);
+        assert_eq!(fixture.host.pending_len(), 0);
         assert!(matches!(
             result_in_history(app.history(), "c1"),
             ToolExecutionResult::Denied { message }
@@ -938,7 +1078,7 @@ mod tests {
         }))
         .expect("install resolver");
         app.send_prompt("read it".to_owned()).expect("prompt");
-        drive(&mut app);
+        drive_dispatch(&mut app, &resource_denied.host);
         assert_eq!(prompts.get(), 0);
         assert_eq!(resource_denied.host.reads(), 0);
         assert_eq!(resource_denied.host.pending_len(), 0);
@@ -975,7 +1115,7 @@ mod tests {
         )
         .with_action_approvals(approvals);
         app.send_prompt("read it".to_owned()).expect("prompt");
-        drive(&mut app);
+        drive_dispatch(&mut app, &approved_but_denied.host);
         assert_eq!(approved_but_denied.host.reads(), 0);
         assert_eq!(approved_but_denied.host.pending_len(), 0);
         assert!(matches!(
@@ -986,12 +1126,290 @@ mod tests {
     }
 
     #[test]
-    fn a_changed_policy_revision_refuses_and_releases() {
-        // Presentation path: the pending request is stale before the resolver
-        // is consulted, and the retained handle is dropped.
-        let fixture = OutsideFixture::new("stale-presentation");
+    fn a_changed_policy_revision_during_approval_refuses_and_settles() {
+        // The resolver checks the preview, advances the fixture policy
+        // revision, then approves. Execution must refuse the now-stale slot.
+        let fixture = OutsideFixture::new("stale-during-approval");
         let id = fixture.prepare("outside.txt").expect("prepare");
-        fixture.host.advance_policy_revision();
+        let path = fixture.host.trusted_path(&id).expect("trusted path");
+        let path_text = path.display().to_string();
+        let registry = fixture.registry();
+        let provider = ScriptProvider::new(vec![
+            vec![
+                tool_call("c1", json!({"resource": id.clone()})),
+                completed(),
+            ],
+            vec![text("done"), completed()],
+        ]);
+        let mut app = SiralosApplication::new(
+            &provider,
+            &registry,
+            ask_policy(),
+            None,
+            None,
+        );
+        let prompts = Rc::new(Cell::new(0usize));
+        let count = prompts.clone();
+        let host = fixture.host.clone();
+        app.set_approval_resolver(SharedApprovalResolver::new(
+            move |request| {
+                count.set(count.get() + 1);
+                recorded_preview(request, &path_text);
+                assert_eq!(
+                    host.pending_len(),
+                    1,
+                    "presentation is observational"
+                );
+                host.advance_policy_revision();
+                assert_eq!(
+                    host.pending_len(),
+                    1,
+                    "advancing the revision does not consume the slot"
+                );
+                ApprovalVerdict::Approve
+            },
+        ))
+        .expect("install resolver");
+        app.send_prompt("read it".to_owned()).expect("prompt");
+        drive_dispatch(&mut app, &fixture.host);
+
+        assert_eq!(prompts.get(), 1);
+        assert_eq!(fixture.host.reads(), 0);
+        assert_eq!(
+            fixture.host.pending_len(),
+            0,
+            "execution consumed and refused the stale request"
+        );
+        assert!(matches!(
+            result_in_history(app.history(), "c1"),
+            ToolExecutionResult::Denied { message }
+                if message.contains("stale")
+        ));
+
+        // A revision advanced before presentation also refuses, without a
+        // prompt; the dispatch lifecycle settles the slot.
+        let pre = OutsideFixture::new("stale-before");
+        let id = pre.prepare("outside.txt").expect("prepare");
+        pre.host.advance_policy_revision();
+        let registry = pre.registry();
+        let provider = ScriptProvider::new(vec![
+            vec![
+                tool_call("c1", json!({"resource": id.clone()})),
+                completed(),
+            ],
+            vec![text("done"), completed()],
+        ]);
+        let mut app = SiralosApplication::new(
+            &provider,
+            &registry,
+            ask_policy(),
+            None,
+            None,
+        );
+        let prompts = Rc::new(Cell::new(0usize));
+        let count = prompts.clone();
+        app.set_approval_resolver(SharedApprovalResolver::new(move |_| {
+            count.set(count.get() + 1);
+            ApprovalVerdict::Approve
+        }))
+        .expect("install resolver");
+        app.send_prompt("read it".to_owned()).expect("prompt");
+        drive_dispatch(&mut app, &pre.host);
+        assert_eq!(prompts.get(), 0);
+        assert_eq!(pre.host.reads(), 0);
+        assert_eq!(pre.host.pending_len(), 0);
+    }
+
+    #[test]
+    fn a_substitution_before_presentation_is_refused() {
+        let fixture = OutsideFixture::new("substitute-before");
+        let id = fixture.prepare("outside.txt").expect("prepare");
+        let substitute = write_substitute(&fixture);
+
+        // The retained leaf handle withholds delete sharing, so the name
+        // cannot be repointed before the approval is presented.
+        assert!(
+            sharing_refused(fs::rename(&substitute, &fixture.target)),
+            "the held leaf must refuse the replacement"
+        );
+        // The open handles pin the parent entry; the attempted rename must be
+        // refused.
+        assert!(
+            sharing_refused(fs::rename(
+                &fixture.external,
+                fixture.base.join("external-moved")
+            )),
+            "the open handles must refuse the parent-entry rename"
+        );
+        assert_eq!(
+            fs::read(&fixture.target).expect("target bytes"),
+            b"approved contents\n",
+            "the displayed target still names the approved object"
+        );
+
+        let registry = fixture.registry();
+        let provider = ScriptProvider::new(vec![
+            vec![
+                tool_call("c1", json!({"resource": id.clone()})),
+                completed(),
+            ],
+            vec![text("done"), completed()],
+        ]);
+        let mut app = SiralosApplication::new(
+            &provider,
+            &registry,
+            ask_policy(),
+            None,
+            None,
+        );
+        let path = fixture.host.trusted_path(&id).expect("trusted path");
+        let path_text = path.display().to_string();
+        let prompts = Rc::new(Cell::new(0usize));
+        let count = prompts.clone();
+        app.set_approval_resolver(SharedApprovalResolver::new(
+            move |request| {
+                count.set(count.get() + 1);
+                recorded_preview(request, &path_text);
+                ApprovalVerdict::Approve
+            },
+        ))
+        .expect("install resolver");
+        app.send_prompt("read it".to_owned()).expect("prompt");
+        drive_dispatch(&mut app, &fixture.host);
+
+        assert_eq!(prompts.get(), 1);
+        assert_eq!(fixture.host.reads(), 1);
+        assert_eq!(fixture.host.pending_len(), 0);
+        let (output, _) = success(result_in_history(app.history(), "c1"));
+        assert_eq!(output["content"].as_str(), Some("approved contents"));
+        let digest = sha256_hex(b"approved contents\n");
+        assert_eq!(output["sha256"].as_str(), Some(digest.as_str()));
+    }
+
+    #[test]
+    fn a_substitution_after_the_preview_is_refused() {
+        let fixture = OutsideFixture::new("substitute-after");
+        let id = fixture.prepare("outside.txt").expect("prepare");
+        let substitute = write_substitute(&fixture);
+        let target = fixture.target.clone();
+        let path = fixture.host.trusted_path(&id).expect("trusted path");
+        let path_text = path.display().to_string();
+        let registry = fixture.registry();
+        let provider = ScriptProvider::new(vec![
+            vec![
+                tool_call("c1", json!({"resource": id.clone()})),
+                completed(),
+            ],
+            vec![text("done"), completed()],
+        ]);
+        let mut app = SiralosApplication::new(
+            &provider,
+            &registry,
+            ask_policy(),
+            None,
+            None,
+        );
+        let prompts = Rc::new(Cell::new(0usize));
+        let count = prompts.clone();
+        let refused = Rc::new(Cell::new(false));
+        let refused_in_resolver = refused.clone();
+        app.set_approval_resolver(SharedApprovalResolver::new(
+            move |request| {
+                count.set(count.get() + 1);
+                recorded_preview(request, &path_text);
+                // The resolver has checked the preview; attempt the
+                // replacement now. The held leaf must refuse it.
+                refused_in_resolver
+                    .set(sharing_refused(fs::rename(&substitute, &target)));
+                ApprovalVerdict::Approve
+            },
+        ))
+        .expect("install resolver");
+        app.send_prompt("read it".to_owned()).expect("prompt");
+        drive_dispatch(&mut app, &fixture.host);
+
+        assert_eq!(prompts.get(), 1);
+        assert!(
+            refused.get(),
+            "the held target must refuse the post-preview replacement"
+        );
+        assert_eq!(fixture.host.reads(), 1);
+        assert_eq!(fixture.host.pending_len(), 0);
+        assert_eq!(
+            fs::read(&fixture.target).expect("target bytes"),
+            b"approved contents\n"
+        );
+        let (output, _) = success(result_in_history(app.history(), "c1"));
+        assert_eq!(output["content"].as_str(), Some("approved contents"));
+    }
+
+    #[test]
+    fn an_ancestor_change_after_the_preview_is_refused_and_the_original_is_read()
+     {
+        let fixture = OutsideFixture::new("ancestor-after");
+        let id = fixture.prepare("outside.txt").expect("prepare");
+        let path = fixture.host.trusted_path(&id).expect("trusted path");
+        let path_text = path.display().to_string();
+        let moved = fixture.base.parent().expect("temp parent").join(format!(
+            "{}-moved",
+            fixture.base.file_name().expect("base name").to_string_lossy()
+        ));
+        let registry = fixture.registry();
+        let provider = ScriptProvider::new(vec![
+            vec![
+                tool_call("c1", json!({"resource": id.clone()})),
+                completed(),
+            ],
+            vec![text("done"), completed()],
+        ]);
+        let mut app = SiralosApplication::new(
+            &provider,
+            &registry,
+            ask_policy(),
+            None,
+            None,
+        );
+        let prompts = Rc::new(Cell::new(0usize));
+        let count = prompts.clone();
+        let refused = Rc::new(Cell::new(false));
+        let refused_in_resolver = refused.clone();
+        let moved_for_resolver = moved.clone();
+        let base_for_resolver = fixture.base.clone();
+        app.set_approval_resolver(SharedApprovalResolver::new(
+            move |request| {
+                count.set(count.get() + 1);
+                recorded_preview(request, &path_text);
+                // The open descendant handles pin the ancestor as well; the
+                // attempted rename must be refused after the preview.
+                refused_in_resolver.set(sharing_refused(fs::rename(
+                    &base_for_resolver,
+                    &moved_for_resolver,
+                )));
+                ApprovalVerdict::Approve
+            },
+        ))
+        .expect("install resolver");
+        app.send_prompt("read it".to_owned()).expect("prompt");
+        drive_dispatch(&mut app, &fixture.host);
+
+        assert_eq!(prompts.get(), 1);
+        assert!(
+            refused.get(),
+            "the held handles must refuse the ancestor rename"
+        );
+        assert_eq!(fixture.host.reads(), 1);
+        assert_eq!(fixture.host.pending_len(), 0);
+        let (output, _) = success(result_in_history(app.history(), "c1"));
+        assert_eq!(output["content"].as_str(), Some("approved contents"));
+    }
+
+    #[test]
+    fn a_stale_displayed_path_is_refused_before_reading() {
+        let fixture = OutsideFixture::new("stale-path");
+        let id = fixture.prepare("outside.txt").expect("prepare");
+        // Direct adapter simulation: the stored display path no longer matches
+        // the retained handle. Execution must refuse before any bytes are read.
+        fixture.host.poison_path(&id);
         let registry = fixture.registry();
         let provider = ScriptProvider::new(vec![
             vec![
@@ -1015,84 +1433,16 @@ mod tests {
         }))
         .expect("install resolver");
         app.send_prompt("read it".to_owned()).expect("prompt");
-        drive(&mut app);
-        assert_eq!(prompts.get(), 0);
+        drive_dispatch(&mut app, &fixture.host);
+
+        assert_eq!(prompts.get(), 1);
         assert_eq!(fixture.host.reads(), 0);
         assert_eq!(fixture.host.pending_len(), 0);
         assert!(matches!(
             result_in_history(app.history(), "c1"),
-            ToolExecutionResult::Denied { .. }
-        ));
-
-        // Execution path: a revision change after preparation but before the
-        // read is refused by the final check. The application's presentation
-        // path refuses a stale entry before the resolver, so the execution
-        // check is exercised directly here.
-        let execution = OutsideFixture::new("stale-execution");
-        let id = execution.prepare("outside.txt").expect("prepare");
-        execution.host.advance_policy_revision();
-        let tool = OutsideReadTool::new(execution.host.clone());
-        let token = CancellationToken::new();
-        let outcome = tool.execute(&json!({"resource": id}), token.signal());
-        assert!(matches!(
-            outcome,
             ToolExecutionResult::Denied { message }
-                if message.contains("stale")
+                if message.contains("approved target path changed")
         ));
-        assert_eq!(execution.host.reads(), 0);
-        assert_eq!(execution.host.pending_len(), 0);
-    }
-
-    #[test]
-    fn a_substituted_target_cannot_redirect_the_approved_handle() {
-        let fixture = OutsideFixture::new("substituted");
-        let id = fixture.prepare("outside.txt").expect("prepare");
-        // Replace the name with a different object. On Windows the retained
-        // handle still addresses the approved file object, not this name.
-        fs::remove_file(&fixture.target).expect("remove the named target");
-        fs::write(&fixture.target, b"substitute bytes\n")
-            .expect("write the substitute");
-        assert_eq!(
-            fs::read(&fixture.target).expect("pathname bytes"),
-            b"substitute bytes\n",
-            "the fixture must change what the name resolves to"
-        );
-
-        let registry = fixture.registry();
-        let provider = ScriptProvider::new(vec![
-            vec![
-                tool_call("c1", json!({"resource": id.clone()})),
-                completed(),
-            ],
-            vec![text("done"), completed()],
-        ]);
-        let mut app = SiralosApplication::new(
-            &provider,
-            &registry,
-            ask_policy(),
-            None,
-            None,
-        );
-        let prompts = Rc::new(Cell::new(0usize));
-        let count = prompts.clone();
-        app.set_approval_resolver(SharedApprovalResolver::new(move |_| {
-            count.set(count.get() + 1);
-            ApprovalVerdict::Approve
-        }))
-        .expect("install resolver");
-        app.send_prompt("read it".to_owned()).expect("prompt");
-        drive(&mut app);
-
-        let (output, _) = success(result_in_history(app.history(), "c1"));
-        assert_eq!(
-            output["content"].as_str(),
-            Some("approved contents"),
-            "the approved handle read the original object"
-        );
-        let digest = sha256_hex(b"approved contents\n");
-        assert_eq!(output["sha256"].as_str(), Some(digest.as_str()));
-        assert_ne!(output["content"].as_str(), Some("substitute bytes"));
-        assert_eq!(fixture.host.reads(), 1);
     }
 
     #[test]
@@ -1133,10 +1483,11 @@ mod tests {
         ))
         .expect("install resolver");
         app.send_prompt("read it".to_owned()).expect("prompt");
-        drive(&mut app);
+        drive_dispatch(&mut app, &fixture.host);
 
         assert_eq!(prompts.get(), 1, "the sibling never prompts");
         assert_eq!(fixture.host.reads(), 1);
+        assert_eq!(fixture.host.pending_len(), 0);
         recorded_preview(&seen.borrow()[0], &path_text);
         for request in provider.requests.borrow().iter() {
             assert!(!contains_path(&format!("{request:?}"), &path_text));
@@ -1211,8 +1562,84 @@ mod tests {
     }
 
     #[test]
-    fn a_cancelled_request_releases_the_handle_without_reading() {
+    fn an_ordinary_file_under_a_protected_parent_is_refused() {
+        let fixture = OutsideFixture::new("protected-parent");
+        for parent in [".git", "node_modules"] {
+            let directory = fixture.external.join(parent);
+            fs::create_dir_all(&directory).expect("protected parent");
+            fs::write(directory.join("notes.txt"), b"protected\n")
+                .expect("ordinary file");
+            let handle = open_protected_dir(&directory);
+            assert_eq!(
+                fixture.host.prepare(
+                    fixture.workspace_dir(),
+                    &handle,
+                    "notes.txt"
+                ),
+                Err(PrepareRefusal::ProtectedName),
+                "{parent}"
+            );
+            assert_eq!(
+                fixture.host.pending_len(),
+                0,
+                "a refused preparation creates no pending request"
+            );
+        }
+    }
+
+    #[test]
+    fn a_second_prepare_is_refused_while_a_request_is_pending() {
+        let fixture = OutsideFixture::new("one-slot");
+        let id = fixture.prepare("outside.txt").expect("first prepare");
+        assert_eq!(
+            fixture.prepare("sibling.txt"),
+            Err(PrepareRefusal::RequestPending)
+        );
+        assert_eq!(fixture.host.pending_len(), 1);
+        assert!(fixture.host.trusted_path(&id).is_some());
+    }
+
+    #[test]
+    fn a_cancelled_response_settles_the_request_without_reading() {
         let fixture = OutsideFixture::new("cancelled");
+        let id = fixture.prepare("outside.txt").expect("prepare");
+        let registry = fixture.registry();
+        let provider = ScriptProvider::new(vec![
+            vec![
+                tool_call("c1", json!({"resource": id.clone()})),
+                completed(),
+            ],
+            vec![text("done"), completed()],
+        ]);
+        let mut app = SiralosApplication::new(
+            &provider,
+            &registry,
+            ask_policy(),
+            None,
+            None,
+        );
+        app.send_prompt("read it".to_owned()).expect("prompt");
+        app.cancel();
+        let events = drive_dispatch(&mut app, &fixture.host);
+        assert!(
+            events.iter().any(|event| matches!(
+                event,
+                ToolLoopEvent::ResponseCancelled
+            )),
+            "the response must report cancellation"
+        );
+        assert_eq!(fixture.host.reads(), 0);
+        assert_eq!(
+            fixture.host.pending_len(),
+            0,
+            "the dispatch lifecycle settles the cancelled request"
+        );
+        assert!(provider.requests.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_pre_cancelled_tool_execution_releases_the_slot() {
+        let fixture = OutsideFixture::new("cancelled-tool");
         let id = fixture.prepare("outside.txt").expect("prepare");
         let tool = OutsideReadTool::new(fixture.host.clone());
         let token = CancellationToken::new();
@@ -1221,5 +1648,45 @@ mod tests {
         assert!(matches!(outcome, ToolExecutionResult::Cancelled { .. }));
         assert_eq!(fixture.host.pending_len(), 0);
         assert_eq!(fixture.host.reads(), 0);
+    }
+
+    #[test]
+    fn without_a_delete_sharing_guard_the_name_can_be_replaced() {
+        let fixture = OutsideFixture::new("guard-control");
+        // No prepared request: open the leaf with the default share mode and
+        // show the rename succeeds, so the guarded cases are refused by the
+        // retained handles rather than by the filesystem.
+        let mut options = cap_std::fs::OpenOptions::new();
+        options.read(true);
+        let _unguarded = fixture
+            .external_dir()
+            .open_with(std::path::Path::new("outside.txt"), &options)
+            .expect("default-sharing handle");
+        let substitute = write_substitute(&fixture);
+        assert!(
+            fs::rename(&substitute, &fixture.target).is_ok(),
+            "without the delete-sharing guard the name can be replaced"
+        );
+    }
+
+    #[test]
+    fn a_retained_handle_reads_the_original_after_the_name_is_replaced() {
+        let fixture = OutsideFixture::new("handle-source");
+        let original = fs::read(&fixture.target).expect("original bytes");
+        let mut handle = fs::File::open(&fixture.target).expect("held handle");
+        fs::remove_file(&fixture.target).expect("remove the name");
+        fs::write(&fixture.target, b"substitute bytes\n")
+            .expect("write the substitute");
+        let bytes =
+            read_complete_bounded(&mut handle, 1024).expect("handle read");
+        let BoundedReadOutcome::Complete(bytes) = bytes else {
+            panic!("the retained handle must return complete bytes");
+        };
+        assert_eq!(bytes, original);
+        assert_eq!(
+            fs::read(&fixture.target).expect("pathname bytes"),
+            b"substitute bytes\n",
+            "the pathname now names a different object"
+        );
     }
 }
