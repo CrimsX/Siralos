@@ -1,14 +1,14 @@
 //! One-time outside-folder read proof (Phase 2a; tests only, Windows x86-64).
 //!
 //! The fixture opens and retains the trusted external parent by path, then
-//! opens the leaf relative to that parent handle with no-follow and delete
-//! sharing withheld. It verifies the opened object through the same handle,
-//! derives the real name and full path from the held handles, applies the
-//! existing excluded/protected-path rules to that exact UTF-8 full path,
+//! opens the leaf relative to that parent handle with no-follow. Both handles
+//! withhold delete sharing. It verifies the opened object through the same
+//! handle, derives the real name and full path from the held handles, applies
+//! the existing excluded/protected-path rules to that exact UTF-8 full path,
 //! checks it is outside the original workspace, and keeps the leaf handle.
-//! The displayed name cannot be repointed while the request is pending; a
-//! supplementary handle-path recheck refuses a stale displayed path before any
-//! bytes are read. The model receives only a fresh opaque identifier; no
+//! Before reading, the fixture checks that the retained leaf still resolves to
+//! the displayed path; ancestor-rename behavior was observed only on the
+//! tested Windows host. The model receives only a fresh opaque identifier; no
 //! ambient pathname is accepted from the model.
 //!
 //! One fixture-only tool asks for a one-time approval. Its preview is the only
@@ -96,10 +96,9 @@ struct PreparedRead {
     file: File,
     /// The name derived from the parent and leaf handles.
     verified_name: String,
-    /// The handle-derived absolute path used for identity checks.
+    /// The handle-derived absolute path used by preparation, preview, and
+    /// execution.
     trusted_path: PathBuf,
-    /// The exact same path as UTF-8 text, shown to the trusted frontend.
-    trusted_path_text: String,
     /// The fixture-local policy revision this request was prepared under.
     policy_revision: u64,
     /// Metadata size used by the trusted preview.
@@ -224,7 +223,6 @@ impl OutsideReadHost {
         {
             return Err(PrepareRefusal::ProtectedName);
         }
-        let trusted_path_text = full_path.to_owned();
 
         let policy_revision = self.0.borrow().policy_revision;
         // Fresh and opaque: a process-local counter, never a path or name.
@@ -238,7 +236,6 @@ impl OutsideReadHost {
                 file,
                 verified_name: derived.as_str().to_owned(),
                 trusted_path,
-                trusted_path_text,
                 policy_revision,
                 size: metadata.len(),
             },
@@ -263,14 +260,15 @@ impl OutsideReadHost {
             .map(|pending| pending.prepared.trusted_path.clone())
     }
 
-    /// The exact UTF-8 target path shown to the trusted frontend.
+    /// The exact UTF-8 target text, derived from the stored `PathBuf`.
     fn trusted_path_text(&self, id: &str) -> Option<String> {
-        self.0
-            .borrow()
+        let state = self.0.borrow();
+        state
             .pending
             .as_ref()
             .filter(|pending| pending.id == id)
-            .map(|pending| pending.prepared.trusted_path_text.clone())
+            .and_then(|pending| pending.prepared.trusted_path.to_str())
+            .map(str::to_owned)
     }
 
     fn verified_name(&self, id: &str) -> Option<String> {
@@ -288,15 +286,10 @@ impl OutsideReadHost {
         let mut state = self.0.borrow_mut();
         if let Some(pending) = state.pending.as_mut() {
             if pending.id == id {
-                let poisoned = pending
+                pending.prepared.trusted_path = pending
                     .prepared
                     .trusted_path
                     .with_file_name("stale-target.txt");
-                pending.prepared.trusted_path_text = poisoned
-                    .to_str()
-                    .expect("the poisoned fixture path is UTF-8")
-                    .to_owned();
-                pending.prepared.trusted_path = poisoned;
             }
         }
     }
@@ -394,7 +387,7 @@ impl Tool for OutsideReadTool {
         Some(ApprovalPreview {
             title: "Read outside-folder resource".to_owned(),
             lines: vec![
-                format!("Target: {}", prepared.trusted_path_text),
+                format!("Target: {}", prepared.trusted_path.to_str()?),
                 "Operation: Read".to_owned(),
                 "Scope: Once".to_owned(),
                 format!("Size: {} bytes", prepared.size),
@@ -448,9 +441,9 @@ impl Tool for OutsideReadTool {
             };
         }
         // Tie the preview's target path to the retained object. This is a
-        // supplementary check: the delete-sharing guard on the parent and leaf
-        // is what prevents a repoint during the approval window, and this
-        // recheck also refuses an ancestor rename before any bytes are read.
+        // supplementary check: the delete-sharing guard is the primary
+        // protection, and this recheck refuses a stale displayed path before
+        // any bytes are read. Ancestor-rename behavior is host-local evidence.
         let current_path = match winx::file::get_file_path(&file) {
             Ok(path) => path,
             Err(_) => {
@@ -1294,8 +1287,8 @@ mod tests {
         let id = fixture.prepare("outside.txt").expect("prepare");
         let substitute = write_substitute(&fixture);
 
-        // The retained leaf handle withholds delete sharing, so the name
-        // cannot be repointed before the approval is presented.
+        // The retained leaf handle withholds delete sharing; this replacement
+        // is refused before the approval is presented.
         assert!(
             sharing_refused(fs::rename(&substitute, &fixture.target)),
             "the held leaf must refuse the replacement"
