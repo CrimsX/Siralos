@@ -1271,12 +1271,17 @@ Traversal accounting, as implemented: one record budget is carried across every
 directory; each directory is scanned for `remaining + 1` records so the single
 lookahead record can only prove overflow, and a directory that ends exactly at
 the budget is processed normally; charged records include undecodable and
-policy-filtered names, and each charged record with an undecodable name is added
-to `skippedFiles` because it consumed a slot and yielded no entry. The scan
-polls a private synchronous stop check before every Win32 query, before a
-`ERROR_MORE_DATA` retry, and again before a completed batch is handled, so
-cancellation surfaces as `Cancelled` and deadline expiry as `TimeBudget`; the
-deadline is also checked immediately before a file's bytes are read.
+policy-filtered names, and a charged record with an undecodable name is added to
+`skippedFiles` because it consumed a slot and yielded no entry. On overflow the
+scanner reports whether the lookahead record itself was undecodable, so only the
+in-budget undecodable records are added before `EntryBudget` is returned. The
+scan polls a private synchronous stop check before every Win32 query, before a
+`ERROR_MORE_DATA` retry, before a completed batch is handled, and once more
+immediately before it reports completion — so EOF, an empty batch, and record-cap
+exhaustion all observe a stop that arrived during the final batch. Cancellation
+surfaces as `Cancelled` and deadline expiry as `TimeBudget`; the deadline is also
+checked immediately before a file's bytes are read, and `scannedFiles` is counted
+only at that point, after the stop checks.
 
 Observed on Windows x86-64: the complete ordinary and scoped results are equal
 for a nested allowed tree with several matches; an exact-fit budget (one record,
@@ -1288,13 +1293,16 @@ searches; a three-entry budget spanning directories reports `EntryBudget`; a
 zero-duration deadline reports `TimeBudget`; `maxResults` reports `MatchLimit`;
 and a deterministic pre-cancelled signal reports cancellation. Both stop reasons
 were exercised through the same private seam on a directory that needs several
-Win32 batches: the scan completes one real batch and then stops with
-`Cancelled` or `Deadline` according to the check, with a control run proving the
-fixture needs more than one batch.
+Win32 batches (the scan completes one real batch and then stops), and a capped
+one-file scan polls one final time before completion with a control run proving
+the cap path. The undecodable accounting was exercised in both overflow shapes:
+an undecodable in-budget record followed by a representable lookahead yields one
+skip, and a representable record followed by an undecodable lookahead yields
+none.
 
 _Verification._ `npm run check` passes end to end on this tree (siralos-adapters
-571 with 1 ignored, domain-conformance 28, siralos-cli 436, siralos-core 686,
-siralos-harness 80 with 2 ignored — 1,801 passed, 3 ignored, 0 failed), and
+573 with 1 ignored, domain-conformance 28, siralos-cli 436, siralos-core 686,
+siralos-harness 80 with 2 ignored — 1,803 passed, 3 ignored, 0 failed), and
 `npm run check:differential` holds **351/351 applicable required** v92 parity
 with four explicit platform skips and one accepted informational deviation.
 
