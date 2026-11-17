@@ -1260,25 +1260,41 @@ handle. Inside the walk, every directory is enumerated with
 `handle_dir`/`GetFileInformationByHandleEx` on its own handle
 (`FileIdBothDirectoryRestartInfo` for the first batch), each child is gated
 before it is opened, and each file's bytes come from
-`read_complete_bounded` on the verified file handle. Matching, ordering,
-counters, limits, and truncation come from the live search module: the
-`scan_file_lines` line scanner, `compare_matches` ordering, `WorkspaceLimits`,
-and `TruncationReason` are the same code the pathname route runs. One entry
-budget is carried across directories and debited from the enumerator's charged
-record count, so undecodable and policy-filtered records consume work.
+`read_complete_bounded` on the verified file handle.
+
+Four pieces are shared with the pathname route rather than reimplemented: the
+line matcher `scan_file_lines`, the ordering `compare_matches`, the outcome
+projection `map_search_outcome`, and the limit types `WorkspaceLimits` and
+`TruncationReason`.
+
+Traversal accounting, as implemented: one record budget is carried across every
+directory; each directory is scanned for `remaining + 1` records so the single
+lookahead record can only prove overflow, and a directory that ends exactly at
+the budget is processed normally; charged records include undecodable and
+policy-filtered names, and each charged record with an undecodable name is added
+to `skippedFiles` because it consumed a slot and yielded no entry. The scan
+polls a private synchronous stop check before every Win32 query, before a
+`ERROR_MORE_DATA` retry, and again before a completed batch is handled, so
+cancellation surfaces as `Cancelled` and deadline expiry as `TimeBudget`; the
+deadline is also checked immediately before a file's bytes are read.
 
 Observed on Windows x86-64: the complete ordinary and scoped results are equal
-for a nested allowed tree with several matches; a denied file and a denied
-subtree contribute no matches and `scannedFiles` reports only the allowed file
-(the source order pins the gate before both the directory open and the file
-open); a junction replacing a searched subtree contributes no matches while the
-rest of the tree still searches; a three-entry budget spanning directories
-reports `EntryBudget`; `maxResults` reports `MatchLimit`; and a deterministic
-pre-cancelled signal reports cancellation.
+for a nested allowed tree with several matches; an exact-fit budget (one record,
+one-record budget) also matches the live route exactly — one match,
+`scannedFiles == 1`, no truncation; a denied file and a denied subtree contribute
+no matches and `scannedFiles` reports only the allowed file; a junction replacing
+a searched subtree contributes no matches while the rest of the tree still
+searches; a three-entry budget spanning directories reports `EntryBudget`; a
+zero-duration deadline reports `TimeBudget`; `maxResults` reports `MatchLimit`;
+and a deterministic pre-cancelled signal reports cancellation. Both stop reasons
+were exercised through the same private seam on a directory that needs several
+Win32 batches: the scan completes one real batch and then stops with
+`Cancelled` or `Deadline` according to the check, with a control run proving the
+fixture needs more than one batch.
 
 _Verification._ `npm run check` passes end to end on this tree (siralos-adapters
-568 with 1 ignored, domain-conformance 28, siralos-cli 436, siralos-core 686,
-siralos-harness 80 with 2 ignored — 1,798 passed, 3 ignored, 0 failed), and
+571 with 1 ignored, domain-conformance 28, siralos-cli 436, siralos-core 686,
+siralos-harness 80 with 2 ignored — 1,801 passed, 3 ignored, 0 failed), and
 `npm run check:differential` holds **351/351 applicable required** v92 parity
 with four explicit platform skips and one accepted informational deviation.
 
