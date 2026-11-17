@@ -239,13 +239,16 @@ pub(crate) fn search_handle_bound(
         };
         entries_examined =
             entries_examined.saturating_add(scan.records as u64);
+        // Charged records with undecodable names yield no entry and are
+        // reported as skipped work. On overflow the lookahead record only
+        // established the overflow, so it contributes no skip.
+        let in_budget_skips = scan.in_budget_undecodable();
         if scan.records > remaining {
-            // A real non-dot record exceeded the remaining budget.
+            skipped_files =
+                skipped_files.saturating_add(in_budget_skips as u64);
             stop_search!(TruncationReason::EntryBudget);
         }
-        // Charged records with undecodable names yield no entry and are
-        // reported as skipped work.
-        skipped_files = skipped_files.saturating_add(scan.undecodable as u64);
+        skipped_files = skipped_files.saturating_add(in_budget_skips as u64);
         let mut entries = scan.entries;
         entries.sort_by(|left, right| left.name.cmp(&right.name));
         for entry in entries {
@@ -358,7 +361,6 @@ pub(crate) fn search_handle_bound(
             if scanned_files >= limits.max_search_files as u64 {
                 stop_search!(TruncationReason::ScanBudget);
             }
-            scanned_files += 1;
             if cancellation.is_cancelled() {
                 return SearchOutcome::Cancelled;
             }
@@ -367,6 +369,9 @@ pub(crate) fn search_handle_bound(
             if Instant::now() >= deadline {
                 stop_search!(TruncationReason::TimeBudget);
             }
+            // Count the file only once the read is about to start, so a stop
+            // taken above is not charged as a scanned file.
+            scanned_files += 1;
             let mut file = file;
             let bytes = match read_complete_bounded(
                 &mut file,

@@ -88,6 +88,18 @@ pub(crate) struct ScanResult {
     /// and yield no entry; a caller accounting for skipped work adds them to
     /// its skipped count.
     pub(crate) undecodable: usize,
+    /// Whether the record that exhausted the budget was undecodable. On
+    /// overflow that record only proves the overflow and contributes no skip.
+    pub(crate) truncated_by_undecodable: bool,
+}
+
+impl ScanResult {
+    /// Charged undecodable records that were within the budget, excluding the
+    /// lookahead record that merely established overflow.
+    pub(crate) fn in_budget_undecodable(&self) -> usize {
+        self.undecodable
+            .saturating_sub(usize::from(self.truncated_by_undecodable))
+    }
 }
 
 /// Why a scan stopped between batches.
@@ -224,6 +236,7 @@ fn scan_with_limits_and_stop(
     let mut truncated = false;
     let mut restarted = false;
     let mut undecodable = 0usize;
+    let mut truncated_by_undecodable = false;
     let mut budget = max_entries;
     'scan: loop {
         if let Some(reason) = stop() {
@@ -275,21 +288,29 @@ fn scan_with_limits_and_stop(
             return Ok(ScanOutcome::Stopped(reason));
         }
         let view = words_to_bytes(&buffer, bytes);
-        let (parsed, exhausted) =
+        let batch =
             walk_batch(&view, &mut budget, &mut undecodable, &mut entries)?;
-        if exhausted {
+        if batch.exhausted {
             truncated = true;
+            truncated_by_undecodable = batch.exhausted_by_undecodable;
             break 'scan;
         }
-        if parsed == 0 {
+        if batch.parsed == 0 {
             break 'scan;
         }
+    }
+    // One last poll: EOF, an empty batch, and record-cap exhaustion all reach
+    // this point, so a stop that arrived during the final batch is observed
+    // before the scan reports completion.
+    if let Some(reason) = stop() {
+        return Ok(ScanOutcome::Stopped(reason));
     }
     Ok(ScanOutcome::Complete(ScanResult {
         entries,
         truncated,
         records: max_entries.saturating_sub(budget),
         undecodable,
+        truncated_by_undecodable,
     }))
 }
 
@@ -309,12 +330,24 @@ fn words_to_bytes(words: &[u64], bytes: usize) -> Vec<u8> {
 /// names returned. Returns how many records were examined and whether the
 /// budget is now exhausted. End-of-enumeration detection uses `parsed`, so a
 /// batch of skipped names still does not look like the end of the scan.
+/// How one batch of records ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Batch {
+    /// Records examined, dot entries included.
+    parsed: usize,
+    /// Whether the record budget was exhausted.
+    exhausted: bool,
+    /// Whether the record that exhausted the budget was undecodable, so the
+    /// caller can tell a real overflow from a skipped lookahead.
+    exhausted_by_undecodable: bool,
+}
+
 fn walk_batch(
     bytes: &[u8],
     budget: &mut usize,
     undecodable: &mut usize,
     entries: &mut Vec<HandleEntry>,
-) -> io::Result<(usize, bool)> {
+) -> io::Result<Batch> {
     let mut parsed = 0usize;
     let mut offset = 0usize;
     while offset + FILE_NAME_OFFSET <= bytes.len() {
@@ -326,9 +359,14 @@ fn walk_batch(
             matches!(record.name.as_deref(), Some(".") | Some(".."));
         if !dot_entry {
             if *budget == 0 {
-                return Ok((parsed, true));
+                return Ok(Batch {
+                    parsed,
+                    exhausted: true,
+                    exhausted_by_undecodable: false,
+                });
             }
             *budget -= 1;
+            let undecodable_record = record.name.is_none();
             match record.name {
                 Some(name) => entries.push(HandleEntry {
                     name,
@@ -340,7 +378,11 @@ fn walk_batch(
                 None => *undecodable += 1,
             }
             if *budget == 0 {
-                return Ok((parsed, true));
+                return Ok(Batch {
+                    parsed,
+                    exhausted: true,
+                    exhausted_by_undecodable: undecodable_record,
+                });
             }
         }
         if record.next == 0 {
@@ -348,7 +390,7 @@ fn walk_batch(
         }
         offset += record.next as usize;
     }
-    Ok((parsed, false))
+    Ok(Batch { parsed, exhausted: false, exhausted_by_undecodable: false })
 }
 
 /// One decoded record, plus where the chain goes next.
@@ -447,7 +489,8 @@ fn read_record(bytes: &[u8], offset: usize) -> io::Result<Option<Record>> {
 #[cfg(test)]
 mod tests {
     use super::{
-        FILE_NAME_OFFSET, ScanOutcome, ScanStop, scan_with_stop, walk_batch,
+        FILE_NAME_OFFSET, ScanOutcome, ScanResult, ScanStop, scan_with_stop,
+        walk_batch,
     };
     use crate::test_support::unique;
     use std::cell::Cell;
@@ -485,11 +528,11 @@ mod tests {
         let mut entries = Vec::new();
         let mut budget = 10;
         let mut undecodable = 0usize;
-        let (parsed, capped) =
+        let batch =
             walk_batch(&bytes, &mut budget, &mut undecodable, &mut entries)
                 .unwrap();
-        assert_eq!(parsed, 2);
-        assert!(!capped);
+        assert_eq!(batch.parsed, 2);
+        assert!(!batch.exhausted);
         let names: Vec<&str> =
             entries.iter().map(|entry| entry.name.as_str()).collect();
         assert_eq!(names, vec!["first.txt", "second.txt"]);
@@ -554,11 +597,14 @@ mod tests {
         let mut entries = Vec::new();
         let mut budget = 10;
         let mut undecodable = 0usize;
-        let (parsed, capped) =
+        let batch =
             walk_batch(&bytes, &mut budget, &mut undecodable, &mut entries)
                 .unwrap();
-        assert_eq!(parsed, 2, "the skipped record still advances the cursor");
-        assert!(!capped);
+        assert_eq!(
+            batch.parsed, 2,
+            "the skipped record still advances the cursor"
+        );
+        assert!(!batch.exhausted);
         let names: Vec<&str> =
             entries.iter().map(|entry| entry.name.as_str()).collect();
         assert_eq!(names, vec!["after.txt"]);
@@ -580,11 +626,11 @@ mod tests {
         let mut budget = 3;
         let mut undecodable = 0usize;
         let mut entries = Vec::new();
-        let (parsed_first, exhausted_first) =
+        let first_batch =
             walk_batch(&first, &mut budget, &mut undecodable, &mut entries)
                 .unwrap();
-        assert_eq!(parsed_first, 2);
-        assert!(!exhausted_first);
+        assert_eq!(first_batch.parsed, 2);
+        assert!(!first_batch.exhausted);
         assert_eq!(
             budget, 1,
             "an undecodable record must consume a budget slot"
@@ -593,12 +639,12 @@ mod tests {
             undecodable, 1,
             "the undecodable record is still counted for skipped accounting"
         );
-        let (parsed_second, exhausted_second) =
+        let second_batch =
             walk_batch(&second, &mut budget, &mut undecodable, &mut entries)
                 .unwrap();
-        assert_eq!(parsed_second, 1);
+        assert_eq!(second_batch.parsed, 1);
         assert!(
-            exhausted_second,
+            second_batch.exhausted,
             "the second batch may only use the remaining slot"
         );
         assert_eq!(budget, 0);
@@ -656,5 +702,98 @@ mod tests {
             );
         }
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn a_capped_scan_polls_the_stop_before_completing() {
+        let base = std::env::temp_dir().join(format!(
+            "siralos-handle-final-poll-{}-{}",
+            std::process::id(),
+            unique()
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        std::fs::write(base.join("note.txt"), b"x").unwrap();
+        let dir = cap_std::fs::Dir::open_ambient_dir(
+            &base,
+            cap_std::ambient_authority(),
+        )
+        .expect("directory handle");
+        // Control: a one-record cap completes with the single entry.
+        let complete = scan_with_stop(&dir, 1, &|| None).unwrap();
+        let ScanOutcome::Complete(result) = complete else {
+            panic!("the control scan must complete");
+        };
+        assert_eq!(result.entries.len(), 1);
+        // The query and the batch handling run (two polls), then the stop fires
+        // at the final poll before completion is constructed.
+        let polls = Cell::new(0usize);
+        let stop = || {
+            polls.set(polls.get() + 1);
+            if polls.get() >= 3 { Some(ScanStop::Cancelled) } else { None }
+        };
+        let outcome = scan_with_stop(&dir, 1, &stop).unwrap();
+        let _ = std::fs::remove_dir_all(&base);
+        assert!(polls.get() >= 3, "the final poll must run");
+        assert_eq!(outcome, ScanOutcome::Stopped(ScanStop::Cancelled));
+    }
+
+    #[test]
+    fn an_undecodable_lookahead_record_contributes_no_skip() {
+        // Case A: undecodable first, representable extra. The extra record is
+        // the one that exhausts the budget, so the undecodable one is in budget.
+        let mut first = Vec::new();
+        let head = push_record(&mut first, 0, &[0xD800]);
+        let tail = push_record(&mut first, 0, &name("extra.txt"));
+        let next = (tail - head) as u32;
+        first[head..head + 4].copy_from_slice(&next.to_ne_bytes());
+        let mut budget = 2;
+        let mut undecodable = 0usize;
+        let mut entries = Vec::new();
+        let batch =
+            walk_batch(&first, &mut budget, &mut undecodable, &mut entries)
+                .unwrap();
+        assert!(batch.exhausted);
+        assert!(!batch.exhausted_by_undecodable);
+        let scan = ScanResult {
+            entries,
+            truncated: true,
+            records: 2,
+            undecodable,
+            truncated_by_undecodable: batch.exhausted_by_undecodable,
+        };
+        assert_eq!(
+            scan.in_budget_undecodable(),
+            1,
+            "the undecodable record was within the budget"
+        );
+
+        // Case B: representable first, undecodable extra. The extra record only
+        // establishes overflow, so nothing is skipped.
+        let mut second = Vec::new();
+        let head = push_record(&mut second, 0, &name("keep.txt"));
+        let tail = push_record(&mut second, 0, &[0xD800]);
+        let next = (tail - head) as u32;
+        second[head..head + 4].copy_from_slice(&next.to_ne_bytes());
+        let mut budget = 2;
+        let mut undecodable = 0usize;
+        let mut entries = Vec::new();
+        let batch =
+            walk_batch(&second, &mut budget, &mut undecodable, &mut entries)
+                .unwrap();
+        assert!(batch.exhausted);
+        assert!(batch.exhausted_by_undecodable);
+        let scan = ScanResult {
+            entries,
+            truncated: true,
+            records: 2,
+            undecodable,
+            truncated_by_undecodable: batch.exhausted_by_undecodable,
+        };
+        assert_eq!(
+            scan.in_budget_undecodable(),
+            0,
+            "the lookahead record contributes no skip"
+        );
     }
 }
