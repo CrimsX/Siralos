@@ -1309,12 +1309,12 @@ staged object's identity and bytes. On Windows that retained parent identity is
 its canonical path alone (`ParentIdentity` carries device/inode only on Unix),
 the staged identity is length plus modified time, and the preimage check is
 content. All of that is advisory with respect to the replacement itself. The
-fixture observed `std::fs::rename` end to end, and no retained check names the
-object occupying the destination when the rename runs. Rust 1.97.1 may use
-`FileRenameInfoEx` inside `std::fs::rename`, and a direct candidate driven with
-caller-held handles remains untested; the blocker below is therefore scoped to
-the assessed primitives and the missing destination condition, not to which
-internal Win32 call this toolchain emits.
+fixture exercised `std::fs::rename` end to end, and no retained check names the
+object occupying the destination when the rename runs. Rust may reach
+`FileRenameInfoEx` internally (this toolchain is 1.97.1), and a direct candidate
+driven with caller-held handles remains untested; the blocker below is
+therefore scoped to the assessed primitives and the missing destination
+condition, not to which internal Win32 call this toolchain emits.
 
 The candidate assessed was `FILE_RENAME_INFO` through
 `SetFileInformationByHandle` (`FileRenameInfo`, and `FileRenameInfoEx` with its
@@ -1353,76 +1353,101 @@ its architecture check — and even then the Windows contract offers no
 destination-identity condition, so the race would only narrow. Accepting a
 content-bound commit (documented as such) or authorizing that
 dependency-and-unsafe change are the owner's decisions, and both are outside
-this slice. The recommended next Phase 2a slice is the one-time outside-folder
-read grant, which applies the proven handle-bound read route to a grant the
-user approves and needs no new package or unsafe site; it would promote the
-crate's existing cap and winx dev-dependencies to production. Unverified: no
-Unix run, so the same question is open there; the candidate itself was not
-exercised in-repo; no concurrent-process interleaving beyond the deterministic
-substitution and hold cases; and edit approval and checkpoint integration was
-not exercised.
+this slice. The next Phase 2a slice was the one-time outside-folder read grant,
+recorded below: it applies the proven handle-bound read route to a grant the
+user approves and stayed on the existing cap and winx dev-dependencies, with
+no new package or unsafe site. Unverified: no Unix run, so the same question is
+open there; the candidate itself was not exercised in-repo; no concurrent
+process interleaving beyond the deterministic substitution and hold cases; and
+edit approval and checkpoint integration was not exercised.
 
 **A one-time outside-folder read is now proven on Windows x86-64, tests only.**
 The Host prepares one external file from a trusted parent handle: the leaf is
-opened no-follow relative to that handle, checked through the same handle for a
-reparse point and regular-file type, its real name is derived from the held
-parent and leaf handles, the existing excluded and protected-path rules are
-applied to that derived name, and the handle-derived path is checked against
-the original workspace root. Preparation mints a fresh opaque identifier and
-keeps the file handle; the model receives only the identifier, and the tool
-schema admits only that one key. Nothing is read before approval. The original
-workspace root is used only to establish the outside boundary: its list,
-search, and read authority are unchanged.
+opened no-follow relative to that handle with delete sharing withheld, checked
+through the same handle for a reparse point and regular-file type, its real
+name is derived from the held parent and leaf handles, the handle-derived full
+path is checked against the original workspace root, and the existing
+exclusion and protected-path predicates are applied to that full path after
+separator normalization. Preparation mints a fresh opaque identifier and keeps
+the file handle; the model receives only the identifier, and the tool schema
+admits only that one key. Nothing is read before approval. One pending slot is
+enforced, so a second preparation is refused. The original workspace root is
+used only to establish the outside boundary: its list, search, and read
+authority are unchanged.
 
 The fixture-only `outside.read` tool requires approval. Its `ApprovalPreview`
 is the only place the verified absolute target appears (`Target:`,
 `Operation: Read`, `Scope: Once`, and the metadata size). Provider requests,
 tool results, result summaries, and denial text carry the identifier and no
 path. The core ledger binds the tool name, canonical input (the identifier),
-and task revision; the pending entry binds that same request to the retained
-handle, the fresh identifier, and a fixture-local policy revision. The pending
-entry is consumed before the bounded read; execution then checks the
-hard-denial set, the cancellation signal, the policy revision, and the retained
-handle's metadata before reading. Identifiers are process-local counters and
-therefore guessable; guessing one only produces a prompt whose preview shows
-the Host-prepared path, so authority stays with the approval rather than the
-alias. Bytes come from `read_complete_bounded` on
-the same handle shown to the approver, and `project_read_bytes` produces the
+and task revision; the one pending slot binds that same request to the retained
+handle, the fresh identifier, and a fixture-local policy revision. Presentation
+is observational: it neither consumes nor settles the slot. Execution takes the
+slot before any content I/O, then checks the hard-denial flag, cancellation, the
+policy revision, the handle-path recheck, and the retained handle's metadata
+before reading. The dispatch lifecycle settles any unspent slot after a refusal
+or cancellation, so a declined, stale, cancelled, or missing-approval request
+releases its handle without a manual per-test release. Identifiers are
+process-local counters and therefore guessable; guessing one only produces a
+prompt whose preview shows the Host-prepared path, so authority stays with the
+approval rather than the alias. Bytes come from `read_complete_bounded` on the
+same handle shown to the approver, and `project_read_bytes` produces the
 exact-read result with the identifier as its path.
 
 Observed on Windows x86-64 through the real `SiralosApplication` dispatch with
 a scripted provider and `SharedApprovalResolver`: the approval shows the exact
 handle-derived target, Read, and Once; exactly one bounded read returns the
 expected bytes and complete-file SHA-256; a replay neither prompts nor reads;
-missing approval and an explicit denial read nothing, and the denial
-settlement releases the handle; an unknown identifier, a workspace path used as
-the identifier, and a `path` input never prompt; a capability-policy denial and
-a host-hard-denied resource never prompt, and a pre-recorded ledger approval is
-also refused at execution; a changed fixture-local policy revision refuses at
-presentation and at execution and releases the handle; replacing the target
-name with a different object (confirmed by reading the new pathname) still
-reads the original approved object through the retained handle; a cancelled
-request releases the handle without reading; and the absolute path appears only
-in the captured approval request (checked in plain and Debug/JSON-escaped
-forms; injecting the path into the result made that check fail) while a sibling
-file's bytes never enter the transcript. A temporary name-reopen control made
-the substitution test fail, so that test covers the held-handle property rather
-than passing by construction. Preparation also refuses a case-variant spelling
-of the leaf name, because the name is derived from the opened handle rather
-than trusted from the request.
+missing approval and an explicit denial read nothing, and the dispatch
+lifecycle settles the unspent slot; an unknown identifier, a workspace path
+used as the identifier, and a `path` input never prompt; a capability-policy
+denial and a host-hard-denied resource never prompt, and a pre-recorded ledger
+approval is also refused at execution; a policy revision advanced inside the
+resolver after it checks the preview then approved still refuses at execution
+(`stale`), with zero reads and the slot settled; a revision advanced before
+presentation refuses without a prompt; a substitution attempted before
+presentation and another attempted inside the resolver after the preview are
+both refused by the delete-sharing guard on the retained leaf handle, and the
+valid request reads the original bytes; renaming the parent entry or an
+ancestor is refused while the open handles are held, and the valid request
+still reads the original; a cancellation driven through
+`SiralosApplication::cancel` reports cancellation, performs no provider turn or
+read, and settles the slot; and the absolute path appears only in the captured
+approval request (checked in plain and Debug/JSON-escaped forms; injecting the
+path into the result made that check fail) while a sibling file's bytes never
+enter the transcript. A test-only poisoned display path, set directly on the
+fixture state, is also dispatched through the Host and refuses with
+"approved target path changed" before reading.
+
+Direct adapter checks, separate from Host dispatch: preparation refuses an
+invalid name, a protected leaf, an ordinary file under a `.git` or
+`node_modules` parent (the full-path check is load-bearing; a leaf-only control
+prepared it successfully), a non-regular leaf, a workspace-internal parent, and
+a case-variant leaf spelling; a second preparation is refused while a slot is
+pending; a pre-cancelled tool call and a spent identifier are refused and
+release the slot; and a handle opened with the default share mode shows the
+same rename succeeds, so the guarded leaf's withheld delete sharing is what
+refuses the prepared cases. A separate handle check shows the retained handle
+reads the original bytes after the name is replaced.
 
 Unverified: no Unix run (the route is Windows-only and the name derivation is
 Windows-only); an in-place content change to the approved object between
 approval and read is not detected, because this slice binds identity and not a
-content revision; decline settlement is exercised by the scripted resolver,
-not a terminal popup; and session-wide grants, revocation of retained context,
-and outside-folder edits remain later slices. The route stays test-only under
-`#[cfg(test)]` with a Windows gate (`#![cfg(windows)]`) and no CLI
-registration.
+content revision (write sharing is still allowed); the ancestor-rename refusal
+is observed on this host with open descendant handles, not proven as a general
+Windows rule; the sharing guard covers opens made after preparation, so a
+same-user native caller already holding a delete-capable handle is outside it;
+the handle-path recheck is supplementary to the delete-sharing guard, and the
+poisoned-path simulation is its direct check; decline settlement is exercised
+by the scripted resolver and the fixture dispatch lifecycle, not a terminal
+popup; a promoted route would need an equivalent Host dispatch hook; and
+session-wide grants, revocation of retained context, and outside-folder edits
+remain later slices. The route stays test-only under `#[cfg(test)]` with a
+Windows gate (`#![cfg(windows)]`) and no CLI registration.
 
 _Verification._ `npm run check` passes end to end on this tree (siralos-adapters
-587 with 1 ignored, domain-conformance 28, siralos-cli 436, siralos-core 686,
-siralos-harness 80 with 2 ignored — 1,817 passed, 3 ignored, 0 failed), and
+595 with 1 ignored, domain-conformance 28, siralos-cli 436, siralos-core 686,
+siralos-harness 80 with 2 ignored — 1,825 passed, 3 ignored, 0 failed), and
 `npm run check:differential` holds **351/351 applicable required** v92 parity
 with four explicit platform skips and one accepted informational deviation.
 
