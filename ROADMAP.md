@@ -1305,9 +1305,16 @@ evidence is a test-only fixture.** The live commit (`execute_edit` →
 `StagedWrite::commit_if_digest`) checks the parent's retained identity, refuses
 a target that is not a regular file, compares the caller's preimage digest
 against whatever the target pathname currently names, and re-verifies the
-staged object's identity and bytes. All of that is advisory with respect to the
-replacement itself: the final `std::fs::rename` takes a destination pathname,
-so no check names the object that occupies it when the rename runs.
+staged object's identity and bytes. On Windows that retained parent identity is
+its canonical path alone (`ParentIdentity` carries device/inode only on Unix),
+the staged identity is length plus modified time, and the preimage check is
+content. All of that is advisory with respect to the replacement itself. The
+fixture observed `std::fs::rename` end to end, and no retained check names the
+object occupying the destination when the rename runs. Rust 1.97.1 may use
+`FileRenameInfoEx` inside `std::fs::rename`, and a direct candidate driven with
+caller-held handles remains untested; the blocker below is therefore scoped to
+the assessed primitives and the missing destination condition, not to which
+internal Win32 call this toolchain emits.
 
 The candidate assessed was `FILE_RENAME_INFO` through
 `SetFileInformationByHandle` (`FileRenameInfo`, and `FileRenameInfoEx` with its
@@ -1355,9 +1362,67 @@ exercised in-repo; no concurrent-process interleaving beyond the deterministic
 substitution and hold cases; and edit approval and checkpoint integration was
 not exercised.
 
+**A one-time outside-folder read is now proven on Windows x86-64, tests only.**
+The Host prepares one external file from a trusted parent handle: the leaf is
+opened no-follow relative to that handle, checked through the same handle for a
+reparse point and regular-file type, its real name is derived from the held
+parent and leaf handles, the existing excluded and protected-path rules are
+applied to that derived name, and the handle-derived path is checked against
+the original workspace root. Preparation mints a fresh opaque identifier and
+keeps the file handle; the model receives only the identifier, and the tool
+schema admits only that one key. Nothing is read before approval. The original
+workspace root is used only to establish the outside boundary: its list,
+search, and read authority are unchanged.
+
+The fixture-only `outside.read` tool requires approval. Its `ApprovalPreview`
+is the only place the verified absolute target appears (`Target:`,
+`Operation: Read`, `Scope: Once`, and the metadata size). Provider requests,
+tool results, result summaries, and denial text carry the identifier and no
+path. The core ledger binds the tool name, canonical input (the identifier),
+and task revision; the pending entry binds that same request to the retained
+handle, the fresh identifier, and a fixture-local policy revision. The pending
+entry is consumed before the bounded read; execution then checks the
+hard-denial set, the cancellation signal, the policy revision, and the retained
+handle's metadata before reading. Identifiers are process-local counters and
+therefore guessable; guessing one only produces a prompt whose preview shows
+the Host-prepared path, so authority stays with the approval rather than the
+alias. Bytes come from `read_complete_bounded` on
+the same handle shown to the approver, and `project_read_bytes` produces the
+exact-read result with the identifier as its path.
+
+Observed on Windows x86-64 through the real `SiralosApplication` dispatch with
+a scripted provider and `SharedApprovalResolver`: the approval shows the exact
+handle-derived target, Read, and Once; exactly one bounded read returns the
+expected bytes and complete-file SHA-256; a replay neither prompts nor reads;
+missing approval and an explicit denial read nothing, and the denial
+settlement releases the handle; an unknown identifier, a workspace path used as
+the identifier, and a `path` input never prompt; a capability-policy denial and
+a host-hard-denied resource never prompt, and a pre-recorded ledger approval is
+also refused at execution; a changed fixture-local policy revision refuses at
+presentation and at execution and releases the handle; replacing the target
+name with a different object (confirmed by reading the new pathname) still
+reads the original approved object through the retained handle; a cancelled
+request releases the handle without reading; and the absolute path appears only
+in the captured approval request (checked in plain and Debug/JSON-escaped
+forms; injecting the path into the result made that check fail) while a sibling
+file's bytes never enter the transcript. A temporary name-reopen control made
+the substitution test fail, so that test covers the held-handle property rather
+than passing by construction. Preparation also refuses a case-variant spelling
+of the leaf name, because the name is derived from the opened handle rather
+than trusted from the request.
+
+Unverified: no Unix run (the route is Windows-only and the name derivation is
+Windows-only); an in-place content change to the approved object between
+approval and read is not detected, because this slice binds identity and not a
+content revision; decline settlement is exercised by the scripted resolver,
+not a terminal popup; and session-wide grants, revocation of retained context,
+and outside-folder edits remain later slices. The route stays test-only under
+`#[cfg(test)]` with a Windows gate (`#![cfg(windows)]`) and no CLI
+registration.
+
 _Verification._ `npm run check` passes end to end on this tree (siralos-adapters
-576 with 1 ignored, domain-conformance 28, siralos-cli 436, siralos-core 686,
-siralos-harness 80 with 2 ignored — 1,806 passed, 3 ignored, 0 failed), and
+587 with 1 ignored, domain-conformance 28, siralos-cli 436, siralos-core 686,
+siralos-harness 80 with 2 ignored — 1,817 passed, 3 ignored, 0 failed), and
 `npm run check:differential` holds **351/351 applicable required** v92 parity
 with four explicit platform skips and one accepted informational deviation.
 
