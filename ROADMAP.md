@@ -1362,18 +1362,19 @@ process interleaving beyond the deterministic substitution and hold cases; and
 edit approval and checkpoint integration was not exercised.
 
 **A one-time outside-folder read is now proven on Windows x86-64, tests only.**
-The Host prepares one external file from a trusted parent handle: the leaf is
-opened no-follow relative to that handle with delete sharing withheld, checked
-through the same handle for a reparse point and regular-file type, its real
-name is derived from the held parent and leaf handles, the handle-derived full
-path is checked against the original workspace root, and the existing
-exclusion and protected-path predicates are applied to that full path after
-separator normalization. Preparation mints a fresh opaque identifier and keeps
-the file handle; the model receives only the identifier, and the tool schema
-admits only that one key. Nothing is read before approval. One pending slot is
-enforced, so a second preparation is refused. The original workspace root is
-used only to establish the outside boundary: its list, search, and read
-authority are unchanged.
+The fixture opens and retains the trusted external parent by path, then opens
+the leaf relative to that parent handle with no-follow and delete sharing
+withheld. It verifies the opened object through the same handle for a reparse
+point and regular-file type, derives its real name and full path from the held
+parent and leaf handles, checks the handle-derived path against the original
+workspace root, and applies the existing exclusion and protected-path
+predicates to the exact UTF-8 full path after separator normalization. A full
+path that is not exact UTF-8 text is refused before minting. Preparation mints
+a fresh opaque identifier and keeps the leaf handle; the model receives only
+the identifier, and the tool schema admits only that one key. Nothing is read
+before approval. One pending slot is enforced, so a second preparation is
+refused. The original workspace root is used only to establish the outside
+boundary: its list, search, and read authority are unchanged.
 
 The fixture-only `outside.read` tool requires approval. Its `ApprovalPreview`
 is the only place the verified absolute target appears (`Target:`,
@@ -1382,12 +1383,15 @@ tool results, result summaries, and denial text carry the identifier and no
 path. The core ledger binds the tool name, canonical input (the identifier),
 and task revision; the one pending slot binds that same request to the retained
 handle, the fresh identifier, and a fixture-local policy revision. Presentation
-is observational: it neither consumes nor settles the slot. Execution takes the
-slot before any content I/O, then checks the hard-denial flag, cancellation, the
-policy revision, the handle-path recheck, and the retained handle's metadata
-before reading. The dispatch lifecycle settles any unspent slot after a refusal
-or cancellation, so a declined, stale, cancelled, or missing-approval request
-releases its handle without a manual per-test release. Identifiers are
+is observational: it neither consumes nor settles the slot. An explicit denial
+settles the slot inside the fixture's resolver wrapper before the verdict
+returns to the Host, so a second call in the same model turn cannot re-present
+the declined request. Execution takes the slot before any content I/O, then
+checks the hard-denial flag, cancellation, the policy revision, the handle-path
+recheck, and the retained handle's metadata before reading. The dispatch
+lifecycle still settles any request left unspent after a refusal or
+cancellation, so a stale, cancelled, or missing-approval request releases its
+handle without a manual per-test release. Identifiers are
 process-local counters and therefore guessable; guessing one only produces a
 prompt whose preview shows the Host-prepared path, so authority stays with the
 approval rather than the alias. Bytes come from `read_complete_bounded` on the
@@ -1398,9 +1402,12 @@ Observed on Windows x86-64 through the real `SiralosApplication` dispatch with
 a scripted provider and `SharedApprovalResolver`: the approval shows the exact
 handle-derived target, Read, and Once; exactly one bounded read returns the
 expected bytes and complete-file SHA-256; a replay neither prompts nor reads;
-missing approval and an explicit denial read nothing, and the dispatch
-lifecycle settles the unspent slot; an unknown identifier, a workspace path
-used as the identifier, and a `path` input never prompt; a capability-policy
+missing approval and an explicit denial read nothing; for the denial, the
+scripted regression observes the slot empty at the first call's terminal
+denial, a second request for the same declined resource in the same turn denied
+without another resolver invocation, exactly one resolver invocation total, and
+zero reads; an unknown identifier, a workspace path used as the identifier, and
+a `path` input never prompt; a capability-policy
 denial and a host-hard-denied resource never prompt, and a pre-recorded ledger
 approval is also refused at execution; a policy revision advanced inside the
 resolver after it checks the preview then approved still refuses at execution
@@ -1420,10 +1427,11 @@ fixture state, is also dispatched through the Host and refuses with
 "approved target path changed" before reading.
 
 Direct adapter checks, separate from Host dispatch: preparation refuses an
-invalid name, a protected leaf, an ordinary file under a `.git` or
-`node_modules` parent (the full-path check is load-bearing; a leaf-only control
-prepared it successfully), a non-regular leaf, a workspace-internal parent, and
-a case-variant leaf spelling; a second preparation is refused while a slot is
+invalid name, a protected leaf, an ordinary file under a `.siralos` or
+`node_modules` parent (the protected-path and exclusion predicates are
+exercised independently, and the full-path check is load-bearing for both
+parent cases), a non-regular leaf, a workspace-internal parent, and a
+case-variant leaf spelling; a second preparation is refused while a slot is
 pending; a pre-cancelled tool call and a spent identifier are refused and
 release the slot; and a handle opened with the default share mode shows the
 same rename succeeds, so the guarded leaf's withheld delete sharing is what
@@ -1431,16 +1439,18 @@ refuses the prepared cases. A separate handle check shows the retained handle
 reads the original bytes after the name is replaced.
 
 Unverified: no Unix run (the route is Windows-only and the name derivation is
-Windows-only); an in-place content change to the approved object between
-approval and read is not detected, because this slice binds identity and not a
-content revision (write sharing is still allowed); the ancestor-rename refusal
-is observed on this host with open descendant handles, not proven as a general
-Windows rule; the sharing guard covers opens made after preparation, so a
-same-user native caller already holding a delete-capable handle is outside it;
-the handle-path recheck is supplementary to the delete-sharing guard, and the
+Windows-only); the proof binds the held object, not a content snapshot, so an
+in-place content change to the approved object between approval and read is not
+detected while write sharing is allowed; the ancestor-rename refusal is
+evidence local to this host with open descendant handles, not a general Windows
+rule; for the same guarded object, ordinary Windows sharing checks also reject
+a guarded open when an existing handle already has DELETE access
+([CreateFileW](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-createfilew#parameters)),
+so preparation fails closed rather than proceeding without the guard; the
+handle-path recheck is supplementary to the delete-sharing guard, and the
 poisoned-path simulation is its direct check; decline settlement is exercised
-by the scripted resolver and the fixture dispatch lifecycle, not a terminal
-popup; a promoted route would need an equivalent Host dispatch hook; and
+by the scripted resolver and the fixture dispatch lifecycle, not live terminal
+approval (a promoted route would need an equivalent Host dispatch hook); and
 session-wide grants, revocation of retained context, and outside-folder edits
 remain later slices. The route stays test-only under `#[cfg(test)]` with a
 Windows gate (`#![cfg(windows)]`) and no CLI registration.
