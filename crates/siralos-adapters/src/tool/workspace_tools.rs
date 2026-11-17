@@ -1768,6 +1768,376 @@ mod tests {
         );
     }
 
+    /// A Windows-only read-revocation proof between completed turns.
+    ///
+    /// The test builds an application over one workspace, drives a successful
+    /// handle-bound read, ends that idle session together with its registry,
+    /// and then rebuilds with a file-level deny rule and only known-safe
+    /// projection guidance. The provider requests are the evidence: the old
+    /// file and file-derived segment markers must not survive the cutover,
+    /// the revoked read must be a file-policy denial (the capability stays
+    /// allowed), and the sibling marker must still reach the provider.
+    #[cfg(windows)]
+    mod read_revocation {
+        use std::cell::{Cell, RefCell};
+        use std::fs;
+        use std::path::{Path, PathBuf};
+
+        use serde_json::json;
+        use siralos_core::projection::ProjectionService;
+        use siralos_core::projection::segments::{SegmentInput, Stability};
+        use siralos_core::provider::{
+            CancellationSignal, ConversationItem, ModelEvent, ModelProvider,
+            ModelRequest, ProviderEvent, ToolCallInput, ToolExecutionResult,
+        };
+        use siralos_core::tool::permission::{
+            PermissionDecision, PermissionPolicy, PermissionRule, PolicyRule,
+            ReadPolicy, ReadRule, ReadRuleScope, evaluate_permission,
+        };
+        use siralos_core::tool::session::{
+            ApplicationProjectionConfig, SiralosApplication,
+        };
+        use siralos_core::tool::{
+            CapabilityId, SharedApprovals, Tool, ToolRegistry,
+        };
+        use siralos_core::workspace::path::WorkspaceRelativePath;
+
+        use crate::test_support::unique;
+        use crate::tool::workspace_tools::ScopedReadTool;
+
+        const FILE_MARKER: &str = "REVOKED-FILE-MARKER";
+        const SIBLING_MARKER: &str = "SIBLING-FILE-MARKER";
+        const SEGMENT_MARKER: &str = "REVOKED-SEGMENT-MARKER";
+        const SAFE_GUIDANCE: &str = "SAFE-GUIDANCE-MARKER";
+        const REVOKED_PATH: &str = "revoked.txt";
+        const SIBLING_PATH: &str = "sibling.txt";
+
+        struct RevocationFixture {
+            root: PathBuf,
+        }
+
+        impl RevocationFixture {
+            fn new() -> Self {
+                let root = std::env::temp_dir().join(format!(
+                    "siralos-read-revocation-{}-{}",
+                    std::process::id(),
+                    unique()
+                ));
+                let _ = fs::remove_dir_all(&root);
+                fs::create_dir_all(&root).expect("workspace root");
+                fs::write(
+                    root.join(REVOKED_PATH),
+                    format!("{FILE_MARKER} revoked content\n"),
+                )
+                .expect("revoked file");
+                fs::write(
+                    root.join(SIBLING_PATH),
+                    format!("{SIBLING_MARKER} sibling content\n"),
+                )
+                .expect("sibling file");
+                Self { root }
+            }
+        }
+
+        impl Drop for RevocationFixture {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.root);
+            }
+        }
+
+        fn safe_segment() -> SegmentInput {
+            SegmentInput {
+                id: "safe-guidance".to_owned(),
+                stability: Stability::Stable,
+                title: "Known-safe guidance".to_owned(),
+                content: format!(
+                    "{SAFE_GUIDANCE}: keep the conversation fresh."
+                ),
+            }
+        }
+
+        fn file_segment(root: &Path) -> SegmentInput {
+            let revoked = fs::read_to_string(root.join(REVOKED_PATH))
+                .expect("revoked file for projection");
+            SegmentInput {
+                id: "revoked-file-context".to_owned(),
+                stability: Stability::Stable,
+                title: "Revoked file context".to_owned(),
+                content: format!(
+                    "Synthetic file-derived context ({SEGMENT_MARKER}):\n{revoked}"
+                ),
+            }
+        }
+
+        fn old_projection(root: &Path) -> ApplicationProjectionConfig {
+            ApplicationProjectionConfig {
+                segments: vec![safe_segment(), file_segment(root)],
+                ..ApplicationProjectionConfig::default()
+            }
+        }
+
+        fn new_projection() -> ApplicationProjectionConfig {
+            ApplicationProjectionConfig {
+                segments: vec![safe_segment()],
+                ..ApplicationProjectionConfig::default()
+            }
+        }
+
+        fn allow_workspace_read() -> PermissionPolicy {
+            PermissionPolicy::from_rules([PolicyRule {
+                capability: CapabilityId::parse("workspace.read")
+                    .expect("workspace.read capability"),
+                rule: PermissionRule::Allow,
+            }])
+        }
+
+        fn revoke_one_file() -> ReadPolicy {
+            ReadPolicy::new(
+                PermissionRule::Allow,
+                [ReadRule {
+                    path: WorkspaceRelativePath::parse(REVOKED_PATH)
+                        .expect("revoked path"),
+                    scope: ReadRuleScope::File,
+                    rule: PermissionRule::Deny,
+                }],
+            )
+        }
+
+        struct CaptureProvider {
+            turns: Vec<Vec<ProviderEvent>>,
+            next: Cell<usize>,
+            requests: RefCell<Vec<ModelRequest>>,
+        }
+
+        impl CaptureProvider {
+            fn new(turns: Vec<Vec<ProviderEvent>>) -> Self {
+                Self {
+                    turns,
+                    next: Cell::new(0),
+                    requests: RefCell::new(Vec::new()),
+                }
+            }
+
+            fn requests(&self) -> Vec<ModelRequest> {
+                self.requests.borrow().clone()
+            }
+        }
+
+        impl ModelProvider for CaptureProvider {
+            type Stream<'a>
+                = std::vec::IntoIter<ProviderEvent>
+            where
+                Self: 'a;
+
+            fn id(&self) -> &str {
+                "read-revocation-script"
+            }
+
+            fn stream<'a>(
+                &'a self,
+                request: &'a ModelRequest,
+                _cancellation: CancellationSignal<'a>,
+            ) -> Self::Stream<'a> {
+                self.requests.borrow_mut().push(request.clone());
+                let index =
+                    self.next.get().min(self.turns.len().saturating_sub(1));
+                self.next.set(index + 1);
+                self.turns[index].clone().into_iter()
+            }
+        }
+
+        fn completed() -> ProviderEvent {
+            ProviderEvent::Event(ModelEvent::Completed)
+        }
+
+        fn text(value: &str) -> ProviderEvent {
+            ProviderEvent::Event(ModelEvent::TextDelta {
+                text: value.to_owned(),
+            })
+        }
+
+        fn read_call(call_id: &str, path: &str) -> ProviderEvent {
+            ProviderEvent::Event(ModelEvent::ToolCall {
+                call_id: call_id.to_owned(),
+                tool_name: "read".to_owned(),
+                input: ToolCallInput::from_value(json!({ "path": path })),
+            })
+        }
+
+        fn drive<P: ModelProvider>(app: &mut SiralosApplication<'_, P>) {
+            while app.poll_event().is_some() {}
+        }
+
+        fn result_in_history<'a>(
+            history: &'a [ConversationItem],
+            call_id: &str,
+        ) -> &'a ToolExecutionResult {
+            history
+                .iter()
+                .find_map(|item| match item {
+                    ConversationItem::ToolResult {
+                        call_id: item_call_id,
+                        result,
+                        ..
+                    } if item_call_id == call_id => Some(result),
+                    _ => None,
+                })
+                .expect("tool result must be paired in history")
+        }
+
+        #[test]
+        fn read_revocation_between_completed_turns_drops_old_context() {
+            let fixture = RevocationFixture::new();
+
+            let (old_requests, old_result) = {
+                let tool = ScopedReadTool::new(
+                    &fixture.root,
+                    ReadPolicy::allow_all(),
+                )
+                .expect("scoped read");
+                let registry =
+                    ToolRegistry::new(vec![Box::new(tool) as Box<dyn Tool>])
+                        .expect("read registry");
+                let provider = CaptureProvider::new(vec![
+                    vec![read_call("old-read", REVOKED_PATH), completed()],
+                    vec![text("done"), completed()],
+                ]);
+                let mut app = SiralosApplication::new(
+                    &provider,
+                    &registry,
+                    allow_workspace_read(),
+                    None,
+                    None,
+                )
+                .with_action_approvals(SharedApprovals::new())
+                .with_projection(
+                    ProjectionService::new(),
+                    old_projection(&fixture.root),
+                );
+                app.send_prompt("read the first file".to_owned())
+                    .expect("prompt");
+                drive(&mut app);
+                (
+                    provider.requests(),
+                    result_in_history(app.history(), "old-read").clone(),
+                )
+            };
+
+            let old_system =
+                old_requests[0].system.as_deref().expect("old system text");
+            assert!(old_system.contains(SAFE_GUIDANCE));
+            assert!(old_system.contains(SEGMENT_MARKER));
+            assert!(old_system.contains(FILE_MARKER));
+            let ToolExecutionResult::Success { output, .. } = &old_result
+            else {
+                panic!("the pre-cutover read must succeed: {old_result:?}");
+            };
+            assert!(
+                output["content"]
+                    .as_str()
+                    .expect("content")
+                    .contains(FILE_MARKER)
+            );
+            assert!(
+                old_requests.len() >= 2,
+                "the pre-cutover turn needs a follow-up request"
+            );
+            assert!(
+                format!("{:?}", old_requests[1].messages)
+                    .contains(FILE_MARKER),
+                "the follow-up request must carry the raw result marker"
+            );
+
+            let (new_requests, new_revoked, new_sibling) = {
+                assert!(matches!(
+                    evaluate_permission(
+                        &CapabilityId::parse("workspace.read")
+                            .expect("capability"),
+                        &allow_workspace_read()
+                    ),
+                    PermissionDecision::Allow
+                ));
+                let tool =
+                    ScopedReadTool::new(&fixture.root, revoke_one_file())
+                        .expect("scoped read");
+                let registry =
+                    ToolRegistry::new(vec![Box::new(tool) as Box<dyn Tool>])
+                        .expect("read registry");
+                let provider = CaptureProvider::new(vec![
+                    vec![
+                        read_call("new-revoked", REVOKED_PATH),
+                        read_call("new-sibling", SIBLING_PATH),
+                        completed(),
+                    ],
+                    vec![text("done"), completed()],
+                ]);
+                let mut app = SiralosApplication::new(
+                    &provider,
+                    &registry,
+                    allow_workspace_read(),
+                    None,
+                    None,
+                )
+                .with_action_approvals(SharedApprovals::new())
+                .with_projection(ProjectionService::new(), new_projection());
+                app.send_prompt("check both files".to_owned())
+                    .expect("prompt");
+                drive(&mut app);
+                (
+                    provider.requests(),
+                    result_in_history(app.history(), "new-revoked").clone(),
+                    result_in_history(app.history(), "new-sibling").clone(),
+                )
+            };
+
+            assert!(
+                new_requests.len() >= 2,
+                "the post-cutover turn needs a follow-up request"
+            );
+            let new_system =
+                new_requests[0].system.as_deref().expect("new system text");
+            assert!(new_system.contains(SAFE_GUIDANCE));
+            for request in &new_requests {
+                let messages = format!("{:?}", request.messages);
+                assert!(!messages.contains("old-read"), "old call leaked");
+                assert!(
+                    !messages.contains(FILE_MARKER),
+                    "revoked file marker leaked"
+                );
+                assert!(
+                    !messages.contains(SEGMENT_MARKER),
+                    "revoked segment marker leaked"
+                );
+                if let Some(system) = &request.system {
+                    assert!(!system.contains(FILE_MARKER));
+                    assert!(!system.contains(SEGMENT_MARKER));
+                }
+            }
+            assert!(
+                format!("{:?}", new_requests[1].messages)
+                    .contains(SIBLING_MARKER),
+                "the sibling marker must reach the provider"
+            );
+            let ToolExecutionResult::Denied { message } = &new_revoked else {
+                panic!("the revoked read must be denied: {new_revoked:?}");
+            };
+            assert!(
+                message.contains("Host read policy"),
+                "the denial must come from the file rule: {message}"
+            );
+            let ToolExecutionResult::Success { output, .. } = &new_sibling
+            else {
+                panic!("the sibling read must succeed: {new_sibling:?}");
+            };
+            assert!(
+                output["content"]
+                    .as_str()
+                    .expect("content")
+                    .contains(SIBLING_MARKER)
+            );
+        }
+    }
+
     /// The scoped (handle-bound) listing adapter over one fixture workspace.
     #[cfg(windows)]
     fn scoped_list(
