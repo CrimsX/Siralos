@@ -770,6 +770,191 @@ mod tests {
         }
     }
 
+    /// Windows feasibility evidence for a scoped edit of an existing file.
+    ///
+    /// These tests use only safe APIs. The point is to show, on the real commit
+    /// route and against test-owned files, exactly what the commit binds and
+    /// what it cannot bind — the evidence behind the Phase 2a decision.
+    #[cfg(windows)]
+    mod windows_identity_binding {
+        use super::{Scratch, stage_atomic};
+        use crate::workspace::fs::read_complete_file_bounded;
+        use std::fs::{self, OpenOptions};
+        use std::io::Write;
+        use std::os::windows::fs::OpenOptionsExt;
+
+        /// Read a file's bytes without a pathname race in the test itself.
+        fn bytes(path: &std::path::Path) -> Vec<u8> {
+            match read_complete_file_bounded(path, 1024 * 1024) {
+                crate::workspace::fs::BoundedFileRead::Complete(bytes) => {
+                    bytes
+                }
+                other => panic!("cannot read fixture: {other:?}"),
+            }
+        }
+
+        /// A substituted target whose bytes are IDENTICAL is not detected: the
+        /// commit is content-bound, not identity-bound.
+        #[test]
+        fn a_same_bytes_substitution_is_committed_by_the_real_route() {
+            let scratch = Scratch::new("windows-same-bytes");
+            let target = scratch.path().join("note.txt");
+            let approved = scratch.path().join("approved.txt");
+            let witness = scratch.path().join("staged-witness.txt");
+            fs::write(&target, b"preimage\n").expect("preimage");
+            // A hard link keeps the approved object observable under a second
+            // name, so the test can say which object the commit replaced
+            // without any unstable file-identity API.
+            fs::hard_link(&target, &approved).expect("hard link");
+            let staged = stage_atomic(
+                scratch.path(),
+                "note.txt",
+                ".siralos-tmp",
+                b"replacement\n",
+                None,
+            )
+            .expect("stage");
+            // A witness link to the staged object: after the commit it must be
+            // the same object as the target.
+            fs::hard_link(staged.path(), &witness)
+                .expect("staged witness link");
+            // Substitute the target: a DIFFERENT object with identical bytes.
+            fs::remove_file(&target).expect("remove");
+            fs::write(&target, b"preimage\n").expect("same-bytes substitute");
+            let digest = siralos_core::identity::sha256_hex(b"preimage\n");
+            staged
+                .commit_if_digest(&digest)
+                .expect("a same-bytes substitution passes the digest check");
+            assert_eq!(
+                fs::read(&target).expect("committed bytes"),
+                b"replacement\n",
+                "the substitute was replaced"
+            );
+            assert_eq!(
+                bytes(&approved),
+                b"preimage\n",
+                "the approved object was not the one replaced"
+            );
+            // Writing through the witness changes the target, so the target is
+            // the staged object rather than a re-created file; the approved
+            // object still holds its preimage.
+            let mut witness_file = OpenOptions::new()
+                .append(true)
+                .open(&witness)
+                .expect("witness handle");
+            witness_file
+                .write_all(b"witness\n")
+                .expect("write through witness");
+            drop(witness_file);
+            assert_eq!(
+                fs::read(&target).expect("committed bytes"),
+                b"replacement\nwitness\n",
+                "the target and the witness are one object"
+            );
+            assert_eq!(
+                bytes(&approved),
+                b"preimage\n",
+                "the approved object is still the preimage"
+            );
+        }
+
+        /// A stale target is refused deterministically, and its bytes are kept.
+        #[test]
+        fn a_stale_target_is_refused_and_its_bytes_are_kept() {
+            let scratch = Scratch::new("windows-stale");
+            let target = scratch.path().join("note.txt");
+            fs::write(&target, b"preimage\n").expect("preimage");
+            let staged = stage_atomic(
+                scratch.path(),
+                "note.txt",
+                ".siralos-tmp",
+                b"replacement\n",
+                None,
+            )
+            .expect("stage");
+            fs::write(&target, b"someone else\n").expect("stale write");
+            let digest = siralos_core::identity::sha256_hex(b"preimage\n");
+            let outcome = staged.commit_if_digest(&digest);
+            assert!(
+                matches!(
+                    outcome,
+                    Err(
+                        super::super::AtomicWriteFailure::TargetChanged { .. }
+                    )
+                ),
+                "a stale target must be refused: {outcome:?}"
+            );
+            assert_eq!(bytes(&target), b"someone else\n");
+        }
+
+        /// Holding the target without delete sharing blocks the replacement, so
+        /// the identity protection and the commit cannot be in effect together.
+        #[test]
+        fn a_held_target_blocks_the_replacement() {
+            const FILE_SHARE_READ: u32 = 0x1;
+            const FILE_SHARE_WRITE: u32 = 0x2;
+
+            let scratch = Scratch::new("windows-held");
+            let target = scratch.path().join("note.txt");
+            fs::write(&target, b"preimage\n").expect("preimage");
+            let staged = stage_atomic(
+                scratch.path(),
+                "note.txt",
+                ".siralos-tmp",
+                b"replacement\n",
+                None,
+            )
+            .expect("stage");
+            // The identity-bearing handle: readable, but no delete sharing, so
+            // nothing can replace the object while it is held.
+            let held = OpenOptions::new()
+                .read(true)
+                .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+                .open(&target)
+                .expect("held target handle");
+            let digest = siralos_core::identity::sha256_hex(b"preimage\n");
+            let outcome = staged.commit_if_digest(&digest);
+            let Err(super::super::AtomicWriteFailure::ReplaceFailed {
+                source,
+                ..
+            }) = outcome
+            else {
+                panic!("the held handle must block the replace: {outcome:?}");
+            };
+            // The platform refuses the replace while the destination handle
+            // withholds delete sharing. Observed here as ERROR_ACCESS_DENIED;
+            // ERROR_SHARING_VIOLATION is the same exclusion on other paths.
+            let code = source.raw_os_error();
+            assert!(
+                matches!(code, Some(5 | 32)),
+                "expected an access or sharing refusal: {source:?}"
+            );
+            assert_eq!(
+                bytes(&target),
+                b"preimage\n",
+                "the protected file keeps its preimage"
+            );
+            // Control: with the hold released, the same replacement succeeds,
+            // so the refusal above is caused by the sharing exclusion.
+            drop(held);
+            let staged = stage_atomic(
+                scratch.path(),
+                "note.txt",
+                ".siralos-tmp",
+                b"replacement\n",
+                None,
+            )
+            .expect("restage");
+            staged
+                .commit_if_digest(&digest)
+                .expect("the commit succeeds once the hold is dropped");
+            assert_eq!(
+                fs::read(&target).expect("committed bytes"),
+                b"replacement\n"
+            );
+        }
+    }
+
     #[test]
     fn debug_output_redacts_private_paths_and_preserves_failure_phase() {
         #[cfg(windows)]
