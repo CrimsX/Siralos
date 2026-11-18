@@ -1535,8 +1535,8 @@ controls, outside-file grants, revocation, and persisted rules remain later
 slices.
 
 _Verification._ `npm run check` passes end to end on this tree (siralos-adapters
-596 with 1 ignored, domain-conformance 28, siralos-cli 447, siralos-core 686,
-siralos-harness 80 with 2 ignored — 1,837 passed, 3 ignored, 0 failed), and
+596 with 1 ignored, domain-conformance 28, siralos-cli 448, siralos-core 686,
+siralos-harness 80 with 2 ignored — 1,838 passed, 3 ignored, 0 failed), and
 `npm run check:differential` holds **351/351 applicable required** v92 parity
 with four explicit platform skips and one accepted informational deviation.
 

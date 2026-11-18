@@ -1899,6 +1899,69 @@ mod loop_tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    #[test]
+    #[cfg(windows)]
+    fn a_spawned_scoped_worker_reports_the_active_scope() {
+        use siralos_core::tool::permission::{
+            PermissionRule, ReadPolicy, ReadRule, ReadRuleScope,
+        };
+        use siralos_core::workspace::path::WorkspaceRelativePath;
+        // The scope must cross the worker boundary: if the spawn path dropped
+        // it, composition would emit no active-scope notice and start an
+        // unrestricted session.
+        let dir = std::env::temp_dir().join(format!(
+            "siralos-worker-scope-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        std::fs::create_dir_all(&dir).expect("temp workspace");
+        let mut worker = super::spawn_worker_with_scope(
+            Some(dir.clone()),
+            None,
+            Some(crate::interactive::SessionReadScope {
+                denied_files: 1,
+                policy: ReadPolicy::new(
+                    PermissionRule::Allow,
+                    [ReadRule {
+                        path: WorkspaceRelativePath::parse("private.txt")
+                            .expect("path"),
+                        scope: ReadRuleScope::File,
+                        rule: PermissionRule::Deny,
+                    }],
+                ),
+            }),
+        );
+        let mut ready = false;
+        let mut failed: Option<String> = None;
+        while let Some(event) = worker.recv() {
+            match event {
+                WorkerEvent::Ready(status) => {
+                    assert!(
+                        status.startup_notices.iter().any(|notice| notice
+                            .contains(
+                                "read scope active: 1 file(s) denied; Edit off for this run",
+                            )),
+                        "the worker accepted the scope and announced it"
+                    );
+                    ready = true;
+                    break;
+                }
+                WorkerEvent::Failed(message) => failed = Some(message),
+                _ => {}
+            }
+        }
+        assert_eq!(failed, None, "the scoped worker composed a session");
+        assert!(ready, "the worker reported readiness");
+        let _ = worker.send(WorkerCommand::Shutdown);
+        while let Some(event) = worker.recv() {
+            if matches!(event, WorkerEvent::Stopped) {
+                break;
+            }
+        }
+        worker.shutdown();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     use super::{
         ApprovalExchange, CancelFlag, FlushError, FlushOutcome, SessionStatus,
         WorkerCommand, WorkerEvent, WorkerHandle, WorkerSession,

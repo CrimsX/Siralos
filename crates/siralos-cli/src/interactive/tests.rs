@@ -7397,6 +7397,8 @@ mod scoped_read_permissions {
             vec![
                 call("c1", "read", json!({"path": "private.txt"})),
                 call("c2", "read", json!({"path": "public.txt"})),
+                call("c3", "workspace.list", json!({})),
+                call("c4", "workspace.search", json!({"query": SHARED_WORD})),
                 completed(),
             ],
             vec![text("done"), completed()],
@@ -7500,6 +7502,30 @@ mod scoped_read_permissions {
                         .expect("content")
                         .contains(PUBLIC_MARKER)
                 );
+                let listed = result(session.application.history(), "c3");
+                let ToolExecutionResult::Success { output, .. } = listed
+                else {
+                    panic!("the composed listing must succeed: {listed:?}");
+                };
+                let names: Vec<&str> = output["entries"]
+                    .as_array()
+                    .expect("entries")
+                    .iter()
+                    .map(|entry| entry["name"].as_str().expect("name"))
+                    .collect();
+                assert_eq!(names, vec!["public.txt"]);
+                let searched = result(session.application.history(), "c4");
+                let ToolExecutionResult::Success { output, .. } = searched
+                else {
+                    panic!("the composed search must succeed: {searched:?}");
+                };
+                let paths: Vec<&str> = output["matches"]
+                    .as_array()
+                    .expect("matches")
+                    .iter()
+                    .map(|entry| entry["path"].as_str().expect("path"))
+                    .collect();
+                assert_eq!(paths, vec!["public.txt"]);
                 let requests = requests.borrow();
                 assert!(!requests.is_empty(), "the provider must be called");
                 for request in requests.iter() {
