@@ -1476,9 +1476,48 @@ registry; Phase 2a stays open. This is not live explorer control, active-turn
 cancellation, child-process revocation, persisted context, or recall of
 already transmitted bytes.
 
+**The first Windows Read permission control is available through
+`siralos --permissions`.** The opt-in entry runs a pre-worker screen titled
+"Workspace Read permissions" over the launch folder's eligible regular files.
+Up/Down selects, Space toggles Read, Enter applies, and Esc exits before any
+provider is composed. The picker uses the bounded listing and the terminal
+sanitizer; every ordinary file inherits Read, and Edit is off for the run. An
+unchecked file becomes an exact file Deny under the ordinary root Allow.
+
+The accepted policy passes as one session-lifetime `ReadPolicy` through the TUI
+worker into `compose_session`. The scoped session opens the launch folder once,
+binds the handle-bound `read`, `workspace.list`, and `workspace.search` tools
+to clones of that handle and the policy, and registers only those three tools.
+The handle-bound adapters and their cap/winx/windows-sys dependencies are now
+Windows production code; ADR 0041 still permits exactly one unsafe-waiver
+file. The scoped composition starts with fresh history and built-in read-only
+guidance and omits workspace skill bodies, context scanning, module
+declarations/feeds, and replay content. Profile capability narrowing and
+protected paths still apply. `/rebuild` is refused in a scoped session, and
+`/reload` cannot add the omitted surfaces; the file rules live in memory for
+the run. The "read scope active: N file(s) denied; Edit off for this run"
+notice appears only after composition accepts the scope. A non-Windows or
+non-TTY `--permissions` invocation refuses; it never falls back to an
+unrestricted session.
+
+Observed on Windows x86-64: the production picker left `private.txt`
+unchecked and allowed `public.txt`; the scoped session denied `read
+private.txt` with the Host file-policy reason, returned `public.txt` content
+to the provider follow-up, and listed and searched only `public.txt`; the
+private marker appeared in no captured provider message or system text. The
+scoped composition exposed exactly the three read tools, no context, module,
+or replay surface, the active-scope notice, and a refused `/rebuild`; Esc
+returned before any session start. The live interactive terminal flow was not
+driven by this automated run (the non-TTY invocation refused as required); the
+picker render/input and the scoped composition are covered by the test
+backend. The workspace `Cargo.lock` was unchanged and the harness lock moved
+its cap crates to the pinned 4.0.2 set. Phase 2a stays open; live explorer
+controls, outside-file grants, revocation, and persisted rules remain later
+slices.
+
 _Verification._ `npm run check` passes end to end on this tree (siralos-adapters
-596 with 1 ignored, domain-conformance 28, siralos-cli 436, siralos-core 686,
-siralos-harness 80 with 2 ignored — 1,826 passed, 3 ignored, 0 failed), and
+596 with 1 ignored, domain-conformance 28, siralos-cli 444, siralos-core 686,
+siralos-harness 80 with 2 ignored — 1,834 passed, 3 ignored, 0 failed), and
 `npm run check:differential` holds **351/351 applicable required** v92 parity
 with four explicit platform skips and one accepted informational deviation.
 
