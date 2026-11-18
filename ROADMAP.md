@@ -1504,12 +1504,17 @@ The handle-bound adapters and their cap/winx/windows-sys dependencies are now
 Windows production code; ADR 0041 still permits exactly one unsafe-waiver
 file. The scoped composition starts with fresh history and built-in read-only
 guidance and omits workspace skill bodies, context scanning, module
-declarations/feeds, and replay content. Profile capability narrowing and
-protected paths still apply. `/rebuild` is refused in a scoped session, and
-`/reload` cannot add the omitted surfaces; the file rules live in memory for
-the run. The `/modules` display path and the UI panels/preview omit workspace,
-module-status, and checkpoint feeds in a scoped session, and a denied file is
-omitted from search matches and from the skipped count. The "read scope active:
+declarations/feeds, and replay content. An applied profile that requests
+`replay = true` is refused before a credential is resolved or a provider is
+constructed; `record-replay` alone remains disabled for the run. Profile
+capability narrowing and protected paths still apply. `/rebuild` is refused in
+a scoped session, and `/reload` cannot add the omitted surfaces; the file rules
+live in memory for the run. The `/modules` display path and the UI
+panels/preview omit workspace, module-status, and checkpoint feeds in a scoped
+session, and a denied file is omitted from search matches and from the skipped
+count. The picker's sliding viewport keeps the selected file row and the
+controls visible; a 40-file, 80×24 view showed the last selected file unchecked
+with the controls. The "read scope active:
 N file(s) denied; Edit off for this run" notice appears only after composition
 accepts the scope. A non-Windows or non-TTY `--permissions` invocation (stdin
 or stdout redirected) refuses; it never falls back to an unrestricted session.
@@ -1519,13 +1524,17 @@ undo tool.
 
 Observed on Windows x86-64: the production picker left `private.txt`
 unchecked and allowed `public.txt`; the scoped session denied `read
-private.txt` with the Host file-policy reason, returned `public.txt` content
-to the provider follow-up, and listed and searched only `public.txt`; the
-private marker appeared in no captured provider message or system text. The
-scoped composition exposed exactly the three read tools, no context, module,
-or replay surface, the active-scope notice, and a refused `/rebuild`; the
-composition test drove the picker's denied and allowed reads through the
-composed registry with a scripted provider, and the Esc key maps to cancel
+private.txt` with the Host file-policy reason, allowed the public read, and
+listed `public.txt` while omitting `private.txt`; the search returned only
+`public.txt`. The follow-up request carried the typed successful `c2` result
+with `PUBLIC_MARKER` in `output["content"]`. The private-file marker and the
+selected Skill's marker appeared in no captured provider message or system
+text. The scoped composition exposed exactly the three read tools, no
+context, module, or replay surface, the active-scope notice, and a refused
+`/rebuild`; it applied a `skills = ["alpha"]` profile while omitting the skill
+body, drove the picker's denied and allowed reads through the composed
+registry with a scripted provider, and refused an applied `replay = true`
+profile before entering the session callback. The Esc key maps to cancel
 before a policy is returned. The live interactive terminal flow was not
 driven by this automated run (the non-TTY invocation refused as required); the
 picker render/input and the scoped composition are covered by the test
@@ -1535,8 +1544,8 @@ controls, outside-file grants, revocation, and persisted rules remain later
 slices.
 
 _Verification._ `npm run check` passes end to end on this tree (siralos-adapters
-596 with 1 ignored, domain-conformance 28, siralos-cli 448, siralos-core 686,
-siralos-harness 80 with 2 ignored — 1,838 passed, 3 ignored, 0 failed), and
+596 with 1 ignored, domain-conformance 28, siralos-cli 449, siralos-core 686,
+siralos-harness 80 with 2 ignored — 1,839 passed, 3 ignored, 0 failed), and
 `npm run check:differential` holds **351/351 applicable required** v92 parity
 with four explicit platform skips and one accepted informational deviation.
 
