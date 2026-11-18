@@ -26,7 +26,7 @@ use super::{
     session_host_rules, verify_session_lock, write_replay_store,
 };
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
 use super::model::ScriptedProvider;
 
 /// Flush the retaining record-replay recorder at session exit — the SINGLE
@@ -786,7 +786,7 @@ pub(crate) fn compose_session_with_scope<R>(
 /// registration, policy, projection, and composition path are the
 /// production ones. This is how a composed scoped session is exercised
 /// end-to-end without a live route.
-#[cfg(test)]
+#[cfg(all(test, windows))]
 pub(crate) fn compose_session_with_scope_for_test<R>(
     options: InteractiveOptions<'_>,
     scope: Option<SessionReadScope>,
@@ -932,6 +932,20 @@ fn compose_session_with_scope_inner<R>(
     let replay_store_path =
         workspace_root.join(".siralos").join("replay-store.json");
     let (want_record_replay, want_replay) = if scoped {
+        // A scoped session must never fall through to a live provider because
+        // the approved profile asked for replay. Refuse before any credential
+        // is resolved, any provider is constructed, or readiness is
+        // announced. `record-replay` alone remains disabled as before.
+        if matches!(
+            &loaded_profile,
+            WorkspaceProfileLoad::Record(record)
+                if effective.applied_profile.is_some() && record.replay
+        ) {
+            return Err(InteractiveError::Permissions(
+                "read-scope session: replay is not available for this run; remove replay = true from the approved profile or start without --permissions"
+                    .to_owned(),
+            ));
+        }
         (false, false)
     } else {
         match &loaded_profile {

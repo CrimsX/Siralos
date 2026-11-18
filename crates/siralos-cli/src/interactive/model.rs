@@ -14,12 +14,12 @@ pub(super) enum SessionProvider {
     Replay(RecordedReplayProvider),
     /// Test-only scripted provider used to drive a composed scoped session
     /// through the same registration and policy path the product uses.
-    #[cfg(test)]
+    #[cfg(all(test, windows))]
     Test(ScriptedProvider),
 }
 
 /// A deterministic provider whose turns are supplied by the test.
-#[cfg(test)]
+#[cfg(all(test, windows))]
 pub(super) struct ScriptedProvider {
     turns: Vec<Vec<siralos_core::provider::ProviderEvent>>,
     next: std::cell::Cell<usize>,
@@ -28,7 +28,7 @@ pub(super) struct ScriptedProvider {
     >,
 }
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
 impl ScriptedProvider {
     pub(super) fn new(
         turns: Vec<Vec<siralos_core::provider::ProviderEvent>>,
@@ -59,7 +59,7 @@ impl ScriptedProvider {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
 impl siralos_core::provider::ModelProvider for ScriptedProvider {
     type Stream<'a>
         = std::vec::IntoIter<siralos_core::provider::ProviderEvent>
@@ -89,7 +89,7 @@ impl SessionProvider {
             Self::Replay(_) => {
                 Err("replay provider has no remote model listing".to_owned())
             }
-            #[cfg(test)]
+            #[cfg(all(test, windows))]
             Self::Test(_) => {
                 Err("scripted provider has no remote model listing".to_owned())
             }
@@ -107,7 +107,7 @@ impl SessionProvider {
             Self::Replay(_) => {
                 Err("replay provider has no remote model listing".to_owned())
             }
-            #[cfg(test)]
+            #[cfg(all(test, windows))]
             Self::Test(_) => {
                 Err("scripted provider has no remote model listing".to_owned())
             }
@@ -123,7 +123,7 @@ impl SessionProvider {
             // `/model`, the TUI `/model` and `/reload` -- therefore agree
             // that a replay label can move live.
             Self::Replay(_) => true,
-            #[cfg(test)]
+            #[cfg(all(test, windows))]
             Self::Test(_) => false,
         }
     }
@@ -132,7 +132,7 @@ impl SessionProvider {
         match self {
             Self::Host(provider) => provider.supports_live_endpoint(),
             Self::Replay(_) => false,
-            #[cfg(test)]
+            #[cfg(all(test, windows))]
             Self::Test(_) => false,
         }
     }
@@ -141,7 +141,7 @@ impl SessionProvider {
         match self {
             Self::Host(provider) => provider.supports_live_protocol(),
             Self::Replay(_) => false,
-            #[cfg(test)]
+            #[cfg(all(test, windows))]
             Self::Test(_) => false,
         }
     }
@@ -150,7 +150,7 @@ impl SessionProvider {
         match self {
             Self::Host(provider) => provider.supports_live_credential(),
             Self::Replay(_) => false,
-            #[cfg(test)]
+            #[cfg(all(test, windows))]
             Self::Test(_) => false,
         }
     }
@@ -174,7 +174,7 @@ impl SessionProvider {
                 provider.set_model(model.to_owned());
                 true
             }
-            #[cfg(test)]
+            #[cfg(all(test, windows))]
             Self::Test(_) => false,
         }
     }
@@ -189,7 +189,7 @@ impl SessionProvider {
         match self {
             Self::Host(provider) => provider.live_model(),
             Self::Replay(provider) => Some(provider.live_model()),
-            #[cfg(test)]
+            #[cfg(all(test, windows))]
             Self::Test(_) => None,
         }
     }
@@ -202,7 +202,7 @@ impl SessionProvider {
         match self {
             Self::Host(provider) => provider.set_live_endpoint(endpoint),
             Self::Replay(_) => false,
-            #[cfg(test)]
+            #[cfg(all(test, windows))]
             Self::Test(_) => false,
         }
     }
@@ -216,6 +216,7 @@ impl SessionProvider {
         match self {
             Self::Host(provider) => provider.live_endpoint(),
             Self::Replay(_) => None,
+            #[cfg(all(test, windows))]
             Self::Test(_) => None,
         }
     }
@@ -224,7 +225,7 @@ impl SessionProvider {
         match self {
             Self::Host(provider) => provider.effective_endpoint(),
             Self::Replay(_) => None,
-            #[cfg(test)]
+            #[cfg(all(test, windows))]
             Self::Test(_) => None,
         }
     }
@@ -235,7 +236,7 @@ impl SessionProvider {
         match self {
             Self::Host(provider) => provider.effective_protocol(),
             Self::Replay(_) => siralos_core::composition::Protocol::default(),
-            #[cfg(test)]
+            #[cfg(all(test, windows))]
             Self::Test(_) => siralos_core::composition::Protocol::default(),
         }
     }
@@ -248,7 +249,7 @@ impl SessionProvider {
         match self {
             Self::Host(provider) => provider.set_live_protocol(protocol),
             Self::Replay(_) => false,
-            #[cfg(test)]
+            #[cfg(all(test, windows))]
             Self::Test(_) => false,
         }
     }
@@ -263,6 +264,7 @@ impl SessionProvider {
         match self {
             Self::Host(provider) => provider.live_protocol(),
             Self::Replay(_) => None,
+            #[cfg(all(test, windows))]
             Self::Test(_) => None,
         }
     }
@@ -279,7 +281,7 @@ impl SessionProvider {
             // A replay stream authenticates nothing: it replays recorded
             // outcomes, so there is no cell to move.
             Self::Replay(_) => false,
-            #[cfg(test)]
+            #[cfg(all(test, windows))]
             Self::Test(_) => false,
         }
     }
@@ -292,6 +294,7 @@ impl SessionProvider {
         match self {
             Self::Host(provider) => provider.live_credential(),
             Self::Replay(_) => None,
+            #[cfg(all(test, windows))]
             Self::Test(_) => None,
         }
     }
@@ -310,7 +313,7 @@ impl SessionProvider {
             // A replayed recording carries the recorded usage, which the
             // replay provider surfaces like a live call would.
             Self::Replay(provider) => provider.take_usage_observation(),
-            #[cfg(test)]
+            #[cfg(all(test, windows))]
             Self::Test(_) => None,
         }
     }
@@ -323,7 +326,7 @@ impl SessionProvider {
         match self {
             Self::Host(provider) => provider.take_round_millis(),
             Self::Replay(_) => None,
-            #[cfg(test)]
+            #[cfg(all(test, windows))]
             Self::Test(_) => None,
         }
     }
@@ -339,7 +342,7 @@ impl siralos_core::provider::ModelProvider for SessionProvider {
         match self {
             Self::Host(p) => p.id(),
             Self::Replay(p) => p.id(),
-            #[cfg(test)]
+            #[cfg(all(test, windows))]
             Self::Test(p) => p.id(),
         }
     }
@@ -352,7 +355,7 @@ impl siralos_core::provider::ModelProvider for SessionProvider {
         match self {
             Self::Host(p) => Box::new(p.stream(request, cancellation)),
             Self::Replay(p) => Box::new(p.stream(request, cancellation)),
-            #[cfg(test)]
+            #[cfg(all(test, windows))]
             Self::Test(p) => {
                 Box::new(siralos_core::provider::ModelProvider::stream(
                     p,
@@ -371,7 +374,7 @@ impl siralos_core::provider::ModelProvider for SessionProvider {
         match self {
             Self::Host(p) => p.open_stream(request),
             Self::Replay(p) => p.open_stream(request),
-            #[cfg(test)]
+            #[cfg(all(test, windows))]
             Self::Test(p) => p.open_stream(request),
         }
     }
