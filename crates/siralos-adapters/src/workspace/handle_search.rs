@@ -265,9 +265,10 @@ pub(crate) fn search_handle_bound(
             {
                 continue;
             }
-            // Gate before opening: a denied or protected child is never opened.
+            // Gate before opening: a denied or protected child is never
+            // opened, never counted as scanned work, and never disclosed as a
+            // skipped entry. Omission is the scoped contract.
             if gate_reason(&expected, policy).is_some() {
-                skipped_files += 1;
                 continue;
             }
             // The record's type is a hint; the opened object is verified below.
