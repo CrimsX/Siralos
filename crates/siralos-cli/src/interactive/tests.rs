@@ -7209,7 +7209,7 @@ mod scoped_read_permissions {
         let root = fixture("scoped-replay-refusal");
         write(
             root.join("siralos.toml"),
-            "[profile]\nname = \"replay\"\nreplay = true\n",
+            "[profile]\nname = \"replay\"\nreplay = true\ncredential = \"env:SIRALOS_SCOPED_REPLAY_TEST_MISSING_9F3C\"\n",
         )
         .expect("profile");
         let config = write_test_profile_approval(&root);
@@ -7401,14 +7401,7 @@ mod scoped_read_permissions {
                     .iter()
                     .map(|entry| entry["name"].as_str().expect("name"))
                     .collect();
-                assert!(
-                    names.contains(&"public.txt"),
-                    "the allowed file must be listed: {names:?}"
-                );
-                assert!(
-                    !names.contains(&"private.txt"),
-                    "the denied file must be omitted: {names:?}"
-                );
+                assert_eq!(names, vec!["public.txt"]);
                 let searched = result(session.application.history(), "c4");
                 let ToolExecutionResult::Success { output, .. } = searched
                 else {

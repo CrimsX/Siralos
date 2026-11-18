@@ -195,9 +195,8 @@ pub fn draw_picker(frame: &mut Frame, picker: &PermissionsPicker) {
     frame.render_widget(block, area);
 
     let mut lines: Vec<Line<'_>> = vec![
-        Line::from(
-            "Select files to allow. Unchecking a listed file denies that file for this run.",
-        ),
+        Line::from("Select files to allow."),
+        Line::from("Unchecking a listed file denies that file for this run."),
         Line::from("Ordinary files in subfolders inherit Read."),
         Line::from("Only regular files directly in this folder are listed."),
         Line::from("Edit: off for this run."),
@@ -508,6 +507,12 @@ mod tests {
         );
         assert!(
             content.contains("Ordinary files in subfolders inherit Read.")
+        );
+        assert!(
+            content.contains(
+                "Unchecking a listed file denies that file for this run."
+            ),
+            "the deny sentence must be visible: {content:?}"
         );
         let _ = fs::remove_dir_all(&root);
     }
