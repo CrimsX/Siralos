@@ -196,16 +196,48 @@ pub fn draw_picker(frame: &mut Frame, picker: &PermissionsPicker) {
 
     let mut lines: Vec<Line<'_>> = vec![
         Line::from(
-            "Select files to allow. Unchecked files are denied for this run.",
+            "Select files to allow. Unchecking a listed file denies that file for this run.",
         ),
+        Line::from("Ordinary files in subfolders inherit Read."),
         Line::from("Only regular files directly in this folder are listed."),
         Line::from("Edit: off for this run."),
         Line::from(""),
     ];
+    // Reserve the footer and, when present, the truncation notice. The file
+    // rows get the rest of the inner area.
+    let truncation_rows = if picker.truncated { 2 } else { 0 };
+    let footer_rows = 2;
+    let available = usize::from(inner.height)
+        .saturating_sub(lines.len() + footer_rows + truncation_rows)
+        .max(1);
+    let total = picker.entries.len();
+    // The command palette's sliding-window calculation: when the list
+    // overflows, reserve one line for the scroll indicator, then keep the
+    // selected row inside the window.
+    let needs_scroll = total > available;
+    let visible_capacity = if needs_scroll {
+        available.saturating_sub(1).max(1)
+    } else {
+        available
+    };
+    let mut window_start = 0usize;
+    if total > 0
+        && picker.selected < total
+        && picker.selected >= visible_capacity
+    {
+        window_start = picker.selected.saturating_sub(visible_capacity - 1);
+        if window_start + visible_capacity > total {
+            window_start = total.saturating_sub(visible_capacity);
+        }
+    }
+    let window_end = (window_start + visible_capacity).min(total);
     if picker.entries.is_empty() {
         lines.push(Line::from("No eligible regular files in this folder."));
     } else {
-        for (index, entry) in picker.entries.iter().enumerate() {
+        for (offset, entry) in
+            picker.entries[window_start..window_end].iter().enumerate()
+        {
+            let index = window_start + offset;
             let mark = if entry.read { "[x]" } else { "[ ]" };
             let text = format!("{mark} {}", sanitize_for_display(&entry.name));
             let line = if index == picker.selected {
@@ -218,6 +250,20 @@ pub fn draw_picker(frame: &mut Frame, picker: &PermissionsPicker) {
             };
             lines.push(line);
         }
+    }
+    if needs_scroll {
+        let remaining = total.saturating_sub(visible_capacity);
+        let indicator = if window_start > 0 && window_end < total {
+            format!("↑ {} more · ↓ {} more", window_start, total - window_end)
+        } else if window_end < total {
+            format!("+{remaining} more ↓")
+        } else {
+            format!("↑ {window_start} more")
+        };
+        lines.push(
+            Line::from(indicator)
+                .style(Style::default().fg(ratatui::style::Color::DarkGray)),
+        );
     }
     if picker.truncated {
         lines.push(Line::from(""));
@@ -411,6 +457,58 @@ mod tests {
             PickerAction::Apply
         );
         assert_eq!(picker.policy().expect("policy").rules().len(), 2);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn viewport_keeps_the_last_selected_file_and_controls_visible() {
+        let root = std::env::temp_dir()
+            .join(super::super::unique_scratch_name("permissions-viewport"));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).expect("workspace");
+        for index in 0..40 {
+            fs::write(root.join(format!("file-{index:02}.txt")), b"x")
+                .expect("file");
+        }
+        let mut picker =
+            PermissionsPicker::from_workspace(&root).expect("picker");
+        assert_eq!(picker.entries().len(), 40);
+        for _ in 0..39 {
+            assert_eq!(
+                handle_key(&mut picker, key(KeyCode::Down)),
+                PickerAction::Continue
+            );
+        }
+        assert_eq!(picker.selected(), 39);
+        assert_eq!(
+            handle_key(&mut picker, key(KeyCode::Char(' '))),
+            PickerAction::Continue
+        );
+        assert!(!picker.entries()[39].read);
+
+        let backend = TestBackend::new(80, 24);
+        let mut terminal = Terminal::new(backend).expect("terminal");
+        terminal.draw(|frame| draw_picker(frame, &picker)).expect("draw");
+        let content: String = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect();
+        assert!(
+            content.contains("[ ] file-39.txt"),
+            "the selected unchecked row must stay visible: {content:?}"
+        );
+        assert!(
+            content.contains(
+                "Up/Down select  Space toggle  Enter start  Esc cancel"
+            ),
+            "the controls must stay visible: {content:?}"
+        );
+        assert!(
+            content.contains("Ordinary files in subfolders inherit Read.")
+        );
         let _ = fs::remove_dir_all(&root);
     }
 
