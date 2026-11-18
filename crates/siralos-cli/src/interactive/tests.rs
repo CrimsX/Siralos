@@ -7127,65 +7127,20 @@ fn uninstall_removes_declared_specs_with_the_manifest() {
 mod scoped_read_permissions {
     use super::*;
     use serde_json::json;
-    use siralos_core::projection::ProjectionService;
-    use siralos_core::projection::segments::{SegmentInput, Stability};
     use siralos_core::provider::{
-        CancellationSignal, ConversationItem, ModelEvent, ModelProvider,
-        ModelRequest, ProviderEvent, ToolCallInput, ToolExecutionResult,
+        ConversationItem, ModelEvent, ProviderEvent, ToolCallInput,
+        ToolExecutionResult,
     };
     use siralos_core::tool::{
-        CapabilityId, SiralosApplication, ToolRegistry,
-        permission::{
-            PermissionDecision, PermissionPolicy, PermissionRule, PolicyRule,
-            evaluate_permission,
-        },
-        session::ApplicationProjectionConfig,
+        CapabilityId,
+        permission::{PermissionDecision, evaluate_permission},
     };
     use siralos_core::workspace::path::WorkspaceRelativePath;
-    use std::cell::Cell;
 
     const PRIVATE_MARKER: &str = "PRIVATE-MARKER";
     const PUBLIC_MARKER: &str = "PUBLIC-MARKER";
+    const SKILL_MARKER: &str = "SKILL-MARKER-ALPHA";
     const SHARED_WORD: &str = "sharedword";
-
-    struct ScopedCaptureProvider {
-        turns: Vec<Vec<ProviderEvent>>,
-        next: Cell<usize>,
-        requests: Rc<RefCell<Vec<ModelRequest>>>,
-    }
-
-    impl ScopedCaptureProvider {
-        fn new(turns: Vec<Vec<ProviderEvent>>) -> Self {
-            Self {
-                turns,
-                next: Cell::new(0),
-                requests: Rc::new(RefCell::new(Vec::new())),
-            }
-        }
-    }
-
-    impl ModelProvider for ScopedCaptureProvider {
-        type Stream<'a>
-            = std::vec::IntoIter<ProviderEvent>
-        where
-            Self: 'a;
-
-        fn id(&self) -> &str {
-            "scoped-capture"
-        }
-
-        fn stream<'a>(
-            &'a self,
-            request: &'a ModelRequest,
-            _cancellation: CancellationSignal<'a>,
-        ) -> Self::Stream<'a> {
-            self.requests.borrow_mut().push(request.clone());
-            let index =
-                self.next.get().min(self.turns.len().saturating_sub(1));
-            self.next.set(index + 1);
-            self.turns[index].clone().into_iter()
-        }
-    }
 
     fn completed() -> ProviderEvent {
         ProviderEvent::Event(ModelEvent::Completed)
@@ -7246,148 +7201,76 @@ mod scoped_read_permissions {
         CapabilityId::parse("workspace.read").expect("capability")
     }
 
-    fn allow_workspace_read() -> PermissionPolicy {
-        PermissionPolicy::from_rules([PolicyRule {
-            capability: capability(),
-            rule: PermissionRule::Allow,
-        }])
-    }
-
     #[test]
-    fn picker_choice_denies_the_file_and_omits_it_from_read_list_and_search() {
-        let root = fixture("scoped-permissions-choice");
-        let mut picker =
-            super::super::PermissionsPicker::from_workspace(&root)
-                .expect("picker");
-        assert_eq!(
-            picker
-                .entries()
-                .iter()
-                .map(|entry| entry.name.as_str())
-                .collect::<Vec<_>>(),
-            vec!["private.txt", "public.txt"]
-        );
-        // The first row is private.txt; uncheck it and apply.
-        picker.toggle();
-        assert_eq!(picker.denied_count(), 1);
-        let policy = picker.policy().expect("policy");
-        assert_eq!(policy.rules().len(), 1);
-
-        let toolset =
-            siralos_adapters::tool::ScopedToolset::new(&root, policy.clone())
-                .expect("scoped toolset");
-        let registry =
-            ToolRegistry::new(toolset.into_tools()).expect("registry");
-        assert!(matches!(
-            evaluate_permission(&capability(), &allow_workspace_read()),
-            PermissionDecision::Allow
-        ));
-        let provider = ScopedCaptureProvider::new(vec![
-            vec![
-                call("c1", "read", json!({"path": "private.txt"})),
-                call("c2", "read", json!({"path": "public.txt"})),
-                call("c3", "workspace.list", json!({})),
-                call("c4", "workspace.search", json!({"query": SHARED_WORD})),
-                completed(),
-            ],
-            vec![text("done"), completed()],
-        ]);
-        let config = ApplicationProjectionConfig {
-            segments: vec![SegmentInput {
-                id: "siralos-core-instructions".to_owned(),
-                stability: Stability::Stable,
-                title: "Siralos instructions".to_owned(),
-                content: super::super::SCOPED_SYSTEM_INSTRUCTIONS.to_owned(),
-            }],
-            ..ApplicationProjectionConfig::default()
-        };
-        let mut app = SiralosApplication::new(
-            &provider,
-            &registry,
-            allow_workspace_read(),
-            None,
-            Some(f64::from(siralos_core::tool::budget::MAX_TOOL_ROUNDS)),
+    fn scoped_composition_refuses_an_applied_replay_profile() {
+        // An approved profile with replay = true must not silently select a
+        // live provider in a scoped session. The refusal happens before any
+        // credential/provider work, so the session callback never runs.
+        let root = fixture("scoped-replay-refusal");
+        write(
+            root.join("siralos.toml"),
+            "[profile]\nname = \"replay\"\nreplay = true\n",
         )
-        .with_projection(ProjectionService::new(), config);
-        app.send_prompt("inspect the workspace".to_owned()).expect("prompt");
-        while app.poll_event().is_some() {}
-
-        let denied = result(app.history(), "c1");
-        assert!(
-            matches!(
-                denied,
-                ToolExecutionResult::Denied { message }
-                    if message.contains("Host read policy")
-            ),
-            "the private read must be a file-policy denial: {denied:?}"
+        .expect("profile");
+        let config = write_test_profile_approval(&root);
+        let entered = std::cell::Cell::new(false);
+        let error = super::super::compose_session_with_scope(
+            InteractiveOptions {
+                workspace_root: Some(&root),
+                config_path: Some(&config),
+            },
+            Some(super::super::SessionReadScope {
+                denied_files: 0,
+                policy: siralos_core::tool::permission::ReadPolicy::allow_all(
+                ),
+            }),
+            |_session| {
+                entered.set(true);
+            },
+        )
+        .expect_err("a scoped replay profile must refuse");
+        assert!(!entered.get(), "the session callback must not be entered");
+        assert_eq!(
+            error.to_string(),
+            "read-scope session: replay is not available for this run; remove replay = true from the approved profile or start without --permissions"
         );
-        let public = result(app.history(), "c2");
-        let ToolExecutionResult::Success { output, .. } = public else {
-            panic!("the public read must succeed: {public:?}");
-        };
-        assert!(
-            output["content"]
-                .as_str()
-                .expect("content")
-                .contains(PUBLIC_MARKER)
-        );
-
-        let listed = result(app.history(), "c3");
-        let ToolExecutionResult::Success { output, .. } = listed else {
-            panic!("the listing must succeed: {listed:?}");
-        };
-        let names: Vec<&str> = output["entries"]
-            .as_array()
-            .expect("entries")
-            .iter()
-            .map(|entry| entry["name"].as_str().expect("name"))
-            .collect();
-        assert_eq!(names, vec!["public.txt"]);
-
-        let searched = result(app.history(), "c4");
-        let ToolExecutionResult::Success { output, .. } = searched else {
-            panic!("the search must succeed: {searched:?}");
-        };
-        let paths: Vec<&str> = output["matches"]
-            .as_array()
-            .expect("matches")
-            .iter()
-            .map(|entry| entry["path"].as_str().expect("path"))
-            .collect();
-        assert_eq!(paths, vec!["public.txt"]);
-
-        let requests = provider.requests.borrow().clone();
-        assert!(requests.len() >= 2, "the follow-up request must exist");
-        assert!(
-            format!("{:?}", requests[1].messages).contains(PUBLIC_MARKER),
-            "the public marker must reach the provider follow-up"
-        );
-        for request in &requests {
-            let messages = format!("{:?}", request.messages);
-            assert!(
-                !messages.contains(PRIVATE_MARKER),
-                "the private marker must not reach provider messages"
-            );
-            if let Some(system) = &request.system {
-                assert!(
-                    !system.contains(PRIVATE_MARKER),
-                    "the private marker must not reach provider system text"
-                );
-            }
-        }
-        let system = requests[0].system.as_deref().expect("system");
-        assert!(system.contains("read-only workspace session"));
-
         let _ = remove_dir_all(root);
     }
 
     #[test]
     fn scoped_composition_applies_the_picker_policy_to_its_tools() {
         let root = fixture("scoped-permissions-composition");
+        // One selected Skill would normally become a workspace-skills
+        // segment. The scoped session must apply the profile while omitting
+        // that body from every provider request.
+        create_dir_all(root.join(".siralos").join("skills"))
+            .expect("skills dir");
+        write(
+            root.join(".siralos").join("skills").join("alpha.md"),
+            format!("{SKILL_MARKER}\n"),
+        )
+        .expect("skill file");
+        write(
+            root.join("siralos.toml"),
+            "[profile]\nname = \"scoped\"\nskills = [\"alpha\"]\n",
+        )
+        .expect("profile");
+        // The approval is a trusted user-config file; keep it outside the
+        // workspace so it cannot appear in the scoped listing.
+        let approval = write_test_profile_approval(&root);
+        let config = std::env::temp_dir()
+            .join(super::super::unique_scratch_name("scoped-approval"));
+        std::fs::rename(&approval, &config).expect("move approval");
         // The picker is the policy source; the composition consumes it.
         let mut picker =
             super::super::PermissionsPicker::from_workspace(&root)
                 .expect("picker");
+        assert!(
+            picker.entries().iter().any(|entry| entry.name == "private.txt")
+        );
+        while picker.entries()[picker.selected()].name != "private.txt" {
+            picker.move_down();
+        }
         picker.toggle();
         let scope = super::super::SessionReadScope {
             denied_files: picker.denied_count(),
@@ -7407,12 +7290,17 @@ mod scoped_read_permissions {
         super::super::session::compose_session_with_scope_for_test(
             InteractiveOptions {
                 workspace_root: Some(&root),
-                config_path: None,
+                config_path: Some(&config),
             },
             Some(scope),
             provider,
             |mut session| {
                 assert!(session.scoped);
+                assert_eq!(
+                    session.effective_policy.applied_profile.as_deref(),
+                    Some("scoped"),
+                    "the approved skills profile must be applied"
+                );
                 let mut names: Vec<&str> = session
                     .tool_definitions
                     .iter()
@@ -7513,7 +7401,14 @@ mod scoped_read_permissions {
                     .iter()
                     .map(|entry| entry["name"].as_str().expect("name"))
                     .collect();
-                assert_eq!(names, vec!["public.txt"]);
+                assert!(
+                    names.contains(&"public.txt"),
+                    "the allowed file must be listed: {names:?}"
+                );
+                assert!(
+                    !names.contains(&"private.txt"),
+                    "the denied file must be omitted: {names:?}"
+                );
                 let searched = result(session.application.history(), "c4");
                 let ToolExecutionResult::Success { output, .. } = searched
                 else {
@@ -7527,13 +7422,51 @@ mod scoped_read_permissions {
                     .collect();
                 assert_eq!(paths, vec!["public.txt"]);
                 let requests = requests.borrow();
-                assert!(!requests.is_empty(), "the provider must be called");
+                assert!(
+                    requests.len() >= 2,
+                    "the provider follow-up must exist"
+                );
+                let follow_up = &requests[1];
+                let c2 = follow_up
+                    .messages
+                    .iter()
+                    .find_map(|item| match item {
+                        ConversationItem::ToolResult {
+                            call_id, result, ..
+                        } if call_id == "c2" => Some(result),
+                        _ => None,
+                    })
+                    .expect("the follow-up must carry c2's typed result");
+                let ToolExecutionResult::Success { output, .. } = c2 else {
+                    panic!("the follow-up c2 result must be successful: {c2:?}");
+                };
+                assert!(
+                    output["content"]
+                        .as_str()
+                        .expect("content")
+                        .contains(PUBLIC_MARKER),
+                    "the follow-up must carry the public read content"
+                );
                 for request in requests.iter() {
+                    let messages = format!("{:?}", request.messages);
                     assert!(
-                        !format!("{:?}", request.messages)
-                            .contains(PRIVATE_MARKER),
+                        !messages.contains(PRIVATE_MARKER),
                         "the private marker must not reach provider messages"
                     );
+                    assert!(
+                        !messages.contains(SKILL_MARKER),
+                        "the skill marker must not reach provider messages"
+                    );
+                    if let Some(system) = &request.system {
+                        assert!(
+                            !system.contains(PRIVATE_MARKER),
+                            "the private marker must not reach provider system text"
+                        );
+                        assert!(
+                            !system.contains(SKILL_MARKER),
+                            "the skill marker must not reach provider system text"
+                        );
+                    }
                 }
                 assert!(
                     requests[0]
@@ -7545,6 +7478,7 @@ mod scoped_read_permissions {
             },
         )
         .expect("scoped composition");
+        let _ = std::fs::remove_file(&config);
         let _ = remove_dir_all(root);
     }
 }
