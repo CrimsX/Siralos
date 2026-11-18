@@ -26,6 +26,9 @@ use super::{
     session_host_rules, verify_session_lock, write_replay_store,
 };
 
+#[cfg(test)]
+use super::model::ScriptedProvider;
+
 /// Flush the retaining record-replay recorder at session exit — the SINGLE
 /// function both loops call (T4 consolidation; decision 78 B2).
 pub(super) fn flush_record_replay(
@@ -83,6 +86,10 @@ pub(crate) struct SessionComposition<'a> {
     pub(super) policy: PermissionPolicy,
     /// Whether this is a one-run scoped read-only session.
     pub(super) scoped: bool,
+    /// The accepted one-run Read scope, retained for display-path gating and
+    /// tests. The model-facing tools hold their own clone of the policy; this
+    /// copy never grants anything.
+    pub(super) read_scope: Option<SessionReadScope>,
     /// Host application over the session provider.
     pub(super) application: SiralosApplication<'a, SessionProvider>,
     /// The live session provider behind the application borrow. A `/model`
@@ -358,7 +365,7 @@ impl crate::session_worker::WorkerSession for SessionComposition<'_> {
         // feed content resolves here (decision 168 R4). A scoped
         // session has no module feeds to resolve.
         let state_dir = siralos_adapters::paths::state_dir().ok();
-        let modules = if self.scoped {
+        let modules = if self.read_scope.is_some() {
             Vec::new()
         } else {
             crate::interactive::ui::load_feed_module_declarations(
@@ -373,6 +380,7 @@ impl crate::session_worker::WorkerSession for SessionComposition<'_> {
             last_projection: self.application.last_projection(),
             checkpoint_state_dir: state_dir.as_deref(),
             now_utc_ms: siralos_adapters::ui_feeds::now_utc_millis(),
+            scoped: self.read_scope.is_some(),
         };
         render_ui_preview_text(&inputs, id)
     }
@@ -414,9 +422,15 @@ impl crate::session_worker::WorkerSession for SessionComposition<'_> {
             }
         }
         let state_dir = siralos_adapters::paths::state_dir().ok();
-        let modules = crate::interactive::ui::load_feed_module_declarations(
-            &self.workspace_root,
-        );
+        let modules = if self.read_scope.is_some() {
+            // A scoped session has no module declarations to display and must
+            // not read the workspace's module block on a display path.
+            Vec::new()
+        } else {
+            crate::interactive::ui::load_feed_module_declarations(
+                &self.workspace_root,
+            )
+        };
         // Resolve at the seam: no intermediate map, so a feed
         // refusal defaults to the empty slot right where the
         // projector asks for content.
@@ -428,6 +442,7 @@ impl crate::session_worker::WorkerSession for SessionComposition<'_> {
             last_projection: self.application.last_projection(),
             checkpoint_state_dir: state_dir.as_deref(),
             now_utc_ms: siralos_adapters::ui_feeds::now_utc_millis(),
+            scoped: self.read_scope.is_some(),
         };
         let projection = project_components(&registry, |spec| {
             resolve_spec_content(&inputs, spec).unwrap_or_default()
@@ -762,6 +777,36 @@ pub(crate) fn compose_session_with_scope<R>(
     scope: Option<SessionReadScope>,
     run: impl for<'s> FnOnce(SessionComposition<'s>) -> R,
 ) -> Result<R, InteractiveError> {
+    compose_session_with_scope_inner(options, scope, None, run)
+}
+
+/// Test-only composition entry that substitutes a scripted provider.
+///
+/// The provider replaces ONLY the provider seam: the scope, tool
+/// registration, policy, projection, and composition path are the
+/// production ones. This is how a composed scoped session is exercised
+/// end-to-end without a live route.
+#[cfg(test)]
+pub(crate) fn compose_session_with_scope_for_test<R>(
+    options: InteractiveOptions<'_>,
+    scope: Option<SessionReadScope>,
+    provider: ScriptedProvider,
+    run: impl for<'s> FnOnce(SessionComposition<'s>) -> R,
+) -> Result<R, InteractiveError> {
+    compose_session_with_scope_inner(
+        options,
+        scope,
+        Some(SessionProvider::Test(provider)),
+        run,
+    )
+}
+
+fn compose_session_with_scope_inner<R>(
+    options: InteractiveOptions<'_>,
+    scope: Option<SessionReadScope>,
+    test_provider: Option<SessionProvider>,
+    run: impl for<'s> FnOnce(SessionComposition<'s>) -> R,
+) -> Result<R, InteractiveError> {
     let scoped = scope.is_some();
     // --- The verbatim T1 composition both loops duplicated (one copy now).
     let composed = load_user_configuration(options.config_path)?;
@@ -792,7 +837,7 @@ pub(crate) fn compose_session_with_scope<R>(
             {
                 let _ = scope;
                 return Err(InteractiveError::Permissions(
-                    "scoped read sessions are available only on Windows x86-64"
+                    "scoped read sessions are available only on Windows"
                         .to_owned(),
                 ));
             }
@@ -1274,7 +1319,9 @@ pub(crate) fn compose_session_with_scope<R>(
     // borrow them, and `run` runs inside their scope. Nothing is leaked, so a
     // finished session releases its provider (including the retaining replay
     // recorder clone) and its registry with every boxed tool.
-    let session_provider = if let Some(rp) = replay_provider_holder {
+    let session_provider = if let Some(provider) = test_provider {
+        provider
+    } else if let Some(rp) = replay_provider_holder {
         SessionProvider::Replay(rp)
     } else if let Some(hp) = live_host_provider {
         SessionProvider::Host(hp)
@@ -1309,6 +1356,7 @@ pub(crate) fn compose_session_with_scope<R>(
         tool_definitions,
         policy,
         scoped,
+        read_scope: scope,
         application,
         live_provider: &session_provider,
         hosts,

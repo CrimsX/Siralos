@@ -198,6 +198,7 @@ pub fn draw_picker(frame: &mut Frame, picker: &PermissionsPicker) {
         Line::from(
             "Select files to allow. Unchecked files are denied for this run.",
         ),
+        Line::from("Only regular files directly in this folder are listed."),
         Line::from("Edit: off for this run."),
         Line::from(""),
     ];
@@ -357,6 +358,59 @@ mod tests {
             PickerAction::Cancel
         );
         assert_eq!(picker.denied_count(), 0);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn directories_and_nested_files_are_not_listed() {
+        let root = fixture();
+        fs::create_dir(root.join("nested")).expect("nested directory");
+        fs::write(root.join("nested").join("inner.txt"), b"inner")
+            .expect("nested file");
+        let picker = PermissionsPicker::from_workspace(&root).expect("picker");
+        assert_eq!(
+            picker
+                .entries()
+                .iter()
+                .map(|entry| entry.name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["private.txt", "public.txt"],
+            "only top-level regular files are selectable"
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn arrow_keys_move_and_space_toggles_the_selected_row() {
+        let root = fixture();
+        let mut picker =
+            PermissionsPicker::from_workspace(&root).expect("picker");
+        assert_eq!(
+            handle_key(&mut picker, key(KeyCode::Down)),
+            PickerAction::Continue
+        );
+        assert_eq!(picker.selected(), 1);
+        assert_eq!(
+            handle_key(&mut picker, key(KeyCode::Char(' '))),
+            PickerAction::Continue
+        );
+        assert_eq!(picker.denied_count(), 1);
+        assert!(!picker.entries()[1].read);
+        assert_eq!(
+            handle_key(&mut picker, key(KeyCode::Up)),
+            PickerAction::Continue
+        );
+        assert_eq!(picker.selected(), 0);
+        assert_eq!(
+            handle_key(&mut picker, key(KeyCode::Char(' '))),
+            PickerAction::Continue
+        );
+        assert_eq!(picker.denied_count(), 2);
+        assert_eq!(
+            handle_key(&mut picker, key(KeyCode::Enter)),
+            PickerAction::Apply
+        );
+        assert_eq!(picker.policy().expect("policy").rules().len(), 2);
         let _ = fs::remove_dir_all(&root);
     }
 

@@ -30,13 +30,20 @@ fn main() -> ExitCode {
             #[cfg(not(windows))]
             {
                 eprintln!(
-                    "siralos: --permissions is available only on Windows x86-64; no session was started"
+                    "siralos: --permissions is available only on Windows; no session was started"
                 );
                 ExitCode::from(1)
             }
             #[cfg(windows)]
             {
-                if !siralos_cli::tui::stdout_is_tty() {
+                use std::io::IsTerminal;
+                // The picker owns both directions: ratatui paints on stdout
+                // and crossterm reads key events from stdin. Redirecting
+                // either one means no interactive picker, so refuse before
+                // composing anything.
+                if !siralos_cli::tui::stdout_is_tty()
+                    || !std::io::stdin().is_terminal()
+                {
                     eprintln!(
                         "siralos: --permissions requires an interactive terminal; no session was started"
                     );

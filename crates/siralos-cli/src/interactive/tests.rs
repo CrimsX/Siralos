@@ -144,6 +144,7 @@ impl ScriptedTui {
         let exit = super::dispatch_tui_command(
             command,
             workspace_root,
+            false,
             &self.state,
             &mut self.sink,
             &mut self.worker.source,
@@ -7136,7 +7137,7 @@ mod scoped_read_permissions {
         CapabilityId, SiralosApplication, ToolRegistry,
         permission::{
             PermissionDecision, PermissionPolicy, PermissionRule, PolicyRule,
-            ReadPolicy, ReadRule, ReadRuleScope, evaluate_permission,
+            evaluate_permission,
         },
         session::ApplicationProjectionConfig,
     };
@@ -7250,18 +7251,6 @@ mod scoped_read_permissions {
             capability: capability(),
             rule: PermissionRule::Allow,
         }])
-    }
-
-    fn deny_private() -> ReadPolicy {
-        ReadPolicy::new(
-            PermissionRule::Allow,
-            [ReadRule {
-                path: WorkspaceRelativePath::parse("private.txt")
-                    .expect("path"),
-                scope: ReadRuleScope::File,
-                rule: PermissionRule::Deny,
-            }],
-        )
     }
 
     #[test]
@@ -7393,18 +7382,33 @@ mod scoped_read_permissions {
     }
 
     #[test]
-    fn scoped_composition_exposes_three_tools_and_disables_rebuild() {
+    fn scoped_composition_applies_the_picker_policy_to_its_tools() {
         let root = fixture("scoped-permissions-composition");
+        // The picker is the policy source; the composition consumes it.
+        let mut picker =
+            super::super::PermissionsPicker::from_workspace(&root)
+                .expect("picker");
+        picker.toggle();
         let scope = super::super::SessionReadScope {
-            denied_files: 1,
-            policy: deny_private(),
+            denied_files: picker.denied_count(),
+            policy: picker.policy().expect("policy"),
         };
-        super::super::compose_session_with_scope(
+        let provider = super::super::model::ScriptedProvider::new(vec![
+            vec![
+                call("c1", "read", json!({"path": "private.txt"})),
+                call("c2", "read", json!({"path": "public.txt"})),
+                completed(),
+            ],
+            vec![text("done"), completed()],
+        ]);
+        let requests = provider.requests();
+        super::super::session::compose_session_with_scope_for_test(
             InteractiveOptions {
                 workspace_root: Some(&root),
                 config_path: None,
             },
             Some(scope),
+            provider,
             |mut session| {
                 assert!(session.scoped);
                 let mut names: Vec<&str> = session
@@ -7424,6 +7428,27 @@ mod scoped_read_permissions {
                 assert!(session.hostless.is_empty());
                 assert!(session.manifests.is_empty());
                 assert!(session.record_recorder.is_none());
+                assert_eq!(
+                    session
+                        .read_scope
+                        .as_ref()
+                        .expect("retained scope")
+                        .denied_files,
+                    1
+                );
+                assert!(matches!(
+                    session
+                        .read_scope
+                        .as_ref()
+                        .expect("retained scope")
+                        .policy
+                        .decide(
+                            &WorkspaceRelativePath::parse("private.txt")
+                                .expect("path"),
+                            false
+                        ),
+                    PermissionDecision::Deny { .. }
+                ));
                 assert!(session.startup_notices.iter().any(|notice| {
                     notice.contains(
                         "read scope active: 1 file(s) denied; Edit off for this run",
@@ -7439,6 +7464,57 @@ mod scoped_read_permissions {
                     )
                     .is_err(),
                     "a scoped session refuses module rebuild"
+                );
+
+                // Drive the composed registry through a scripted provider.
+                // This is the composition's own policy/tool path, not a
+                // re-built toolset.
+                crate::session_worker::WorkerSession::send_prompt(
+                    &mut session,
+                    "inspect the workspace",
+                )
+                .expect("prompt");
+                while crate::session_worker::WorkerSession::poll_event(
+                    &mut session,
+                )
+                .is_some()
+                {}
+
+                let denied = result(session.application.history(), "c1");
+                assert!(
+                    matches!(
+                        denied,
+                        ToolExecutionResult::Denied { message }
+                            if message.contains("Host read policy")
+                    ),
+                    "the picker-denied read must be a file-policy denial: {denied:?}"
+                );
+                let public = result(session.application.history(), "c2");
+                let ToolExecutionResult::Success { output, .. } = public
+                else {
+                    panic!("the allowed read must succeed: {public:?}");
+                };
+                assert!(
+                    output["content"]
+                        .as_str()
+                        .expect("content")
+                        .contains(PUBLIC_MARKER)
+                );
+                let requests = requests.borrow();
+                assert!(!requests.is_empty(), "the provider must be called");
+                for request in requests.iter() {
+                    assert!(
+                        !format!("{:?}", request.messages)
+                            .contains(PRIVATE_MARKER),
+                        "the private marker must not reach provider messages"
+                    );
+                }
+                assert!(
+                    requests[0]
+                        .system
+                        .as_deref()
+                        .expect("system")
+                        .contains("read-only workspace session")
                 );
             },
         )

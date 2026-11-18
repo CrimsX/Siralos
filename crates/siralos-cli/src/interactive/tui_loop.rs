@@ -152,6 +152,7 @@ fn arm_undo_modal(
 pub(super) fn dispatch_tui_command(
     command: &SlashCommand<'_>,
     workspace_root: &Path,
+    scoped: bool,
     state: &Rc<RefCell<TuiState>>,
     sink: &mut crate::tui::TuiSink,
     worker: &mut WorkerSource,
@@ -192,10 +193,18 @@ pub(super) fn dispatch_tui_command(
         }
         SlashCommand::Modules => {
             // Display only, and the workspace root is frontend state (R1), so
-            // this stays a local render.
-            let rendered =
-                sanitize_for_display(&render_modules(workspace_root));
-            let _ = sink.write_all(rendered.as_bytes());
+            // this stays a local render. A scoped read session loaded no
+            // module declarations, and this display path must not read them.
+            if scoped {
+                let rendered = sanitize_for_display(
+                    "read-scope session: no modules are loaded\n",
+                );
+                let _ = sink.write_all(rendered.as_bytes());
+            } else {
+                let rendered =
+                    sanitize_for_display(&render_modules(workspace_root));
+                let _ = sink.write_all(rendered.as_bytes());
+            }
         }
         SlashCommand::Exit => return Ok(true),
         // The module rebuild mutates the session's module registry and
@@ -1370,6 +1379,7 @@ fn run_interactive_tui_inner(
                     let should_exit = dispatch_tui_command(
                         &command,
                         &workspace_root,
+                        scope.is_some(),
                         &tui_state,
                         &mut sink,
                         worker.source(),

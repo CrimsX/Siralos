@@ -25,7 +25,8 @@ use siralos_core::projection::LastProjection;
 use siralos_core::tool::PermissionPolicy;
 use siralos_core::tool::registry::RegisteredToolInfo;
 use siralos_core::ui::{
-    SourcedSpec, SpecSource, UiComponentSpec, UiSpecError, UnvalidatedSpec,
+    SourcedSpec, SpecSource, UiComponentSpec, UiFeed, UiSpecError,
+    UnvalidatedSpec,
 };
 
 /// Feed inputs assembled by dispatch sites (stdio renders
@@ -49,6 +50,11 @@ pub struct UiFeedInputs<'a> {
     /// (`siralos_adapters::ui_feeds::now_utc_millis` on live
     /// callers; tests inject fixed values).
     pub now_utc_ms: Option<u64>,
+    /// Whether this is a one-run read-scope session. Workspace,
+    /// module-status, and checkpoint feeds are omitted: the scoped
+    /// session must not display content the model-facing tools deny,
+    /// and it has no module or checkpoint surface.
+    pub scoped: bool,
 }
 
 /// Load declared modules for feed resolution. An unreadable declaration
@@ -67,6 +73,18 @@ pub fn resolve_spec_content(
     inputs: &UiFeedInputs<'_>,
     spec: &UiComponentSpec,
 ) -> Result<Vec<String>, String> {
+    if inputs.scoped
+        && matches!(
+            spec.feed(),
+            UiFeed::WorkspaceList
+                | UiFeed::WorkspaceSearch
+                | UiFeed::ModulesStatus
+                | UiFeed::CheckpointsList
+        )
+    {
+        return Err("workspace feeds are disabled in this read-scope session"
+            .to_owned());
+    }
     let summary;
     let context = match inputs.last_projection {
         Some(last) => {
@@ -1016,6 +1034,7 @@ mod tests {
             last_projection: None,
             checkpoint_state_dir: None,
             now_utc_ms: Some(0),
+            scoped: false,
         };
         let spec =
             siralos_core::ui::UiComponentSpec::parse(&UnvalidatedSpec {
@@ -1035,6 +1054,51 @@ mod tests {
             !lines.iter().any(|line| line.contains("none installed")),
             "{lines:?}"
         );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn scoped_sessions_refuse_workspace_and_module_feeds() {
+        let root = fixture_root("scoped-feeds");
+        std::fs::write(root.join("private.txt"), b"private-marker\n")
+            .expect("seed");
+        let policy = siralos_core::tool::PermissionPolicy::default();
+        let tools: Vec<siralos_core::tool::registry::RegisteredToolInfo> =
+            Vec::new();
+        let inputs = UiFeedInputs {
+            root: &root,
+            tools: &tools,
+            policy: &policy,
+            modules: &[],
+            last_projection: None,
+            checkpoint_state_dir: None,
+            now_utc_ms: Some(0),
+            scoped: true,
+        };
+        for (id, feed) in [
+            ("list", "workspace.list"),
+            ("search", "workspace.search"),
+            ("status", "modules.status"),
+        ] {
+            let spec =
+                siralos_core::ui::UiComponentSpec::parse(&UnvalidatedSpec {
+                    id: id.to_owned(),
+                    title: id.to_owned(),
+                    feed: feed.to_owned(),
+                    enabled: true,
+                    placement: "tab".to_owned(),
+                    max_rows: 20,
+                    max_cols: 60,
+                    params: Vec::new(),
+                })
+                .expect("parses");
+            let error =
+                resolve_spec_content(&inputs, &spec).expect_err("refused");
+            assert!(
+                error.contains("read-scope session"),
+                "unexpected refusal: {error}"
+            );
+        }
         let _ = std::fs::remove_dir_all(&root);
     }
 

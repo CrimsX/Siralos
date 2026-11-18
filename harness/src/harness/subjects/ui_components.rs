@@ -525,6 +525,7 @@ fn render_op(
         last_projection: None,
         checkpoint_state_dir: None,
         now_utc_ms,
+        scoped: false,
     };
     // Resolve at the seam: no intermediate map, so a feed
     // refusal defaults to the empty slot right where the
@@ -681,6 +682,7 @@ fn strip_op(
         last_projection: None,
         checkpoint_state_dir: None,
         now_utc_ms,
+        scoped: false,
     };
     let projection = project_components(&registry, |spec| {
         resolve_spec_content(&inputs, spec).unwrap_or_default()

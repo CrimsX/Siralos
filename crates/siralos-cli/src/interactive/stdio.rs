@@ -141,6 +141,7 @@ where
             tool_definitions,
             policy,
             scoped: _,
+            read_scope: _,
             mut application,
             live_provider,
             mut hosts,
@@ -540,6 +541,7 @@ where
                 last_projection: application.last_projection(),
                 checkpoint_state_dir: state_dir.as_deref(),
                 now_utc_ms: siralos_adapters::ui_feeds::now_utc_millis(),
+                scoped: false,
             };
             let rendered = sanitize_for_display(&render_ui_preview_text(
                 &inputs,
