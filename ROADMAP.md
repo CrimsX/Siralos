@@ -1461,17 +1461,20 @@ successful handle-bound read in an application with `ProjectionService`
 enabled and a projection segment derived from the file, then ends that idle
 application and drops its registry. A fresh application, approval ledger,
 projection service, and safe-guidance-only config rebuild against the same
-workspace with a `ReadPolicy` that denies `revoked.txt` and still allows
-`sibling.txt`; the capability policy stays allowed. Observed: before the
-cutover the revoked file marker appeared in the raw successful result, the
-provider's follow-up request, and the file-derived system segment; after the
-cutover the old call id and both revoked markers were absent from every new
-request's messages and system text; the revoked read was a typed denial from
-the file rule (`Path is denied by the Host read policy.`), and the sibling read
-succeeded with its marker in the follow-up request. This is idle-session state
-replacement in a Windows fixture, not live explorer control, active-turn
+workspace with a `ReadPolicy` that denies `allowed/secret.txt` and still
+allows `allowed/note.txt`; the `workspace.read` capability stays allowed.
+Observed: before the cutover the revoked file marker `needle in secret`
+appeared in the raw successful result, the typed follow-up provider result,
+and the file-derived system segment; after the cutover the old `old-read` call
+ID is absent from new messages, and both revoked markers (the file marker and
+the synthetic segment marker) are absent from new messages and system text.
+The revoked `allowed/secret.txt` read is a typed denial from the file rule
+(`Path is denied by the Host read policy.`), and the allowed sibling
+`allowed/note.txt` read succeeds with `needle in note` in the typed follow-up
+result. The result covers replacement of an idle Windows application and
+registry; Phase 2a stays open. This is not live explorer control, active-turn
 cancellation, child-process revocation, persisted context, or recall of
-already transmitted bytes; Phase 2a stays open.
+already transmitted bytes.
 
 _Verification._ `npm run check` passes end to end on this tree (siralos-adapters
 596 with 1 ignored, domain-conformance 28, siralos-cli 436, siralos-core 686,

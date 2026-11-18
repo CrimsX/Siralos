@@ -1781,7 +1781,7 @@ mod tests {
     mod read_revocation {
         use std::cell::{Cell, RefCell};
         use std::fs;
-        use std::path::{Path, PathBuf};
+        use std::path::Path;
 
         use serde_json::json;
         use siralos_core::projection::ProjectionService;
@@ -1798,52 +1798,19 @@ mod tests {
             ApplicationProjectionConfig, SiralosApplication,
         };
         use siralos_core::tool::{
-            CapabilityId, SharedApprovals, Tool, ToolRegistry,
+            CapabilityId, Tool, ToolLoopEvent, ToolRegistry,
         };
         use siralos_core::workspace::path::WorkspaceRelativePath;
 
-        use crate::test_support::unique;
+        use super::PolicyFixture;
         use crate::tool::workspace_tools::ScopedReadTool;
 
-        const FILE_MARKER: &str = "REVOKED-FILE-MARKER";
-        const SIBLING_MARKER: &str = "SIBLING-FILE-MARKER";
+        const FILE_MARKER: &str = "needle in secret";
+        const SIBLING_MARKER: &str = "needle in note";
         const SEGMENT_MARKER: &str = "REVOKED-SEGMENT-MARKER";
         const SAFE_GUIDANCE: &str = "SAFE-GUIDANCE-MARKER";
-        const REVOKED_PATH: &str = "revoked.txt";
-        const SIBLING_PATH: &str = "sibling.txt";
-
-        struct RevocationFixture {
-            root: PathBuf,
-        }
-
-        impl RevocationFixture {
-            fn new() -> Self {
-                let root = std::env::temp_dir().join(format!(
-                    "siralos-read-revocation-{}-{}",
-                    std::process::id(),
-                    unique()
-                ));
-                let _ = fs::remove_dir_all(&root);
-                fs::create_dir_all(&root).expect("workspace root");
-                fs::write(
-                    root.join(REVOKED_PATH),
-                    format!("{FILE_MARKER} revoked content\n"),
-                )
-                .expect("revoked file");
-                fs::write(
-                    root.join(SIBLING_PATH),
-                    format!("{SIBLING_MARKER} sibling content\n"),
-                )
-                .expect("sibling file");
-                Self { root }
-            }
-        }
-
-        impl Drop for RevocationFixture {
-            fn drop(&mut self) {
-                let _ = fs::remove_dir_all(&self.root);
-            }
-        }
+        const REVOKED_PATH: &str = "allowed/secret.txt";
+        const SIBLING_PATH: &str = "allowed/note.txt";
 
         fn safe_segment() -> SegmentInput {
             SegmentInput {
@@ -1964,8 +1931,14 @@ mod tests {
             })
         }
 
-        fn drive<P: ModelProvider>(app: &mut SiralosApplication<'_, P>) {
-            while app.poll_event().is_some() {}
+        fn drive<P: ModelProvider>(
+            app: &mut SiralosApplication<'_, P>,
+        ) -> ToolLoopEvent {
+            let mut terminal = None;
+            while let Some(event) = app.poll_event() {
+                terminal = Some(event);
+            }
+            terminal.expect("a response must emit at least one event")
         }
 
         fn result_in_history<'a>(
@@ -1987,7 +1960,7 @@ mod tests {
 
         #[test]
         fn read_revocation_between_completed_turns_drops_old_context() {
-            let fixture = RevocationFixture::new();
+            let fixture = PolicyFixture::new();
 
             let (old_requests, old_result) = {
                 let tool = ScopedReadTool::new(
@@ -2009,14 +1982,17 @@ mod tests {
                     None,
                     None,
                 )
-                .with_action_approvals(SharedApprovals::new())
                 .with_projection(
                     ProjectionService::new(),
                     old_projection(&fixture.root),
                 );
                 app.send_prompt("read the first file".to_owned())
                     .expect("prompt");
-                drive(&mut app);
+                let terminal = drive(&mut app);
+                assert!(
+                    matches!(terminal, ToolLoopEvent::ResponseCompleted),
+                    "the pre-cutover turn must complete: {terminal:?}"
+                );
                 (
                     provider.requests(),
                     result_in_history(app.history(), "old-read").clone(),
@@ -2042,10 +2018,20 @@ mod tests {
                 old_requests.len() >= 2,
                 "the pre-cutover turn needs a follow-up request"
             );
+            let old_projected =
+                result_in_history(&old_requests[1].messages, "old-read");
+            let ToolExecutionResult::Success { output, .. } = old_projected
+            else {
+                panic!(
+                    "the pre-cutover follow-up result must succeed: {old_projected:?}"
+                );
+            };
             assert!(
-                format!("{:?}", old_requests[1].messages)
+                output["content"]
+                    .as_str()
+                    .expect("content")
                     .contains(FILE_MARKER),
-                "the follow-up request must carry the raw result marker"
+                "the follow-up request must carry the result marker"
             );
 
             let (new_requests, new_revoked, new_sibling) = {
@@ -2078,11 +2064,14 @@ mod tests {
                     None,
                     None,
                 )
-                .with_action_approvals(SharedApprovals::new())
                 .with_projection(ProjectionService::new(), new_projection());
                 app.send_prompt("check both files".to_owned())
                     .expect("prompt");
-                drive(&mut app);
+                let terminal = drive(&mut app);
+                assert!(
+                    matches!(terminal, ToolLoopEvent::ResponseCompleted),
+                    "the post-cutover turn must complete: {terminal:?}"
+                );
                 (
                     provider.requests(),
                     result_in_history(app.history(), "new-revoked").clone(),
@@ -2113,8 +2102,18 @@ mod tests {
                     assert!(!system.contains(SEGMENT_MARKER));
                 }
             }
+            let new_projected =
+                result_in_history(&new_requests[1].messages, "new-sibling");
+            let ToolExecutionResult::Success { output, .. } = new_projected
+            else {
+                panic!(
+                    "the post-cutover sibling follow-up result must succeed: {new_projected:?}"
+                );
+            };
             assert!(
-                format!("{:?}", new_requests[1].messages)
+                output["content"]
+                    .as_str()
+                    .expect("content")
                     .contains(SIBLING_MARKER),
                 "the sibling marker must reach the provider"
             );
