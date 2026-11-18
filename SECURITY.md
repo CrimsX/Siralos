@@ -164,8 +164,10 @@ permits a single audited, Windows-only file in `siralos-adapters` to call
 an already-authorized handle instead of a reconstructed pathname. The workspace
 lint stays `forbid`, the exception is one file at `deny`, and the architecture
 check enforces the crate, the value, the path, the Windows gate, and a `SAFETY:`
-note per unsafe block. The handle-bound listing it enables is proven in tests
-only; the name-based read routes keep the limits described above.
+note per unsafe block. The handle-bound read, listing, and search adapters are
+the Windows production surface for the one-run `siralos --permissions` scoped
+session; ordinary launches keep the name-based read routes and the limits
+described above.
 
 ## Instructions, knowledge, and security authority (ADR 0017)
 
@@ -478,8 +480,8 @@ document. Its foundation additionally enforces, mechanically:
 - **Unsafe Rust is forbidden, with one accepted exception.** The workspace lint
   (`unsafe_code = "forbid"`) and the architecture check
   (`npm run check:rust`) reject `unsafe` code. `siralos-adapters` restates the
-  workspace lint table with `unsafe_code = "deny"`, and exactly one Windows-only,
-  test-only file (`workspace/handle_dir.rs`) may carry
+  workspace lint table with `unsafe_code = "deny"`, and exactly one Windows-only
+  file (`workspace/handle_dir.rs`) may carry
   `#[allow(unsafe_code)]` for the `GetFileInformationByHandleEx` enumeration
   call — see [ADR 0041](docs/adr/0041-adapter-scoped-unsafe-waiver.md). The check
   enforces the crate, the value, the exact path, the Windows gate, a `SAFETY:`

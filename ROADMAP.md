@@ -1152,7 +1152,10 @@ no scoped route is exposed in the CLI. Remaining for 2a: edit, outside-root
 grants, in-session revocation, and directory enumeration on the same handle
 basis.
 
-**A handle-bound exact read is now proven on Windows x86-64, tests only.** The
+**A handle-bound exact read is now proven on Windows x86-64, tests only at the
+time of this proof.** The route is now the Windows production `read` for the
+one-run `siralos --permissions` session (promoted 2026-11-17; the ordinary
+launch keeps the pathname route). The
 scoped route starts from a workspace directory handle the fixture opened and
 never re-resolves an authorized name. It walks the parent components one
 validated component per open, each relative to the handle opened before it and
@@ -1170,12 +1173,12 @@ authorized object and the source of the bytes are the same handle.
 The route reuses both projections instead of restating them: `project_read_bytes`
 owns the bytes-to-outcome mapping and `map_read_outcome` the tool-result
 mapping, so line ranges, the complete-file SHA-256, the non-exact dispositions,
-and safe error text are identical by construction. It is `#[cfg(test)]`
-throughout — module, tool adapter, and the `cap-std`/`cap-fs-ext`/
-`cap-primitives` and Windows-only `winx` dev-dependencies — so the shipped CLI,
-the frozen `workspace.read` adapter, and pinned replay are untouched. The
-workspace lock resolves the cap crates at 4.0.2 and the separate, excluded
-harness lock at 4.0.3.
+and safe error text are identical by construction. It was `#[cfg(test)]`
+throughout until the 2026-11-17 promotion — module, tool adapter, and the
+`cap-std`/`cap-fs-ext`/`cap-primitives` and Windows-only `winx` dependencies —
+so ordinary launches, the frozen `workspace.read` adapter, and pinned replay are
+untouched; the one-run scoped session uses it. Both lockfiles now resolve the
+cap crates at 4.0.2.
 
 Observed on Windows x86-64: an allowed file returns exactly the pathname
 route's result including the complete-file hash of the authorized bytes; a
@@ -1198,7 +1201,10 @@ counting a missing fixture as a pass. On a host where file symlinks are
 permitted: `cargo test --locked -p siralos-adapters --lib
 the_handle_bound_read_refuses_a_redirected_leaf -- --ignored --nocapture`.
 
-**A handle-bound `workspace.list` is now proven on Windows x86-64, tests only.**
+**A handle-bound `workspace.list` is now proven on Windows x86-64, tests only at
+the time of this proof.** It is now also the Windows production listing for the
+one-run `siralos --permissions` session (promoted 2026-11-17; ordinary launches
+keep the pathname route).
 The pinned primitives cannot do this: `cap_std::fs::Dir::entries()` reaches
 `cap_primitives::fs::read_base_dir`, which on Windows rebuilds a pathname with
 `concatenate` and calls `std::fs::read_dir(full_path)`
@@ -1233,7 +1239,8 @@ detected from the record count rather than from the number of names returned.
 Both buffer limits must be multiples of eight and are validated before
 allocation.
 
-Observed on Windows x86-64 through the test-only `ScopedListTool`: listing an
+Observed on Windows x86-64 through the `ScopedListTool` (test-only at the time;
+now the production scoped tool): listing an
 allowed directory returns exactly the pathname route's result (names, relative
 paths, kinds, sizes, and summary); a policy-denied child is omitted; protected
 configuration (`.git`) is omitted under an allow-everything policy; a junction
@@ -1252,8 +1259,11 @@ bound (a name crossing its own record while fitting the buffer), the aligned and
 advancing chain rules, the skip-and-continue behavior for an undecodable name,
 and the unaligned-limit refusals.
 
-**A handle-bound `workspace.search` is now proven on Windows x86-64, tests
-only.** The test-only `ScopedSearchTool` opens one trusted workspace `Dir`, walks
+**A handle-bound `workspace.search` is now proven on Windows x86-64, tests only
+at the time of this proof.** It is now also the Windows production search for
+the one-run `siralos --permissions` session (promoted 2026-11-17; ordinary
+launches keep the pathname route). The `ScopedSearchTool` (test-only at the
+time; now the production scoped tool) opens one trusted workspace `Dir`, walks
 the requested root one component per no-follow open, verifies each opened object
 through its handle, and gates the workspace-relative name derived from that
 handle. Inside the walk, every directory is enumerated with
@@ -1479,10 +1489,12 @@ already transmitted bytes.
 **The first Windows Read permission control is available through
 `siralos --permissions`.** The opt-in entry runs a pre-worker screen titled
 "Workspace Read permissions" over the launch folder's eligible regular files.
-Up/Down selects, Space toggles Read, Enter applies, and Esc exits before any
-provider is composed. The picker uses the bounded listing and the terminal
-sanitizer; every ordinary file inherits Read, and Edit is off for the run. An
-unchecked file becomes an exact file Deny under the ordinary root Allow.
+Only regular files directly in the launch folder are selectable; nested files
+inherit the root Allow. Up/Down selects, Space toggles Read, Enter applies, and
+Esc cancels before a worker is started. The picker uses the bounded listing and
+the terminal sanitizer; every ordinary file inherits Read, and Edit is off for
+the run. An unchecked file becomes an exact file Deny under the ordinary root
+Allow.
 
 The accepted policy passes as one session-lifetime `ReadPolicy` through the TUI
 worker into `compose_session`. The scoped session opens the launch folder once,
@@ -1495,10 +1507,15 @@ guidance and omits workspace skill bodies, context scanning, module
 declarations/feeds, and replay content. Profile capability narrowing and
 protected paths still apply. `/rebuild` is refused in a scoped session, and
 `/reload` cannot add the omitted surfaces; the file rules live in memory for
-the run. The "read scope active: N file(s) denied; Edit off for this run"
-notice appears only after composition accepts the scope. A non-Windows or
-non-TTY `--permissions` invocation refuses; it never falls back to an
-unrestricted session.
+the run. The `/modules` display path and the UI panels/preview omit workspace,
+module-status, and checkpoint feeds in a scoped session, and a denied file is
+omitted from search matches and from the skipped count. The "read scope active:
+N file(s) denied; Edit off for this run" notice appears only after composition
+accepts the scope. A non-Windows or non-TTY `--permissions` invocation (stdin
+or stdout redirected) refuses; it never falls back to an unrestricted session.
+Host-user commands such as `/undo` and `/ui-*` remain user operations outside
+model authority; the scoped session gives the model no write, edit, delete, or
+undo tool.
 
 Observed on Windows x86-64: the production picker left `private.txt`
 unchecked and allowed `public.txt`; the scoped session denied `read
@@ -1506,8 +1523,10 @@ private.txt` with the Host file-policy reason, returned `public.txt` content
 to the provider follow-up, and listed and searched only `public.txt`; the
 private marker appeared in no captured provider message or system text. The
 scoped composition exposed exactly the three read tools, no context, module,
-or replay surface, the active-scope notice, and a refused `/rebuild`; Esc
-returned before any session start. The live interactive terminal flow was not
+or replay surface, the active-scope notice, and a refused `/rebuild`; the
+composition test drove the picker's denied and allowed reads through the
+composed registry with a scripted provider, and the Esc key maps to cancel
+before a policy is returned. The live interactive terminal flow was not
 driven by this automated run (the non-TTY invocation refused as required); the
 picker render/input and the scoped composition are covered by the test
 backend. The workspace `Cargo.lock` was unchanged and the harness lock moved
@@ -1516,15 +1535,17 @@ controls, outside-file grants, revocation, and persisted rules remain later
 slices.
 
 _Verification._ `npm run check` passes end to end on this tree (siralos-adapters
-596 with 1 ignored, domain-conformance 28, siralos-cli 444, siralos-core 686,
-siralos-harness 80 with 2 ignored — 1,834 passed, 3 ignored, 0 failed), and
+596 with 1 ignored, domain-conformance 28, siralos-cli 447, siralos-core 686,
+siralos-harness 80 with 2 ignored — 1,837 passed, 3 ignored, 0 failed), and
 `npm run check:differential` holds **351/351 applicable required** v92 parity
 with four explicit platform skips and one accepted informational deviation.
 
 Still unverified for the listing slice: the redirected-leaf row (Windows cannot
 create the file symlink on this host, `os error 1314`), no Unix run (the route
-is Windows-only and refuses by construction elsewhere), and the handle-bound
-listing remains `#[cfg(test)]` with no CLI route.
+is Windows-only and refuses by construction elsewhere), and the live Explorer
+interaction. The handle-bound listing is now the Windows production route for
+the one-run `siralos --permissions` session; ordinary launches keep the
+name-based route.
 
 Unverified platform behavior: the Windows case-variant denial is exercised by a
 Windows-only adapter test; Unix and macOS case folding is covered only by the

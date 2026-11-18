@@ -120,8 +120,17 @@ overrides `unsafe_code`, or any second waiver file, fails the check.
   same primitive is what recursive search will need.
 - The workspace keeps a single forbid posture; the exception is one audited
   file, enforced mechanically by the architecture check.
-- The proof remains fixture-only until it is proven; no CLI route is added.
+- The proof begins fixture-only; the later scoped production route is recorded
+  in the amendment below.
 - If a vetted crate later accepts an existing directory handle and supports the
   pinned toolchain, the waiver should be revisited and preferably removed.
   If the exception is declined instead, scoped listing and search stay
   unavailable and Phase 2a stays open without them.
+
+## Amendment 2026-11-17: scoped production route
+
+The handle-bound read, listing, and search adapters are now Windows production
+code for the one-run `siralos --permissions` session. The waiver is unchanged:
+the same file carries the same Windows gate and `SAFETY:` notes, and the
+architecture check still enforces exactly one exception. Ordinary launches keep
+the name-based routes; no new unsafe surface is added.
