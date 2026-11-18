@@ -450,20 +450,20 @@ pub(super) fn map_read_outcome(outcome: ReadOutcome) -> ToolExecutionResult {
     }
 }
 
-/// Test-only `read` adapter that serves exact reads through the handle-bound
-/// route instead of the pathname route (Phase 2a proof).
+/// Windows `read` adapter that serves exact reads through the handle-bound
+/// route instead of the pathname route (Phase 2a).
 ///
 /// It shares the live `read` definition, capability, policy, and result
 /// mapping, so the only difference is which read path produces the bytes. The
-/// scoped route stays out of the product: this type exists under `cfg(test)`.
-#[cfg(test)]
+/// one-run scoped session registers this type on Windows.
+#[cfg(windows)]
 pub struct ScopedReadTool {
     inner: ReadTool,
     workspace: cap_std::fs::Dir,
     policy: ReadPolicy,
 }
 
-#[cfg(test)]
+#[cfg(windows)]
 impl ScopedReadTool {
     /// Open the workspace directory handle and bind it to a scoped read.
     pub fn new(
@@ -479,6 +479,15 @@ impl ScopedReadTool {
                 "workspace handle cannot be opened".to_owned(),
             )
         })?;
+        Self::with_workspace(root, workspace, policy)
+    }
+
+    /// Bind a scoped read to an already-opened workspace handle.
+    pub fn with_workspace(
+        root: &Path,
+        workspace: cap_std::fs::Dir,
+        policy: ReadPolicy,
+    ) -> Result<Self, WorkspaceRootError> {
         Ok(Self {
             inner: ReadTool::with_read_policy(root, policy.clone())?,
             workspace,
@@ -487,7 +496,7 @@ impl ScopedReadTool {
     }
 }
 
-#[cfg(test)]
+#[cfg(windows)]
 impl Tool for ScopedReadTool {
     fn definition(&self) -> ToolDefinition {
         self.inner.definition()
@@ -534,22 +543,22 @@ impl Tool for ScopedReadTool {
     }
 }
 
-/// Test-only `workspace.list` adapter that enumerates from the opened
-/// directory handle instead of a reconstructed pathname (Phase 2a proof).
+/// Windows `workspace.list` adapter that enumerates from the opened
+/// directory handle instead of a reconstructed pathname (Phase 2a).
 ///
 /// It shares the live `workspace.list` definition, capability, policy, and
 /// result mapping. The only difference is the route: the walk holds a directory
 /// handle, that handle's real name is verified and gated, and the entries come
 /// from `GetFileInformationByHandleEx` on that handle through the ADR 0041
 /// waiver module.
-#[cfg(all(test, windows))]
+#[cfg(windows)]
 pub struct ScopedListTool {
     inner: WorkspaceListTool,
     workspace: cap_std::fs::Dir,
     policy: ReadPolicy,
 }
 
-#[cfg(all(test, windows))]
+#[cfg(windows)]
 impl ScopedListTool {
     /// Open the workspace directory handle and bind it to a scoped listing.
     pub fn new(
@@ -565,6 +574,15 @@ impl ScopedListTool {
                 "workspace handle cannot be opened".to_owned(),
             )
         })?;
+        Self::with_workspace(root, workspace, policy)
+    }
+
+    /// Bind a scoped listing to an already-opened workspace handle.
+    pub fn with_workspace(
+        root: &Path,
+        workspace: cap_std::fs::Dir,
+        policy: ReadPolicy,
+    ) -> Result<Self, WorkspaceRootError> {
         Ok(Self {
             inner: WorkspaceListTool::with_read_policy(root, policy.clone())?,
             workspace,
@@ -726,7 +744,7 @@ impl ScopedListTool {
     }
 }
 
-#[cfg(all(test, windows))]
+#[cfg(windows)]
 impl Tool for ScopedListTool {
     fn definition(&self) -> ToolDefinition {
         self.inner.definition()
@@ -757,7 +775,7 @@ impl Tool for ScopedListTool {
 }
 
 /// Map one walk/open failure onto the listing surface.
-#[cfg(all(test, windows))]
+#[cfg(windows)]
 fn list_open_refusal(error: &std::io::Error) -> String {
     match error.raw_os_error() {
         // ERROR_STOPPED_ON_SYMLINK
@@ -926,21 +944,21 @@ fn map_search_outcome(
     }
 }
 
-/// Test-only `workspace.search` adapter that enumerates and reads authorized
-/// handles instead of pathnames (Phase 2a proof).
+/// Windows `workspace.search` adapter that enumerates and reads authorized
+/// handles instead of pathnames (Phase 2a).
 ///
 /// It shares the live `workspace.search` definition, capability, policy, result
 /// mapper, matching routine, limits, and truncation vocabulary. The traversal
 /// is the only new part: every directory is enumerated from its verified
 /// handle and every file is read from its verified handle.
-#[cfg(all(test, windows))]
+#[cfg(windows)]
 pub struct ScopedSearchTool {
     inner: WorkspaceSearchTool,
     workspace: cap_std::fs::Dir,
     policy: ReadPolicy,
 }
 
-#[cfg(all(test, windows))]
+#[cfg(windows)]
 impl ScopedSearchTool {
     /// Open the workspace directory handle and bind it to a scoped search.
     pub fn new(
@@ -956,6 +974,15 @@ impl ScopedSearchTool {
                 "workspace handle cannot be opened".to_owned(),
             )
         })?;
+        Self::with_workspace(root, workspace, policy)
+    }
+
+    /// Bind a scoped search to an already-opened workspace handle.
+    pub fn with_workspace(
+        root: &Path,
+        workspace: cap_std::fs::Dir,
+        policy: ReadPolicy,
+    ) -> Result<Self, WorkspaceRootError> {
         Ok(Self {
             inner: WorkspaceSearchTool::with_read_policy(
                 root,
@@ -967,7 +994,7 @@ impl ScopedSearchTool {
     }
 }
 
-#[cfg(all(test, windows))]
+#[cfg(windows)]
 impl Tool for ScopedSearchTool {
     fn definition(&self) -> ToolDefinition {
         self.inner.definition()
@@ -1003,6 +1030,62 @@ impl Tool for ScopedSearchTool {
             ),
             cancellation,
         )
+    }
+}
+
+/// A Windows scoped toolset bound to one opened launch folder.
+///
+/// All three tools share one `ReadPolicy` and clones of the same directory
+/// handle, so the read, list, and search routes authorize and enumerate the
+/// same opened folder rather than re-resolving the launch path.
+#[cfg(windows)]
+pub struct ScopedToolset {
+    read: ScopedReadTool,
+    list: ScopedListTool,
+    search: ScopedSearchTool,
+}
+
+#[cfg(windows)]
+impl ScopedToolset {
+    /// Open the launch folder once and bind all three scoped tools to it.
+    pub fn new(
+        root: &Path,
+        policy: ReadPolicy,
+    ) -> Result<Self, WorkspaceRootError> {
+        let workspace = cap_std::fs::Dir::open_ambient_dir(
+            root,
+            cap_std::ambient_authority(),
+        )
+        .map_err(|_| {
+            WorkspaceRootError::NotAccessible(
+                "workspace handle cannot be opened".to_owned(),
+            )
+        })?;
+        let clone = |dir: &cap_std::fs::Dir| {
+            dir.try_clone().map_err(|_| {
+                WorkspaceRootError::NotAccessible(
+                    "workspace handle cannot be cloned".to_owned(),
+                )
+            })
+        };
+        let read = ScopedReadTool::with_workspace(
+            root,
+            clone(&workspace)?,
+            policy.clone(),
+        )?;
+        let list = ScopedListTool::with_workspace(
+            root,
+            clone(&workspace)?,
+            policy.clone(),
+        )?;
+        let search =
+            ScopedSearchTool::with_workspace(root, workspace, policy)?;
+        Ok(Self { read, list, search })
+    }
+
+    /// Consume the set into the three model-facing tools.
+    pub fn into_tools(self) -> Vec<Box<dyn Tool>> {
+        vec![Box::new(self.read), Box::new(self.list), Box::new(self.search)]
     }
 }
 

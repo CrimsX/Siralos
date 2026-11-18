@@ -19,11 +19,11 @@ pub mod checkpoint_lifecycle;
 pub mod effects;
 pub mod fs;
 pub mod git;
-#[cfg(all(test, windows))]
+#[cfg(windows)]
 pub(crate) mod handle_dir;
-#[cfg(test)]
+#[cfg(windows)]
 pub(crate) mod handle_read;
-#[cfg(all(test, windows))]
+#[cfg(windows)]
 pub(crate) mod handle_search;
 pub mod list;
 pub mod read;

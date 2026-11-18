@@ -55,21 +55,17 @@ reqwest = { version = "0.12", default-features = false, features = [
 # inserted between validation and open cannot be followed or block the host.
 libc = "=0.2.189"
 
-[dev-dependencies]
-# Handle-relative, no-follow opens for the handle-bound exact-read proof. The
-# route is `#[cfg(test)]` only. The cap crates are already resolved in both
-# lockfiles at compatible versions (the workspace lock resolves 4.0.2, the
-# excluded harness lock resolves 4.0.3), so nothing new is fetched.
+[target.'cfg(windows)'.dependencies]
+# Handle-relative, no-follow opens and handle-derived names for the
+# user-facing scoped read/list/search session (Phase 2a). Windows-only:
+# the handle-bound route is the proved route on this platform.
 cap-std = "=4.0.2"
 cap-fs-ext = "=4.0.2"
 cap-primitives = "=4.0.2"
-
-[target.'cfg(windows)'.dev-dependencies]
-# Handle-to-name query for the name verification the scoped read performs
-# before reading content. Already resolved in both lockfiles at 0.36.4.
+# Handle-to-name query for the name verification the scoped tools perform.
 winx = "=0.36.4"
 # The one Win32 enumeration call ADR 0041 permits in the waiver file
-# (`workspace/handle_dir.rs`). Already resolved in both lockfiles at 0.61.2.
+# (`workspace/handle_dir.rs`).
 windows-sys = { version = "=0.61.2", features = [
     "Win32_Foundation",
     "Win32_Storage_FileSystem",

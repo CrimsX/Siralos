@@ -27,3 +27,7 @@ pub use mutation_tools::{EditTool, WriteTool};
 pub use workspace_tools::{
     ReadTool, WorkspaceListTool, WorkspaceReadTool, WorkspaceSearchTool,
 };
+#[cfg(windows)]
+pub use workspace_tools::{
+    ScopedListTool, ScopedReadTool, ScopedSearchTool, ScopedToolset,
+};

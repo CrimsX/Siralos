@@ -1,6 +1,6 @@
 #![cfg(windows)]
 #![allow(unsafe_code)]
-//! Handle-based directory enumeration (ADR 0041; tests only today).
+//! Handle-based directory enumeration (ADR 0041; Windows scoped list/search).
 //!
 //! `cap_std::fs::Dir::entries()` cannot serve the Phase 2a proof: on Windows it
 //! reaches `cap_primitives::fs::read_base_dir`, which rebuilds a pathname with
@@ -137,6 +137,7 @@ pub(crate) fn entries(
 /// `initial_bytes` must be at least [`MIN_BUFFER_BYTES`] and no larger than
 /// `max_bytes`; both are checked before anything is allocated, so a bad size is
 /// a typed refusal here instead of `ERROR_BAD_LENGTH` from the kernel.
+#[cfg(test)]
 pub(crate) fn entries_with_limits(
     dir: &Dir,
     max_entries: usize,
@@ -185,6 +186,7 @@ pub(crate) fn scan_with_stop(
 }
 
 /// [`scan`] with explicit buffer limits.
+#[cfg(test)]
 pub(crate) fn scan_with_limits(
     dir: &Dir,
     max_entries: usize,

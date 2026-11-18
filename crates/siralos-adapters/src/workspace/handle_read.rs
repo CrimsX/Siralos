@@ -1,4 +1,4 @@
-//! Handle-bound exact read (Phase 2a proof; tests only).
+//! Handle-bound exact read (Phase 2a; Windows scoped read session).
 //!
 //! The ordinary read route authorizes a resolved name and later opens that
 //! pathname; the bounded reader captures its metadata *after* authorization

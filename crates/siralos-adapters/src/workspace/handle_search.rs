@@ -1,5 +1,5 @@
 #![cfg(windows)]
-//! Handle-bound search traversal (Phase 2a proof; tests only).
+//! Handle-bound search traversal (Phase 2a; Windows scoped search session).
 //!
 //! The live search route resolves a pathname, walks it with
 //! `std::fs::read_dir`, and reads each file by path. This route never
