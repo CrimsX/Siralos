@@ -31,6 +31,9 @@ pub enum Command {
     Interactive,
     /// Start the interactive terminal session forced to stdio (`--stdio`).
     Stdio,
+    /// Open the one-run Windows Read permission picker before starting a
+    /// scoped terminal session (`--permissions`).
+    Permissions,
     /// Print the version and exit successfully.
     Version,
     /// Print usage and exit successfully.
@@ -79,6 +82,7 @@ impl HeadlessArgs {
 ///
 /// ```text
 /// siralos [--help | --version | --stdio]
+/// siralos --permissions
 /// siralos --print <prompt> [--json] [--cwd <dir>]
 /// siralos --profile-digest <dir>
 /// ```
@@ -125,6 +129,9 @@ where
             }
             "--stdio" => {
                 set_inspection(&mut inspection, Command::Stdio, text)?;
+            }
+            "--permissions" => {
+                set_inspection(&mut inspection, Command::Permissions, text)?;
             }
             "-p" | "--print" => {
                 if prompt.is_some() {
@@ -173,7 +180,7 @@ where
             || profile_digest.is_some())
     {
         return Err(UsageError::new(
-            "`--help`, `--version` and `--stdio` cannot be combined with `--print`, `--json`, `--cwd` or `--profile-digest`",
+            "`--help`, `--version`, `--stdio` and `--permissions` cannot be combined with `--print`, `--json`, `--cwd` or `--profile-digest`",
         ));
     }
     if let Some(command) = inspection {
@@ -301,6 +308,23 @@ mod tests {
             parse_args(args(&["--stdio"])).expect("valid"),
             Command::Stdio
         );
+    }
+
+    #[test]
+    fn permissions_flag_selects_the_picker_entry() {
+        assert_eq!(
+            parse_args(args(&["--permissions"])).expect("valid"),
+            Command::Permissions
+        );
+        for input in [
+            vec!["--permissions", "--stdio"],
+            vec!["--permissions", "--print", "prompt"],
+            vec!["--permissions", "--cwd", "workspace"],
+            vec!["--permissions", "--json"],
+            vec!["--permissions", "--permissions"],
+        ] {
+            assert!(parse_args(args(&input)).is_err(), "{input:?}");
+        }
     }
 
     #[test]

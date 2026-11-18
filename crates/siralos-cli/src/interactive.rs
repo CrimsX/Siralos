@@ -98,6 +98,8 @@ mod config;
 mod display;
 mod model;
 mod modules;
+#[cfg(windows)]
+mod permissions;
 mod profile;
 mod session;
 mod stdio;
@@ -156,11 +158,17 @@ use display::safe_report_text;
 use display::transient_status;
 pub use model::InteractiveError;
 pub use model::InteractiveOptions;
+use model::SCOPED_SYSTEM_INSTRUCTIONS;
 use model::SIRALOS_SYSTEM_INSTRUCTIONS;
 use model::SessionProvider;
+pub use model::SessionReadScope;
 use modules::apply_declared_modules;
 use modules::module_ui_state;
 use modules::render_modules;
+#[cfg(windows)]
+pub use permissions::{
+    PermissionEntry, PermissionsPicker, run_permissions_picker,
+};
 use profile::apply_model_switch;
 pub use profile::persist_switched_model;
 pub use profile::persist_switched_model_at;
@@ -174,6 +182,7 @@ pub use profile::write_profile_config;
 pub use profile::write_profile_config_at;
 pub(crate) use session::SessionComposition;
 pub(crate) use session::compose_session;
+pub(crate) use session::compose_session_with_scope;
 pub use session::context_audit_session;
 use session::drive_context_demand;
 use session::flush_record_replay;
@@ -188,8 +197,29 @@ use tui_loop::dispatch_tui_command;
 use tui_loop::refresh_panels_if_requested;
 #[cfg(test)]
 use tui_loop::resume_suspended_turn;
+pub use tui_loop::run_interactive_tui_scoped;
 pub use tui_loop::run_interactive_tui_stdio;
 pub use tui_loop::run_interactive_tui_with_options;
+
+/// Run the one-run Windows Read permission picker, then the scoped TUI.
+///
+/// The picker runs before the worker exists. A cancel returns without
+/// composing a session; an apply hands the single policy to the scoped TUI.
+#[cfg(windows)]
+pub fn run_permissions_tui() -> Result<(), InteractiveError> {
+    let current =
+        std::env::current_dir().map_err(InteractiveError::CurrentDirectory)?;
+    let root = resolve_workspace_root(&current)?;
+    let Some(policy) = run_permissions_picker(&root)? else {
+        return Ok(());
+    };
+    let scope =
+        SessionReadScope { denied_files: policy.rules().len(), policy };
+    run_interactive_tui_scoped(
+        InteractiveOptions { workspace_root: Some(&root), config_path: None },
+        scope,
+    )
+}
 #[cfg(test)]
 use tui_loop::stage_status_tick_if_due;
 use ui::UiFeedInputs;

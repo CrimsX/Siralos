@@ -140,6 +140,7 @@ where
             workspace_root,
             tool_definitions,
             policy,
+            scoped: _,
             mut application,
             live_provider,
             mut hosts,

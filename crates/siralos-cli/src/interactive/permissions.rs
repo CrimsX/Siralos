@@ -1,0 +1,418 @@
+//! Pre-run Workspace Read permission picker (Windows; `--permissions`).
+//!
+//! The picker runs before the TUI worker exists: it lists the eligible regular
+//! files directly in the launch folder, lets the user uncheck files that should
+//! be denied for this run, and returns one session-lifetime `ReadPolicy`.
+//! Nothing here composes a session, so cancelling starts no provider.
+
+use std::io;
+use std::path::Path;
+use std::time::Duration;
+
+use crossterm::event::{
+    self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers,
+};
+use ratatui::Frame;
+use ratatui::Terminal;
+use ratatui::backend::CrosstermBackend;
+use ratatui::style::{Modifier, Style};
+use ratatui::text::{Line, Span, Text};
+use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph, Wrap};
+
+use siralos_adapters::workspace::list::{
+    EntryKind, ListOutcome, list_directory,
+};
+use siralos_core::tool::permission::{
+    PermissionRule, ReadPolicy, ReadRule, ReadRuleScope,
+};
+use siralos_core::workspace::bounds::WORKSPACE_LIMITS;
+use siralos_core::workspace::path::WorkspaceRelativePath;
+
+use super::InteractiveError;
+use crate::sanitize::sanitize_for_display;
+use crate::tui::TerminalGuard;
+
+/// One selectable file and its one-run Read choice.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PermissionEntry {
+    /// Workspace-relative file name (a top-level entry).
+    pub name: String,
+    /// Whether Read is allowed for this run.
+    pub read: bool,
+}
+
+/// The pre-run picker state.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PermissionsPicker {
+    entries: Vec<PermissionEntry>,
+    selected: usize,
+    truncated: bool,
+}
+
+impl PermissionsPicker {
+    /// List the eligible regular files directly in `root`.
+    pub fn from_workspace(root: &Path) -> Result<Self, String> {
+        let outcome = list_directory(
+            root,
+            ".",
+            &WORKSPACE_LIMITS,
+            &ReadPolicy::allow_all(),
+        );
+        let (entries, truncated) = match outcome {
+            ListOutcome::Success { entries, truncated, .. } => {
+                (entries, truncated)
+            }
+            ListOutcome::Denied { message }
+            | ListOutcome::Failed { message } => return Err(message),
+        };
+        let mut files: Vec<PermissionEntry> = entries
+            .into_iter()
+            .filter(|entry| matches!(entry.kind, EntryKind::File { .. }))
+            .map(|entry| PermissionEntry { name: entry.path, read: true })
+            .collect();
+        files.sort_by(|left, right| left.name.cmp(&right.name));
+        Ok(Self { entries: files, selected: 0, truncated })
+    }
+
+    /// The listed entries.
+    #[must_use]
+    pub fn entries(&self) -> &[PermissionEntry] {
+        &self.entries
+    }
+
+    /// The selected row.
+    #[must_use]
+    pub fn selected(&self) -> usize {
+        self.selected
+    }
+
+    /// Whether the listing was truncated.
+    #[must_use]
+    pub fn truncated(&self) -> bool {
+        self.truncated
+    }
+
+    /// Move the selection up, clamped at the first row.
+    pub fn move_up(&mut self) {
+        self.selected = self.selected.saturating_sub(1);
+    }
+
+    /// Move the selection down, clamped at the last row.
+    pub fn move_down(&mut self) {
+        if self.selected + 1 < self.entries.len() {
+            self.selected += 1;
+        }
+    }
+
+    /// Toggle the selected file's Read checkbox.
+    pub fn toggle(&mut self) {
+        if let Some(entry) = self.entries.get_mut(self.selected) {
+            entry.read = !entry.read;
+        }
+    }
+
+    /// The number of files unchecked for denial.
+    #[must_use]
+    pub fn denied_count(&self) -> usize {
+        self.entries.iter().filter(|entry| !entry.read).count()
+    }
+
+    /// Build the one-run policy: root Allow plus one exact file Deny per
+    /// unchecked entry.
+    pub fn policy(&self) -> Result<ReadPolicy, String> {
+        let mut rules = Vec::new();
+        for entry in &self.entries {
+            if entry.read {
+                continue;
+            }
+            let path =
+                WorkspaceRelativePath::parse(&entry.name).map_err(|_| {
+                    "a listed file is not a valid workspace-relative path"
+                        .to_owned()
+                })?;
+            rules.push(ReadRule {
+                path,
+                scope: ReadRuleScope::File,
+                rule: PermissionRule::Deny,
+            });
+        }
+        Ok(ReadPolicy::new(PermissionRule::Allow, rules))
+    }
+}
+
+/// What one key did to the picker.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PickerAction {
+    /// Stay in the picker.
+    Continue,
+    /// Apply the choices and start the scoped session.
+    Apply,
+    /// Exit without starting a session.
+    Cancel,
+}
+
+/// Handle one key. Non-press events are ignored.
+pub fn handle_key(
+    picker: &mut PermissionsPicker,
+    key: KeyEvent,
+) -> PickerAction {
+    if key.kind != KeyEventKind::Press {
+        return PickerAction::Continue;
+    }
+    match key.code {
+        KeyCode::Up => {
+            picker.move_up();
+            PickerAction::Continue
+        }
+        KeyCode::Down => {
+            picker.move_down();
+            PickerAction::Continue
+        }
+        KeyCode::Char(' ') => {
+            picker.toggle();
+            PickerAction::Continue
+        }
+        KeyCode::Enter => PickerAction::Apply,
+        KeyCode::Esc => PickerAction::Cancel,
+        KeyCode::Char('c')
+            if key.modifiers.contains(KeyModifiers::CONTROL) =>
+        {
+            PickerAction::Cancel
+        }
+        _ => PickerAction::Continue,
+    }
+}
+
+/// Draw the picker over the alternate screen.
+pub fn draw_picker(frame: &mut Frame, picker: &PermissionsPicker) {
+    let area = frame.area();
+    frame.render_widget(Clear, area);
+    let block = Block::default()
+        .title(" Workspace Read permissions ")
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded);
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+
+    let mut lines: Vec<Line<'_>> = vec![
+        Line::from(
+            "Select files to allow. Unchecked files are denied for this run.",
+        ),
+        Line::from("Edit: off for this run."),
+        Line::from(""),
+    ];
+    if picker.entries.is_empty() {
+        lines.push(Line::from("No eligible regular files in this folder."));
+    } else {
+        for (index, entry) in picker.entries.iter().enumerate() {
+            let mark = if entry.read { "[x]" } else { "[ ]" };
+            let text = format!("{mark} {}", sanitize_for_display(&entry.name));
+            let line = if index == picker.selected {
+                Line::from(Span::styled(
+                    text,
+                    Style::default().add_modifier(Modifier::REVERSED),
+                ))
+            } else {
+                Line::from(text)
+            };
+            lines.push(line);
+        }
+    }
+    if picker.truncated {
+        lines.push(Line::from(""));
+        lines.push(Line::from(
+            "Listing truncated; unlisted files remain Read-allowed.",
+        ));
+    }
+    lines.push(Line::from(""));
+    lines.push(Line::from(
+        "Up/Down select  Space toggle  Enter start  Esc cancel",
+    ));
+    let paragraph =
+        Paragraph::new(Text::from(lines)).wrap(Wrap { trim: false });
+    frame.render_widget(paragraph, inner);
+}
+
+/// Run the interactive picker. `None` means the user cancelled.
+pub fn run_permissions_picker(
+    root: &Path,
+) -> Result<Option<ReadPolicy>, InteractiveError> {
+    let mut picker = PermissionsPicker::from_workspace(root)
+        .map_err(InteractiveError::Permissions)?;
+    let guard = TerminalGuard::enter().map_err(InteractiveError::Io)?;
+    let backend = CrosstermBackend::new(io::stdout());
+    let mut terminal = Terminal::new(backend).map_err(InteractiveError::Io)?;
+    let _ = terminal.hide_cursor();
+    loop {
+        terminal
+            .draw(|frame| draw_picker(frame, &picker))
+            .map_err(InteractiveError::Io)?;
+        if !event::poll(Duration::from_millis(100))
+            .map_err(InteractiveError::Io)?
+        {
+            continue;
+        }
+        let event = event::read().map_err(InteractiveError::Io)?;
+        let Event::Key(key) = event else {
+            continue;
+        };
+        match handle_key(&mut picker, key) {
+            PickerAction::Continue => {}
+            PickerAction::Apply => {
+                let policy =
+                    picker.policy().map_err(InteractiveError::Permissions)?;
+                let _ = terminal.show_cursor();
+                drop(terminal);
+                drop(guard);
+                return Ok(Some(policy));
+            }
+            PickerAction::Cancel => {
+                let _ = terminal.show_cursor();
+                drop(terminal);
+                drop(guard);
+                return Ok(None);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{PermissionsPicker, PickerAction, draw_picker, handle_key};
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
+    use std::fs;
+    use std::path::PathBuf;
+
+    use siralos_core::tool::permission::{
+        PermissionRule, ReadPolicy, ReadRuleScope,
+    };
+    use siralos_core::workspace::path::WorkspaceRelativePath;
+
+    fn fixture() -> PathBuf {
+        let root = std::env::temp_dir()
+            .join(super::super::unique_scratch_name("permissions-picker"));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).expect("workspace");
+        fs::write(root.join("private.txt"), b"private\n").expect("private");
+        fs::write(root.join("public.txt"), b"public\n").expect("public");
+        root
+    }
+
+    fn key(code: KeyCode) -> KeyEvent {
+        KeyEvent::new(code, KeyModifiers::NONE)
+    }
+
+    #[test]
+    fn picker_lists_only_regular_files_and_applies_exact_denies() {
+        let root = fixture();
+        let mut picker =
+            PermissionsPicker::from_workspace(&root).expect("picker");
+        assert_eq!(
+            picker
+                .entries()
+                .iter()
+                .map(|entry| entry.name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["private.txt", "public.txt"]
+        );
+        assert!(picker.entries().iter().all(|entry| entry.read));
+        assert_eq!(
+            handle_key(&mut picker, key(KeyCode::Char(' '))),
+            PickerAction::Continue
+        );
+        assert_eq!(
+            handle_key(&mut picker, key(KeyCode::Enter)),
+            PickerAction::Apply
+        );
+        let policy = picker.policy().expect("policy");
+        let expected_path =
+            WorkspaceRelativePath::parse("public.txt").expect("path");
+        let denied = policy.decide(&expected_path, false);
+        assert!(matches!(
+            denied,
+            siralos_core::tool::permission::PermissionDecision::Allow
+        ));
+        let private_path =
+            WorkspaceRelativePath::parse("private.txt").expect("path");
+        let private = policy.decide(&private_path, false);
+        assert!(matches!(
+            private,
+            siralos_core::tool::permission::PermissionDecision::Deny { .. }
+        ));
+        assert_eq!(policy.root_rule(), PermissionRule::Allow);
+        assert_eq!(policy.rules().len(), 1);
+        assert_eq!(policy.rules()[0].scope, ReadRuleScope::File);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn escape_cancels_without_a_policy() {
+        let root = fixture();
+        let mut picker =
+            PermissionsPicker::from_workspace(&root).expect("picker");
+        assert_eq!(
+            handle_key(&mut picker, key(KeyCode::Esc)),
+            PickerAction::Cancel
+        );
+        assert_eq!(picker.denied_count(), 0);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn picker_screen_shows_the_title_choices_and_edit_off() {
+        let root = fixture();
+        let mut picker =
+            PermissionsPicker::from_workspace(&root).expect("picker");
+        picker.move_down();
+        picker.toggle();
+        let backend = TestBackend::new(80, 24);
+        let mut terminal = Terminal::new(backend).expect("terminal");
+        terminal.draw(|frame| draw_picker(frame, &picker)).expect("draw");
+        let content: String = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect();
+        assert!(content.contains("Workspace Read permissions"));
+        assert!(content.contains("[x] private.txt"));
+        assert!(content.contains("[ ] public.txt"));
+        assert!(content.contains("Edit: off for this run."));
+        assert!(content.contains("Enter start"));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_picker_with_no_files_still_returns_an_allow_policy() {
+        let root = std::env::temp_dir()
+            .join(super::super::unique_scratch_name("permissions-empty"));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).expect("workspace");
+        let picker = PermissionsPicker::from_workspace(&root).expect("picker");
+        assert!(picker.entries().is_empty());
+        let policy = picker.policy().expect("policy");
+        assert_eq!(policy.root_rule(), PermissionRule::Allow);
+        assert!(policy.rules().is_empty());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn picker_read_policy_keeps_unchecked_files_as_exact_denies() {
+        // The policy is the shared value the scoped session consumes; this
+        // direct check pins the root Allow + exact Deny shape without the TUI.
+        let policy = ReadPolicy::new(
+            PermissionRule::Allow,
+            [siralos_core::tool::permission::ReadRule {
+                path: WorkspaceRelativePath::parse("private.txt")
+                    .expect("path"),
+                scope: ReadRuleScope::File,
+                rule: PermissionRule::Deny,
+            }],
+        );
+        assert_eq!(policy.root_rule(), PermissionRule::Allow);
+        assert_eq!(policy.rules().len(), 1);
+    }
+}

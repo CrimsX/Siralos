@@ -735,10 +735,12 @@ where
 pub(super) fn spawn_tui_worker(
     workspace_root: &Path,
     config_path: Option<&Path>,
+    scope: Option<&crate::interactive::SessionReadScope>,
 ) -> crate::session_worker::WorkerHandle {
-    crate::session_worker::spawn_worker(
+    crate::session_worker::spawn_worker_with_scope(
         Some(workspace_root.to_path_buf()),
         config_path.map(Path::to_path_buf),
+        scope.cloned(),
     )
 }
 

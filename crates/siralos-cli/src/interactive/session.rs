@@ -10,11 +10,12 @@ use super::{
     FlushOutcome, HostCredential, HostProvider, InteractiveError,
     InteractiveOptions, ModuleHost, ModuleLifecycle, ModuleManifest,
     PermissionPolicy, ProjectionService, Rc, ReadTool, RecordedReplayProvider,
-    ReplayStoreLoadError, RetainingReplayRecorder,
+    ReplayStoreLoadError, RetainingReplayRecorder, SCOPED_SYSTEM_INSTRUCTIONS,
     SIRALOS_SYSTEM_INSTRUCTIONS, SegmentInput, SessionProvider,
-    SiralosApplication, Stability, ToolLoopEvent, ToolRegistry, UiFeedInputs,
-    WorkspaceListTool, WorkspaceProfileLoad, WorkspaceSearchTool, WriteTool,
-    apply_reloaded_config, approve_workspace_profile, compose_skills_segment,
+    SessionReadScope, SiralosApplication, Stability, ToolLoopEvent,
+    ToolRegistry, UiFeedInputs, WorkspaceListTool, WorkspaceProfileLoad,
+    WorkspaceSearchTool, WriteTool, apply_reloaded_config,
+    approve_workspace_profile, compose_skills_segment,
     declare_and_compose_profile, effective_profile_protocol,
     load_replay_store, load_sourced_user_specs, load_user_configuration,
     load_workspace_profile_snapshot, module_ui_state, non_live_state_digest,
@@ -80,6 +81,8 @@ pub(crate) struct SessionComposition<'a> {
         Vec<siralos_core::tool::registry::RegisteredToolInfo>,
     /// Effective permission policy.
     pub(super) policy: PermissionPolicy,
+    /// Whether this is a one-run scoped read-only session.
+    pub(super) scoped: bool,
     /// Host application over the session provider.
     pub(super) application: SiralosApplication<'a, SessionProvider>,
     /// The live session provider behind the application borrow. A `/model`
@@ -322,6 +325,12 @@ impl crate::session_worker::WorkerSession for SessionComposition<'_> {
                     .to_owned(),
             );
         }
+        if self.scoped {
+            return Err(
+                "read-scope session: module rebuild is disabled for this run"
+                    .to_owned(),
+            );
+        }
         // The registry and the hosts live here, so the mutation does too
         // (decision 168 R4). `[profile]` is deliberately not re-read:
         // `/rebuild` applies module declarations only.
@@ -346,11 +355,16 @@ impl crate::session_worker::WorkerSession for SessionComposition<'_> {
     fn ui_preview(&self, id: &str) -> String {
         // Same render path as the stdio dispatcher: the session
         // holds the registry snapshot, policy, and application, so
-        // feed content resolves here (decision 168 R4).
+        // feed content resolves here (decision 168 R4). A scoped
+        // session has no module feeds to resolve.
         let state_dir = siralos_adapters::paths::state_dir().ok();
-        let modules = crate::interactive::ui::load_feed_module_declarations(
-            &self.workspace_root,
-        );
+        let modules = if self.scoped {
+            Vec::new()
+        } else {
+            crate::interactive::ui::load_feed_module_declarations(
+                &self.workspace_root,
+            )
+        };
         let inputs = crate::interactive::ui::UiFeedInputs {
             root: &self.workspace_root,
             tools: &self.tool_definitions,
@@ -739,6 +753,16 @@ pub(crate) fn compose_session<R>(
     options: InteractiveOptions<'_>,
     run: impl for<'s> FnOnce(SessionComposition<'s>) -> R,
 ) -> Result<R, InteractiveError> {
+    compose_session_with_scope(options, None, run)
+}
+
+/// Compose one session with an optional one-run Workspace Read scope.
+pub(crate) fn compose_session_with_scope<R>(
+    options: InteractiveOptions<'_>,
+    scope: Option<SessionReadScope>,
+    run: impl for<'s> FnOnce(SessionComposition<'s>) -> R,
+) -> Result<R, InteractiveError> {
+    let scoped = scope.is_some();
     // --- The verbatim T1 composition both loops duplicated (one copy now).
     let composed = load_user_configuration(options.config_path)?;
     if composed.review_provider_id != DEFAULT_REVIEW_PROVIDER_ID {
@@ -754,62 +778,85 @@ pub(crate) fn compose_session<R>(
             .map_err(InteractiveError::CurrentDirectory)?,
     };
     let workspace_root = resolve_workspace_root(&workspace_root)?;
-    let mut tools: Vec<Box<dyn siralos_core::tool::Tool>> = vec![
-        Box::new(WorkspaceListTool::new(&workspace_root)?),
-        Box::new(WorkspaceSearchTool::new(&workspace_root)?),
-        // ONE model-facing read tool. `WorkspaceReadTool` keeps the frozen
-        // `workspace.read` definition for pinned replay subjects, but the live
-        // registry registers only `read`, which tells the truth: exact text.
-        Box::new(ReadTool::new(&workspace_root)?),
-    ];
-    // ADR 0038: the default mutation tools join the registry with the
-    // checkpoint store bound to this workspace. A store that cannot be
-    // opened degrades truthfully to the read-only surface: the notice
-    // joins the bundle for the owning frontend to render through the
-    // terminal sanitizer (never a silent partial registration, never a
-    // direct stderr write from composition).
-    let mut startup_notices = Vec::new();
-    match WriteTool::default_store(&workspace_root) {
-        Ok(store) => {
-            tools.push(Box::new(WriteTool::new(
-                &workspace_root,
-                store.clone(),
-            )?));
-            tools.push(Box::new(EditTool::new(&workspace_root, store)?));
-        }
-        Err(_error) => {
-            startup_notices.push(
-                "siralos: checkpoint store unavailable: mutation tools disabled (details hidden)"
-                    .to_owned(),
-            );
-        }
-    }
-    // ADR 0038 Phase C: the `bash` default tool joins the registry
-    // unconditionally (it needs no store). The production session
-    // prefers the pinned enforcing backend where its live canary
-    // passes right now, and takes the honest host refusal
-    // otherwise — registration makes the refusal reachable, and
-    // execution runs only under proven enforcement. The corpus
-    // keeps pinning the host refusal through `BashTool::new`, so
-    // this selection never perturbs byte-parity.
-    let bash_backend: Box<dyn siralos_core::runtime::sandbox::SandboxBackend> = {
-        use siralos_core::runtime::sandbox::{
-            SandboxAvailability, SandboxBackend,
+    let mut tools: Vec<Box<dyn siralos_core::tool::Tool>> =
+        if let Some(scope) = &scope {
+            #[cfg(windows)]
+            {
+                siralos_adapters::tool::ScopedToolset::new(
+                    &workspace_root,
+                    scope.policy.clone(),
+                )?
+                .into_tools()
+            }
+            #[cfg(not(windows))]
+            {
+                let _ = scope;
+                return Err(InteractiveError::Permissions(
+                    "scoped read sessions are available only on Windows x86-64"
+                        .to_owned(),
+                ));
+            }
+        } else {
+            vec![
+                Box::new(WorkspaceListTool::new(&workspace_root)?),
+                Box::new(WorkspaceSearchTool::new(&workspace_root)?),
+                // ONE model-facing read tool. `WorkspaceReadTool` keeps the
+                // frozen `workspace.read` definition for pinned replay
+                // subjects, but the live registry registers only `read`,
+                // which tells the truth: exact text.
+                Box::new(ReadTool::new(&workspace_root)?),
+            ]
         };
-        let enforcing =
-            siralos_adapters::process::enforcing_backend::SrtEnforcingBackend::new(
-            );
-        match enforcing.probe() {
-            SandboxAvailability::Available(_) => Box::new(enforcing),
-            SandboxAvailability::Unavailable(_) => Box::new(
-                siralos_adapters::process::sandbox_backend::HostSandboxBackend,
-            ),
+    let mut startup_notices = Vec::new();
+    if !scoped {
+        // ADR 0038: the default mutation tools join the registry with the
+        // checkpoint store bound to this workspace. A store that cannot be
+        // opened degrades truthfully to the read-only surface: the notice
+        // joins the bundle for the owning frontend to render through the
+        // terminal sanitizer (never a silent partial registration, never a
+        // direct stderr write from composition).
+        match WriteTool::default_store(&workspace_root) {
+            Ok(store) => {
+                tools.push(Box::new(WriteTool::new(
+                    &workspace_root,
+                    store.clone(),
+                )?));
+                tools.push(Box::new(EditTool::new(&workspace_root, store)?));
+            }
+            Err(_error) => {
+                startup_notices.push(
+                    "siralos: checkpoint store unavailable: mutation tools disabled (details hidden)"
+                        .to_owned(),
+                );
+            }
         }
-    };
-    tools.push(Box::new(BashTool::with_backend(
-        &workspace_root,
-        bash_backend,
-    )?));
+        // ADR 0038 Phase C: the `bash` default tool joins the registry
+        // unconditionally (it needs no store). The production session
+        // prefers the pinned enforcing backend where its live canary
+        // passes right now, and takes the honest host refusal
+        // otherwise — registration makes the refusal reachable, and
+        // execution runs only under proven enforcement. The corpus
+        // keeps pinning the host refusal through `BashTool::new`, so
+        // this selection never perturbs byte-parity.
+        let bash_backend: Box<
+            dyn siralos_core::runtime::sandbox::SandboxBackend,
+        > = {
+            use siralos_core::runtime::sandbox::{
+                SandboxAvailability, SandboxBackend,
+            };
+            let enforcing = siralos_adapters::process::enforcing_backend::SrtEnforcingBackend::new();
+            match enforcing.probe() {
+                SandboxAvailability::Available(_) => Box::new(enforcing),
+                SandboxAvailability::Unavailable(_) => Box::new(
+                    siralos_adapters::process::sandbox_backend::HostSandboxBackend,
+                ),
+            }
+        };
+        tools.push(Box::new(BashTool::with_backend(
+            &workspace_root,
+            bash_backend,
+        )?));
+    }
     // R7.4 profiles select the built-in fail-closed posture; they never
     // grant a Tool. Read-only workspace inspection is allowed and its
     // decision is still checked per call; workspace mutation defaults
@@ -839,13 +886,17 @@ pub(crate) fn compose_session<R>(
     // Stage 8 B2: additive [profile] record-replay / replay wiring
     let replay_store_path =
         workspace_root.join(".siralos").join("replay-store.json");
-    let (want_record_replay, want_replay) = match &loaded_profile {
-        WorkspaceProfileLoad::Record(record)
-            if effective.applied_profile.is_some() =>
-        {
-            (record.record_replay, record.replay)
+    let (want_record_replay, want_replay) = if scoped {
+        (false, false)
+    } else {
+        match &loaded_profile {
+            WorkspaceProfileLoad::Record(record)
+                if effective.applied_profile.is_some() =>
+            {
+                (record.record_replay, record.replay)
+            }
+            _ => (false, false),
         }
-        _ => (false, false),
     };
     let (provider_name_owned, model_opt, credential_opt, endpoint_opt) =
         match &loaded_profile {
@@ -1097,15 +1148,16 @@ pub(crate) fn compose_session<R>(
     // actually-applied profile contributes a control; invalid or refused
     // profiles contribute none (5.2 semantics), and without one the
     // session is transparent (Live).
-    let context_control: Option<ContextPolicy> =
-        if effective.applied_profile.is_some() {
-            match &loaded_profile {
-                WorkspaceProfileLoad::Record(record) => record.context.clone(),
-                _ => None,
-            }
-        } else {
-            None
-        };
+    let context_control: Option<ContextPolicy> = if scoped {
+        None
+    } else if effective.applied_profile.is_some() {
+        match &loaded_profile {
+            WorkspaceProfileLoad::Record(record) => record.context.clone(),
+            _ => None,
+        }
+    } else {
+        None
+    };
     // Activation B3b (decision 99): the session wires the read-only context
     // subsystem behind the additive `[profile.context_system]` opt-in. Only
     // an actually-applied profile contributes the opt-in (absent key or
@@ -1116,7 +1168,9 @@ pub(crate) fn compose_session<R>(
     // (never fatal, never partial — no tools are registered if the build
     // failed). Nothing persists; no rendering changes (B4 owns the audit
     // surface).
-    let context_system_enabled: bool = if effective.applied_profile.is_some() {
+    let context_system_enabled: bool = if scoped {
+        false
+    } else if effective.applied_profile.is_some() {
         match &loaded_profile {
             WorkspaceProfileLoad::Record(record) => {
                 record.context_system_enabled
@@ -1126,66 +1180,85 @@ pub(crate) fn compose_session<R>(
     } else {
         false
     };
-    let context_build =
-        siralos_adapters::context_session::build_context_system(
-            &workspace_root,
-            context_system_enabled,
-        );
-    if let Some(diagnostic) = &context_build.diagnostic {
-        eprintln!("siralos: {diagnostic}");
-    }
     let context_session_holder: Option<
         siralos_adapters::context_session::ContextSystemSession,
-    > = context_build.session.clone();
+    > = if scoped {
+        None
+    } else {
+        let context_build =
+            siralos_adapters::context_session::build_context_system(
+                &workspace_root,
+                context_system_enabled,
+            );
+        if let Some(diagnostic) = &context_build.diagnostic {
+            eprintln!("siralos: {diagnostic}");
+        }
+        context_build.session
+    };
     // The number of conversation items already observed by the demand loop.
     // The demand edge only derives NEW, host-observed context-tool results
     // since the last tick, so repeated prompts never double-tick a node.
     let context_history_len: usize = 0;
-    if let Some(session) = &context_session_holder {
-        tools.extend(session.register_tools());
+    if !scoped {
+        if let Some(session) = &context_session_holder {
+            tools.extend(session.register_tools());
+        }
     }
     let registry = ToolRegistry::new(tools)?;
     // Declarative module application: `[modules.<id>]` is the desired set.
     // Resolution and verification happen before any lifecycle mutation;
     // a broken declaration is reported and skipped rather than blocking
-    // the session.
+    // the session. A scoped session applies no modules at all.
     let mut hosts = BTreeMap::new();
     let mut hostless = BTreeMap::new();
     let mut manifests = BTreeMap::new();
-    let module_outcome = apply_declared_modules(
-        &workspace_root,
-        &mut hosts,
-        &mut hostless,
-        &mut manifests,
-    );
-    startup_notices.extend(module_outcome.failures.iter().cloned());
-    // Stage 5.9 (decision 55): verify the on-disk `siralos.lock` against
-    // the recomputed current lock. The lock never gates authority: the
-    // session always proceeds on live Host state and reports drift or
-    // untrusted content truthfully as a host-side startup diagnostic.
-    let lock_decision = verify_session_lock(
-        &workspace_root,
-        &effective,
-        &module_outcome.records,
-    );
-    if let Some(reason) = &lock_decision.reason {
-        eprintln!("siralos: lock not trusted: {reason}");
+    let module_outcome = if scoped {
+        None
+    } else {
+        Some(apply_declared_modules(
+            &workspace_root,
+            &mut hosts,
+            &mut hostless,
+            &mut manifests,
+        ))
+    };
+    if let Some(outcome) = &module_outcome {
+        startup_notices.extend(outcome.failures.iter().cloned());
+        // Stage 5.9 (decision 55): verify the on-disk `siralos.lock` against
+        // the recomputed current lock. The lock never gates authority: the
+        // session always proceeds on live Host state and reports drift or
+        // untrusted content truthfully as a host-side startup diagnostic.
+        let lock_decision =
+            verify_session_lock(&workspace_root, &effective, &outcome.records);
+        if let Some(reason) = &lock_decision.reason {
+            eprintln!("siralos: lock not trusted: {reason}");
+        }
     }
     // Stage 5.10 (decision 56): the applied profile's opt-in skill
     // selection resolves against the workspace skill catalog. Guidance only —
     // the consumption can never add capability, Tool, or permission —
-    // and absent selection/catalog stays byte-transparent (R7.5).
-    let skills_segment = compose_skills_segment(
-        &workspace_root,
-        &loaded_profile,
-        &effective,
-        resolved_profile_credential.as_ref(),
-    );
+    // and absent selection/catalog stays byte-transparent (R7.5). A scoped
+    // session omits workspace skill bodies.
+    let skills_segment = if scoped {
+        None
+    } else {
+        compose_skills_segment(
+            &workspace_root,
+            &loaded_profile,
+            &effective,
+            resolved_profile_credential.as_ref(),
+        )
+    };
     let mut segments = vec![SegmentInput {
         id: "siralos-core-instructions".to_owned(),
         stability: Stability::Stable,
         title: "Siralos instructions".to_owned(),
-        content: SIRALOS_SYSTEM_INSTRUCTIONS.to_owned(),
+        content: if scoped {
+            SCOPED_SYSTEM_INSTRUCTIONS
+        } else {
+            SIRALOS_SYSTEM_INSTRUCTIONS
+        }
+        .to_owned(),
     }];
     if let Some(segment) = skills_segment {
         segments.push(segment);
@@ -1225,10 +1298,17 @@ pub(crate) fn compose_session<R>(
         Some(f64::from(siralos_core::tool::budget::MAX_TOOL_ROUNDS)),
     )
     .with_projection(ProjectionService::new(), projection_config);
+    if let Some(scope) = &scope {
+        startup_notices.push(format!(
+            "siralos: read scope active: {} file(s) denied; Edit off for this run",
+            scope.denied_files
+        ));
+    }
     Ok(run(SessionComposition {
         workspace_root,
         tool_definitions,
         policy,
+        scoped,
         application,
         live_provider: &session_provider,
         hosts,

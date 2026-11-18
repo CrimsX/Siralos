@@ -7120,3 +7120,329 @@ fn uninstall_removes_declared_specs_with_the_manifest() {
     assert!(super::ui::module_ui_specs(&sources).is_empty());
     let _ = remove_dir_all(root);
 }
+
+/// A Windows-only scoped-session proof.
+#[cfg(windows)]
+mod scoped_read_permissions {
+    use super::*;
+    use serde_json::json;
+    use siralos_core::projection::ProjectionService;
+    use siralos_core::projection::segments::{SegmentInput, Stability};
+    use siralos_core::provider::{
+        CancellationSignal, ConversationItem, ModelEvent, ModelProvider,
+        ModelRequest, ProviderEvent, ToolCallInput, ToolExecutionResult,
+    };
+    use siralos_core::tool::{
+        CapabilityId, SiralosApplication, ToolRegistry,
+        permission::{
+            PermissionDecision, PermissionPolicy, PermissionRule, PolicyRule,
+            ReadPolicy, ReadRule, ReadRuleScope, evaluate_permission,
+        },
+        session::ApplicationProjectionConfig,
+    };
+    use siralos_core::workspace::path::WorkspaceRelativePath;
+    use std::cell::Cell;
+
+    const PRIVATE_MARKER: &str = "PRIVATE-MARKER";
+    const PUBLIC_MARKER: &str = "PUBLIC-MARKER";
+    const SHARED_WORD: &str = "sharedword";
+
+    struct ScopedCaptureProvider {
+        turns: Vec<Vec<ProviderEvent>>,
+        next: Cell<usize>,
+        requests: Rc<RefCell<Vec<ModelRequest>>>,
+    }
+
+    impl ScopedCaptureProvider {
+        fn new(turns: Vec<Vec<ProviderEvent>>) -> Self {
+            Self {
+                turns,
+                next: Cell::new(0),
+                requests: Rc::new(RefCell::new(Vec::new())),
+            }
+        }
+    }
+
+    impl ModelProvider for ScopedCaptureProvider {
+        type Stream<'a>
+            = std::vec::IntoIter<ProviderEvent>
+        where
+            Self: 'a;
+
+        fn id(&self) -> &str {
+            "scoped-capture"
+        }
+
+        fn stream<'a>(
+            &'a self,
+            request: &'a ModelRequest,
+            _cancellation: CancellationSignal<'a>,
+        ) -> Self::Stream<'a> {
+            self.requests.borrow_mut().push(request.clone());
+            let index =
+                self.next.get().min(self.turns.len().saturating_sub(1));
+            self.next.set(index + 1);
+            self.turns[index].clone().into_iter()
+        }
+    }
+
+    fn completed() -> ProviderEvent {
+        ProviderEvent::Event(ModelEvent::Completed)
+    }
+
+    fn text(value: &str) -> ProviderEvent {
+        ProviderEvent::Event(ModelEvent::TextDelta { text: value.to_owned() })
+    }
+
+    fn call(
+        call_id: &str,
+        tool_name: &str,
+        input: serde_json::Value,
+    ) -> ProviderEvent {
+        ProviderEvent::Event(ModelEvent::ToolCall {
+            call_id: call_id.to_owned(),
+            tool_name: tool_name.to_owned(),
+            input: ToolCallInput::from_value(input),
+        })
+    }
+
+    fn result<'a>(
+        history: &'a [ConversationItem],
+        call_id: &str,
+    ) -> &'a ToolExecutionResult {
+        history
+            .iter()
+            .find_map(|item| match item {
+                ConversationItem::ToolResult {
+                    call_id: item_call_id,
+                    result,
+                    ..
+                } if item_call_id == call_id => Some(result),
+                _ => None,
+            })
+            .expect("tool result must be paired")
+    }
+
+    fn fixture(label: &str) -> PathBuf {
+        let root = std::env::temp_dir()
+            .join(super::super::unique_scratch_name(label));
+        let _ = remove_dir_all(&root);
+        create_dir_all(&root).expect("workspace");
+        write(
+            root.join("private.txt"),
+            format!("{PRIVATE_MARKER} {SHARED_WORD}\n"),
+        )
+        .expect("private");
+        write(
+            root.join("public.txt"),
+            format!("{PUBLIC_MARKER} {SHARED_WORD}\n"),
+        )
+        .expect("public");
+        root
+    }
+
+    fn capability() -> CapabilityId {
+        CapabilityId::parse("workspace.read").expect("capability")
+    }
+
+    fn allow_workspace_read() -> PermissionPolicy {
+        PermissionPolicy::from_rules([PolicyRule {
+            capability: capability(),
+            rule: PermissionRule::Allow,
+        }])
+    }
+
+    fn deny_private() -> ReadPolicy {
+        ReadPolicy::new(
+            PermissionRule::Allow,
+            [ReadRule {
+                path: WorkspaceRelativePath::parse("private.txt")
+                    .expect("path"),
+                scope: ReadRuleScope::File,
+                rule: PermissionRule::Deny,
+            }],
+        )
+    }
+
+    #[test]
+    fn picker_choice_denies_the_file_and_omits_it_from_read_list_and_search() {
+        let root = fixture("scoped-permissions-choice");
+        let mut picker =
+            super::super::PermissionsPicker::from_workspace(&root)
+                .expect("picker");
+        assert_eq!(
+            picker
+                .entries()
+                .iter()
+                .map(|entry| entry.name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["private.txt", "public.txt"]
+        );
+        // The first row is private.txt; uncheck it and apply.
+        picker.toggle();
+        assert_eq!(picker.denied_count(), 1);
+        let policy = picker.policy().expect("policy");
+        assert_eq!(policy.rules().len(), 1);
+
+        let toolset =
+            siralos_adapters::tool::ScopedToolset::new(&root, policy.clone())
+                .expect("scoped toolset");
+        let registry =
+            ToolRegistry::new(toolset.into_tools()).expect("registry");
+        assert!(matches!(
+            evaluate_permission(&capability(), &allow_workspace_read()),
+            PermissionDecision::Allow
+        ));
+        let provider = ScopedCaptureProvider::new(vec![
+            vec![
+                call("c1", "read", json!({"path": "private.txt"})),
+                call("c2", "read", json!({"path": "public.txt"})),
+                call("c3", "workspace.list", json!({})),
+                call("c4", "workspace.search", json!({"query": SHARED_WORD})),
+                completed(),
+            ],
+            vec![text("done"), completed()],
+        ]);
+        let config = ApplicationProjectionConfig {
+            segments: vec![SegmentInput {
+                id: "siralos-core-instructions".to_owned(),
+                stability: Stability::Stable,
+                title: "Siralos instructions".to_owned(),
+                content: super::super::SCOPED_SYSTEM_INSTRUCTIONS.to_owned(),
+            }],
+            ..ApplicationProjectionConfig::default()
+        };
+        let mut app = SiralosApplication::new(
+            &provider,
+            &registry,
+            allow_workspace_read(),
+            None,
+            Some(f64::from(siralos_core::tool::budget::MAX_TOOL_ROUNDS)),
+        )
+        .with_projection(ProjectionService::new(), config);
+        app.send_prompt("inspect the workspace".to_owned()).expect("prompt");
+        while app.poll_event().is_some() {}
+
+        let denied = result(app.history(), "c1");
+        assert!(
+            matches!(
+                denied,
+                ToolExecutionResult::Denied { message }
+                    if message.contains("Host read policy")
+            ),
+            "the private read must be a file-policy denial: {denied:?}"
+        );
+        let public = result(app.history(), "c2");
+        let ToolExecutionResult::Success { output, .. } = public else {
+            panic!("the public read must succeed: {public:?}");
+        };
+        assert!(
+            output["content"]
+                .as_str()
+                .expect("content")
+                .contains(PUBLIC_MARKER)
+        );
+
+        let listed = result(app.history(), "c3");
+        let ToolExecutionResult::Success { output, .. } = listed else {
+            panic!("the listing must succeed: {listed:?}");
+        };
+        let names: Vec<&str> = output["entries"]
+            .as_array()
+            .expect("entries")
+            .iter()
+            .map(|entry| entry["name"].as_str().expect("name"))
+            .collect();
+        assert_eq!(names, vec!["public.txt"]);
+
+        let searched = result(app.history(), "c4");
+        let ToolExecutionResult::Success { output, .. } = searched else {
+            panic!("the search must succeed: {searched:?}");
+        };
+        let paths: Vec<&str> = output["matches"]
+            .as_array()
+            .expect("matches")
+            .iter()
+            .map(|entry| entry["path"].as_str().expect("path"))
+            .collect();
+        assert_eq!(paths, vec!["public.txt"]);
+
+        let requests = provider.requests.borrow().clone();
+        assert!(requests.len() >= 2, "the follow-up request must exist");
+        assert!(
+            format!("{:?}", requests[1].messages).contains(PUBLIC_MARKER),
+            "the public marker must reach the provider follow-up"
+        );
+        for request in &requests {
+            let messages = format!("{:?}", request.messages);
+            assert!(
+                !messages.contains(PRIVATE_MARKER),
+                "the private marker must not reach provider messages"
+            );
+            if let Some(system) = &request.system {
+                assert!(
+                    !system.contains(PRIVATE_MARKER),
+                    "the private marker must not reach provider system text"
+                );
+            }
+        }
+        let system = requests[0].system.as_deref().expect("system");
+        assert!(system.contains("read-only workspace session"));
+
+        let _ = remove_dir_all(root);
+    }
+
+    #[test]
+    fn scoped_composition_exposes_three_tools_and_disables_rebuild() {
+        let root = fixture("scoped-permissions-composition");
+        let scope = super::super::SessionReadScope {
+            denied_files: 1,
+            policy: deny_private(),
+        };
+        super::super::compose_session_with_scope(
+            InteractiveOptions {
+                workspace_root: Some(&root),
+                config_path: None,
+            },
+            Some(scope),
+            |mut session| {
+                assert!(session.scoped);
+                let mut names: Vec<&str> = session
+                    .tool_definitions
+                    .iter()
+                    .map(|info| info.definition.name.as_str())
+                    .collect();
+                names.sort_unstable();
+                assert_eq!(
+                    names,
+                    vec!["read", "workspace.list", "workspace.search"]
+                );
+                assert!(!session.context_system_enabled);
+                assert!(session.context_control.is_none());
+                assert!(session.context_session_holder.is_none());
+                assert!(session.hosts.is_empty());
+                assert!(session.hostless.is_empty());
+                assert!(session.manifests.is_empty());
+                assert!(session.record_recorder.is_none());
+                assert!(session.startup_notices.iter().any(|notice| {
+                    notice.contains(
+                        "read scope active: 1 file(s) denied; Edit off for this run",
+                    )
+                }));
+                assert!(matches!(
+                    evaluate_permission(&capability(), &session.policy),
+                    PermissionDecision::Allow
+                ));
+                assert!(
+                    crate::session_worker::WorkerSession::rebuild(
+                        &mut session
+                    )
+                    .is_err(),
+                    "a scoped session refuses module rebuild"
+                );
+            },
+        )
+        .expect("scoped composition");
+        let _ = remove_dir_all(root);
+    }
+}

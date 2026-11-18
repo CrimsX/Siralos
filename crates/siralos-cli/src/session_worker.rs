@@ -1313,6 +1313,15 @@ pub fn spawn_worker(
     workspace_root: Option<std::path::PathBuf>,
     config_path: Option<std::path::PathBuf>,
 ) -> WorkerHandle {
+    spawn_worker_with_scope(workspace_root, config_path, None)
+}
+
+/// Spawn the worker with an optional one-run read scope.
+pub fn spawn_worker_with_scope(
+    workspace_root: Option<std::path::PathBuf>,
+    config_path: Option<std::path::PathBuf>,
+    scope: Option<crate::interactive::SessionReadScope>,
+) -> WorkerHandle {
     const COMMAND_CAPACITY: usize = 256;
     const EVENT_CAPACITY: usize = 4096;
     let (command_tx, command_rx) =
@@ -1339,8 +1348,10 @@ pub fn spawn_worker(
         // The worker thread owns its session for the whole loop: composition
         // runs the callback here, so the provider and registry live exactly as
         // long as this thread's session does.
-        let composed =
-            crate::interactive::compose_session(options, |mut session| {
+        let composed = crate::interactive::compose_session_with_scope(
+            options,
+            scope,
+            |mut session| {
                 session.enable_progress_ticks();
                 if let Err(error) = session.set_approval_resolver(
                     crate::interactive::exchange_resolver(thread_exchange),
@@ -1361,7 +1372,8 @@ pub fn spawn_worker(
                     &thread_stop,
                     &mut session,
                 )
-            });
+            },
+        );
         match composed {
             Ok(outcome) => outcome,
             Err(error) => {

@@ -3,11 +3,12 @@
 
 use super::{
     InteractiveError, InteractiveOptions, ModelListingGate, Path, Rc, RefCell,
-    SlashCommand, TuiState, Until, VecDeque, WorkerCommand, WorkerEvent,
-    WorkerGuard, WorkerSource, Write, ask_worker, ask_worker_effects,
-    await_worker_ready, drain_pending_worker, drain_ui_spec_form,
-    execute_ui_remove, handle_pending_approval_key_outcome, handle_tui_mouse,
-    io, is_unknown_slash_command, load_sourced_user_specs,
+    SessionReadScope, SlashCommand, TuiState, Until, VecDeque, WorkerCommand,
+    WorkerEvent, WorkerGuard, WorkerSource, Write, ask_worker,
+    ask_worker_effects, await_worker_ready, drain_pending_worker,
+    drain_ui_spec_form, execute_ui_remove,
+    handle_pending_approval_key_outcome, handle_tui_mouse, io,
+    is_unknown_slash_command, load_sourced_user_specs,
     load_workspace_profile_write_token, model_listing_diagnostic,
     model_listing_gate, open_model_picker_via_worker, parse_slash_command,
     relay_suspended_turn, render_answer, render_evolve_lines,
@@ -580,6 +581,21 @@ pub fn run_interactive_tui_stdio() -> Result<(), InteractiveError> {
 pub fn run_interactive_tui_with_options(
     options: InteractiveOptions<'_>,
 ) -> Result<(), InteractiveError> {
+    run_interactive_tui_inner(options, None)
+}
+
+/// Run the TUI shell with a one-run Workspace Read scope.
+pub fn run_interactive_tui_scoped(
+    options: InteractiveOptions<'_>,
+    scope: SessionReadScope,
+) -> Result<(), InteractiveError> {
+    run_interactive_tui_inner(options, Some(scope))
+}
+
+fn run_interactive_tui_inner(
+    options: InteractiveOptions<'_>,
+    scope: Option<SessionReadScope>,
+) -> Result<(), InteractiveError> {
     use std::cell::RefCell;
     use std::rc::Rc;
 
@@ -607,6 +623,7 @@ pub fn run_interactive_tui_with_options(
         WorkerSource::new(spawn_tui_worker(
             &workspace_root,
             options.config_path,
+            scope.as_ref(),
         )),
         &tui_state,
         &pane_cache,

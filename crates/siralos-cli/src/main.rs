@@ -26,6 +26,36 @@ fn main() -> ExitCode {
                 }
             }
         }
+        Ok(Command::Permissions) => {
+            #[cfg(not(windows))]
+            {
+                eprintln!(
+                    "siralos: --permissions is available only on Windows x86-64; no session was started"
+                );
+                ExitCode::from(1)
+            }
+            #[cfg(windows)]
+            {
+                if !siralos_cli::tui::stdout_is_tty() {
+                    eprintln!(
+                        "siralos: --permissions requires an interactive terminal; no session was started"
+                    );
+                    return ExitCode::from(1);
+                }
+                match siralos_cli::interactive::run_permissions_tui() {
+                    Ok(()) => ExitCode::SUCCESS,
+                    Err(error) => {
+                        eprintln!(
+                            "siralos: {}",
+                            siralos_cli::sanitize::sanitize_for_display(
+                                &error.to_string()
+                            )
+                        );
+                        ExitCode::from(1)
+                    }
+                }
+            }
+        }
         Ok(Command::Interactive) => {
             // Default: TUI when stdout is a TTY, stdio silently otherwise (A1/A2).
             if siralos_cli::tui::should_launch_tui(
@@ -144,6 +174,7 @@ fn print_usage() -> ExitCode {
          \n\
          USAGE:\n\
          \x20   siralos [--help | --version | --stdio]\n\
+         \x20   siralos --permissions\n\
          \x20   siralos --print <prompt> [--json] [--cwd <dir>]\n\
          \x20   siralos --profile-digest <dir>\n\
          \n\
@@ -151,6 +182,8 @@ fn print_usage() -> ExitCode {
          \x20   -h, --help      Print this usage information\n\
          \x20   -V, --version   Print the version\n\
          \x20       --stdio     Force the stdio frontend even when stdout is a TTY (default is TUI on TTY, stdio silently otherwise; blocking provider rounds freeze the redraw — documented T1 limitation)\n\
+         \x20       --permissions\n\
+         \x20                   On Windows, open the Workspace Read permissions picker and start a scoped one-run session\n\
          \x20   -p, --print <prompt>\n\
          \x20                   Send one prompt, print the answer, and exit without an interactive frontend\n\
          \x20       --json      With --print, emit one structured record instead of the answer text\n\
