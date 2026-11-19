@@ -1488,13 +1488,14 @@ already transmitted bytes.
 
 **The first Windows Read permission control is available through
 `siralos --permissions`.** The opt-in entry runs a pre-worker screen titled
-"Workspace Read permissions" over the launch folder's eligible regular files.
-Only regular files directly in the launch folder are selectable; nested files
-inherit the root Allow. Up/Down selects, Space toggles Read, Enter applies, and
-Esc cancels before a worker is started. The picker uses the bounded listing and
-the terminal sanitizer; every ordinary file inherits Read, and Edit is off for
-the run. An unchecked file becomes an exact file Deny under the ordinary root
-Allow.
+"Workspace Read permissions" over the launch folder's eligible immediate files
+and folders. Only immediate entries are selectable; a folder checkbox covers
+its existing and future contents. Up/Down selects, Space toggles Read, Enter
+applies, and Esc cancels before a worker is started. The picker uses the
+bounded listing and the terminal sanitizer; every entry inherits Read, and Edit
+is off for the run. An unchecked file becomes one exact File Deny and an
+unchecked folder becomes one Folder Deny under the ordinary root Allow;
+rechecking restores inheritance, and one folder counts once.
 
 The accepted policy passes as one session-lifetime `ReadPolicy` through the TUI
 worker into `compose_session`. The scoped session opens the launch folder once,
@@ -1508,10 +1509,10 @@ declarations/feeds, and replay content. An applied profile that requests
 `replay = true` is refused before a credential is resolved or a provider is
 constructed; `record-replay` alone remains disabled for the run. Profile
 capability narrowing and protected paths still apply. `/rebuild` is refused in
-a scoped session, and `/reload` cannot add the omitted surfaces; the file rules
+a scoped session, and `/reload` cannot add the omitted surfaces; the path rules
 live in memory for the run. The `/modules` display path and the UI
 panels/preview omit workspace, module-status, and checkpoint feeds in a scoped
-session, and a denied file is omitted from search matches and from the skipped
+session, and a denied entry is omitted from search matches and from the skipped
 count. The picker renders the file list and footer in separate areas, clips each
 displayed label to one non-wrapping row, and scrolls from the file area's
 height; a 40-file, 80×24 view with five long filenames showed the last selected
@@ -1520,33 +1521,36 @@ truncated listing showed the wrapped deny explanation, all four controls, and
 the full truncation warning. At 46×13 and 46×16, a reserved selected-file row
 kept `[x] only.txt` and `[ ] only.txt` visible before and after Space, with the
 46×16 case also showing the full Read-allowed warning. The "read scope active:
-N file(s) denied; Edit off for this run" notice appears only after composition
+N item(s) denied; Edit off for this run" notice appears only after composition
 accepts the scope. A non-Windows or non-TTY `--permissions` invocation (stdin
 or stdout redirected) refuses; it never falls back to an unrestricted session.
 Host-user commands such as `/undo` and `/ui-*` remain user operations outside
 model authority; the scoped session gives the model no write, edit, delete, or
 undo tool.
 
-Observed on Windows x86-64: the production picker left `private.txt`
-unchecked and allowed `public.txt`; the scoped session denied `read
-private.txt` with the Host file-policy reason, allowed the public read, and
-listed `public.txt` while omitting `private.txt`; the search returned only
-`public.txt`. The follow-up request carried the typed successful `c2` result
-with `PUBLIC_MARKER` in `output["content"]`. The private-file marker and the
-selected Skill's marker appeared in no captured provider message or system
-text. The scoped composition exposed exactly the three read tools, no
-context, module, or replay surface, the active-scope notice, and a refused
-`/rebuild`; it applied a `skills = ["alpha"]` profile while omitting the skill
-body, drove the picker's denied and allowed reads through the composed
-registry with a scripted provider, and refused an applied `replay = true`
-profile before entering the session callback. The Esc key maps to cancel
-before a policy is returned. The live interactive terminal flow was not
-driven by this automated run (the non-TTY invocation refused as required); the
-picker render/input and the scoped composition are covered by the test
-backend. The workspace `Cargo.lock` was unchanged and the harness lock moved
-its cap crates to the pinned 4.0.2 set. Phase 2a stays open; live explorer
-controls, outside-file grants, revocation, and persisted rules remain later
-slices.
+Observed on Windows x86-64: the production picker listed `private.txt`,
+`public.txt`, `private/`, and `private-notes/`; it left `private.txt` and
+`private/` unchecked and kept `private-notes/` checked. The scoped session
+denied `read private.txt`, `read private/secret.txt`, and `read
+private/late.txt` with the Host file-policy reason, where `private/late.txt` was
+created after the folder policy was built. It allowed `public.txt` and
+`private-notes/note.txt`, omitted `private/` and `private.txt` from the root
+listing, and returned search matches only for `private-notes/note.txt` and
+`public.txt`. The follow-up request carried the typed successful `c2` public
+content and `c6` sibling content. The private-file, folder-child, late-child,
+and selected Skill markers appeared in no captured provider message or system
+text. The scoped composition exposed exactly the three read tools, no context,
+module, or replay surface, the active-scope notice, and a refused `/rebuild`; it
+applied a `skills = ["alpha"]` profile while omitting the skill body, drove the
+picker's denied and allowed reads through the composed registry with a scripted
+provider, and refused an applied `replay = true` profile before entering the
+session callback. The Esc key maps to cancel before a policy is returned. The
+live interactive terminal flow was not driven by this automated run (the
+non-TTY invocation refused as required); the picker render/input and the
+scoped composition are covered by the test backend. The workspace `Cargo.lock`
+was unchanged and the harness lock moved its cap crates to the pinned 4.0.2
+set. Phase 2a stays open; live explorer controls, outside-file grants,
+revocation, and persisted rules remain later slices.
 
 _Verification._ `npm run check` passes end to end on this tree (siralos-adapters
 596 with 1 ignored, domain-conformance 28, siralos-cli 451, siralos-core 686,
