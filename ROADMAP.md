@@ -1515,7 +1515,9 @@ session, and a denied file is omitted from search matches and from the skipped
 count. The picker renders the file list and footer in separate areas, clips each
 displayed label to one non-wrapping row, and scrolls from the file area's
 height; a 40-file, 80×24 view with five long filenames showed the last selected
-file unchecked with the complete controls. The "read scope active:
+file unchecked with the complete controls, and a 46×24, one-file view with a
+truncated listing showed the wrapped deny explanation, all four controls, and
+the full truncation warning. The "read scope active:
 N file(s) denied; Edit off for this run" notice appears only after composition
 accepts the scope. A non-Windows or non-TTY `--permissions` invocation (stdin
 or stdout redirected) refuses; it never falls back to an unrestricted session.
@@ -1545,8 +1547,8 @@ controls, outside-file grants, revocation, and persisted rules remain later
 slices.
 
 _Verification._ `npm run check` passes end to end on this tree (siralos-adapters
-596 with 1 ignored, domain-conformance 28, siralos-cli 449, siralos-core 686,
-siralos-harness 80 with 2 ignored — 1,839 passed, 3 ignored, 0 failed), and
+596 with 1 ignored, domain-conformance 28, siralos-cli 450, siralos-core 686,
+siralos-harness 80 with 2 ignored — 1,840 passed, 3 ignored, 0 failed), and
 `npm run check:differential` holds **351/351 applicable required** v92 parity
 with four explicit platform skips and one accepted informational deviation.
 

@@ -33,6 +33,7 @@ use super::InteractiveError;
 use crate::sanitize::sanitize_for_display;
 use crate::tui::TerminalGuard;
 use crate::tui::truncate_to_width;
+use crate::tui::wrap_line_to_width;
 
 /// One selectable file and its one-run Read choice.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -196,18 +197,31 @@ pub fn draw_picker(frame: &mut Frame, picker: &PermissionsPicker) {
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
-    let header_lines: Vec<Line<'_>> = vec![
-        Line::from("Select files to allow."),
-        Line::from("Unchecking a listed file denies that file for this run."),
-        Line::from("Ordinary files in subfolders inherit Read."),
-        Line::from("Only regular files directly in this folder are listed."),
-        Line::from("Edit: off for this run."),
-        Line::from(""),
-    ];
-    let truncation_rows = if picker.truncated { 2 } else { 0 };
-    let footer_rows = 2 + truncation_rows;
-    let header_height = u16::try_from(header_lines.len()).unwrap_or(u16::MAX);
-    let footer_height = u16::try_from(footer_rows).unwrap_or(u16::MAX);
+    let inner_width = usize::from(inner.width);
+    let mut header_rows: Vec<String> = Vec::new();
+    for text in [
+        "Select files to allow.",
+        "Unchecking a listed file denies that file for this run.",
+        "Ordinary files in subfolders inherit Read.",
+        "Only regular files directly in this folder are listed.",
+        "Edit: off for this run.",
+        "",
+    ] {
+        header_rows.extend(wrap_line_to_width(text, inner_width));
+    }
+    let mut footer_rows: Vec<String> = Vec::new();
+    if picker.truncated {
+        for text in
+            ["", "Listing truncated; unlisted files remain Read-allowed."]
+        {
+            footer_rows.extend(wrap_line_to_width(text, inner_width));
+        }
+    }
+    for text in ["", "Up/Down select  Space toggle  Enter start  Esc cancel"] {
+        footer_rows.extend(wrap_line_to_width(text, inner_width));
+    }
+    let header_height = u16::try_from(header_rows.len()).unwrap_or(u16::MAX);
+    let footer_height = u16::try_from(footer_rows.len()).unwrap_or(u16::MAX);
     let file_height = inner
         .height
         .saturating_sub(header_height)
@@ -230,7 +244,12 @@ pub fn draw_picker(frame: &mut Frame, picker: &PermissionsPicker) {
         width: inner.width,
         height: footer_height.min(inner.height),
     };
-    frame.render_widget(Paragraph::new(Text::from(header_lines)), header_area);
+    frame.render_widget(
+        Paragraph::new(Text::from(
+            header_rows.into_iter().map(Line::from).collect::<Vec<_>>(),
+        )),
+        header_area,
+    );
 
     // One terminal row per file. The displayed label is sanitized and clipped
     // to the file area; the policy still uses the full workspace-relative
@@ -295,17 +314,8 @@ pub fn draw_picker(frame: &mut Frame, picker: &PermissionsPicker) {
     }
     frame.render_widget(Paragraph::new(Text::from(file_lines)), file_area);
 
-    let mut footer_lines: Vec<Line<'_>> = Vec::new();
-    if picker.truncated {
-        footer_lines.push(Line::from(""));
-        footer_lines.push(Line::from(
-            "Listing truncated; unlisted files remain Read-allowed.",
-        ));
-    }
-    footer_lines.push(Line::from(""));
-    footer_lines.push(Line::from(
-        "Up/Down select  Space toggle  Enter start  Esc cancel",
-    ));
+    let footer_lines: Vec<Line<'_>> =
+        footer_rows.into_iter().map(Line::from).collect();
     frame.render_widget(Paragraph::new(Text::from(footer_lines)), footer_area);
 }
 
@@ -551,6 +561,60 @@ mod tests {
                 "Unchecking a listed file denies that file for this run."
             )),
             "the deny sentence must be visible: {rows:?}"
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn narrow_picker_wraps_copy_and_keeps_the_footer_readable() {
+        let root = std::env::temp_dir()
+            .join(super::super::unique_scratch_name("permissions-narrow"));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).expect("workspace");
+        fs::write(root.join("only.txt"), b"x").expect("file");
+        let mut picker =
+            PermissionsPicker::from_workspace(&root).expect("picker");
+        picker.truncated = true;
+        assert_eq!(picker.entries().len(), 1);
+
+        let backend = TestBackend::new(46, 24);
+        let mut terminal = Terminal::new(backend).expect("terminal");
+        terminal.draw(|frame| draw_picker(frame, &picker)).expect("draw");
+        let width = usize::from(terminal.backend().buffer().area.width);
+        let rows: Vec<String> = terminal
+            .backend()
+            .buffer()
+            .content()
+            .chunks(width)
+            .map(|row| row.iter().map(|cell| cell.symbol()).collect())
+            .collect();
+        let joined = rows
+            .iter()
+            .map(|row| row.replace('│', " "))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let content = joined.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(
+            rows.iter().any(|row| row.contains("[x] only.txt")),
+            "the file row must be visible: {rows:?}"
+        );
+        assert!(
+            content.contains(
+                "Unchecking a listed file denies that file for this run."
+            ),
+            "the full deny explanation must be visible: {content:?}"
+        );
+        assert!(
+            content.contains(
+                "Up/Down select Space toggle Enter start Esc cancel"
+            ),
+            "all four controls must be visible: {content:?}"
+        );
+        assert!(
+            content.contains(
+                "Listing truncated; unlisted files remain Read-allowed."
+            ),
+            "the full truncation warning must be visible: {content:?}"
         );
         let _ = fs::remove_dir_all(&root);
     }
