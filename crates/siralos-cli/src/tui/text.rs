@@ -81,7 +81,7 @@ pub fn wrap_line_to_width(text: &str, width: usize) -> Vec<String> {
 }
 
 /// Truncate a line to `max_cells` terminal cells on a scalar boundary.
-pub(super) fn truncate_to_width(line: &str, max_cells: usize) -> String {
+pub(crate) fn truncate_to_width(line: &str, max_cells: usize) -> String {
     if display_width(line) <= max_cells {
         return line.to_owned();
     }

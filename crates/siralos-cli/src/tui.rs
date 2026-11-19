@@ -173,7 +173,7 @@ pub use terminal::should_launch_tui;
 pub use terminal::should_use_tui;
 pub use terminal::stdout_is_tty;
 use text::display_width;
-use text::truncate_to_width;
+pub(crate) use text::truncate_to_width;
 pub use text::wrap_line_to_width;
 
 #[cfg(test)]

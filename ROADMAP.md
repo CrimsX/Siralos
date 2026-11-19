@@ -1512,9 +1512,10 @@ a scoped session, and `/reload` cannot add the omitted surfaces; the file rules
 live in memory for the run. The `/modules` display path and the UI
 panels/preview omit workspace, module-status, and checkpoint feeds in a scoped
 session, and a denied file is omitted from search matches and from the skipped
-count. The picker's sliding viewport keeps the selected file row and the
-controls visible; a 40-file, 80×24 view showed the last selected file unchecked
-with the controls. The "read scope active:
+count. The picker renders the file list and footer in separate areas, clips each
+displayed label to one non-wrapping row, and scrolls from the file area's
+height; a 40-file, 80×24 view with five long filenames showed the last selected
+file unchecked with the complete controls. The "read scope active:
 N file(s) denied; Edit off for this run" notice appears only after composition
 accepts the scope. A non-Windows or non-TTY `--permissions` invocation (stdin
 or stdout redirected) refuses; it never falls back to an unrestricted session.

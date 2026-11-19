@@ -15,9 +15,10 @@ use crossterm::event::{
 use ratatui::Frame;
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
+use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span, Text};
-use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph, Wrap};
+use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph};
 
 use siralos_adapters::workspace::list::{
     EntryKind, ListOutcome, list_directory,
@@ -31,6 +32,7 @@ use siralos_core::workspace::path::WorkspaceRelativePath;
 use super::InteractiveError;
 use crate::sanitize::sanitize_for_display;
 use crate::tui::TerminalGuard;
+use crate::tui::truncate_to_width;
 
 /// One selectable file and its one-run Read choice.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -194,7 +196,7 @@ pub fn draw_picker(frame: &mut Frame, picker: &PermissionsPicker) {
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
-    let mut lines: Vec<Line<'_>> = vec![
+    let header_lines: Vec<Line<'_>> = vec![
         Line::from("Select files to allow."),
         Line::from("Unchecking a listed file denies that file for this run."),
         Line::from("Ordinary files in subfolders inherit Read."),
@@ -202,22 +204,44 @@ pub fn draw_picker(frame: &mut Frame, picker: &PermissionsPicker) {
         Line::from("Edit: off for this run."),
         Line::from(""),
     ];
-    // Reserve the footer and, when present, the truncation notice. The file
-    // rows get the rest of the inner area.
     let truncation_rows = if picker.truncated { 2 } else { 0 };
-    let footer_rows = 2;
-    let available = usize::from(inner.height)
-        .saturating_sub(lines.len() + footer_rows + truncation_rows)
-        .max(1);
+    let footer_rows = 2 + truncation_rows;
+    let header_height = u16::try_from(header_lines.len()).unwrap_or(u16::MAX);
+    let footer_height = u16::try_from(footer_rows).unwrap_or(u16::MAX);
+    let file_height = inner
+        .height
+        .saturating_sub(header_height)
+        .saturating_sub(footer_height);
+    let header_area = Rect {
+        x: inner.x,
+        y: inner.y,
+        width: inner.width,
+        height: header_height.min(inner.height),
+    };
+    let file_area = Rect {
+        x: inner.x,
+        y: inner.y.saturating_add(header_height),
+        width: inner.width,
+        height: file_height,
+    };
+    let footer_area = Rect {
+        x: inner.x,
+        y: inner.y.saturating_add(inner.height.saturating_sub(footer_height)),
+        width: inner.width,
+        height: footer_height.min(inner.height),
+    };
+    frame.render_widget(Paragraph::new(Text::from(header_lines)), header_area);
+
+    // One terminal row per file. The displayed label is sanitized and clipped
+    // to the file area; the policy still uses the full workspace-relative
+    // entry name.
     let total = picker.entries.len();
-    // The command palette's sliding-window calculation: when the list
-    // overflows, reserve one line for the scroll indicator, then keep the
-    // selected row inside the window.
-    let needs_scroll = total > available;
+    let file_capacity = usize::from(file_area.height);
+    let needs_scroll = total > file_capacity;
     let visible_capacity = if needs_scroll {
-        available.saturating_sub(1).max(1)
+        file_capacity.saturating_sub(1).max(1)
     } else {
-        available
+        file_capacity
     };
     let mut window_start = 0usize;
     if total > 0
@@ -230,24 +254,29 @@ pub fn draw_picker(frame: &mut Frame, picker: &PermissionsPicker) {
         }
     }
     let window_end = (window_start + visible_capacity).min(total);
+    let mut file_lines: Vec<Line<'_>> = Vec::new();
     if picker.entries.is_empty() {
-        lines.push(Line::from("No eligible regular files in this folder."));
+        file_lines
+            .push(Line::from("No eligible regular files in this folder."));
     } else {
         for (offset, entry) in
             picker.entries[window_start..window_end].iter().enumerate()
         {
             let index = window_start + offset;
             let mark = if entry.read { "[x]" } else { "[ ]" };
-            let text = format!("{mark} {}", sanitize_for_display(&entry.name));
+            let label =
+                format!("{mark} {}", sanitize_for_display(&entry.name));
+            let label =
+                truncate_to_width(&label, usize::from(file_area.width));
             let line = if index == picker.selected {
                 Line::from(Span::styled(
-                    text,
+                    label,
                     Style::default().add_modifier(Modifier::REVERSED),
                 ))
             } else {
-                Line::from(text)
+                Line::from(label)
             };
-            lines.push(line);
+            file_lines.push(line);
         }
     }
     if needs_scroll {
@@ -259,24 +288,25 @@ pub fn draw_picker(frame: &mut Frame, picker: &PermissionsPicker) {
         } else {
             format!("↑ {window_start} more")
         };
-        lines.push(
+        file_lines.push(
             Line::from(indicator)
                 .style(Style::default().fg(ratatui::style::Color::DarkGray)),
         );
     }
+    frame.render_widget(Paragraph::new(Text::from(file_lines)), file_area);
+
+    let mut footer_lines: Vec<Line<'_>> = Vec::new();
     if picker.truncated {
-        lines.push(Line::from(""));
-        lines.push(Line::from(
+        footer_lines.push(Line::from(""));
+        footer_lines.push(Line::from(
             "Listing truncated; unlisted files remain Read-allowed.",
         ));
     }
-    lines.push(Line::from(""));
-    lines.push(Line::from(
+    footer_lines.push(Line::from(""));
+    footer_lines.push(Line::from(
         "Up/Down select  Space toggle  Enter start  Esc cancel",
     ));
-    let paragraph =
-        Paragraph::new(Text::from(lines)).wrap(Wrap { trim: false });
-    frame.render_widget(paragraph, inner);
+    frame.render_widget(Paragraph::new(Text::from(footer_lines)), footer_area);
 }
 
 /// Run the interactive picker. `None` means the user cancelled.
@@ -466,12 +496,19 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(&root).expect("workspace");
         for index in 0..40 {
-            fs::write(root.join(format!("file-{index:02}.txt")), b"x")
-                .expect("file");
+            let name = if (33..=37).contains(&index) {
+                format!(
+                    "file-{index}-weekly-product-requirements-and-implementation-notes-for-workspace-permissions.md"
+                )
+            } else {
+                format!("file-{index:02}.txt")
+            };
+            fs::write(root.join(name), b"x").expect("file");
         }
         let mut picker =
             PermissionsPicker::from_workspace(&root).expect("picker");
         assert_eq!(picker.entries().len(), 40);
+        assert_eq!(picker.entries()[39].name, "file-39.txt");
         for _ in 0..39 {
             assert_eq!(
                 handle_key(&mut picker, key(KeyCode::Down)),
@@ -488,31 +525,32 @@ mod tests {
         let backend = TestBackend::new(80, 24);
         let mut terminal = Terminal::new(backend).expect("terminal");
         terminal.draw(|frame| draw_picker(frame, &picker)).expect("draw");
-        let content: String = terminal
+        let width = usize::from(terminal.backend().buffer().area.width);
+        let rows: Vec<String> = terminal
             .backend()
             .buffer()
             .content()
-            .iter()
-            .map(|cell| cell.symbol())
+            .chunks(width)
+            .map(|row| row.iter().map(|cell| cell.symbol()).collect())
             .collect();
         assert!(
-            content.contains("[ ] file-39.txt"),
-            "the selected unchecked row must stay visible: {content:?}"
+            rows.iter().any(|row| row.contains("[ ] file-39.txt")),
+            "the selected unchecked row must stay visible: {rows:?}"
         );
         assert!(
-            content.contains(
+            rows.iter().any(|row| row.contains(
                 "Up/Down select  Space toggle  Enter start  Esc cancel"
-            ),
-            "the controls must stay visible: {content:?}"
+            )),
+            "the complete controls must stay visible: {rows:?}"
         );
+        assert!(rows.iter().any(|row| {
+            row.contains("Ordinary files in subfolders inherit Read.")
+        }));
         assert!(
-            content.contains("Ordinary files in subfolders inherit Read.")
-        );
-        assert!(
-            content.contains(
+            rows.iter().any(|row| row.contains(
                 "Unchecking a listed file denies that file for this run."
-            ),
-            "the deny sentence must be visible: {content:?}"
+            )),
+            "the deny sentence must be visible: {rows:?}"
         );
         let _ = fs::remove_dir_all(&root);
     }
