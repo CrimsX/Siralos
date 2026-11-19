@@ -205,27 +205,43 @@ pub fn draw_picker(frame: &mut Frame, picker: &PermissionsPicker) {
         "Ordinary files in subfolders inherit Read.",
         "Only regular files directly in this folder are listed.",
         "Edit: off for this run.",
-        "",
     ] {
         header_rows.extend(wrap_line_to_width(text, inner_width));
     }
-    let mut footer_rows: Vec<String> = Vec::new();
+    let mut warning_rows: Vec<String> = Vec::new();
     if picker.truncated {
-        for text in
-            ["", "Listing truncated; unlisted files remain Read-allowed."]
-        {
-            footer_rows.extend(wrap_line_to_width(text, inner_width));
-        }
+        warning_rows.extend(wrap_line_to_width(
+            "Listing truncated; unlisted files remain Read-allowed.",
+            inner_width,
+        ));
     }
-    for text in ["", "Up/Down select  Space toggle  Enter start  Esc cancel"] {
-        footer_rows.extend(wrap_line_to_width(text, inner_width));
+    let control_rows = wrap_line_to_width(
+        "Up/Down select  Space toggle  Enter start  Esc cancel",
+        inner_width,
+    );
+    // Keep at least one physical row for the selected file (or the empty-list
+    // message) before allocating optional blank separators.
+    let mut free_rows = usize::from(inner.height).saturating_sub(
+        header_rows.len() + warning_rows.len() + control_rows.len(),
+    );
+    if free_rows > 1 {
+        header_rows.push(String::new());
+        free_rows -= 1;
     }
+    let mut footer_rows: Vec<String> = Vec::new();
+    if picker.truncated && free_rows > 1 {
+        footer_rows.push(String::new());
+        free_rows -= 1;
+    }
+    footer_rows.extend(warning_rows);
+    if free_rows > 1 {
+        footer_rows.push(String::new());
+        free_rows -= 1;
+    }
+    footer_rows.extend(control_rows);
     let header_height = u16::try_from(header_rows.len()).unwrap_or(u16::MAX);
     let footer_height = u16::try_from(footer_rows.len()).unwrap_or(u16::MAX);
-    let file_height = inner
-        .height
-        .saturating_sub(header_height)
-        .saturating_sub(footer_height);
+    let file_height = u16::try_from(free_rows).unwrap_or(u16::MAX);
     let header_area = Rect {
         x: inner.x,
         y: inner.y,
@@ -390,6 +406,26 @@ mod tests {
         KeyEvent::new(code, KeyModifiers::NONE)
     }
 
+    fn frame_rows(terminal: &Terminal<TestBackend>) -> Vec<String> {
+        let width = usize::from(terminal.backend().buffer().area.width).max(1);
+        terminal
+            .backend()
+            .buffer()
+            .content()
+            .chunks(width)
+            .map(|row| row.iter().map(|cell| cell.symbol()).collect())
+            .collect()
+    }
+
+    fn normalized_content(rows: &[String]) -> String {
+        let joined = rows
+            .iter()
+            .map(|row| row.replace('│', " "))
+            .collect::<Vec<_>>()
+            .join(" ");
+        joined.split_whitespace().collect::<Vec<_>>().join(" ")
+    }
+
     #[test]
     fn picker_lists_only_regular_files_and_applies_exact_denies() {
         let root = fixture();
@@ -535,14 +571,7 @@ mod tests {
         let backend = TestBackend::new(80, 24);
         let mut terminal = Terminal::new(backend).expect("terminal");
         terminal.draw(|frame| draw_picker(frame, &picker)).expect("draw");
-        let width = usize::from(terminal.backend().buffer().area.width);
-        let rows: Vec<String> = terminal
-            .backend()
-            .buffer()
-            .content()
-            .chunks(width)
-            .map(|row| row.iter().map(|cell| cell.symbol()).collect())
-            .collect();
+        let rows = frame_rows(&terminal);
         assert!(
             rows.iter().any(|row| row.contains("[ ] file-39.txt")),
             "the selected unchecked row must stay visible: {rows:?}"
@@ -580,20 +609,8 @@ mod tests {
         let backend = TestBackend::new(46, 24);
         let mut terminal = Terminal::new(backend).expect("terminal");
         terminal.draw(|frame| draw_picker(frame, &picker)).expect("draw");
-        let width = usize::from(terminal.backend().buffer().area.width);
-        let rows: Vec<String> = terminal
-            .backend()
-            .buffer()
-            .content()
-            .chunks(width)
-            .map(|row| row.iter().map(|cell| cell.symbol()).collect())
-            .collect();
-        let joined = rows
-            .iter()
-            .map(|row| row.replace('│', " "))
-            .collect::<Vec<_>>()
-            .join(" ");
-        let content = joined.split_whitespace().collect::<Vec<_>>().join(" ");
+        let rows = frame_rows(&terminal);
+        let content = normalized_content(&rows);
         assert!(
             rows.iter().any(|row| row.contains("[x] only.txt")),
             "the file row must be visible: {rows:?}"
@@ -617,6 +634,90 @@ mod tests {
             "the full truncation warning must be visible: {content:?}"
         );
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn reserved_file_row_stays_visible_at_narrow_heights() {
+        for (height, truncated) in [(13u16, false), (16u16, true)] {
+            let root =
+                std::env::temp_dir().join(super::super::unique_scratch_name(
+                    &format!("permissions-reserved-{height}-{truncated}"),
+                ));
+            let _ = fs::remove_dir_all(&root);
+            fs::create_dir_all(&root).expect("workspace");
+            fs::write(root.join("only.txt"), b"x").expect("file");
+            let mut picker =
+                PermissionsPicker::from_workspace(&root).expect("picker");
+            picker.truncated = truncated;
+            assert_eq!(picker.entries().len(), 1);
+
+            let backend = TestBackend::new(46, height);
+            let mut terminal = Terminal::new(backend).expect("terminal");
+            terminal.draw(|frame| draw_picker(frame, &picker)).expect("draw");
+            let rows = frame_rows(&terminal);
+            let content = normalized_content(&rows);
+            assert!(
+                rows.iter().any(|row| row.contains("[x] only.txt")),
+                "case {height}x46 truncated={truncated}: the checked file \
+                 row must be visible before Space: {rows:?}"
+            );
+            assert!(
+                content.contains(
+                    "Unchecking a listed file denies that file for this run."
+                ),
+                "case {height}x46 truncated={truncated}: the full deny \
+                 explanation must be visible: {content:?}"
+            );
+            assert!(
+                content.contains(
+                    "Up/Down select Space toggle Enter start Esc cancel"
+                ),
+                "case {height}x46 truncated={truncated}: the complete \
+                 controls must be visible: {content:?}"
+            );
+            if truncated {
+                assert!(
+                    content.contains(
+                        "Listing truncated; unlisted files remain Read-allowed."
+                    ),
+                    "case {height}x46: the full Read-allowed warning must \
+                     be visible: {content:?}"
+                );
+            }
+
+            assert_eq!(
+                handle_key(&mut picker, key(KeyCode::Char(' '))),
+                PickerAction::Continue
+            );
+            assert!(!picker.entries()[0].read);
+            terminal
+                .draw(|frame| draw_picker(frame, &picker))
+                .expect("draw after Space");
+            let rows = frame_rows(&terminal);
+            let content = normalized_content(&rows);
+            assert!(
+                rows.iter().any(|row| row.contains("[ ] only.txt")),
+                "case {height}x46 truncated={truncated}: the unchecked file \
+                 row must be visible immediately after Space: {rows:?}"
+            );
+            assert!(
+                content.contains(
+                    "Up/Down select Space toggle Enter start Esc cancel"
+                ),
+                "case {height}x46 truncated={truncated}: the controls must \
+                 remain visible after Space: {content:?}"
+            );
+            if truncated {
+                assert!(
+                    content.contains(
+                        "Listing truncated; unlisted files remain Read-allowed."
+                    ),
+                    "case {height}x46: the Read-allowed warning must remain \
+                     visible after Space: {content:?}"
+                );
+            }
+            let _ = fs::remove_dir_all(&root);
+        }
     }
 
     #[test]
