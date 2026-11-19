@@ -7420,16 +7420,7 @@ mod scoped_read_permissions {
                     "the provider follow-up must exist"
                 );
                 let follow_up = &requests[1];
-                let c2 = follow_up
-                    .messages
-                    .iter()
-                    .find_map(|item| match item {
-                        ConversationItem::ToolResult {
-                            call_id, result, ..
-                        } if call_id == "c2" => Some(result),
-                        _ => None,
-                    })
-                    .expect("the follow-up must carry c2's typed result");
+                let c2 = result(&follow_up.messages, "c2");
                 let ToolExecutionResult::Success { output, .. } = c2 else {
                     panic!("the follow-up c2 result must be successful: {c2:?}");
                 };
