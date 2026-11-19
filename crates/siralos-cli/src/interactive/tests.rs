@@ -7459,22 +7459,7 @@ mod scoped_read_permissions {
                     .iter()
                     .map(|entry| entry["name"].as_str().expect("name"))
                     .collect();
-                assert!(
-                    names.contains(&"private-notes"),
-                    "the allowed sibling folder must be listed: {names:?}"
-                );
-                assert!(
-                    names.contains(&"public.txt"),
-                    "the allowed file must be listed: {names:?}"
-                );
-                assert!(
-                    !names.contains(&"private"),
-                    "the denied folder must be omitted: {names:?}"
-                );
-                assert!(
-                    !names.contains(&"private.txt"),
-                    "the denied exact file must be omitted: {names:?}"
-                );
+                assert_eq!(names, vec!["private-notes", "public.txt"]);
                 let searched = result(session.application.history(), "c4");
                 let ToolExecutionResult::Success { output, .. } = searched
                 else {

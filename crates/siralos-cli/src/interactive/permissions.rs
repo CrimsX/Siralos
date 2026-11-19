@@ -227,8 +227,7 @@ pub fn draw_picker(frame: &mut Frame, picker: &PermissionsPicker) {
     for text in [
         "Select files and folders to allow.",
         "Unchecked items are denied for this run.",
-        "A checked folder covers its contents.",
-        "Unchecking a folder denies its contents.",
+        "Folder checkboxes cover their contents; unchecking denies them.",
         "Only immediate entries are listed.",
         "Edit: off for this run.",
     ] {
@@ -237,7 +236,7 @@ pub fn draw_picker(frame: &mut Frame, picker: &PermissionsPicker) {
     let mut warning_rows: Vec<String> = Vec::new();
     if picker.truncated {
         warning_rows.extend(wrap_line_to_width(
-            "Listing truncated; unlisted items remain Read-allowed.",
+            "Listing truncated; omitted top-level entries remain Read-allowed.",
             inner_width,
         ));
     }
@@ -318,19 +317,25 @@ pub fn draw_picker(frame: &mut Frame, picker: &PermissionsPicker) {
     let mut file_lines: Vec<Line<'_>> = Vec::new();
     if picker.entries.is_empty() {
         file_lines
-            .push(Line::from("No eligible regular files in this folder."));
+            .push(Line::from("No eligible files or folders in this folder."));
     } else {
         for (offset, entry) in
             picker.entries[window_start..window_end].iter().enumerate()
         {
             let index = window_start + offset;
-            let mark = if entry.read { "[x]" } else { "[ ]" };
-            let label = format!(
-                "{mark} {}",
-                sanitize_for_display(&entry.display_name())
-            );
-            let label =
-                truncate_to_width(&label, usize::from(file_area.width));
+            let mark = if entry.read { "[x] " } else { "[ ] " };
+            let name = sanitize_for_display(&entry.name);
+            let name_width =
+                usize::from(file_area.width).saturating_sub(mark.len());
+            let label = if entry.is_dir {
+                // Reserve the final display cell for the folder marker so a
+                // clipped folder never renders like a same-prefix file.
+                let clipped =
+                    truncate_to_width(&name, name_width.saturating_sub(1));
+                format!("{mark}{clipped}/")
+            } else {
+                format!("{mark}{}", truncate_to_width(&name, name_width))
+            };
             let line = if index == picker.selected {
                 Line::from(Span::styled(
                     label,
@@ -663,14 +668,11 @@ mod tests {
             )),
             "the complete controls must stay visible: {rows:?}"
         );
-        assert!(rows.iter().any(|row| {
-            row.contains("A checked folder covers its contents.")
-        }));
         assert!(
-            rows.iter()
-                .any(|row| row
-                    .contains("Unchecking a folder denies its contents.")),
-            "the folder deny sentence must be visible: {rows:?}"
+            rows.iter().any(|row| row.contains(
+                "Folder checkboxes cover their contents; unchecking denies them."
+            )),
+            "the folder explanation must be visible: {rows:?}"
         );
         let _ = fs::remove_dir_all(&root);
     }
@@ -697,8 +699,10 @@ mod tests {
             "the file row must be visible: {rows:?}"
         );
         assert!(
-            content.contains("Unchecking a folder denies its contents."),
-            "the full folder deny explanation must be visible: {content:?}"
+            content.contains(
+                "Folder checkboxes cover their contents; unchecking denies them."
+            ),
+            "the full folder explanation must be visible: {content:?}"
         );
         assert!(
             content.contains(
@@ -708,7 +712,7 @@ mod tests {
         );
         assert!(
             content.contains(
-                "Listing truncated; unlisted items remain Read-allowed."
+                "Listing truncated; omitted top-level entries remain Read-allowed."
             ),
             "the full truncation warning must be visible: {content:?}"
         );
@@ -717,11 +721,14 @@ mod tests {
 
     #[test]
     fn reserved_file_row_stays_visible_at_narrow_heights() {
-        for (height, truncated) in [(13u16, false), (16u16, true)] {
-            let root =
-                std::env::temp_dir().join(super::super::unique_scratch_name(
-                    &format!("permissions-reserved-{height}-{truncated}"),
-                ));
+        for (width, height, truncated) in
+            [(46u16, 13u16, false), (46u16, 16u16, true), (80u16, 9u16, false)]
+        {
+            let root = std::env::temp_dir().join(
+                super::super::unique_scratch_name(&format!(
+                    "permissions-reserved-{width}-{height}-{truncated}"
+                )),
+            );
             let _ = fs::remove_dir_all(&root);
             fs::create_dir_all(&root).expect("workspace");
             fs::write(root.join("only.txt"), b"x").expect("file");
@@ -730,35 +737,37 @@ mod tests {
             picker.truncated = truncated;
             assert_eq!(picker.entries().len(), 1);
 
-            let backend = TestBackend::new(46, height);
+            let backend = TestBackend::new(width, height);
             let mut terminal = Terminal::new(backend).expect("terminal");
             terminal.draw(|frame| draw_picker(frame, &picker)).expect("draw");
             let rows = frame_rows(&terminal);
             let content = normalized_content(&rows);
             assert!(
                 rows.iter().any(|row| row.contains("[x] only.txt")),
-                "case 46x{height} truncated={truncated}: the checked file \
-                 row must be visible before Space: {rows:?}"
+                "case {width}x{height} truncated={truncated}: the checked \
+                 file row must be visible before Space: {rows:?}"
             );
             assert!(
-                content.contains("Unchecking a folder denies its contents."),
-                "case 46x{height} truncated={truncated}: the full deny \
+                content.contains(
+                    "Folder checkboxes cover their contents; unchecking denies them."
+                ),
+                "case {width}x{height} truncated={truncated}: the full deny \
                  explanation must be visible: {content:?}"
             );
             assert!(
                 content.contains(
                     "Up/Down select Space toggle Enter start Esc cancel"
                 ),
-                "case 46x{height} truncated={truncated}: the complete \
+                "case {width}x{height} truncated={truncated}: the complete \
                  controls must be visible: {content:?}"
             );
             if truncated {
                 assert!(
                     content.contains(
-                        "Listing truncated; unlisted items remain Read-allowed."
+                        "Listing truncated; omitted top-level entries remain Read-allowed."
                     ),
-                    "case 46x{height}: the full Read-allowed warning must \
-                     be visible: {content:?}"
+                    "case {width}x{height}: the full Read-allowed warning \
+                     must be visible: {content:?}"
                 );
             }
 
@@ -774,27 +783,89 @@ mod tests {
             let content = normalized_content(&rows);
             assert!(
                 rows.iter().any(|row| row.contains("[ ] only.txt")),
-                "case 46x{height} truncated={truncated}: the unchecked file \
-                 row must be visible immediately after Space: {rows:?}"
+                "case {width}x{height} truncated={truncated}: the unchecked \
+                 file row must be visible immediately after Space: {rows:?}"
             );
             assert!(
                 content.contains(
                     "Up/Down select Space toggle Enter start Esc cancel"
                 ),
-                "case 46x{height} truncated={truncated}: the controls must \
-                 remain visible after Space: {content:?}"
+                "case {width}x{height} truncated={truncated}: the controls \
+                 must remain visible after Space: {content:?}"
             );
             if truncated {
                 assert!(
                     content.contains(
-                        "Listing truncated; unlisted items remain Read-allowed."
+                        "Listing truncated; omitted top-level entries remain Read-allowed."
                     ),
-                    "case 46x{height}: the Read-allowed warning must remain \
-                     visible after Space: {content:?}"
+                    "case {width}x{height}: the Read-allowed warning must \
+                     remain visible after Space: {content:?}"
                 );
             }
             let _ = fs::remove_dir_all(&root);
         }
+    }
+
+    #[test]
+    fn long_file_and_folder_labels_remain_distinct_at_46_columns() {
+        let root = std::env::temp_dir().join(
+            super::super::unique_scratch_name("permissions-long-labels"),
+        );
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).expect("workspace");
+        let shared = "p".repeat(40);
+        let file = format!("{shared}-file.txt");
+        let folder = format!("{shared}-folder");
+        fs::write(root.join(&file), b"x").expect("file");
+        fs::create_dir(root.join(&folder)).expect("folder");
+        let mut picker =
+            PermissionsPicker::from_workspace(&root).expect("picker");
+        assert_eq!(picker.entries().len(), 2);
+
+        let backend = TestBackend::new(46, 24);
+        let mut terminal = Terminal::new(backend).expect("terminal");
+        terminal.draw(|frame| draw_picker(frame, &picker)).expect("draw");
+        let rows = frame_rows(&terminal);
+        let entry_rows: Vec<&String> =
+            rows.iter().filter(|row| row.contains("[x] ")).collect();
+        assert_eq!(entry_rows.len(), 2, "both rows must be visible: {rows:?}");
+        assert_ne!(
+            entry_rows[0], entry_rows[1],
+            "a long file and folder sharing a prefix must render differently"
+        );
+        for row in &entry_rows {
+            assert!(
+                row.trim_start_matches('│').starts_with("[x] "),
+                "the checkbox must stay intact: {row:?}"
+            );
+        }
+        let folder_rows = entry_rows
+            .iter()
+            .filter(|row| row.trim_matches('│').trim_end().ends_with('/'))
+            .count();
+        assert_eq!(
+            folder_rows, 1,
+            "only the folder row must end in '/': {entry_rows:?}"
+        );
+
+        // The rule targets the original relative path, not the clipped label.
+        let folder_index = picker
+            .entries()
+            .iter()
+            .position(|entry| entry.name == folder)
+            .expect("folder entry");
+        while picker.selected() < folder_index {
+            picker.move_down();
+        }
+        picker.toggle();
+        let policy = picker.policy().expect("policy");
+        assert_eq!(policy.rules().len(), 1);
+        assert_eq!(policy.rules()[0].scope, ReadRuleScope::Folder);
+        assert_eq!(
+            policy.rules()[0].path,
+            WorkspaceRelativePath::parse(&folder).expect("folder path")
+        );
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
