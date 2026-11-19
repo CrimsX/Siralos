@@ -211,17 +211,31 @@ pub fn handle_key(
     }
 }
 
-/// Draw the picker over the alternate screen.
-pub fn draw_picker(frame: &mut Frame, picker: &PermissionsPicker) {
-    let area = frame.area();
-    frame.render_widget(Clear, area);
-    let block = Block::default()
+/// The picker's rounded frame.
+fn picker_block() -> Block<'static> {
+    Block::default()
         .title(" Workspace Read permissions ")
         .borders(Borders::ALL)
-        .border_type(BorderType::Rounded);
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
+        .border_type(BorderType::Rounded)
+}
 
+/// One layout decision shared by drawing and input.
+struct PickerLayout {
+    inner: Rect,
+    header_rows: Vec<String>,
+    footer_rows: Vec<String>,
+    header_area: Rect,
+    file_area: Rect,
+    footer_area: Rect,
+    window_start: usize,
+    window_end: usize,
+    needs_scroll: bool,
+    visible_capacity: usize,
+    selected_visible: bool,
+}
+
+fn picker_layout(area: Rect, picker: &PermissionsPicker) -> PickerLayout {
+    let inner = picker_block().inner(area);
     let inner_width = usize::from(inner.width);
     let mut header_rows: Vec<String> = Vec::new();
     for text in [
@@ -236,7 +250,7 @@ pub fn draw_picker(frame: &mut Frame, picker: &PermissionsPicker) {
     let mut warning_rows: Vec<String> = Vec::new();
     if picker.truncated {
         warning_rows.extend(wrap_line_to_width(
-            "Listing truncated; omitted top-level entries remain Read-allowed.",
+            "Truncated; omitted top-level entries stay Read-allowed.",
             inner_width,
         ));
     }
@@ -285,16 +299,7 @@ pub fn draw_picker(frame: &mut Frame, picker: &PermissionsPicker) {
         width: inner.width,
         height: footer_height.min(inner.height),
     };
-    frame.render_widget(
-        Paragraph::new(Text::from(
-            header_rows.into_iter().map(Line::from).collect::<Vec<_>>(),
-        )),
-        header_area,
-    );
 
-    // One terminal row per file. The displayed label is sanitized and clipped
-    // to the file area; the policy still uses the full workspace-relative
-    // entry name.
     let total = picker.entries.len();
     let file_capacity = usize::from(file_area.height);
     let needs_scroll = total > file_capacity;
@@ -314,19 +319,136 @@ pub fn draw_picker(frame: &mut Frame, picker: &PermissionsPicker) {
         }
     }
     let window_end = (window_start + visible_capacity).min(total);
+    let selected_visible = picker.entries.is_empty()
+        || (file_capacity > 0
+            && picker.selected >= window_start
+            && picker.selected < window_end);
+
+    PickerLayout {
+        inner,
+        header_rows,
+        footer_rows,
+        header_area,
+        file_area,
+        footer_area,
+        window_start,
+        window_end,
+        needs_scroll,
+        visible_capacity,
+        selected_visible,
+    }
+}
+
+fn draw_resize_hint(frame: &mut Frame, layout: &PickerLayout) {
+    let hint_rows = wrap_line_to_width(
+        "Resize to show the selected entry; Esc cancels.",
+        usize::from(layout.inner.width),
+    );
+    let hint_height = u16::try_from(hint_rows.len())
+        .unwrap_or(u16::MAX)
+        .min(layout.inner.height);
+    let header_height = layout.inner.height.saturating_sub(hint_height);
+    let header_area = Rect {
+        x: layout.inner.x,
+        y: layout.inner.y,
+        width: layout.inner.width,
+        height: header_height,
+    };
+    let hint_area = Rect {
+        x: layout.inner.x,
+        y: layout.inner.y.saturating_add(header_height),
+        width: layout.inner.width,
+        height: hint_height,
+    };
+    frame.render_widget(
+        Paragraph::new(Text::from(
+            layout
+                .header_rows
+                .iter()
+                .cloned()
+                .map(Line::from)
+                .collect::<Vec<_>>(),
+        )),
+        header_area,
+    );
+    frame.render_widget(
+        Paragraph::new(Text::from(
+            hint_rows.into_iter().map(Line::from).collect::<Vec<_>>(),
+        )),
+        hint_area,
+    );
+}
+
+/// Handle one key with the picker's current visibility decision.
+///
+/// When entries exist but the selected row cannot be rendered, only resize
+/// (handled by the caller) and cancellation are accepted. Space, Enter, and
+/// navigation leave the picker state untouched until the pane grows.
+fn handle_key_with_visibility(
+    picker: &mut PermissionsPicker,
+    key: KeyEvent,
+    selection_visible: bool,
+) -> PickerAction {
+    if !selection_visible && !picker.entries.is_empty() {
+        if key.kind != KeyEventKind::Press {
+            return PickerAction::Continue;
+        }
+        return match key.code {
+            KeyCode::Esc => PickerAction::Cancel,
+            KeyCode::Char('c')
+                if key.modifiers.contains(KeyModifiers::CONTROL) =>
+            {
+                PickerAction::Cancel
+            }
+            _ => PickerAction::Continue,
+        };
+    }
+    handle_key(picker, key)
+}
+
+/// Draw the picker over the alternate screen.
+pub fn draw_picker(frame: &mut Frame, picker: &PermissionsPicker) {
+    let area = frame.area();
+    frame.render_widget(Clear, area);
+    frame.render_widget(picker_block(), area);
+    let layout = picker_layout(area, picker);
+
+    if !picker.entries.is_empty() && !layout.selected_visible {
+        draw_resize_hint(frame, &layout);
+        return;
+    }
+
+    frame.render_widget(
+        Paragraph::new(Text::from(
+            layout
+                .header_rows
+                .iter()
+                .cloned()
+                .map(Line::from)
+                .collect::<Vec<_>>(),
+        )),
+        layout.header_area,
+    );
+
+    // One terminal row per file. The displayed label is sanitized and clipped
+    // to the file area; the policy still uses the full workspace-relative
+    // entry name.
+    let total = picker.entries.len();
     let mut file_lines: Vec<Line<'_>> = Vec::new();
     if picker.entries.is_empty() {
         file_lines
             .push(Line::from("No eligible files or folders in this folder."));
     } else {
-        for (offset, entry) in
-            picker.entries[window_start..window_end].iter().enumerate()
+        for (offset, entry) in picker.entries
+            [layout.window_start..layout.window_end]
+            .iter()
+            .enumerate()
         {
-            let index = window_start + offset;
+            let index = layout.window_start + offset;
             let mark = if entry.read { "[x] " } else { "[ ] " };
             let name = sanitize_for_display(&entry.name);
             let name_width =
-                usize::from(file_area.width).saturating_sub(mark.len());
+                usize::from(layout.file_area.width).saturating_sub(mark.len());
             let label = if entry.is_dir {
                 // Reserve the final display cell for the folder marker so a
                 // clipped folder never renders like a same-prefix file.
@@ -347,25 +469,36 @@ pub fn draw_picker(frame: &mut Frame, picker: &PermissionsPicker) {
             file_lines.push(line);
         }
     }
-    if needs_scroll {
-        let remaining = total.saturating_sub(visible_capacity);
-        let indicator = if window_start > 0 && window_end < total {
-            format!("↑ {} more · ↓ {} more", window_start, total - window_end)
-        } else if window_end < total {
+    if layout.needs_scroll {
+        let remaining = total.saturating_sub(layout.visible_capacity);
+        let indicator = if layout.window_start > 0 && layout.window_end < total
+        {
+            format!(
+                "↑ {} more · ↓ {} more",
+                layout.window_start,
+                total - layout.window_end
+            )
+        } else if layout.window_end < total {
             format!("+{remaining} more ↓")
         } else {
-            format!("↑ {window_start} more")
+            format!("↑ {} more", layout.window_start)
         };
         file_lines.push(
             Line::from(indicator)
                 .style(Style::default().fg(ratatui::style::Color::DarkGray)),
         );
     }
-    frame.render_widget(Paragraph::new(Text::from(file_lines)), file_area);
+    frame.render_widget(
+        Paragraph::new(Text::from(file_lines)),
+        layout.file_area,
+    );
 
     let footer_lines: Vec<Line<'_>> =
-        footer_rows.into_iter().map(Line::from).collect();
-    frame.render_widget(Paragraph::new(Text::from(footer_lines)), footer_area);
+        layout.footer_rows.iter().cloned().map(Line::from).collect();
+    frame.render_widget(
+        Paragraph::new(Text::from(footer_lines)),
+        layout.footer_area,
+    );
 }
 
 /// Run the interactive picker. `None` means the user cancelled.
@@ -382,6 +515,9 @@ pub fn run_permissions_picker(
         terminal
             .draw(|frame| draw_picker(frame, &picker))
             .map_err(InteractiveError::Io)?;
+        let size = terminal.size().map_err(InteractiveError::Io)?;
+        let area = Rect { x: 0, y: 0, width: size.width, height: size.height };
+        let selection_visible = picker_layout(area, &picker).selected_visible;
         if !event::poll(Duration::from_millis(100))
             .map_err(InteractiveError::Io)?
         {
@@ -391,7 +527,7 @@ pub fn run_permissions_picker(
         let Event::Key(key) = event else {
             continue;
         };
-        match handle_key(&mut picker, key) {
+        match handle_key_with_visibility(&mut picker, key, selection_visible) {
             PickerAction::Continue => {}
             PickerAction::Apply => {
                 let policy =
@@ -413,10 +549,14 @@ pub fn run_permissions_picker(
 
 #[cfg(test)]
 mod tests {
-    use super::{PermissionsPicker, PickerAction, draw_picker, handle_key};
+    use super::{
+        PermissionsPicker, PickerAction, draw_picker, handle_key,
+        handle_key_with_visibility, picker_layout,
+    };
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
+    use ratatui::layout::Rect;
     use std::fs;
     use std::path::PathBuf;
 
@@ -712,7 +852,7 @@ mod tests {
         );
         assert!(
             content.contains(
-                "Listing truncated; omitted top-level entries remain Read-allowed."
+                "Truncated; omitted top-level entries stay Read-allowed."
             ),
             "the full truncation warning must be visible: {content:?}"
         );
@@ -764,7 +904,7 @@ mod tests {
             if truncated {
                 assert!(
                     content.contains(
-                        "Listing truncated; omitted top-level entries remain Read-allowed."
+                        "Truncated; omitted top-level entries stay Read-allowed."
                     ),
                     "case {width}x{height}: the full Read-allowed warning \
                      must be visible: {content:?}"
@@ -796,7 +936,7 @@ mod tests {
             if truncated {
                 assert!(
                     content.contains(
-                        "Listing truncated; omitted top-level entries remain Read-allowed."
+                        "Truncated; omitted top-level entries stay Read-allowed."
                     ),
                     "case {width}x{height}: the Read-allowed warning must \
                      remain visible after Space: {content:?}"
@@ -813,7 +953,7 @@ mod tests {
         );
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(&root).expect("workspace");
-        let shared = "p".repeat(40);
+        let shared = format!("{}❤️", "p".repeat(38));
         let file = format!("{shared}-file.txt");
         let folder = format!("{shared}-folder");
         fs::write(root.join(&file), b"x").expect("file");
@@ -848,7 +988,8 @@ mod tests {
             "only the folder row must end in '/': {entry_rows:?}"
         );
 
-        // The rule targets the original relative path, not the clipped label.
+        // Toggle the known folder and confirm its unchecked row keeps the
+        // slash while the checked file row does not gain one.
         let folder_index = picker
             .entries()
             .iter()
@@ -858,12 +999,191 @@ mod tests {
             picker.move_down();
         }
         picker.toggle();
+        terminal.draw(|frame| draw_picker(frame, &picker)).expect("draw");
+        let rows = frame_rows(&terminal);
+        let unchecked_folder = rows
+            .iter()
+            .find(|row| row.contains("[ ] ") && row.ends_with('│'))
+            .expect("unchecked folder row");
+        assert!(
+            unchecked_folder.trim_matches('│').trim_end().ends_with('/'),
+            "the unchecked folder row must end in '/': {unchecked_folder:?}"
+        );
+        let checked_file = rows
+            .iter()
+            .find(|row| row.contains("[x] ") && row.ends_with('│'))
+            .expect("checked file row");
+        assert!(
+            !checked_file.trim_matches('│').trim_end().ends_with('/'),
+            "the checked file row must not end in '/': {checked_file:?}"
+        );
+
+        // The rule targets the original relative path, not the clipped label.
         let policy = picker.policy().expect("policy");
         assert_eq!(policy.rules().len(), 1);
         assert_eq!(policy.rules()[0].scope, ReadRuleScope::Folder);
         assert_eq!(
             policy.rules()[0].path,
             WorkspaceRelativePath::parse(&folder).expect("folder path")
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn sixty_by_eleven_truncated_shows_the_selected_entry() {
+        let root = std::env::temp_dir()
+            .join(super::super::unique_scratch_name("permissions-60x11"));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).expect("workspace");
+        fs::write(root.join("only.txt"), b"x").expect("file");
+        let mut picker =
+            PermissionsPicker::from_workspace(&root).expect("picker");
+        picker.truncated = true;
+        let area = Rect::new(0, 0, 60, 11);
+        let layout = picker_layout(area, &picker);
+        assert!(layout.selected_visible);
+
+        let backend = TestBackend::new(60, 11);
+        let mut terminal = Terminal::new(backend).expect("terminal");
+        terminal.draw(|frame| draw_picker(frame, &picker)).expect("draw");
+        let rows = frame_rows(&terminal);
+        let content = normalized_content(&rows);
+        assert!(
+            rows.iter().any(|row| row.contains("[x] only.txt")),
+            "the selected entry must be visible at 60x11: {rows:?}"
+        );
+        assert!(
+            content.contains(
+                "Truncated; omitted top-level entries stay Read-allowed."
+            ),
+            "the shortened warning must be visible: {content:?}"
+        );
+        assert!(
+            content.contains(
+                "Up/Down select Space toggle Enter start Esc cancel"
+            ),
+            "the controls must be visible: {content:?}"
+        );
+
+        assert_eq!(
+            handle_key_with_visibility(
+                &mut picker,
+                key(KeyCode::Char(' ')),
+                layout.selected_visible,
+            ),
+            PickerAction::Continue
+        );
+        assert!(!picker.entries()[0].read);
+        terminal.draw(|frame| draw_picker(frame, &picker)).expect("draw");
+        let rows = frame_rows(&terminal);
+        assert!(
+            rows.iter().any(|row| row.contains("[ ] only.txt")),
+            "Space must visibly uncheck the entry at 60x11: {rows:?}"
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn hidden_selection_requires_resize_and_keeps_space_enter_inert() {
+        let root = std::env::temp_dir()
+            .join(super::super::unique_scratch_name("permissions-hidden"));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).expect("workspace");
+        fs::write(root.join("only.txt"), b"x").expect("file");
+        let mut picker =
+            PermissionsPicker::from_workspace(&root).expect("picker");
+        picker.truncated = true;
+        let area = Rect::new(0, 0, 60, 9);
+        let layout = picker_layout(area, &picker);
+        assert!(
+            !layout.selected_visible,
+            "60x9 must not be able to show the selected entry"
+        );
+
+        let backend = TestBackend::new(60, 9);
+        let mut terminal = Terminal::new(backend).expect("terminal");
+        terminal.draw(|frame| draw_picker(frame, &picker)).expect("draw");
+        let rows = frame_rows(&terminal);
+        assert!(
+            rows.iter().any(|row| row
+                .contains("Resize to show the selected entry; Esc cancels.")),
+            "the resize hint must be visible: {rows:?}"
+        );
+        assert!(
+            !rows.iter().any(|row| row.contains("[x] only.txt")),
+            "the hidden entry must not be rendered: {rows:?}"
+        );
+
+        assert_eq!(
+            handle_key_with_visibility(
+                &mut picker,
+                key(KeyCode::Char(' ')),
+                layout.selected_visible,
+            ),
+            PickerAction::Continue
+        );
+        assert!(picker.entries()[0].read);
+        assert_eq!(
+            handle_key_with_visibility(
+                &mut picker,
+                key(KeyCode::Enter),
+                layout.selected_visible,
+            ),
+            PickerAction::Continue
+        );
+        assert!(picker.entries()[0].read);
+        assert_eq!(
+            handle_key_with_visibility(
+                &mut picker,
+                key(KeyCode::Down),
+                layout.selected_visible,
+            ),
+            PickerAction::Continue
+        );
+        assert_eq!(picker.selected(), 0);
+        assert_eq!(
+            handle_key_with_visibility(
+                &mut picker,
+                key(KeyCode::Esc),
+                layout.selected_visible,
+            ),
+            PickerAction::Cancel
+        );
+
+        // Enlarging restores the same selection and its input path.
+        let area = Rect::new(0, 0, 60, 11);
+        let layout = picker_layout(area, &picker);
+        assert!(layout.selected_visible);
+        let backend = TestBackend::new(60, 11);
+        let mut terminal = Terminal::new(backend).expect("terminal");
+        terminal.draw(|frame| draw_picker(frame, &picker)).expect("draw");
+        let rows = frame_rows(&terminal);
+        assert!(
+            rows.iter().any(|row| row.contains("[x] only.txt")),
+            "the previous selection must be visible after resizing: {rows:?}"
+        );
+        assert_eq!(
+            handle_key_with_visibility(
+                &mut picker,
+                key(KeyCode::Char(' ')),
+                layout.selected_visible,
+            ),
+            PickerAction::Continue
+        );
+        assert!(!picker.entries()[0].read);
+        terminal.draw(|frame| draw_picker(frame, &picker)).expect("draw");
+        let rows = frame_rows(&terminal);
+        assert!(
+            rows.iter().any(|row| row.contains("[ ] only.txt")),
+            "Space must be usable after resizing: {rows:?}"
+        );
+        assert_eq!(
+            handle_key_with_visibility(
+                &mut picker,
+                key(KeyCode::Enter),
+                layout.selected_visible,
+            ),
+            PickerAction::Apply
         );
         let _ = fs::remove_dir_all(&root);
     }
@@ -899,11 +1219,22 @@ mod tests {
             .join(super::super::unique_scratch_name("permissions-empty"));
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(&root).expect("workspace");
-        let picker = PermissionsPicker::from_workspace(&root).expect("picker");
+        let mut picker =
+            PermissionsPicker::from_workspace(&root).expect("picker");
         assert!(picker.entries().is_empty());
         let policy = picker.policy().expect("policy");
         assert_eq!(policy.root_rule(), PermissionRule::Allow);
         assert!(policy.rules().is_empty());
+        let layout = picker_layout(Rect::new(0, 0, 60, 9), &picker);
+        assert!(layout.selected_visible);
+        assert_eq!(
+            handle_key_with_visibility(
+                &mut picker,
+                key(KeyCode::Enter),
+                layout.selected_visible,
+            ),
+            PickerAction::Apply
+        );
         let _ = fs::remove_dir_all(&root);
     }
 

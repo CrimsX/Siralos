@@ -1521,9 +1521,12 @@ truncated listing showed the wrapped deny explanation, all four controls, and
 the full truncation warning. At 46×13 and 46×16, a reserved selected-file row
 kept `[x] only.txt` and `[ ] only.txt` visible before and after Space, with the
 46×16 case also showing the full Read-allowed warning. At 80×9 the selected row
-and controls stayed visible across Space, and at 46×24 a long file and folder
-sharing a prefix rendered distinctly with only the folder ending in `/`. The
-"read scope active:
+and controls stayed visible across Space. At 60×11 a truncated listing kept the
+checkbox, shortened warning, and controls visible; at 60×9 the picker showed a
+resize hint, ignored Space/Enter until enlarged, then restored the same
+selection. At 46×24 a file and folder sharing 38 ASCII cells plus ❤️ rendered
+distinctly, and toggling left the unchecked folder row ending in `/` while the
+checked file did not. The "read scope active:
 N item(s) denied; Edit off for this run" notice appears only after composition
 accepts the scope. A non-Windows or non-TTY `--permissions` invocation (stdin
 or stdout redirected) refuses; it never falls back to an unrestricted session.
@@ -1556,8 +1559,8 @@ set. Phase 2a stays open; live explorer controls, outside-file grants,
 revocation, and persisted rules remain later slices.
 
 _Verification._ `npm run check` passes end to end on this tree (siralos-adapters
-596 with 1 ignored, domain-conformance 28, siralos-cli 452, siralos-core 686,
-siralos-harness 80 with 2 ignored — 1,842 passed, 3 ignored, 0 failed), and
+596 with 1 ignored, domain-conformance 28, siralos-cli 454, siralos-core 686,
+siralos-harness 80 with 2 ignored — 1,844 passed, 3 ignored, 0 failed), and
 `npm run check:differential` holds **351/351 applicable required** v92 parity
 with four explicit platform skips and one accepted informational deviation.
 

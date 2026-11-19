@@ -80,19 +80,20 @@ pub fn wrap_line_to_width(text: &str, width: usize) -> Vec<String> {
     rows
 }
 
-/// Truncate a line to `max_cells` terminal cells on a scalar boundary.
+/// Truncate a line to `max_cells` terminal cells on a grapheme boundary.
 pub(crate) fn truncate_to_width(line: &str, max_cells: usize) -> String {
     if display_width(line) <= max_cells {
         return line.to_owned();
     }
+    let line = ratatui::text::Line::from(line);
     let mut result = String::new();
     let mut used: usize = 0;
-    for character in line.chars() {
-        let width = display_width(&character.to_string());
+    for grapheme in line.styled_graphemes(ratatui::style::Style::default()) {
+        let width = display_width(grapheme.symbol);
         if used.saturating_add(width) > max_cells {
             break;
         }
-        result.push(character);
+        result.push_str(grapheme.symbol);
         used += width;
     }
     result
