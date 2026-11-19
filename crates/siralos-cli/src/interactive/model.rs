@@ -435,10 +435,10 @@ pub struct InteractiveOptions<'a> {
 /// denied count is display metadata for the accepted-scope notice.
 #[derive(Debug, Clone)]
 pub struct SessionReadScope {
-    /// Session-lifetime file rules (root Allow plus exact file denies).
+    /// Session-lifetime rules (root Allow plus exact File and Folder denies).
     pub policy: ReadPolicy,
-    /// Number of files the picker left unchecked.
-    pub denied_files: usize,
+    /// Number of unchecked entries; one folder counts once.
+    pub denied_items: usize,
 }
 
 /// Failure while composing or running the interactive session.

@@ -35,13 +35,23 @@ use crate::tui::TerminalGuard;
 use crate::tui::truncate_to_width;
 use crate::tui::wrap_line_to_width;
 
-/// One selectable file and its one-run Read choice.
+/// One selectable top-level entry and its one-run Read choice.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PermissionEntry {
-    /// Workspace-relative file name (a top-level entry).
+    /// Workspace-relative entry name (a top-level path, no trailing slash).
     pub name: String,
     /// Whether Read is allowed for this run.
     pub read: bool,
+    /// Whether this entry is a directory (a folder-scoped rule).
+    pub is_dir: bool,
+}
+
+impl PermissionEntry {
+    /// The label shown in the picker; folders carry a trailing slash.
+    #[must_use]
+    pub fn display_name(&self) -> String {
+        if self.is_dir { format!("{}/", self.name) } else { self.name.clone() }
+    }
 }
 
 /// The pre-run picker state.
@@ -53,7 +63,7 @@ pub struct PermissionsPicker {
 }
 
 impl PermissionsPicker {
-    /// List the eligible regular files directly in `root`.
+    /// List the eligible regular files and directories directly in `root`.
     pub fn from_workspace(root: &Path) -> Result<Self, String> {
         let outcome = list_directory(
             root,
@@ -68,13 +78,24 @@ impl PermissionsPicker {
             ListOutcome::Denied { message }
             | ListOutcome::Failed { message } => return Err(message),
         };
-        let mut files: Vec<PermissionEntry> = entries
+        let mut entries: Vec<PermissionEntry> = entries
             .into_iter()
-            .filter(|entry| matches!(entry.kind, EntryKind::File { .. }))
-            .map(|entry| PermissionEntry { name: entry.path, read: true })
+            .filter_map(|entry| match entry.kind {
+                EntryKind::File { .. } => Some(PermissionEntry {
+                    name: entry.path,
+                    read: true,
+                    is_dir: false,
+                }),
+                EntryKind::Directory => Some(PermissionEntry {
+                    name: entry.path,
+                    read: true,
+                    is_dir: true,
+                }),
+                EntryKind::Symlink | EntryKind::Other => None,
+            })
             .collect();
-        files.sort_by(|left, right| left.name.cmp(&right.name));
-        Ok(Self { entries: files, selected: 0, truncated })
+        entries.sort_by(|left, right| left.name.cmp(&right.name));
+        Ok(Self { entries, selected: 0, truncated })
     }
 
     /// The listed entries.
@@ -107,21 +128,21 @@ impl PermissionsPicker {
         }
     }
 
-    /// Toggle the selected file's Read checkbox.
+    /// Toggle the selected entry's Read checkbox.
     pub fn toggle(&mut self) {
         if let Some(entry) = self.entries.get_mut(self.selected) {
             entry.read = !entry.read;
         }
     }
 
-    /// The number of files unchecked for denial.
+    /// The number of entries unchecked for denial. One folder counts once.
     #[must_use]
     pub fn denied_count(&self) -> usize {
         self.entries.iter().filter(|entry| !entry.read).count()
     }
 
-    /// Build the one-run policy: root Allow plus one exact file Deny per
-    /// unchecked entry.
+    /// Build the one-run policy: root Allow plus one exact File Deny per
+    /// unchecked file and one Folder Deny per unchecked folder.
     pub fn policy(&self) -> Result<ReadPolicy, String> {
         let mut rules = Vec::new();
         for entry in &self.entries {
@@ -130,12 +151,16 @@ impl PermissionsPicker {
             }
             let path =
                 WorkspaceRelativePath::parse(&entry.name).map_err(|_| {
-                    "a listed file is not a valid workspace-relative path"
+                    "a listed entry is not a valid workspace-relative path"
                         .to_owned()
                 })?;
             rules.push(ReadRule {
                 path,
-                scope: ReadRuleScope::File,
+                scope: if entry.is_dir {
+                    ReadRuleScope::Folder
+                } else {
+                    ReadRuleScope::File
+                },
                 rule: PermissionRule::Deny,
             });
         }
@@ -200,10 +225,11 @@ pub fn draw_picker(frame: &mut Frame, picker: &PermissionsPicker) {
     let inner_width = usize::from(inner.width);
     let mut header_rows: Vec<String> = Vec::new();
     for text in [
-        "Select files to allow.",
-        "Unchecking a listed file denies that file for this run.",
-        "Ordinary files in subfolders inherit Read.",
-        "Only regular files directly in this folder are listed.",
+        "Select files and folders to allow.",
+        "Unchecked items are denied for this run.",
+        "A checked folder covers its contents.",
+        "Unchecking a folder denies its contents.",
+        "Only immediate entries are listed.",
         "Edit: off for this run.",
     ] {
         header_rows.extend(wrap_line_to_width(text, inner_width));
@@ -211,7 +237,7 @@ pub fn draw_picker(frame: &mut Frame, picker: &PermissionsPicker) {
     let mut warning_rows: Vec<String> = Vec::new();
     if picker.truncated {
         warning_rows.extend(wrap_line_to_width(
-            "Listing truncated; unlisted files remain Read-allowed.",
+            "Listing truncated; unlisted items remain Read-allowed.",
             inner_width,
         ));
     }
@@ -299,8 +325,10 @@ pub fn draw_picker(frame: &mut Frame, picker: &PermissionsPicker) {
         {
             let index = window_start + offset;
             let mark = if entry.read { "[x]" } else { "[ ]" };
-            let label =
-                format!("{mark} {}", sanitize_for_display(&entry.name));
+            let label = format!(
+                "{mark} {}",
+                sanitize_for_display(&entry.display_name())
+            );
             let label =
                 truncate_to_width(&label, usize::from(file_area.width));
             let line = if index == picker.selected {
@@ -427,7 +455,7 @@ mod tests {
     }
 
     #[test]
-    fn picker_lists_only_regular_files_and_applies_exact_denies() {
+    fn picker_lists_eligible_entries_and_applies_exact_file_denies() {
         let root = fixture();
         let mut picker =
             PermissionsPicker::from_workspace(&root).expect("picker");
@@ -439,6 +467,7 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec!["private.txt", "public.txt"]
         );
+        assert!(picker.entries().iter().all(|entry| !entry.is_dir));
         assert!(picker.entries().iter().all(|entry| entry.read));
         assert_eq!(
             handle_key(&mut picker, key(KeyCode::Char(' '))),
@@ -483,21 +512,73 @@ mod tests {
     }
 
     #[test]
-    fn directories_and_nested_files_are_not_listed() {
+    fn picker_lists_top_level_folders_and_hides_their_children() {
         let root = fixture();
         fs::create_dir(root.join("nested")).expect("nested directory");
         fs::write(root.join("nested").join("inner.txt"), b"inner")
             .expect("nested file");
-        let picker = PermissionsPicker::from_workspace(&root).expect("picker");
+        let mut picker =
+            PermissionsPicker::from_workspace(&root).expect("picker");
+        let names: Vec<&str> =
+            picker.entries().iter().map(|entry| entry.name.as_str()).collect();
         assert_eq!(
-            picker
-                .entries()
-                .iter()
-                .map(|entry| entry.name.as_str())
-                .collect::<Vec<_>>(),
-            vec!["private.txt", "public.txt"],
-            "only top-level regular files are selectable"
+            names,
+            vec!["nested", "private.txt", "public.txt"],
+            "one level of files and folders is selectable"
         );
+        assert!(
+            !names.iter().any(|name| name.contains("inner.txt")),
+            "the folder's child must not be listed"
+        );
+        let folder = picker
+            .entries()
+            .iter()
+            .position(|entry| entry.name == "nested")
+            .expect("folder entry");
+        assert!(picker.entries()[folder].is_dir);
+        assert_eq!(picker.entries()[folder].display_name(), "nested/");
+
+        while picker.selected() != folder {
+            picker.move_down();
+        }
+        assert_eq!(
+            handle_key(&mut picker, key(KeyCode::Char(' '))),
+            PickerAction::Continue
+        );
+        assert!(!picker.entries()[folder].read);
+        assert_eq!(picker.denied_count(), 1);
+        let policy = picker.policy().expect("policy");
+        assert_eq!(policy.rules().len(), 1);
+        assert_eq!(policy.rules()[0].scope, ReadRuleScope::Folder);
+        assert_eq!(
+            policy.rules()[0].path,
+            WorkspaceRelativePath::parse("nested").expect("path")
+        );
+
+        // The folder rule covers a child created after the policy was built.
+        fs::write(root.join("nested").join("late.txt"), b"late")
+            .expect("late nested file");
+        let late = WorkspaceRelativePath::parse("nested/late.txt")
+            .expect("late path");
+        assert!(matches!(
+            policy.decide(&late, false),
+            siralos_core::tool::permission::PermissionDecision::Deny { .. }
+        ));
+
+        // Rechecking restores inheritance from the root Allow.
+        assert_eq!(
+            handle_key(&mut picker, key(KeyCode::Char(' '))),
+            PickerAction::Continue
+        );
+        assert!(picker.entries()[folder].read);
+        assert_eq!(picker.denied_count(), 0);
+        let restored = picker.policy().expect("restored policy");
+        assert!(restored.rules().is_empty());
+        assert_eq!(restored.root_rule(), PermissionRule::Allow);
+        assert!(matches!(
+            restored.decide(&late, false),
+            siralos_core::tool::permission::PermissionDecision::Allow
+        ));
         let _ = fs::remove_dir_all(&root);
     }
 
@@ -583,13 +664,13 @@ mod tests {
             "the complete controls must stay visible: {rows:?}"
         );
         assert!(rows.iter().any(|row| {
-            row.contains("Ordinary files in subfolders inherit Read.")
+            row.contains("A checked folder covers its contents.")
         }));
         assert!(
-            rows.iter().any(|row| row.contains(
-                "Unchecking a listed file denies that file for this run."
-            )),
-            "the deny sentence must be visible: {rows:?}"
+            rows.iter()
+                .any(|row| row
+                    .contains("Unchecking a folder denies its contents.")),
+            "the folder deny sentence must be visible: {rows:?}"
         );
         let _ = fs::remove_dir_all(&root);
     }
@@ -616,10 +697,8 @@ mod tests {
             "the file row must be visible: {rows:?}"
         );
         assert!(
-            content.contains(
-                "Unchecking a listed file denies that file for this run."
-            ),
-            "the full deny explanation must be visible: {content:?}"
+            content.contains("Unchecking a folder denies its contents."),
+            "the full folder deny explanation must be visible: {content:?}"
         );
         assert!(
             content.contains(
@@ -629,7 +708,7 @@ mod tests {
         );
         assert!(
             content.contains(
-                "Listing truncated; unlisted files remain Read-allowed."
+                "Listing truncated; unlisted items remain Read-allowed."
             ),
             "the full truncation warning must be visible: {content:?}"
         );
@@ -658,29 +737,27 @@ mod tests {
             let content = normalized_content(&rows);
             assert!(
                 rows.iter().any(|row| row.contains("[x] only.txt")),
-                "case {height}x46 truncated={truncated}: the checked file \
+                "case 46x{height} truncated={truncated}: the checked file \
                  row must be visible before Space: {rows:?}"
             );
             assert!(
-                content.contains(
-                    "Unchecking a listed file denies that file for this run."
-                ),
-                "case {height}x46 truncated={truncated}: the full deny \
+                content.contains("Unchecking a folder denies its contents."),
+                "case 46x{height} truncated={truncated}: the full deny \
                  explanation must be visible: {content:?}"
             );
             assert!(
                 content.contains(
                     "Up/Down select Space toggle Enter start Esc cancel"
                 ),
-                "case {height}x46 truncated={truncated}: the complete \
+                "case 46x{height} truncated={truncated}: the complete \
                  controls must be visible: {content:?}"
             );
             if truncated {
                 assert!(
                     content.contains(
-                        "Listing truncated; unlisted files remain Read-allowed."
+                        "Listing truncated; unlisted items remain Read-allowed."
                     ),
-                    "case {height}x46: the full Read-allowed warning must \
+                    "case 46x{height}: the full Read-allowed warning must \
                      be visible: {content:?}"
                 );
             }
@@ -697,22 +774,22 @@ mod tests {
             let content = normalized_content(&rows);
             assert!(
                 rows.iter().any(|row| row.contains("[ ] only.txt")),
-                "case {height}x46 truncated={truncated}: the unchecked file \
+                "case 46x{height} truncated={truncated}: the unchecked file \
                  row must be visible immediately after Space: {rows:?}"
             );
             assert!(
                 content.contains(
                     "Up/Down select Space toggle Enter start Esc cancel"
                 ),
-                "case {height}x46 truncated={truncated}: the controls must \
+                "case 46x{height} truncated={truncated}: the controls must \
                  remain visible after Space: {content:?}"
             );
             if truncated {
                 assert!(
                     content.contains(
-                        "Listing truncated; unlisted files remain Read-allowed."
+                        "Listing truncated; unlisted items remain Read-allowed."
                     ),
-                    "case {height}x46: the Read-allowed warning must remain \
+                    "case 46x{height}: the Read-allowed warning must remain \
                      visible after Space: {content:?}"
                 );
             }

@@ -1361,8 +1361,8 @@ fn compose_session_with_scope_inner<R>(
     .with_projection(ProjectionService::new(), projection_config);
     if let Some(scope) = &scope {
         startup_notices.push(format!(
-            "siralos: read scope active: {} file(s) denied; Edit off for this run",
-            scope.denied_files
+            "siralos: read scope active: {} item(s) denied; Edit off for this run",
+            scope.denied_items
         ));
     }
     Ok(run(SessionComposition {

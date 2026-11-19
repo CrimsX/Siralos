@@ -214,7 +214,7 @@ pub fn run_permissions_tui() -> Result<(), InteractiveError> {
         return Ok(());
     };
     let scope =
-        SessionReadScope { denied_files: policy.rules().len(), policy };
+        SessionReadScope { denied_items: policy.rules().len(), policy };
     run_interactive_tui_scoped(
         InteractiveOptions { workspace_root: Some(&root), config_path: None },
         scope,

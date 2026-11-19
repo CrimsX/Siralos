@@ -1919,7 +1919,7 @@ mod loop_tests {
             Some(dir.clone()),
             None,
             Some(crate::interactive::SessionReadScope {
-                denied_files: 1,
+                denied_items: 1,
                 policy: ReadPolicy::new(
                     PermissionRule::Allow,
                     [ReadRule {
@@ -1939,7 +1939,7 @@ mod loop_tests {
                     assert!(
                         status.startup_notices.iter().any(|notice| notice
                             .contains(
-                                "read scope active: 1 file(s) denied; Edit off for this run",
+                                "read scope active: 1 item(s) denied; Edit off for this run",
                             )),
                         "the worker accepted the scope and announced it"
                     );

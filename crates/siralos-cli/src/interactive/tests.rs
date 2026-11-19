@@ -7139,8 +7139,25 @@ mod scoped_read_permissions {
 
     const PRIVATE_MARKER: &str = "PRIVATE-MARKER";
     const PUBLIC_MARKER: &str = "PUBLIC-MARKER";
+    const FOLDER_MARKER: &str = "FOLDER-MARKER";
+    const SIBLING_MARKER: &str = "SIBLING-MARKER";
+    const LATE_MARKER: &str = "LATE-MARKER";
     const SKILL_MARKER: &str = "SKILL-MARKER-ALPHA";
     const SHARED_WORD: &str = "sharedword";
+
+    fn select_entry(picker: &mut super::super::PermissionsPicker, name: &str) {
+        let index = picker
+            .entries()
+            .iter()
+            .position(|entry| entry.name == name)
+            .unwrap_or_else(|| panic!("entry {name:?} must be listed"));
+        while picker.selected() > index {
+            picker.move_up();
+        }
+        while picker.selected() < index {
+            picker.move_down();
+        }
+    }
 
     fn completed() -> ProviderEvent {
         ProviderEvent::Event(ModelEvent::Completed)
@@ -7220,7 +7237,7 @@ mod scoped_read_permissions {
                 config_path: Some(&config),
             },
             Some(super::super::SessionReadScope {
-                denied_files: 0,
+                denied_items: 0,
                 policy: siralos_core::tool::permission::ReadPolicy::allow_all(
                 ),
             }),
@@ -7240,6 +7257,18 @@ mod scoped_read_permissions {
     #[test]
     fn scoped_composition_applies_the_picker_policy_to_its_tools() {
         let root = fixture("scoped-permissions-composition");
+        create_dir_all(root.join("private")).expect("private folder");
+        create_dir_all(root.join("private-notes")).expect("sibling folder");
+        write(
+            root.join("private").join("secret.txt"),
+            format!("{FOLDER_MARKER} {SHARED_WORD}\n"),
+        )
+        .expect("private child");
+        write(
+            root.join("private-notes").join("note.txt"),
+            format!("{SIBLING_MARKER} {SHARED_WORD}\n"),
+        )
+        .expect("allowed sibling child");
         // One selected Skill would normally become a workspace-skills
         // segment. The scoped session must apply the profile while omitting
         // that body from every provider request.
@@ -7262,26 +7291,42 @@ mod scoped_read_permissions {
             .join(super::super::unique_scratch_name("scoped-approval"));
         std::fs::rename(&approval, &config).expect("move approval");
         // The picker is the policy source; the composition consumes it.
+        // Deny the exact file and the folder; leave the sibling folder
+        // checked.
         let mut picker =
             super::super::PermissionsPicker::from_workspace(&root)
                 .expect("picker");
-        assert!(
-            picker.entries().iter().any(|entry| entry.name == "private.txt")
-        );
-        while picker.entries()[picker.selected()].name != "private.txt" {
-            picker.move_down();
-        }
+        select_entry(&mut picker, "private.txt");
         picker.toggle();
+        select_entry(&mut picker, "private");
+        picker.toggle();
+        assert_eq!(picker.denied_count(), 2);
         let scope = super::super::SessionReadScope {
-            denied_files: picker.denied_count(),
+            denied_items: picker.denied_count(),
             policy: picker.policy().expect("policy"),
         };
+        // Created after the policy was built: the folder rule must cover it.
+        write(
+            root.join("private").join("late.txt"),
+            format!("{LATE_MARKER} {SHARED_WORD}\n"),
+        )
+        .expect("late private child");
+        assert!(
+            !picker
+                .entries()
+                .iter()
+                .any(|entry| entry.name.contains("late.txt")),
+            "the late child is not in the one-level picker listing"
+        );
         let provider = super::super::model::ScriptedProvider::new(vec![
             vec![
                 call("c1", "read", json!({"path": "private.txt"})),
                 call("c2", "read", json!({"path": "public.txt"})),
                 call("c3", "workspace.list", json!({})),
                 call("c4", "workspace.search", json!({"query": SHARED_WORD})),
+                call("c5", "read", json!({"path": "private/secret.txt"})),
+                call("c6", "read", json!({"path": "private-notes/note.txt"})),
+                call("c7", "read", json!({"path": "private/late.txt"})),
                 completed(),
             ],
             vec![text("done"), completed()],
@@ -7323,25 +7368,38 @@ mod scoped_read_permissions {
                         .read_scope
                         .as_ref()
                         .expect("retained scope")
-                        .denied_files,
-                    1
+                        .denied_items,
+                    2
                 );
-                assert!(matches!(
-                    session
+                {
+                    let retained = session
                         .read_scope
                         .as_ref()
-                        .expect("retained scope")
-                        .policy
-                        .decide(
-                            &WorkspaceRelativePath::parse("private.txt")
-                                .expect("path"),
+                        .expect("retained scope");
+                    for path in ["private/secret.txt", "private/late.txt"] {
+                        assert!(matches!(
+                            retained.policy.decide(
+                                &WorkspaceRelativePath::parse(path)
+                                    .expect("path"),
+                                false
+                            ),
+                            PermissionDecision::Deny { .. }
+                        ));
+                    }
+                    assert!(matches!(
+                        retained.policy.decide(
+                            &WorkspaceRelativePath::parse(
+                                "private-notes/note.txt"
+                            )
+                            .expect("path"),
                             false
                         ),
-                    PermissionDecision::Deny { .. }
-                ));
+                        PermissionDecision::Allow
+                    ));
+                }
                 assert!(session.startup_notices.iter().any(|notice| {
                     notice.contains(
-                        "read scope active: 1 file(s) denied; Edit off for this run",
+                        "read scope active: 2 item(s) denied; Edit off for this run",
                     )
                 }));
                 assert!(matches!(
@@ -7401,19 +7459,57 @@ mod scoped_read_permissions {
                     .iter()
                     .map(|entry| entry["name"].as_str().expect("name"))
                     .collect();
-                assert_eq!(names, vec!["public.txt"]);
+                assert!(
+                    names.contains(&"private-notes"),
+                    "the allowed sibling folder must be listed: {names:?}"
+                );
+                assert!(
+                    names.contains(&"public.txt"),
+                    "the allowed file must be listed: {names:?}"
+                );
+                assert!(
+                    !names.contains(&"private"),
+                    "the denied folder must be omitted: {names:?}"
+                );
+                assert!(
+                    !names.contains(&"private.txt"),
+                    "the denied exact file must be omitted: {names:?}"
+                );
                 let searched = result(session.application.history(), "c4");
                 let ToolExecutionResult::Success { output, .. } = searched
                 else {
                     panic!("the composed search must succeed: {searched:?}");
                 };
-                let paths: Vec<&str> = output["matches"]
+                let mut paths: Vec<&str> = output["matches"]
                     .as_array()
                     .expect("matches")
                     .iter()
                     .map(|entry| entry["path"].as_str().expect("path"))
                     .collect();
-                assert_eq!(paths, vec!["public.txt"]);
+                paths.sort_unstable();
+                assert_eq!(paths, vec!["private-notes/note.txt", "public.txt"]);
+                for call_id in ["c5", "c7"] {
+                    let denied = result(session.application.history(), call_id);
+                    assert!(
+                        matches!(
+                            denied,
+                            ToolExecutionResult::Denied { message }
+                                if message.contains("Host read policy")
+                        ),
+                        "call {call_id} must be a folder-policy denial: {denied:?}"
+                    );
+                }
+                let sibling = result(session.application.history(), "c6");
+                let ToolExecutionResult::Success { output, .. } = sibling
+                else {
+                    panic!("the allowed sibling read must succeed: {sibling:?}");
+                };
+                assert!(
+                    output["content"]
+                        .as_str()
+                        .expect("content")
+                        .contains(SIBLING_MARKER)
+                );
                 let requests = requests.borrow();
                 assert!(
                     requests.len() >= 2,
@@ -7431,27 +7527,45 @@ mod scoped_read_permissions {
                         .contains(PUBLIC_MARKER),
                     "the follow-up must carry the public read content"
                 );
+                let c6 = result(&follow_up.messages, "c6");
+                let ToolExecutionResult::Success { output, .. } = c6 else {
+                    panic!("the follow-up c6 result must be successful: {c6:?}");
+                };
+                assert!(
+                    output["content"]
+                        .as_str()
+                        .expect("content")
+                        .contains(SIBLING_MARKER),
+                    "the follow-up must carry the allowed sibling content"
+                );
                 for request in requests.iter() {
                     let messages = format!("{:?}", request.messages);
-                    assert!(
-                        !messages.contains(PRIVATE_MARKER),
-                        "the private marker must not reach provider messages"
-                    );
-                    assert!(
-                        !messages.contains(SKILL_MARKER),
-                        "the skill marker must not reach provider messages"
-                    );
-                    if let Some(system) = &request.system {
+                    for marker in
+                        [PRIVATE_MARKER, FOLDER_MARKER, LATE_MARKER, SKILL_MARKER]
+                    {
                         assert!(
-                            !system.contains(PRIVATE_MARKER),
-                            "the private marker must not reach provider system text"
-                        );
-                        assert!(
-                            !system.contains(SKILL_MARKER),
-                            "the skill marker must not reach provider system text"
+                            !messages.contains(marker),
+                            "marker {marker} must not reach provider messages"
                         );
                     }
+                    if let Some(system) = &request.system {
+                        for marker in [
+                            PRIVATE_MARKER,
+                            FOLDER_MARKER,
+                            LATE_MARKER,
+                            SKILL_MARKER,
+                        ] {
+                            assert!(
+                                !system.contains(marker),
+                                "marker {marker} must not reach provider system text"
+                            );
+                        }
+                    }
                 }
+                assert!(
+                    format!("{:?}", follow_up.messages).contains(SIBLING_MARKER),
+                    "the allowed sibling marker must reach the follow-up"
+                );
                 assert!(
                     requests[0]
                         .system
