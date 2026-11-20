@@ -1,6 +1,8 @@
 //! Cell-width text measurement: wrapping and truncation shared by
 //! the transcript frame and the context pane.
 
+use ratatui::buffer::CellWidth;
+
 /// Return the terminal cell width used by ratatui. Keeping this calculation
 /// in one place prevents byte/character cursor placement from disagreeing
 /// with the widget that actually paints the text (especially for CJK and
@@ -82,14 +84,11 @@ pub fn wrap_line_to_width(text: &str, width: usize) -> Vec<String> {
 
 /// Truncate a line to `max_cells` terminal cells on a grapheme boundary.
 pub(crate) fn truncate_to_width(line: &str, max_cells: usize) -> String {
-    if display_width(line) <= max_cells {
-        return line.to_owned();
-    }
     let line = ratatui::text::Line::from(line);
     let mut result = String::new();
     let mut used: usize = 0;
     for grapheme in line.styled_graphemes(ratatui::style::Style::default()) {
-        let width = display_width(grapheme.symbol);
+        let width = usize::from(grapheme.symbol.cell_width());
         if used.saturating_add(width) > max_cells {
             break;
         }

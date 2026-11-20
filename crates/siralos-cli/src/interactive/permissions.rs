@@ -406,8 +406,9 @@ fn handle_key_with_visibility(
     handle_key(picker, key)
 }
 
-/// Draw the picker over the alternate screen.
-pub fn draw_picker(frame: &mut Frame, picker: &PermissionsPicker) {
+/// Draw the picker over the alternate screen and return whether the selected
+/// entry was visible in the rendered file area.
+pub fn draw_picker(frame: &mut Frame, picker: &PermissionsPicker) -> bool {
     let area = frame.area();
     frame.render_widget(Clear, area);
     frame.render_widget(picker_block(), area);
@@ -415,7 +416,7 @@ pub fn draw_picker(frame: &mut Frame, picker: &PermissionsPicker) {
 
     if !picker.entries.is_empty() && !layout.selected_visible {
         draw_resize_hint(frame, &layout);
-        return;
+        return false;
     }
 
     frame.render_widget(
@@ -499,6 +500,7 @@ pub fn draw_picker(frame: &mut Frame, picker: &PermissionsPicker) {
         Paragraph::new(Text::from(footer_lines)),
         layout.footer_area,
     );
+    layout.selected_visible
 }
 
 /// Run the interactive picker. `None` means the user cancelled.
@@ -512,12 +514,12 @@ pub fn run_permissions_picker(
     let mut terminal = Terminal::new(backend).map_err(InteractiveError::Io)?;
     let _ = terminal.hide_cursor();
     loop {
+        let mut selection_visible = false;
         terminal
-            .draw(|frame| draw_picker(frame, &picker))
+            .draw(|frame| {
+                selection_visible = draw_picker(frame, &picker);
+            })
             .map_err(InteractiveError::Io)?;
-        let size = terminal.size().map_err(InteractiveError::Io)?;
-        let area = Rect { x: 0, y: 0, width: size.width, height: size.height };
-        let selection_visible = picker_layout(area, &picker).selected_visible;
         if !event::poll(Duration::from_millis(100))
             .map_err(InteractiveError::Io)?
         {
@@ -597,6 +599,19 @@ mod tests {
             .collect::<Vec<_>>()
             .join(" ");
         joined.split_whitespace().collect::<Vec<_>>().join(" ")
+    }
+
+    fn draw_picker_test(
+        terminal: &mut Terminal<TestBackend>,
+        picker: &PermissionsPicker,
+    ) -> bool {
+        let mut visible = false;
+        terminal
+            .draw(|frame| {
+                visible = draw_picker(frame, picker);
+            })
+            .expect("draw");
+        visible
     }
 
     #[test]
@@ -796,7 +811,7 @@ mod tests {
 
         let backend = TestBackend::new(80, 24);
         let mut terminal = Terminal::new(backend).expect("terminal");
-        terminal.draw(|frame| draw_picker(frame, &picker)).expect("draw");
+        draw_picker_test(&mut terminal, &picker);
         let rows = frame_rows(&terminal);
         assert!(
             rows.iter().any(|row| row.contains("[ ] file-39.txt")),
@@ -831,7 +846,7 @@ mod tests {
 
         let backend = TestBackend::new(46, 24);
         let mut terminal = Terminal::new(backend).expect("terminal");
-        terminal.draw(|frame| draw_picker(frame, &picker)).expect("draw");
+        draw_picker_test(&mut terminal, &picker);
         let rows = frame_rows(&terminal);
         let content = normalized_content(&rows);
         assert!(
@@ -879,7 +894,7 @@ mod tests {
 
             let backend = TestBackend::new(width, height);
             let mut terminal = Terminal::new(backend).expect("terminal");
-            terminal.draw(|frame| draw_picker(frame, &picker)).expect("draw");
+            draw_picker_test(&mut terminal, &picker);
             let rows = frame_rows(&terminal);
             let content = normalized_content(&rows);
             assert!(
@@ -916,9 +931,7 @@ mod tests {
                 PickerAction::Continue
             );
             assert!(!picker.entries()[0].read);
-            terminal
-                .draw(|frame| draw_picker(frame, &picker))
-                .expect("draw after Space");
+            draw_picker_test(&mut terminal, &picker);
             let rows = frame_rows(&terminal);
             let content = normalized_content(&rows);
             assert!(
@@ -948,85 +961,92 @@ mod tests {
 
     #[test]
     fn long_file_and_folder_labels_remain_distinct_at_46_columns() {
-        let root = std::env::temp_dir().join(
-            super::super::unique_scratch_name("permissions-long-labels"),
-        );
-        let _ = fs::remove_dir_all(&root);
-        fs::create_dir_all(&root).expect("workspace");
-        let shared = format!("{}❤️", "p".repeat(38));
-        let file = format!("{shared}-file.txt");
-        let folder = format!("{shared}-folder");
-        fs::write(root.join(&file), b"x").expect("file");
-        fs::create_dir(root.join(&folder)).expect("folder");
-        let mut picker =
-            PermissionsPicker::from_workspace(&root).expect("picker");
-        assert_eq!(picker.entries().len(), 2);
+        for (case, tail) in [("heart", "❤️"), ("katakana", "ｶﾞ")] {
+            let root =
+                std::env::temp_dir().join(super::super::unique_scratch_name(
+                    &format!("permissions-long-labels-{case}"),
+                ));
+            let _ = fs::remove_dir_all(&root);
+            fs::create_dir_all(&root).expect("workspace");
+            let shared = format!("{}{tail}", "p".repeat(38));
+            let file = format!("{shared}-file.txt");
+            let folder = format!("{shared}-folder");
+            fs::write(root.join(&file), b"x").expect("file");
+            fs::create_dir(root.join(&folder)).expect("folder");
+            let mut picker =
+                PermissionsPicker::from_workspace(&root).expect("picker");
+            assert_eq!(picker.entries().len(), 2);
 
-        let backend = TestBackend::new(46, 24);
-        let mut terminal = Terminal::new(backend).expect("terminal");
-        terminal.draw(|frame| draw_picker(frame, &picker)).expect("draw");
-        let rows = frame_rows(&terminal);
-        let entry_rows: Vec<&String> =
-            rows.iter().filter(|row| row.contains("[x] ")).collect();
-        assert_eq!(entry_rows.len(), 2, "both rows must be visible: {rows:?}");
-        assert_ne!(
-            entry_rows[0], entry_rows[1],
-            "a long file and folder sharing a prefix must render differently"
-        );
-        for row in &entry_rows {
-            assert!(
-                row.trim_start_matches('│').starts_with("[x] "),
-                "the checkbox must stay intact: {row:?}"
+            let backend = TestBackend::new(46, 24);
+            let mut terminal = Terminal::new(backend).expect("terminal");
+            draw_picker_test(&mut terminal, &picker);
+            let rows = frame_rows(&terminal);
+            let entry_rows: Vec<&String> =
+                rows.iter().filter(|row| row.contains("[x] ")).collect();
+            assert_eq!(
+                entry_rows.len(),
+                2,
+                "both rows must be visible: {rows:?}"
             );
-        }
-        let folder_rows = entry_rows
-            .iter()
-            .filter(|row| row.trim_matches('│').trim_end().ends_with('/'))
-            .count();
-        assert_eq!(
-            folder_rows, 1,
-            "only the folder row must end in '/': {entry_rows:?}"
-        );
+            assert_ne!(
+                entry_rows[0], entry_rows[1],
+                "a long file and folder sharing a prefix must render differently"
+            );
+            for row in &entry_rows {
+                assert!(
+                    row.trim_start_matches('│').starts_with("[x] "),
+                    "the checkbox must stay intact: {row:?}"
+                );
+            }
+            let folder_rows = entry_rows
+                .iter()
+                .filter(|row| row.trim_matches('│').trim_end().ends_with('/'))
+                .count();
+            assert_eq!(
+                folder_rows, 1,
+                "only the folder row must end in '/': {entry_rows:?}"
+            );
 
-        // Toggle the known folder and confirm its unchecked row keeps the
-        // slash while the checked file row does not gain one.
-        let folder_index = picker
-            .entries()
-            .iter()
-            .position(|entry| entry.name == folder)
-            .expect("folder entry");
-        while picker.selected() < folder_index {
-            picker.move_down();
-        }
-        picker.toggle();
-        terminal.draw(|frame| draw_picker(frame, &picker)).expect("draw");
-        let rows = frame_rows(&terminal);
-        let unchecked_folder = rows
-            .iter()
-            .find(|row| row.contains("[ ] ") && row.ends_with('│'))
-            .expect("unchecked folder row");
-        assert!(
-            unchecked_folder.trim_matches('│').trim_end().ends_with('/'),
-            "the unchecked folder row must end in '/': {unchecked_folder:?}"
-        );
-        let checked_file = rows
-            .iter()
-            .find(|row| row.contains("[x] ") && row.ends_with('│'))
-            .expect("checked file row");
-        assert!(
-            !checked_file.trim_matches('│').trim_end().ends_with('/'),
-            "the checked file row must not end in '/': {checked_file:?}"
-        );
+            // Toggle the known folder and confirm its unchecked row keeps the
+            // slash while the checked file row does not gain one.
+            let folder_index = picker
+                .entries()
+                .iter()
+                .position(|entry| entry.name == folder)
+                .expect("folder entry");
+            while picker.selected() < folder_index {
+                picker.move_down();
+            }
+            picker.toggle();
+            draw_picker_test(&mut terminal, &picker);
+            let rows = frame_rows(&terminal);
+            let unchecked_folder = rows
+                .iter()
+                .find(|row| row.contains("[ ] ") && row.ends_with('│'))
+                .expect("unchecked folder row");
+            assert!(
+                unchecked_folder.trim_matches('│').trim_end().ends_with('/'),
+                "the unchecked folder row must end in '/': {unchecked_folder:?}"
+            );
+            let checked_file = rows
+                .iter()
+                .find(|row| row.contains("[x] ") && row.ends_with('│'))
+                .expect("checked file row");
+            assert!(
+                !checked_file.trim_matches('│').trim_end().ends_with('/'),
+                "the checked file row must not end in '/': {checked_file:?}"
+            );
 
-        // The rule targets the original relative path, not the clipped label.
-        let policy = picker.policy().expect("policy");
-        assert_eq!(policy.rules().len(), 1);
-        assert_eq!(policy.rules()[0].scope, ReadRuleScope::Folder);
-        assert_eq!(
-            policy.rules()[0].path,
-            WorkspaceRelativePath::parse(&folder).expect("folder path")
-        );
-        let _ = fs::remove_dir_all(&root);
+            // The rule targets the original relative path, not the clipped label.
+            let policy = picker.policy().expect("policy");
+            assert_eq!(policy.rules().len(), 1);
+            assert_eq!(policy.rules()[0].scope, ReadRuleScope::Folder);
+            assert_eq!(
+                policy.rules()[0].path,
+                WorkspaceRelativePath::parse(&folder).expect("folder path")
+            );
+            let _ = fs::remove_dir_all(&root);
+        }
     }
 
     #[test]
@@ -1045,7 +1065,7 @@ mod tests {
 
         let backend = TestBackend::new(60, 11);
         let mut terminal = Terminal::new(backend).expect("terminal");
-        terminal.draw(|frame| draw_picker(frame, &picker)).expect("draw");
+        draw_picker_test(&mut terminal, &picker);
         let rows = frame_rows(&terminal);
         let content = normalized_content(&rows);
         assert!(
@@ -1074,7 +1094,7 @@ mod tests {
             PickerAction::Continue
         );
         assert!(!picker.entries()[0].read);
-        terminal.draw(|frame| draw_picker(frame, &picker)).expect("draw");
+        draw_picker_test(&mut terminal, &picker);
         let rows = frame_rows(&terminal);
         assert!(
             rows.iter().any(|row| row.contains("[ ] only.txt")),
@@ -1090,19 +1110,16 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(&root).expect("workspace");
         fs::write(root.join("only.txt"), b"x").expect("file");
+        fs::write(root.join("second.txt"), b"y").expect("second file");
         let mut picker =
             PermissionsPicker::from_workspace(&root).expect("picker");
         picker.truncated = true;
-        let area = Rect::new(0, 0, 60, 9);
-        let layout = picker_layout(area, &picker);
-        assert!(
-            !layout.selected_visible,
-            "60x9 must not be able to show the selected entry"
-        );
+        assert_eq!(picker.entries().len(), 2);
 
         let backend = TestBackend::new(60, 9);
         let mut terminal = Terminal::new(backend).expect("terminal");
-        terminal.draw(|frame| draw_picker(frame, &picker)).expect("draw");
+        let visible = draw_picker_test(&mut terminal, &picker);
+        assert!(!visible, "60x9 cannot show the selected entry");
         let rows = frame_rows(&terminal);
         assert!(
             rows.iter().any(|row| row
@@ -1118,7 +1135,7 @@ mod tests {
             handle_key_with_visibility(
                 &mut picker,
                 key(KeyCode::Char(' ')),
-                layout.selected_visible,
+                visible,
             ),
             PickerAction::Continue
         );
@@ -1127,7 +1144,7 @@ mod tests {
             handle_key_with_visibility(
                 &mut picker,
                 key(KeyCode::Enter),
-                layout.selected_visible,
+                visible,
             ),
             PickerAction::Continue
         );
@@ -1136,27 +1153,29 @@ mod tests {
             handle_key_with_visibility(
                 &mut picker,
                 key(KeyCode::Down),
-                layout.selected_visible,
+                visible,
             ),
             PickerAction::Continue
         );
-        assert_eq!(picker.selected(), 0);
+        assert_eq!(
+            picker.selected(),
+            0,
+            "Down must not move the selection while hidden"
+        );
         assert_eq!(
             handle_key_with_visibility(
                 &mut picker,
                 key(KeyCode::Esc),
-                layout.selected_visible,
+                visible,
             ),
             PickerAction::Cancel
         );
 
         // Enlarging restores the same selection and its input path.
-        let area = Rect::new(0, 0, 60, 11);
-        let layout = picker_layout(area, &picker);
-        assert!(layout.selected_visible);
         let backend = TestBackend::new(60, 11);
         let mut terminal = Terminal::new(backend).expect("terminal");
-        terminal.draw(|frame| draw_picker(frame, &picker)).expect("draw");
+        let visible = draw_picker_test(&mut terminal, &picker);
+        assert!(visible);
         let rows = frame_rows(&terminal);
         assert!(
             rows.iter().any(|row| row.contains("[x] only.txt")),
@@ -1166,12 +1185,12 @@ mod tests {
             handle_key_with_visibility(
                 &mut picker,
                 key(KeyCode::Char(' ')),
-                layout.selected_visible,
+                visible,
             ),
             PickerAction::Continue
         );
         assert!(!picker.entries()[0].read);
-        terminal.draw(|frame| draw_picker(frame, &picker)).expect("draw");
+        draw_picker_test(&mut terminal, &picker);
         let rows = frame_rows(&terminal);
         assert!(
             rows.iter().any(|row| row.contains("[ ] only.txt")),
@@ -1181,7 +1200,7 @@ mod tests {
             handle_key_with_visibility(
                 &mut picker,
                 key(KeyCode::Enter),
-                layout.selected_visible,
+                visible,
             ),
             PickerAction::Apply
         );
@@ -1197,7 +1216,7 @@ mod tests {
         picker.toggle();
         let backend = TestBackend::new(80, 24);
         let mut terminal = Terminal::new(backend).expect("terminal");
-        terminal.draw(|frame| draw_picker(frame, &picker)).expect("draw");
+        draw_picker_test(&mut terminal, &picker);
         let content: String = terminal
             .backend()
             .buffer()
