@@ -1569,23 +1569,41 @@ identifier was denied without another prompt or read. A second composed case
 denied the approval and settled the prepared request with zero content reads.
 The path exchange delivered a trusted path to the blocked hook and a blank
 delivery cancelled it; the TUI event pump diverted the path request to trusted
-input instead of the transcript or a provider answer. The scoped composition
-exposed exactly the three workspace read tools plus the two outside tools, no
-context, module, or replay surface, the active-scope notice, and a refused
-`/rebuild`; it applied a `skills = ["alpha"]` profile while omitting the skill
-body, drove the picker's denied and allowed reads through the composed registry
-with a scripted provider, and refused an applied `replay = true` profile before
-entering the session callback. The Esc key maps to cancel before a policy is
-returned. The live interactive terminal flow was not driven by this automated
-run (the non-TTY invocation refused as required); the picker render/input and
-the scoped composition are covered by the test backend. The workspace
+input instead of the transcript or a provider answer. Path input is a private
+edit mode: typing or pasting never navigates prompt history or opens the slash
+palette, and a queued chat prompt or a due status refresh waits until the path
+or approval settles (the due-refresh wait is pinned with a controlled clock).
+`outside.request` accepts exactly `{}`; malformed input and a request while a
+file is already prepared are refused before the path chooser opens (zero
+resolver calls). The scoped composition exposed exactly the three workspace
+read tools plus the two outside tools, no context, module, or replay surface,
+the active-scope notice, and a refused `/rebuild`; it applied a
+`skills = ["alpha"]` profile while omitting the skill body, drove the picker's
+denied and allowed reads through the composed registry with a scripted
+provider, and refused an applied `replay = true` profile before entering the
+session callback. The Esc key maps to cancel before a policy is returned.
+
+Observed on Windows x86-64 through the real `siralos --permissions` binary in
+a 60×11 ConPTY (`winpty`) with a local scripted OpenAI-compatible provider and
+disposable files: after the picker applied, a prompt produced the trusted path
+request; typing the disposable `C:\Users\user\siralos-mt\` file named
+`meeting` + `@` + `team.txt` and Enter painted the approval immediately. The
+complete decision showed `Tool: outside.read`, the full verified `\\?\` target
+containing the same joined filename (the `@` preserved), `Operation: Read`,
+`Scope: Once`, and `Size: 22 bytes`, with no resize hint at 60×11. The path
+never became a chat echo or transcript line and appeared in no captured
+provider request. `y` approved; one call returned `outside meeting notes`, the
+second call with the spent identifier was denied without another prompt or
+read, and the model finished. A second run sent Esc at the popup: the
+transcript recorded `Denied.` and both calls were denied with zero content
+reads. The workspace
 `Cargo.lock` was unchanged and the harness lock moved its cap crates to the
 pinned 4.0.2 set. Phase 2a stays open; live explorer controls, outside-folder
 edits, broader grants, revocation, and persisted rules remain later slices.
 
 _Verification._ `npm run check` passes end to end on this tree (siralos-adapters
-598 with 1 ignored, domain-conformance 28, siralos-cli 458, siralos-core 686,
-siralos-harness 80 with 2 ignored — 1,850 passed, 3 ignored, 0 failed), and
+598 with 1 ignored, domain-conformance 28, siralos-cli 465, siralos-core 686,
+siralos-harness 80 with 2 ignored — 1,857 passed, 3 ignored, 0 failed), and
 `npm run check:differential` holds **351/351 applicable required** v92 parity
 with four explicit platform skips and one accepted informational deviation.
 

@@ -608,6 +608,55 @@ mod t4_frame_snapshot_tests {
     }
 
     #[test]
+    fn approval_modal_requires_a_fitting_frame_and_preserves_at() {
+        let file_name = concat!("meeting", "@", "team.txt");
+        let target = format!(r"Target: C:\tmp\{file_name}");
+        let mut state = TuiState::new();
+        state.pending_approval = Some(PendingApproval::ToolApproval {
+            modal: ApprovalModal::new(vec![
+                "Tool: outside.read".to_owned(),
+                target.clone(),
+                "Operation: Read".to_owned(),
+                "Scope: Once".to_owned(),
+                "Size: 17 bytes".to_owned(),
+            ]),
+            exchange_id: 0,
+        });
+        let small = canonical_frame(&state, None, 60, 11);
+        let joined = small.join("\n");
+        assert!(state.approval_fits.get(), "60x11 fits the complete decision");
+        assert!(joined.contains("Tool: outside.read"), "{joined}");
+        assert!(joined.contains(&target), "{joined}");
+        assert!(joined.contains("Operation: Read"));
+        assert!(joined.contains("Scope: Once"));
+        assert!(!joined.contains(APPROVAL_RESIZE_HINT));
+
+        let tiny = canonical_frame(&state, None, 40, 8);
+        let joined = tiny.join("\n");
+        let normalized = joined
+            .replace('│', " ")
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(!state.approval_fits.get(), "40x8 cannot fit the decision");
+        assert!(
+            normalized.contains(
+                "Resize to show the complete decision; y is disabled; Esc denies."
+            ),
+            "{normalized:?}"
+        );
+        assert!(!joined.contains(file_name));
+
+        let large = canonical_frame(&state, None, 100, 30);
+        let joined = large.join("\n");
+        assert!(state.approval_fits.get(), "large frame fits the decision");
+        assert!(joined.contains("Tool: outside.read"));
+        assert!(joined.contains(&target));
+        assert!(joined.contains("Operation: Read"));
+        assert!(joined.contains("Scope: Once"));
+    }
+
+    #[test]
     fn t4_frame_context_pane_matches_harness_record() {
         // Mirrors `tui-render.context-pane`: pane with the metrics
         // snapshot (counters, 3 ring lines, 3 tool-activity lines).

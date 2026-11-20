@@ -2,15 +2,16 @@
 //! provider-add form rows, and headless buffer rendering.
 
 use super::{
-    Block, BorderType, Borders, Buffer, CONTEXT_PANE_WIDTH, Color, Constraint,
+    APPROVAL_MODAL_MIN_WIDTH, APPROVAL_RESIZE_HINT, ApprovalModal, Block,
+    BorderType, Borders, Buffer, CONTEXT_PANE_WIDTH, Color, Constraint,
     ContextPaneData, Direction, Frame, Layout, Line, Paragraph,
     ProviderAddField, ProviderAddForm, Rect, Span, Style, Text,
-    TranscriptEntry, TuiState, Widget, compose_bottom_row,
+    TranscriptEntry, TuiState, Widget, approval_fits, compose_bottom_row,
     compose_status_strip, context_pane_lines, display_width,
-    model_picker_lines, redacted_form_credential, safe_form_endpoint_edit,
-    safe_form_endpoint_for_credential, safe_form_message,
-    safe_form_message_for_credential, safe_model_id, status_stale_marker,
-    working_line, wrap_line_to_width,
+    model_picker_lines, redacted_form_credential, safe_approval_message,
+    safe_form_endpoint_edit, safe_form_endpoint_for_credential,
+    safe_form_message, safe_form_message_for_credential, safe_model_id,
+    status_stale_marker, working_line, wrap_line_to_width,
 };
 
 /// The rows a frame paints that are NOT stored transcript, and where they
@@ -709,8 +710,9 @@ pub fn draw_with_pane(
         let backdrop = Block::default()
             .style(Style::default().bg(Color::DarkGray).fg(Color::White));
         frame.render_widget(backdrop, backdrop_area);
-        // Centered modal rect.
-        let modal_area = centered_rect(60, 60, backdrop_area);
+        // An approval is a one-time decision over a complete target: size the
+        // frame to the decision it must show, not to a fixed percentage.
+        let modal_area = approval_modal_rect(modal, backdrop_area);
         // Clear underneath for determinism
         frame.render_widget(ratatui::widgets::Clear, modal_area);
         let modal_block = Block::default()
@@ -720,12 +722,18 @@ pub fn draw_with_pane(
             .style(Style::default().bg(Color::Black).fg(Color::Yellow));
         let inner = modal_block.inner(modal_area);
         frame.render_widget(modal_block, modal_area);
-        let text: Vec<Line<'_>> = modal
-            .lines
-            .iter()
-            .map(|line| Line::from(safe_form_message(line)))
-            .collect();
-        let paragraph = Paragraph::new(Text::from(text))
+        let fits = approval_fits(modal, inner.width, inner.height);
+        state.approval_fits.set(fits);
+        let lines: Vec<Line<'_>> = if fits {
+            modal
+                .lines
+                .iter()
+                .map(|line| Line::from(safe_approval_message(line)))
+                .collect()
+        } else {
+            vec![Line::from(APPROVAL_RESIZE_HINT)]
+        };
+        let paragraph = Paragraph::new(Text::from(lines))
             .style(Style::default().fg(Color::White).bg(Color::Black))
             .wrap(ratatui::widgets::Wrap { trim: false });
         frame.render_widget(paragraph, inner);
@@ -1011,6 +1019,51 @@ fn body_union(transcript: Rect, input: Rect, pane: Rect) -> Rect {
         .max(input.y + input.height)
         .max(pane.y + pane.height);
     Rect::new(x, y, right.saturating_sub(x), bottom.saturating_sub(y))
+}
+
+/// Size the approval modal to the complete decision it must paint.
+///
+/// The minimum width keeps the modal title readable; longer targets widen the
+/// frame up to the available backdrop. The height is the wrapped decision row
+/// count plus borders, clamped to the backdrop: a frame too small for the
+/// whole decision paints [`APPROVAL_RESIZE_HINT`] instead.
+fn approval_modal_rect(modal: &ApprovalModal, area: Rect) -> Rect {
+    // The pinned historical frame keeps the fixed centered modal for ordinary
+    // approvals. The structured outside-read decision is sized to its complete
+    // content so the verified target is readable at the smallest supported
+    // terminal; that decision did not exist when the frame was frozen.
+    if !modal.lines.iter().any(|line| line == "Tool: outside.read") {
+        return centered_rect(60, 60, area);
+    }
+    let mut inner_width = APPROVAL_MODAL_MIN_WIDTH.saturating_sub(2);
+    for line in &modal.lines {
+        let width = u16::try_from(display_width(&safe_approval_message(line)))
+            .unwrap_or(u16::MAX);
+        inner_width = inner_width.max(width);
+    }
+    let width = inner_width.saturating_add(2).min(area.width);
+    let inner_width = width.saturating_sub(2).max(1);
+    let rows: usize = modal
+        .lines
+        .iter()
+        .map(|line| {
+            wrap_line_to_width(
+                &safe_approval_message(line),
+                usize::from(inner_width),
+            )
+            .len()
+        })
+        .sum();
+    let height = u16::try_from(rows)
+        .unwrap_or(u16::MAX)
+        .saturating_add(2)
+        .min(area.height);
+    Rect::new(
+        area.x + area.width.saturating_sub(width) / 2,
+        area.y + area.height.saturating_sub(height) / 2,
+        width,
+        height,
+    )
 }
 
 fn centered_rect(percent_x: u16, percent_y: u16, r: Rect) -> Rect {
@@ -1415,7 +1468,7 @@ pub fn render_to_buffer_with_pane(
         let backdrop = Block::default()
             .style(Style::default().bg(Color::DarkGray).fg(Color::White));
         backdrop.render(backdrop_area, &mut buf);
-        let modal_area = centered_rect(60, 60, backdrop_area);
+        let modal_area = approval_modal_rect(modal, backdrop_area);
         ratatui::widgets::Clear.render(modal_area, &mut buf);
         let modal_block = Block::default()
             .borders(Borders::ALL)
@@ -1424,12 +1477,18 @@ pub fn render_to_buffer_with_pane(
             .style(Style::default().bg(Color::Black).fg(Color::Yellow));
         let inner = modal_block.inner(modal_area);
         modal_block.render(modal_area, &mut buf);
-        let text: Vec<Line<'_>> = modal
-            .lines
-            .iter()
-            .map(|line| Line::from(safe_form_message(line)))
-            .collect();
-        let paragraph = Paragraph::new(Text::from(text))
+        let fits = approval_fits(modal, inner.width, inner.height);
+        state.approval_fits.set(fits);
+        let lines: Vec<Line<'_>> = if fits {
+            modal
+                .lines
+                .iter()
+                .map(|line| Line::from(safe_approval_message(line)))
+                .collect()
+        } else {
+            vec![Line::from(APPROVAL_RESIZE_HINT)]
+        };
+        let paragraph = Paragraph::new(Text::from(lines))
             .style(Style::default().fg(Color::White).bg(Color::Black))
             .wrap(ratatui::widgets::Wrap { trim: false });
         paragraph.render(inner, &mut buf);

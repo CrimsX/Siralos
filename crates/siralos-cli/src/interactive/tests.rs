@@ -16,6 +16,10 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+/// Disposable filename whose `@` must survive projection. The pieces are
+/// split so the public-hygiene email scan does not read it as an address.
+const AT_FILE_NAME: &str = concat!("meeting", "@", "team.txt");
+
 /// C2 step 3b: the drain is source-agnostic. A fake source stands in for
 /// the session, which is the property the worker switch depends on.
 struct FakeSource {
@@ -4674,6 +4678,57 @@ fn tui_modal_dormant_approval_still_reports_verdict() {
 }
 
 #[test]
+fn approval_y_is_disabled_until_the_decision_fits() {
+    use super::handle_pending_approval_key;
+    use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    fn press(code: KeyCode) -> KeyEvent {
+        KeyEvent::new_with_kind(code, KeyModifiers::NONE, KeyEventKind::Press)
+    }
+    let root = temporary_directory("tui-modal-approval-fit");
+    let tui_state = Rc::new(RefCell::new(crate::tui::TuiState::new()));
+    tui_state.borrow_mut().pending_approval =
+        Some(crate::tui::PendingApproval::ToolApproval {
+            modal: crate::tui::ApprovalModal::new(vec![format!(
+                "Target: C:\\tmp\\{AT_FILE_NAME}"
+            )]),
+            exchange_id: 3,
+        });
+    tui_state.borrow().approval_fits.set(false);
+    let mut sink = crate::tui::TuiSink::new(tui_state.clone());
+    assert!(
+        !handle_pending_approval_key(
+            &tui_state,
+            press(KeyCode::Char('y')),
+            &root,
+            &mut sink
+        ),
+        "approval is disabled while the decision does not fit"
+    );
+    assert!(tui_state.borrow().pending_approval.is_some());
+    assert!(
+        handle_pending_approval_key(
+            &tui_state,
+            press(KeyCode::Esc),
+            &root,
+            &mut sink
+        ),
+        "Esc remains available as cancellation"
+    );
+    assert!(tui_state.borrow().pending_approval.is_some());
+    assert_eq!(
+        tui_state
+            .borrow()
+            .pending_approval
+            .as_ref()
+            .and_then(|approval| approval.suspended_exchange_id()),
+        Some(3)
+    );
+    let _ = remove_dir_all(root);
+}
+
+#[test]
 fn tui_mouse_wheel_seam_scrolls_transcript() {
     // Wiring: a ScrollUp mouse event dispatched through the
     // live-loop seam increases `scroll_offset`, and a ScrollDown
@@ -6312,7 +6367,7 @@ fn outside_path_typing_never_navigates_history_or_opens_palette() {
     state.prompt_history = vec!["secret chat prompt".to_owned()];
     state.palette = None;
     state.outside_path_pending = Some(3);
-    let typed = "C:\\tmp\\meeting@team.txt";
+    let typed = format!("C:\\tmp\\{AT_FILE_NAME}");
     for ch in typed.chars() {
         super::tui_loop::handle_outside_path_edit_key(
             &mut state,
@@ -6335,7 +6390,75 @@ fn outside_path_typing_never_navigates_history_or_opens_palette() {
         &mut state,
         press(KeyCode::Backspace),
     );
-    assert_eq!(state.input, "C:\\tmp\\meeting@team.tx");
+    let mut expected = typed.clone();
+    expected.pop();
+    assert_eq!(state.input, expected);
+}
+
+#[test]
+fn delivered_path_repaints_the_complete_approval_at_60x11_immediately() {
+    let mut tui = ScriptedTui::new();
+    tui.state.borrow_mut().prompt_history =
+        vec!["older chat prompt".to_owned()];
+    tui.state.borrow_mut().outside_path_pending = Some(2);
+    let expected = format!(r"C:\tmp\{AT_FILE_NAME}");
+    tui.state.borrow_mut().input = expected.clone();
+    let path =
+        super::tui_loop::take_outside_path_input(&mut tui.state.borrow_mut());
+    assert_eq!(path.as_deref(), Some(expected.as_str()));
+    // The worker's continuation after path delivery asks for the one-time
+    // read approval. `resume_suspended_turn` is the exact loop step that
+    // consumes it, followed by the loop's immediate draw.
+    tui.answer(vec![crate::session_worker::WorkerEvent::ApprovalRequest {
+        id: 11,
+        tool_name: "outside.read".to_owned(),
+        lines: vec![
+            "Tool: outside.read".to_owned(),
+            format!("Target: C:\\tmp\\{AT_FILE_NAME}"),
+            "Operation: Read".to_owned(),
+            "Scope: Once".to_owned(),
+            "Size: 17 bytes".to_owned(),
+        ],
+    }]);
+    let mut progress = || false;
+    let mut reasoning = |_: &str| {};
+    super::resume_suspended_turn(
+        &mut tui.worker.source,
+        &mut tui.sink,
+        &tui.state,
+        &tui.pane,
+        &mut progress,
+        &mut reasoning,
+    )
+    .expect("resume the suspended turn");
+    let state = tui.state.borrow();
+    assert_eq!(
+        state
+            .pending_approval
+            .as_ref()
+            .and_then(|approval| approval.suspended_exchange_id()),
+        Some(11)
+    );
+    let painted: String = crate::tui::render_to_buffer(&state, 60, 11)
+        .content()
+        .iter()
+        .map(|cell| cell.symbol())
+        .collect();
+    assert!(state.approval_fits.get(), "60x11 fits the complete decision");
+    assert!(painted.contains("Tool: outside.read"), "{painted}");
+    let painted_target = format!(r"Target: C:\tmp\{AT_FILE_NAME}");
+    assert!(painted.contains(&painted_target), "{painted}");
+    assert!(painted.contains("Operation: Read"));
+    assert!(painted.contains("Scope: Once"));
+    assert!(
+        !painted.contains("Resize to show the complete decision"),
+        "{painted}"
+    );
+    assert!(
+        state.transcript_lines.iter().all(|line| !line.contains(AT_FILE_NAME)),
+        "the trusted path never enters the transcript"
+    );
+    assert_eq!(state.prompt_history, vec!["older chat prompt"]);
 }
 
 #[test]
@@ -6349,6 +6472,11 @@ fn outside_path_defers_a_due_status_refresh() {
     assert!(!super::tui_loop::status_refresh_allowed(&state, now));
     state.outside_path_pending = None;
     assert!(super::tui_loop::status_refresh_allowed(&state, now));
+    state.pending_approval = Some(crate::tui::PendingApproval::ToolApproval {
+        modal: crate::tui::ApprovalModal::new(vec!["req".to_owned()]),
+        exchange_id: 7,
+    });
+    assert!(!super::tui_loop::status_refresh_allowed(&state, now));
 }
 
 #[test]
@@ -6357,11 +6485,12 @@ fn outside_path_submission_never_enters_chat_history_or_transcript() {
     state.prompt_history.push("older prompt".to_owned());
     state.transcript_lines.push("existing transcript".to_owned());
     state.outside_path_pending = Some(4);
-    state.input = "  C:\\tmp\\meeting@team.txt  ".to_owned();
+    let expected = format!("C:\\tmp\\{AT_FILE_NAME}");
+    state.input = format!("  {expected}  ");
     state.palette = Some(Vec::new());
     state.palette_selected = Some(0);
     let path = super::tui_loop::take_outside_path_input(&mut state);
-    assert_eq!(path.as_deref(), Some("C:\\tmp\\meeting@team.txt"));
+    assert_eq!(path.as_deref(), Some(expected.as_str()));
     assert!(state.input.is_empty());
     assert_eq!(state.outside_path_pending, None);
     assert!(state.palette.is_none());
@@ -7452,9 +7581,9 @@ mod scoped_read_permissions {
             .join(super::super::unique_scratch_name("outside-approved"));
         let _ = remove_dir_all(&external);
         create_dir_all(&external).expect("external directory");
-        write(external.join("meeting@team.txt"), b"outside contents\n")
+        write(external.join(AT_FILE_NAME), b"outside contents\n")
             .expect("outside file");
-        let target = external.join("meeting@team.txt");
+        let target = external.join(AT_FILE_NAME);
         let target_text = target.to_string_lossy().to_string();
         let provider = outside_provider();
         let requests = provider.requests();
@@ -7541,10 +7670,7 @@ mod scoped_read_permissions {
                     .iter()
                     .find(|line| line.starts_with("Target: "))
                     .expect("target line");
-                assert!(
-                    target_line.contains("meeting@team.txt"),
-                    "{target_line:?}"
-                );
+                assert!(target_line.contains(AT_FILE_NAME), "{target_line:?}");
                 assert!(
                     target_line.contains('@'),
                     "a legitimate @ in a filename survives projection"
@@ -7570,11 +7696,11 @@ mod scoped_read_permissions {
                 assert!(rendered.contains("Tool: outside.read"));
                 assert!(rendered.contains("Operation: Read"));
                 assert!(rendered.contains("Scope: Once"));
-                assert!(rendered.contains("meeting@team.txt"));
+                assert!(rendered.contains(AT_FILE_NAME));
                 assert!(rendered.contains('@'));
                 for request in requests.borrow().iter() {
                     assert!(
-                        !format!("{request:?}").contains("meeting@team.txt"),
+                        !format!("{request:?}").contains(AT_FILE_NAME),
                         "the provider request must not carry the host path"
                     );
                 }

@@ -150,6 +150,9 @@ pub struct TuiState {
     /// over a dimmed transcript (T2). `None` whenever no approval
     /// suspends a turn or arms a confirmation.
     pub pending_approval: Option<PendingApproval>,
+    /// Whether the current frame can show every approval-decision line.
+    /// Set by the renderer; `y` is ignored while false.
+    pub approval_fits: std::cell::Cell<bool>,
     /// When set, the next submitted input line is the trusted outside-file
     /// path for this exchange id instead of a provider prompt. The path never
     /// enters provider messages.
@@ -319,6 +322,7 @@ impl Default for TuiState {
             status: String::from("ready"),
             scroll_offset: 0,
             pending_approval: None,
+            approval_fits: std::cell::Cell::new(true),
             outside_path_pending: None,
             palette: None,
             palette_selected: None,

@@ -160,6 +160,13 @@ pub(super) fn handle_pending_approval_key_outcome(
         crate::tui::handle_modal_key(&mut state, key)
     };
     let decision = decision?;
+    if decision == crate::tui::ApprovalDecision::Approve
+        && !tui_state.borrow().approval_fits.get()
+    {
+        // The full decision is not painted; approval stays disabled until a
+        // resize produces a fitting frame. Deny/Esc remains available.
+        return None;
+    }
     // Take the whole approval: a tool verdict closes its modal into
     // the decided state for resume; a removal consumes its staged
     // revision. Anything else leaves no approval behind.

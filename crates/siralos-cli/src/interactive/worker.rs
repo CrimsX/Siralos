@@ -252,6 +252,9 @@ pub(super) fn pump_worker(
                             modal: crate::tui::ApprovalModal::new(lines),
                             exchange_id: id,
                         });
+                    // Approval stays disabled until a frame proves the full
+                    // decision fits.
+                    state.approval_fits.set(false);
                 }
                 effects.approval_pending = Some(id);
                 stop = true;

@@ -394,6 +394,20 @@ pub(super) fn safe_form_message(value: &str) -> String {
     }
 }
 
+/// Approval-preview line projection: a legitimate `@` in a filename is data,
+/// not a credential shape. Credential-like and URL-shaped text stays redacted;
+/// the terminal sanitizer remains the final boundary.
+pub(super) fn safe_approval_message(value: &str) -> String {
+    if has_line_control(value)
+        || value.contains("key:")
+        || value.contains("://")
+    {
+        "[provider detail redacted]".to_owned()
+    } else {
+        crate::sanitize::sanitize_for_display(value)
+    }
+}
+
 /// Project an untrusted provider/model label into a bounded display value.
 /// The terminal sanitizer removes control sequences, but it does not know
 /// whether a label is shaped like a credential; do that check at the final

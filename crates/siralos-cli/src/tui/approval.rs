@@ -1,6 +1,9 @@
 //! Approval decisions and modal handling for TUI prompts.
 
-use super::{APPROVAL_TRUNCATION_MARKER, MAX_APPROVAL_LINES, TuiState};
+use super::{
+    APPROVAL_TRUNCATION_MARKER, MAX_APPROVAL_LINES, TuiState,
+    safe_approval_message, wrap_line_to_width,
+};
 
 /// Approval routing decision — host-gated, same gate the stdio path uses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -33,6 +36,31 @@ impl ApprovalModal {
         }
         Self { lines, selected: false }
     }
+}
+
+/// Hint shown when the approval decision cannot be fully painted.
+pub const APPROVAL_RESIZE_HINT: &str =
+    "Resize to show the complete decision; y is disabled; Esc denies.";
+
+/// Narrowest approval frame that still shows the modal title without
+/// clipping it. The content may widen the frame further; a frame this wide
+/// or wider is preferred so a complete one-time decision is readable on the
+/// smallest supported terminal.
+pub const APPROVAL_MODAL_MIN_WIDTH: u16 = 38;
+
+/// Whether every projected decision line fits the modal's inner area. The
+/// renderer uses this same predicate, so the key gate and painting agree.
+#[must_use]
+pub fn approval_fits(modal: &ApprovalModal, width: u16, height: u16) -> bool {
+    let width = usize::from(width);
+    let rows: usize = modal
+        .lines
+        .iter()
+        .map(|line| {
+            wrap_line_to_width(&safe_approval_message(line), width).len()
+        })
+        .sum();
+    rows <= usize::from(height)
 }
 
 /// Pure predicate shared by all frontends: decides approval from the same
