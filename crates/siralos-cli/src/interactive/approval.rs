@@ -366,6 +366,11 @@ struct ExchangeState {
         u64,
         std::sync::mpsc::Sender<ApprovalVerdict>,
     >,
+    next_path_id: u64,
+    pending_paths: std::collections::HashMap<
+        u64,
+        std::sync::mpsc::Sender<Option<String>>,
+    >,
 }
 
 impl std::fmt::Debug for ApprovalExchange {
@@ -459,6 +464,60 @@ impl ApprovalExchange {
                 }
             }
         }
+    }
+
+    /// Worker side: ask trusted terminal input for one exact outside path.
+    /// `None` means cancel, shutdown, or a dead frontend.
+    pub fn request_path_blocking(&self, tool_name: &str) -> Option<String> {
+        let (id, receiver) = {
+            let mut state = self.lock_state();
+            let id = state.next_path_id;
+            state.next_path_id = state.next_path_id.wrapping_add(1);
+            let (sender, receiver) = std::sync::mpsc::channel();
+            state.pending_paths.insert(id, sender);
+            (id, receiver)
+        };
+        let announced = self.events.send(
+            crate::session_worker::WorkerEvent::OutsidePathRequest {
+                id,
+                tool_name: tool_name.to_owned(),
+            },
+        );
+        if announced.is_err() {
+            self.remove_path(id);
+            return None;
+        }
+        loop {
+            match receiver.recv_timeout(APPROVAL_POLL_INTERVAL) {
+                Ok(path) => {
+                    self.remove_path(id);
+                    return path;
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                    self.remove_path(id);
+                    return None;
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                    if self.stop.load(std::sync::atomic::Ordering::SeqCst) {
+                        self.remove_path(id);
+                        return None;
+                    }
+                }
+            }
+        }
+    }
+
+    /// UI side: deliver one trusted path, or `None` to cancel.
+    pub fn deliver_path(&self, id: u64, path: Option<String>) -> bool {
+        let sender = self.lock_state().pending_paths.remove(&id);
+        match sender {
+            Some(sender) => sender.send(path).is_ok(),
+            None => false,
+        }
+    }
+
+    fn remove_path(&self, id: u64) {
+        self.lock_state().pending_paths.remove(&id);
     }
 
     /// UI side: deliver one verdict. Returns `false` for an unknown

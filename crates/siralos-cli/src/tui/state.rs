@@ -150,6 +150,10 @@ pub struct TuiState {
     /// over a dimmed transcript (T2). `None` whenever no approval
     /// suspends a turn or arms a confirmation.
     pub pending_approval: Option<PendingApproval>,
+    /// When set, the next submitted input line is the trusted outside-file
+    /// path for this exchange id instead of a provider prompt. The path never
+    /// enters provider messages.
+    pub outside_path_pending: Option<u64>,
     /// Command palette popup (I2): when `Some`, the input starts with `/` and
     /// this holds the filtered catalog entries (case-insensitive prefix filter).
     pub palette: Option<Vec<(String, String)>>,
@@ -315,6 +319,7 @@ impl Default for TuiState {
             status: String::from("ready"),
             scroll_offset: 0,
             pending_approval: None,
+            outside_path_pending: None,
             palette: None,
             palette_selected: None,
             provider: None,

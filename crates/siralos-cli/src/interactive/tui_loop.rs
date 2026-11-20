@@ -969,6 +969,40 @@ fn run_interactive_tui_inner(
                                         crate::tui::accept_submitted_input(
                                             &mut tui_state.borrow_mut(),
                                         );
+                                    let outside_path_id = tui_state
+                                        .borrow_mut()
+                                        .outside_path_pending
+                                        .take();
+                                    if let Some(path_id) = outside_path_id {
+                                        // The submitted line is trusted input
+                                        // for the path prompt, never a provider
+                                        // prompt. Blank cancels the request.
+                                        let path = pending.filter(|value| {
+                                            !value.trim().is_empty()
+                                        });
+                                        if worker
+                                            .source()
+                                            .approval_exchange()
+                                            .deliver_path(path_id, path)
+                                        {
+                                            resume_suspended_turn(
+                                                worker.source(),
+                                                &mut sink,
+                                                &tui_state,
+                                                &pane_cache,
+                                                &mut progress,
+                                                &mut reasoning_sink,
+                                            )?;
+                                        } else {
+                                            let _ = sink.write_all(
+                                                sanitize_for_display(
+                                                    "outside-file delivery failed (details hidden)\n",
+                                                )
+                                                .as_bytes(),
+                                            );
+                                        }
+                                        continue;
+                                    }
                                     // The bottom bar no longer says ready or
                                     // working: the indicator above the input owns
                                     // that state.

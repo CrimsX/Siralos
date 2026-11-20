@@ -1371,7 +1371,17 @@ open there; the candidate itself was not exercised in-repo; no concurrent
 process interleaving beyond the deterministic substitution and hold cases; and
 edit approval and checkpoint integration was not exercised.
 
-**A one-time outside-folder read is now proven on Windows x86-64, tests only.**
+**A one-time outside-folder read is now available in the Windows
+`--permissions` scoped session, promoted from the fixture.** The scoped session
+exposes `outside.request` and `outside.read`. `outside.request` asks the user
+for one exact absolute path in trusted terminal input, prepares one held-file
+handle, and returns only an opaque resource identifier; selecting the file
+performs no read. `outside.read` previews the requesting tool, the full verified
+target, `Operation: Read`, and `Scope: Once`, then requires one-time approval.
+Deny or Esc releases the prepared request with zero content reads, and a spent
+identifier cannot prompt or read again. The host path stays in trusted UI; it
+never enters provider messages or tool results. The fixture proof below remains
+the regression surface for the held-handle verification.
 The fixture opens and retains the trusted external parent by path, then opens
 the leaf relative to that parent handle with no-follow and delete sharing
 withheld. It verifies the opened object through the same handle for a reparse
@@ -1386,9 +1396,10 @@ before approval. One pending slot is enforced, so a second preparation is
 refused. The original workspace root is used only to establish the outside
 boundary: its list, search, and read authority are unchanged.
 
-The fixture-only `outside.read` tool requires approval. Its `ApprovalPreview`
-is the only place the verified absolute target appears (`Target:`,
-`Operation: Read`, `Scope: Once`, and the metadata size). Provider requests,
+The `outside.read` tool requires approval. Its `ApprovalPreview`
+is the only place the verified absolute target appears (`Tool: outside.read`,
+`Target:`, `Operation: Read`, `Scope: Once`, and the metadata size). Provider
+requests,
 tool results, result summaries, and denial text carry the identifier and no
 path. The core ledger binds the tool name, canonical input (the identifier),
 and task revision; the one pending slot binds that same request to the retained
@@ -1459,11 +1470,13 @@ a guarded open when an existing handle already has DELETE access
 so preparation fails closed rather than proceeding without the guard; the
 handle-path recheck is supplementary to the delete-sharing guard, and the
 poisoned-path simulation is its direct check; decline settlement is exercised
-by the scripted resolver and the fixture dispatch lifecycle, not live terminal
-approval (a promoted route would need an equivalent Host dispatch hook); and
+by the scripted resolver and the worker's settlement wrapper, not by live
+terminal approval; and
 session-wide grants, revocation of retained context, and outside-folder edits
-remain later slices. The route stays test-only under `#[cfg(test)]` with a
-Windows gate (`#![cfg(windows)]`) and no CLI registration.
+remain later slices. The route is now the Windows scoped production path; the
+fixture remains its regression surface. The path prompt is trusted terminal
+input, the worker installs the approval settlement wrapper, and the ordinary
+CLI has no outside route.
 
 **A Windows x86-64 fixture now covers Read revocation between completed
 turns.** `read_revocation_between_completed_turns_drops_old_context` drives one
@@ -1500,10 +1513,11 @@ rechecking restores inheritance, and one folder counts once.
 The accepted policy passes as one session-lifetime `ReadPolicy` through the TUI
 worker into `compose_session`. The scoped session opens the launch folder once,
 binds the handle-bound `read`, `workspace.list`, and `workspace.search` tools
-to clones of that handle and the policy, and registers only those three tools.
-The handle-bound adapters and their cap/winx/windows-sys dependencies are now
-Windows production code; ADR 0041 still permits exactly one unsafe-waiver
-file. The scoped composition starts with fresh history and built-in read-only
+to clones of that handle and the policy, and registers those three workspace
+tools plus the opt-in `outside.request` and `outside.read` tools. The
+outside path prompt and one-time Read are described below. The handle-bound
+adapters and their cap/winx/windows-sys dependencies are now Windows production
+code; ADR 0041 still permits exactly one unsafe-waiver file. The scoped composition starts with fresh history and built-in read-only
 guidance and omits workspace skill bodies, context scanning, module
 declarations/feeds, and replay content. An applied profile that requests
 `replay = true` is refused before a credential is resolved or a provider is
@@ -1545,22 +1559,33 @@ listing, and returned search matches only for `private-notes/note.txt` and
 `public.txt`. The follow-up request carried the typed successful `c2` public
 content and `c6` sibling content. The private-file, folder-child, late-child,
 and selected Skill markers appeared in no captured provider message or system
-text. The scoped composition exposed exactly the three read tools, no context,
-module, or replay surface, the active-scope notice, and a refused `/rebuild`; it
-applied a `skills = ["alpha"]` profile while omitting the skill body, drove the
-picker's denied and allowed reads through the composed registry with a scripted
-provider, and refused an applied `replay = true` profile before entering the
-session callback. The Esc key maps to cancel before a policy is returned. The
-live interactive terminal flow was not driven by this automated run (the
-non-TTY invocation refused as required); the picker render/input and the
-scoped composition are covered by the test backend. The workspace `Cargo.lock`
-was unchanged and the harness lock moved its cap crates to the pinned 4.0.2
-set. Phase 2a stays open; live explorer controls, outside-file grants,
-revocation, and persisted rules remain later slices.
+text.
+
+Observed on Windows x86-64: the composed scoped session prepared one external
+file through the trusted path resolver; the approval preview rendered the
+requesting tool, full verified target, `Operation: Read`, and `Scope: Once`;
+one approved call read the held file once, and a second call with the spent
+identifier was denied without another prompt or read. A second composed case
+denied the approval and settled the prepared request with zero content reads.
+The path exchange delivered a trusted path to the blocked hook and a blank
+delivery cancelled it; the TUI event pump diverted the path request to trusted
+input instead of the transcript or a provider answer. The scoped composition
+exposed exactly the three workspace read tools plus the two outside tools, no
+context, module, or replay surface, the active-scope notice, and a refused
+`/rebuild`; it applied a `skills = ["alpha"]` profile while omitting the skill
+body, drove the picker's denied and allowed reads through the composed registry
+with a scripted provider, and refused an applied `replay = true` profile before
+entering the session callback. The Esc key maps to cancel before a policy is
+returned. The live interactive terminal flow was not driven by this automated
+run (the non-TTY invocation refused as required); the picker render/input and
+the scoped composition are covered by the test backend. The workspace
+`Cargo.lock` was unchanged and the harness lock moved its cap crates to the
+pinned 4.0.2 set. Phase 2a stays open; live explorer controls, outside-folder
+edits, broader grants, revocation, and persisted rules remain later slices.
 
 _Verification._ `npm run check` passes end to end on this tree (siralos-adapters
-596 with 1 ignored, domain-conformance 28, siralos-cli 454, siralos-core 686,
-siralos-harness 80 with 2 ignored — 1,844 passed, 3 ignored, 0 failed), and
+598 with 1 ignored, domain-conformance 28, siralos-cli 458, siralos-core 686,
+siralos-harness 80 with 2 ignored — 1,850 passed, 3 ignored, 0 failed), and
 `npm run check:differential` holds **351/351 applicable required** v92 parity
 with four explicit platform skips and one accepted informational deviation.
 

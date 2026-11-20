@@ -6279,6 +6279,102 @@ fn exchange_delivers_verdict_to_a_blocked_hook() {
 }
 
 #[test]
+fn exchange_delivers_trusted_path_to_a_blocked_hook() {
+    use super::ApprovalExchange;
+    let (events, event_rx) = std::sync::mpsc::sync_channel(8);
+    let exchange = ApprovalExchange::new(
+        events,
+        std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+    );
+    let worker = exchange.clone();
+    let handle = std::thread::spawn(move || {
+        worker.request_path_blocking("outside.request")
+    });
+    let mut announced = None;
+    for _ in 0..1000 {
+        if let Ok(event) = event_rx.try_recv() {
+            announced = Some(event);
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    assert!(matches!(
+        announced,
+        Some(crate::session_worker::WorkerEvent::OutsidePathRequest {
+            id: 0,
+            ..
+        })
+    ));
+    assert!(
+        exchange.deliver_path(0, Some("C:\\trusted\\file.txt".to_owned()))
+    );
+    assert_eq!(
+        handle.join().expect("hook thread joins"),
+        Some("C:\\trusted\\file.txt".to_owned())
+    );
+    assert!(!exchange.deliver_path(0, None), "spent id stays silent");
+
+    let (events, event_rx) = std::sync::mpsc::sync_channel(8);
+    let exchange = ApprovalExchange::new(
+        events,
+        std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+    );
+    let worker = exchange.clone();
+    let handle = std::thread::spawn(move || {
+        worker.request_path_blocking("outside.request")
+    });
+    let mut announced = None;
+    for _ in 0..1000 {
+        if let Ok(event) = event_rx.try_recv() {
+            announced = Some(event);
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    assert!(matches!(
+        announced,
+        Some(crate::session_worker::WorkerEvent::OutsidePathRequest {
+            id: 0,
+            ..
+        })
+    ));
+    assert!(exchange.deliver_path(0, None));
+    assert_eq!(handle.join().expect("hook thread joins"), None);
+}
+
+#[test]
+fn pump_diverts_outside_path_request_to_trusted_input() {
+    use super::{Until, pump_worker};
+    let mut tui = ScriptedTui::new();
+    tui.answer(vec![crate::session_worker::WorkerEvent::OutsidePathRequest {
+        id: 9,
+        tool_name: "outside.request".to_owned(),
+    }]);
+    let mut progress = || false;
+    let mut reasoning = |_: &str| {};
+    let effects = pump_worker(
+        &mut tui.worker.source,
+        &mut tui.sink,
+        &tui.state,
+        &tui.pane,
+        &mut progress,
+        &mut reasoning,
+        Until::TurnFinished,
+    )
+    .expect("pump");
+    assert_eq!(effects.approval_pending, None);
+    assert!(effects.answer.is_none());
+    assert_eq!(tui.state.borrow().outside_path_pending, Some(9));
+    let transcript = tui.transcript();
+    assert!(
+        transcript.contains(
+            "Outside read request from outside.request: enter one absolute file path"
+        ),
+        "{transcript:?}"
+    );
+}
+
+#[test]
 fn exchange_detached_denies_and_stop_unblocks() {
     use super::ApprovalExchange;
     use siralos_core::tool::ApprovalVerdict;
@@ -7132,7 +7228,8 @@ mod scoped_read_permissions {
         ToolExecutionResult,
     };
     use siralos_core::tool::{
-        CapabilityId,
+        ApprovalRequest, ApprovalVerdict, CapabilityId,
+        SharedApprovalResolver,
         permission::{PermissionDecision, evaluate_permission},
     };
     use siralos_core::workspace::path::WorkspaceRelativePath;
@@ -7216,6 +7313,250 @@ mod scoped_read_permissions {
 
     fn capability() -> CapabilityId {
         CapabilityId::parse("workspace.read").expect("capability")
+    }
+
+    fn outside_provider() -> super::super::model::ScriptedProvider {
+        super::super::model::ScriptedProvider::dynamic(|request| {
+            let c1 =
+                request.messages.iter().find_map(|item| match item {
+                    ConversationItem::ToolResult {
+                        call_id, result, ..
+                    } if call_id == "c1" => Some(result),
+                    _ => None,
+                });
+            let c2 = request.messages.iter().any(|item| {
+                matches!(
+                    item,
+                    ConversationItem::ToolResult { call_id, .. }
+                        if call_id == "c2"
+                )
+            });
+            if c2 {
+                return vec![text("done"), completed()];
+            }
+            if let Some(ToolExecutionResult::Success { output, .. }) = c1 {
+                if let Some(id) = output["resource"].as_str() {
+                    let input = json!({"resource": id});
+                    return vec![
+                        call("c2", "outside.read", input.clone()),
+                        call("c3", "outside.read", input),
+                        completed(),
+                    ];
+                }
+            }
+            vec![call("c1", "outside.request", json!({})), completed()]
+        })
+    }
+
+    #[test]
+    fn scoped_composition_reads_one_prepared_outside_file_once() {
+        let root = fixture("scoped-outside-approved");
+        let external = std::env::temp_dir()
+            .join(super::super::unique_scratch_name("outside-approved"));
+        let _ = remove_dir_all(&external);
+        create_dir_all(&external).expect("external directory");
+        write(external.join("outside.txt"), b"outside contents\n")
+            .expect("outside file");
+        let target = external.join("outside.txt");
+        let target_text = target.to_string_lossy().to_string();
+        let provider = outside_provider();
+        let requests = provider.requests();
+        super::super::session::compose_session_with_scope_for_test(
+            InteractiveOptions {
+                workspace_root: Some(&root),
+                config_path: None,
+            },
+            Some(super::super::SessionReadScope {
+                denied_items: 0,
+                policy: siralos_core::tool::permission::ReadPolicy::allow_all(
+                ),
+            }),
+            provider,
+            |mut session| {
+                let host = session.outside_host_clone().expect("outside host");
+                let path = target_text.clone();
+                session.set_outside_path_resolver(std::rc::Rc::new(
+                    move |_| Some(path.clone()),
+                ));
+                let prompts =
+                    std::rc::Rc::new(std::cell::RefCell::new(Vec::<
+                        ApprovalRequest,
+                    >::new(
+                    )));
+                let seen = std::rc::Rc::clone(&prompts);
+                session
+                    .set_approval_resolver(SharedApprovalResolver::new(
+                        move |request| {
+                            seen.borrow_mut().push(request.clone());
+                            ApprovalVerdict::Approve
+                        },
+                    ))
+                    .expect("install approval resolver");
+                crate::session_worker::WorkerSession::send_prompt(
+                    &mut session,
+                    "read the prepared outside file",
+                )
+                .expect("prompt");
+                while crate::session_worker::WorkerSession::poll_event(
+                    &mut session,
+                )
+                .is_some()
+                {}
+
+                let prepared = result(session.application.history(), "c1");
+                let ToolExecutionResult::Success { output, .. } = prepared
+                else {
+                    panic!("outside.request must prepare: {prepared:?}");
+                };
+                assert!(
+                    output["resource"]
+                        .as_str()
+                        .expect("resource")
+                        .starts_with("outside-resource-")
+                );
+                let read = result(session.application.history(), "c2");
+                let ToolExecutionResult::Success { output, .. } = read else {
+                    panic!("approved outside read must succeed: {read:?}");
+                };
+                assert!(
+                    output["content"]
+                        .as_str()
+                        .expect("content")
+                        .contains("outside contents")
+                );
+                assert!(matches!(
+                    result(session.application.history(), "c3"),
+                    ToolExecutionResult::Denied { .. }
+                ));
+                assert_eq!(prompts.borrow().len(), 1, "one approval");
+                let request = &prompts.borrow()[0];
+                assert_eq!(request.tool_name, "outside.read");
+                assert!(
+                    request
+                        .preview
+                        .lines
+                        .iter()
+                        .any(|line| line == "Tool: outside.read")
+                );
+                let target_line = request
+                    .preview
+                    .lines
+                    .iter()
+                    .find(|line| line.starts_with("Target: "))
+                    .expect("target line");
+                assert!(target_line.contains("outside.txt"));
+                assert!(!target_line.trim_end().ends_with("Target: "));
+                assert!(
+                    request
+                        .preview
+                        .lines
+                        .iter()
+                        .any(|line| line == "Operation: Read")
+                );
+                assert!(
+                    request
+                        .preview
+                        .lines
+                        .iter()
+                        .any(|line| line == "Scope: Once")
+                );
+                let rendered =
+                    super::super::render_approval_request(request).join("\n");
+                assert!(rendered.contains("Read outside-folder resource"));
+                assert!(rendered.contains("Tool: outside.read"));
+                assert!(rendered.contains("Operation: Read"));
+                assert!(rendered.contains("Scope: Once"));
+                assert!(rendered.contains("outside.txt"));
+                for request in requests.borrow().iter() {
+                    assert!(
+                        !format!("{request:?}").contains("outside.txt"),
+                        "the provider request must not carry the host path"
+                    );
+                }
+                let _ = host;
+            },
+        )
+        .expect("scoped outside composition");
+        let _ = remove_dir_all(external);
+        let _ = remove_dir_all(root);
+    }
+
+    #[test]
+    fn scoped_composition_denies_one_outside_read_without_reading() {
+        let root = fixture("scoped-outside-denied");
+        let external = std::env::temp_dir()
+            .join(super::super::unique_scratch_name("outside-denied"));
+        let _ = remove_dir_all(&external);
+        create_dir_all(&external).expect("external directory");
+        write(external.join("outside.txt"), b"outside contents\n")
+            .expect("outside file");
+        let target = external.join("outside.txt");
+        let target_text = target.to_string_lossy().to_string();
+        let provider = outside_provider();
+        let requests = provider.requests();
+        super::super::session::compose_session_with_scope_for_test(
+            InteractiveOptions {
+                workspace_root: Some(&root),
+                config_path: None,
+            },
+            Some(super::super::SessionReadScope {
+                denied_items: 0,
+                policy: siralos_core::tool::permission::ReadPolicy::allow_all(
+                ),
+            }),
+            provider,
+            |mut session| {
+                let host = session.outside_host_clone().expect("outside host");
+                let path = target_text.clone();
+                session.set_outside_path_resolver(std::rc::Rc::new(
+                    move |_| Some(path.clone()),
+                ));
+                let prompts =
+                    std::rc::Rc::new(std::cell::RefCell::new(Vec::<
+                        ApprovalRequest,
+                    >::new(
+                    )));
+                let seen = std::rc::Rc::clone(&prompts);
+                let deny_host = host.clone();
+                session
+                    .set_approval_resolver(SharedApprovalResolver::new(
+                        move |request| {
+                            seen.borrow_mut().push(request.clone());
+                            deny_host.settle_unspent();
+                            ApprovalVerdict::Deny
+                        },
+                    ))
+                    .expect("install approval resolver");
+                crate::session_worker::WorkerSession::send_prompt(
+                    &mut session,
+                    "read the prepared outside file",
+                )
+                .expect("prompt");
+                while crate::session_worker::WorkerSession::poll_event(
+                    &mut session,
+                )
+                .is_some()
+                {}
+
+                assert!(matches!(
+                    result(session.application.history(), "c2"),
+                    ToolExecutionResult::Denied { message }
+                        if message.contains("denied")
+                ));
+                assert!(matches!(
+                    result(session.application.history(), "c3"),
+                    ToolExecutionResult::Denied { .. }
+                ));
+                assert_eq!(prompts.borrow().len(), 1, "one denial");
+                assert_eq!(prompts.borrow()[0].tool_name, "outside.read");
+                for request in requests.borrow().iter() {
+                    assert!(!format!("{request:?}").contains("outside.txt"));
+                }
+            },
+        )
+        .expect("scoped outside denial");
+        let _ = remove_dir_all(external);
+        let _ = remove_dir_all(root);
     }
 
     #[test]
@@ -7354,7 +7695,13 @@ mod scoped_read_permissions {
                 names.sort_unstable();
                 assert_eq!(
                     names,
-                    vec!["read", "workspace.list", "workspace.search"]
+                    vec![
+                        "outside.read",
+                        "outside.request",
+                        "read",
+                        "workspace.list",
+                        "workspace.search"
+                    ]
                 );
                 assert!(!session.context_system_enabled);
                 assert!(session.context_control.is_none());

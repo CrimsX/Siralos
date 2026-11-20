@@ -9,8 +9,9 @@ use super::{
     DEFAULT_REVIEW_PROVIDER_ID, EditTool, EffectiveRunPolicy, FlushError,
     FlushOutcome, HostCredential, HostProvider, InteractiveError,
     InteractiveOptions, ModuleHost, ModuleLifecycle, ModuleManifest,
-    PermissionPolicy, ProjectionService, Rc, ReadTool, RecordedReplayProvider,
-    ReplayStoreLoadError, RetainingReplayRecorder, SCOPED_SYSTEM_INSTRUCTIONS,
+    PermissionPolicy, PermissionRule, PolicyRule, ProjectionService, Rc,
+    ReadTool, RecordedReplayProvider, ReplayStoreLoadError,
+    RetainingReplayRecorder, SCOPED_SYSTEM_INSTRUCTIONS,
     SIRALOS_SYSTEM_INSTRUCTIONS, SegmentInput, SessionProvider,
     SessionReadScope, SiralosApplication, Stability, ToolLoopEvent,
     ToolRegistry, UiFeedInputs, WorkspaceListTool, WorkspaceProfileLoad,
@@ -90,6 +91,9 @@ pub(crate) struct SessionComposition<'a> {
     /// tests. The model-facing tools hold their own clone of the policy; this
     /// copy never grants anything.
     pub(super) read_scope: Option<SessionReadScope>,
+    /// The shared host for the opt-in one-time outside read.
+    #[cfg(windows)]
+    pub(super) outside_host: Option<siralos_adapters::tool::OutsideReadHost>,
     /// Host application over the session provider.
     pub(super) application: SiralosApplication<'a, SessionProvider>,
     /// The live session provider behind the application borrow. A `/model`
@@ -241,6 +245,12 @@ impl crate::session_worker::WorkerSession for SessionComposition<'_> {
                 session,
                 &mut self.context_history_len,
             );
+        }
+        #[cfg(windows)]
+        if let Some(host) = &self.outside_host {
+            // A prepared request that the model did not spend in this turn is
+            // released with the turn; no handle outlives the decision.
+            host.settle_unspent();
         }
     }
     fn poll_event(&mut self) -> Option<siralos_core::tool::ToolLoopEvent> {
@@ -675,6 +685,26 @@ impl crate::session_worker::WorkerSession for SessionComposition<'_> {
 }
 
 impl SessionComposition<'_> {
+    /// Install the trusted-UI prompt used by the opt-in outside request.
+    #[cfg(windows)]
+    pub(crate) fn set_outside_path_resolver(
+        &self,
+        resolver: siralos_adapters::tool::OutsidePathResolver,
+    ) {
+        if let Some(host) = &self.outside_host {
+            host.set_path_resolver(resolver);
+        }
+    }
+
+    /// Clone the outside-read host for the approval resolver.
+    #[cfg(windows)]
+    #[must_use]
+    pub(crate) fn outside_host_clone(
+        &self,
+    ) -> Option<siralos_adapters::tool::OutsideReadHost> {
+        self.outside_host.clone()
+    }
+
     fn invalidate_live_authority(&mut self) {
         self.authority_revoked = true;
         self.credential_present = false;
@@ -823,15 +853,18 @@ fn compose_session_with_scope_inner<R>(
             .map_err(InteractiveError::CurrentDirectory)?,
     };
     let workspace_root = resolve_workspace_root(&workspace_root)?;
+    #[cfg(windows)]
+    let mut outside_host = None;
     let mut tools: Vec<Box<dyn siralos_core::tool::Tool>> =
         if let Some(scope) = &scope {
             #[cfg(windows)]
             {
-                siralos_adapters::tool::ScopedToolset::new(
+                let toolset = siralos_adapters::tool::ScopedToolset::new(
                     &workspace_root,
                     scope.policy.clone(),
-                )?
-                .into_tools()
+                )?;
+                outside_host = Some(toolset.outside_host());
+                toolset.into_tools()
             }
             #[cfg(not(windows))]
             {
@@ -912,7 +945,26 @@ fn compose_session_with_scope_inner<R>(
     // Host's own, and a refused or invalid profile is simply not applied
     // with a truthful diagnostic (C3). `/reload` recomposes through the
     // same [`declare_and_compose_profile`] below — one composition path.
-    let host_rules = session_host_rules();
+    let mut host_rules = session_host_rules();
+    if scoped {
+        // The scoped Windows session exposes prepare-on-user-path and a
+        // one-time approval-gated read. The prepare call itself reads no
+        // bytes; the read capability is Ask so the approval gate runs.
+        host_rules.push(PolicyRule {
+            capability: siralos_core::tool::CapabilityId::parse(
+                "outside.request",
+            )
+            .expect("outside.request is a valid capability id"),
+            rule: PermissionRule::Allow,
+        });
+        host_rules.push(PolicyRule {
+            capability: siralos_core::tool::CapabilityId::parse(
+                "outside.read",
+            )
+            .expect("outside.read is a valid capability id"),
+            rule: PermissionRule::Ask,
+        });
+    }
     let profile_snapshot = load_workspace_profile_snapshot(&workspace_root);
     let loaded_profile = approve_workspace_profile(
         &profile_snapshot,
@@ -1371,6 +1423,8 @@ fn compose_session_with_scope_inner<R>(
         policy,
         scoped,
         read_scope: scope,
+        #[cfg(windows)]
+        outside_host,
         application,
         live_provider: &session_provider,
         hosts,

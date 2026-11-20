@@ -30,6 +30,8 @@ pub mod ui_feeds;
 pub mod workspace;
 
 pub use paths::state_dir;
+#[cfg(windows)]
+pub use tool::outside_read::OutsidePathResolver;
 
 /// Test-only helpers shared by this crate's test modules.
 ///

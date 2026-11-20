@@ -142,6 +142,8 @@ where
             policy,
             scoped: _,
             read_scope: _,
+            #[cfg(windows)]
+                outside_host: _,
             mut application,
             live_provider,
             mut hosts,

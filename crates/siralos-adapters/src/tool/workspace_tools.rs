@@ -1043,6 +1043,9 @@ pub struct ScopedToolset {
     read: ScopedReadTool,
     list: ScopedListTool,
     search: ScopedSearchTool,
+    outside_host: crate::tool::OutsideReadHost,
+    outside_request: crate::tool::OutsideRequestTool,
+    outside_read: crate::tool::OutsideReadTool,
 }
 
 #[cfg(windows)]
@@ -1078,14 +1081,43 @@ impl ScopedToolset {
             clone(&workspace)?,
             policy.clone(),
         )?;
-        let search =
-            ScopedSearchTool::with_workspace(root, workspace, policy)?;
-        Ok(Self { read, list, search })
+        let search = ScopedSearchTool::with_workspace(
+            root,
+            clone(&workspace)?,
+            policy,
+        )?;
+        let outside_host = crate::tool::OutsideReadHost::new();
+        let outside_request = crate::tool::OutsideRequestTool::new(
+            outside_host.clone(),
+            workspace,
+        );
+        let outside_read =
+            crate::tool::OutsideReadTool::new(outside_host.clone());
+        Ok(Self {
+            read,
+            list,
+            search,
+            outside_host,
+            outside_request,
+            outside_read,
+        })
     }
 
-    /// Consume the set into the three model-facing tools.
+    /// The shared outside-read host, for the worker's trusted UI resolver.
+    #[must_use]
+    pub fn outside_host(&self) -> crate::tool::OutsideReadHost {
+        self.outside_host.clone()
+    }
+
+    /// Consume the set into the model-facing tools.
     pub fn into_tools(self) -> Vec<Box<dyn Tool>> {
-        vec![Box::new(self.read), Box::new(self.list), Box::new(self.search)]
+        vec![
+            Box::new(self.read),
+            Box::new(self.list),
+            Box::new(self.search),
+            Box::new(self.outside_request),
+            Box::new(self.outside_read),
+        ]
     }
 }
 

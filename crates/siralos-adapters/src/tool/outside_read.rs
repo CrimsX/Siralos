@@ -11,7 +11,7 @@
 //! tested Windows host. The model receives only a fresh opaque identifier; no
 //! ambient pathname is accepted from the model.
 //!
-//! One fixture-only tool asks for a one-time approval. Its preview is the only
+//! One production tool asks for a one-time approval. Its preview is the only
 //! place the verified absolute target path appears: the provider input carries
 //! the identifier, the tool result carries the identifier, and the denial
 //! messages carry neither. The Host ledger binds the tool name, canonical
@@ -24,14 +24,18 @@
 //!
 //! The route never widens the workspace: the original root (and its list,
 //! search, and read authority) is used only to establish the outside
-//! boundary. This module is compiled only for tests.
+//! boundary. The production Windows scoped session exposes `outside.request`
+//! (the user types one exact path in trusted UI) and `outside.read` (the
+//! existing one-time approval and held-handle read).
 
 #![cfg(windows)]
 
 use std::cell::RefCell;
 use std::fs::File;
+use std::os::windows::fs::OpenOptionsExt as StdOpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use cap_fs_ext::OpenOptionsFollowExt;
 use cap_primitives::fs::FollowSymlinks;
@@ -58,16 +62,33 @@ use super::workspace_tools::map_read_outcome;
 
 /// The fixture capability the approval policy addresses.
 const CAPABILITY: &str = "outside.read";
+/// The prepare-only capability; it only asks the trusted UI for a path.
+const REQUEST_CAPABILITY: &str = "outside.request";
 
 /// Windows sharing flags: the retained parent and leaf handles share read and
 /// write but never delete, so another writer cannot repoint the displayed name
 /// while the request is pending.
 const FILE_SHARE_READ: u32 = 0x0000_0001;
 const FILE_SHARE_WRITE: u32 = 0x0000_0002;
+/// Open a directory rather than a file with `std::fs::OpenOptions`.
+const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+
+/// Open the trusted external parent with delete sharing withheld.
+fn open_protected_dir(path: &Path) -> std::io::Result<Dir> {
+    let mut options = std::fs::OpenOptions::new();
+    options
+        .read(true)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS);
+    options.open(path).map(Dir::from_std_file)
+}
+
+/// The trusted-UI callback that asks the user for one exact external file.
+pub type OutsidePathResolver = Rc<dyn Fn(&str) -> Option<String>>;
 
 /// Why trusted preparation refused to create a resource.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum PrepareRefusal {
+pub enum PrepareRefusal {
     /// A request is already pending; the fixture keeps one slot.
     RequestPending,
     /// The supplied name is not one validated normal component.
@@ -87,6 +108,42 @@ enum PrepareRefusal {
     /// The handle-derived name or path did not match the supplied name, or the
     /// full path is not exact UTF-8 text.
     NameMismatch,
+    /// No trusted terminal path prompt is installed.
+    PromptUnavailable,
+}
+
+impl PrepareRefusal {
+    /// A safe, path-free message for the model-facing result.
+    #[must_use]
+    pub fn message(self) -> &'static str {
+        match self {
+            Self::RequestPending => {
+                "An outside read request is already pending for this session."
+            }
+            Self::InvalidName => {
+                "The selected path is not one exact file path."
+            }
+            Self::ParentUnavailable => {
+                "The selected file's parent folder cannot be opened."
+            }
+            Self::NotRegular => "The selected path is not a regular file.",
+            Self::LinkOrReparse => {
+                "The selected path is a link or reparse point."
+            }
+            Self::OutsideWorkspace => {
+                "The selected file is not outside the workspace."
+            }
+            Self::ProtectedName => {
+                "The selected file is protected from model inspection."
+            }
+            Self::NameMismatch => {
+                "The selected file's identity could not be verified."
+            }
+            Self::PromptUnavailable => {
+                "No trusted outside-file prompt is available."
+            }
+        }
+    }
 }
 
 /// One prepared, not yet approved outside read.
@@ -95,6 +152,7 @@ struct PreparedRead {
     /// object the approval preview describes.
     file: File,
     /// The name derived from the parent and leaf handles.
+    #[cfg(test)]
     verified_name: String,
     /// The handle-derived absolute path used by preparation, preview, and
     /// execution.
@@ -117,15 +175,60 @@ struct HostState {
     pending: Option<PendingRequest>,
     hard_denied: bool,
     reads: usize,
+    path_resolver: Option<OutsidePathResolver>,
 }
 
-/// Host-owned outside-resource state shared with the fixture-only tool.
+/// Host-owned outside-resource state shared with the scoped Windows tools.
 #[derive(Clone, Default)]
-struct OutsideReadHost(Rc<RefCell<HostState>>);
+pub struct OutsideReadHost(Rc<RefCell<HostState>>);
 
 impl OutsideReadHost {
-    fn new() -> Self {
+    /// A fresh host with no pending request.
+    #[must_use]
+    pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Install the trusted-UI path prompt used by `outside.request`.
+    pub fn set_path_resolver(&self, resolver: OutsidePathResolver) {
+        self.0.borrow_mut().path_resolver = Some(resolver);
+    }
+
+    /// Ask the trusted UI for one exact external file, then prepare it.
+    pub fn prepare_from_trusted_prompt(
+        &self,
+        workspace: &Dir,
+        tool_name: &str,
+    ) -> Result<String, PrepareRefusal> {
+        let resolver = {
+            let state = self.0.borrow();
+            state.path_resolver.clone()
+        }
+        .ok_or(PrepareRefusal::PromptUnavailable)?;
+        let selected = resolver(tool_name)
+            .filter(|path| !path.trim().is_empty())
+            .ok_or(PrepareRefusal::InvalidName)?;
+        self.prepare_path(workspace, Path::new(selected.trim()))
+    }
+
+    /// Open one user-selected absolute file through its protected parent
+    /// handle and prepare it.
+    pub fn prepare_path(
+        &self,
+        workspace: &Dir,
+        path: &Path,
+    ) -> Result<String, PrepareRefusal> {
+        if !path.is_absolute() {
+            return Err(PrepareRefusal::InvalidName);
+        }
+        let parent = path.parent().ok_or(PrepareRefusal::InvalidName)?;
+        let file_name = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .ok_or(PrepareRefusal::InvalidName)?;
+        let parent_dir = open_protected_dir(parent)
+            .map_err(|_| PrepareRefusal::ParentUnavailable)?;
+        self.prepare(workspace, &parent_dir, file_name)
     }
 
     /// Prepare one external file and return its fresh opaque identifier.
@@ -226,7 +329,11 @@ impl OutsideReadHost {
 
         let policy_revision = self.0.borrow().policy_revision;
         // Fresh and opaque: a process-local counter, never a path or name.
-        let id = format!("outside-resource-{}", crate::test_support::unique());
+        static NEXT_ID: AtomicU64 = AtomicU64::new(0);
+        let id = format!(
+            "outside-resource-{}",
+            NEXT_ID.fetch_add(1, Ordering::Relaxed)
+        );
         let mut state = self.0.borrow_mut();
         debug_assert!(state.pending.is_none());
         state.hard_denied = false;
@@ -234,6 +341,7 @@ impl OutsideReadHost {
             id: id.clone(),
             prepared: PreparedRead {
                 file,
+                #[cfg(test)]
                 verified_name: derived.as_str().to_owned(),
                 trusted_path,
                 policy_revision,
@@ -243,14 +351,17 @@ impl OutsideReadHost {
         Ok(id)
     }
 
+    #[cfg(test)]
     fn pending_len(&self) -> usize {
         usize::from(self.0.borrow().pending.is_some())
     }
 
+    #[cfg(test)]
     fn reads(&self) -> usize {
         self.0.borrow().reads
     }
 
+    #[cfg(test)]
     fn trusted_path(&self, id: &str) -> Option<PathBuf> {
         self.0
             .borrow()
@@ -261,6 +372,7 @@ impl OutsideReadHost {
     }
 
     /// The exact UTF-8 target text, derived from the stored `PathBuf`.
+    #[cfg(test)]
     fn trusted_path_text(&self, id: &str) -> Option<String> {
         let state = self.0.borrow();
         state
@@ -271,6 +383,7 @@ impl OutsideReadHost {
             .map(str::to_owned)
     }
 
+    #[cfg(test)]
     fn verified_name(&self, id: &str) -> Option<String> {
         self.0
             .borrow()
@@ -282,6 +395,7 @@ impl OutsideReadHost {
 
     /// Test-only direct-adapter simulation: replace the displayed path with
     /// one the retained handle does not match, so execution must refuse.
+    #[cfg(test)]
     fn poison_path(&self, id: &str) {
         let mut state = self.0.borrow_mut();
         if let Some(pending) = state.pending.as_mut() {
@@ -297,7 +411,7 @@ impl OutsideReadHost {
     /// Settle any unspent request. The trusted dispatch lifecycle calls this
     /// after every response, whether the tool ran, was denied, or the response
     /// was cancelled before execution.
-    fn settle_unspent(&self) {
+    pub fn settle_unspent(&self) {
         let mut state = self.0.borrow_mut();
         state.pending = None;
         state.hard_denied = false;
@@ -305,6 +419,7 @@ impl OutsideReadHost {
 
     /// A hard Host denial of the pending request: it never prompts, and
     /// execution refuses even a pre-recorded ledger approval.
+    #[cfg(test)]
     fn hard_deny(&self, id: &str) {
         let mut state = self.0.borrow_mut();
         if state.pending.as_ref().is_some_and(|pending| pending.id == id) {
@@ -314,19 +429,86 @@ impl OutsideReadHost {
 
     /// Advance the fixture-local policy revision. The pending request becomes
     /// stale; presentation and execution refuse it.
+    #[cfg(test)]
     fn advance_policy_revision(&self) {
         self.0.borrow_mut().policy_revision += 1;
     }
 }
 
-/// Fixture-only approval-gated tool over prepared outside resources.
-struct OutsideReadTool {
+/// Prepare one external file from a trusted-UI path prompt. This tool never
+/// reads bytes and never sees the path in model-facing input or output.
+pub struct OutsideRequestTool {
+    host: OutsideReadHost,
+    workspace: Dir,
+    capability: CapabilityId,
+}
+
+impl OutsideRequestTool {
+    /// Build the request tool over the shared host and workspace handle.
+    #[must_use]
+    pub fn new(host: OutsideReadHost, workspace: Dir) -> Self {
+        Self {
+            host,
+            workspace,
+            capability: CapabilityId::parse(REQUEST_CAPABILITY)
+                .expect("request capability is valid"),
+        }
+    }
+}
+
+impl Tool for OutsideRequestTool {
+    fn definition(&self) -> ToolDefinition {
+        ToolDefinition {
+            name: REQUEST_CAPABILITY.to_owned(),
+            description: "Ask the user to identify one exact external file for a one-time read. The host prepares the selected file and returns an opaque resource identifier; selecting the file reads nothing.".to_owned(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {},
+                "additionalProperties": false
+            }),
+        }
+    }
+
+    fn capability(&self) -> &CapabilityId {
+        &self.capability
+    }
+
+    fn execute(
+        &self,
+        _input: &Value,
+        cancellation: CancellationSignal<'_>,
+    ) -> ToolExecutionResult {
+        if cancellation.is_cancelled() {
+            return ToolExecutionResult::Cancelled {
+                message: "Outside-file selection was cancelled.".to_owned(),
+            };
+        }
+        match self
+            .host
+            .prepare_from_trusted_prompt(&self.workspace, REQUEST_CAPABILITY)
+        {
+            Ok(id) => ToolExecutionResult::Success {
+                output: json!({"resource": id}),
+                summary: "Outside resource prepared for one-time approval."
+                    .to_owned(),
+            },
+            Err(refusal) => ToolExecutionResult::Denied {
+                message: refusal.message().to_owned(),
+            },
+        }
+    }
+}
+
+/// One-time approval-gated tool over prepared outside resources.
+pub struct OutsideReadTool {
     host: OutsideReadHost,
     capability: CapabilityId,
 }
 
 impl OutsideReadTool {
-    fn new(host: OutsideReadHost) -> Self {
+    /// Build the read tool over the shared host.
+    #[must_use]
+    pub fn new(host: OutsideReadHost) -> Self {
         Self {
             host,
             capability: CapabilityId::parse(CAPABILITY)
@@ -387,6 +569,7 @@ impl Tool for OutsideReadTool {
         Some(ApprovalPreview {
             title: "Read outside-folder resource".to_owned(),
             lines: vec![
+                format!("Tool: {CAPABILITY}"),
                 format!("Target: {}", prepared.trusted_path.to_str()?),
                 "Operation: Read".to_owned(),
                 "Scope: Once".to_owned(),
@@ -787,6 +970,13 @@ mod tests {
     }
 
     fn recorded_preview(request: &ApprovalRequest, path_text: &str) {
+        assert!(
+            request
+                .preview
+                .lines
+                .iter()
+                .any(|line| line == "Tool: outside.read")
+        );
         let expected = format!("Target: {path_text}");
         assert!(
             request.preview.lines.iter().any(|line| line == &expected),
@@ -824,6 +1014,107 @@ mod tests {
         let embedded = format!("target={path}");
         assert!(contains_path(&format!("{embedded:?}"), path));
         assert!(!contains_path("no path here", path));
+    }
+
+    #[test]
+    fn the_trusted_prompt_prepares_one_file_without_reading() {
+        let fixture = OutsideFixture::new("prompt-prepare");
+        let target = fixture.target.to_string_lossy().to_string();
+        let path = target.clone();
+        fixture.host.set_path_resolver(Rc::new(move |_| Some(path.clone())));
+        let tool = super::OutsideRequestTool::new(
+            fixture.host.clone(),
+            fixture.workspace_dir().try_clone().expect("workspace clone"),
+        );
+        let result =
+            tool.execute(&json!({}), CancellationToken::new().signal());
+        let (output, summary) = success(&result);
+        let id = output["resource"].as_str().expect("resource id");
+        assert!(id.starts_with("outside-resource-"));
+        assert!(!format!("{output:?}").contains(&target));
+        assert!(!summary.contains(&target));
+        assert_eq!(fixture.host.reads(), 0, "preparation reads no bytes");
+        assert_eq!(fixture.host.pending_len(), 1);
+        // A second prompt is refused while the prepared slot is pending.
+        let second =
+            tool.execute(&json!({}), CancellationToken::new().signal());
+        assert!(matches!(
+            second,
+            ToolExecutionResult::Denied { message }
+                if message.contains("already pending")
+        ));
+        fixture.host.settle_unspent();
+    }
+
+    #[test]
+    fn a_trusted_path_request_prepares_then_one_approved_read_runs() {
+        let fixture = OutsideFixture::new("prompt-approved");
+        let target = fixture.target.to_string_lossy().to_string();
+        let exposed = target.clone();
+        fixture
+            .host
+            .set_path_resolver(Rc::new(move |_| Some(exposed.clone())));
+        let request_tool = super::OutsideRequestTool::new(
+            fixture.host.clone(),
+            fixture.workspace_dir().try_clone().expect("workspace clone"),
+        );
+        let prepared = request_tool
+            .execute(&json!({}), CancellationToken::new().signal());
+        let (output, _) = success(&prepared);
+        let id = output["resource"].as_str().expect("resource id").to_owned();
+        let path_text =
+            fixture.host.trusted_path_text(&id).expect("trusted path");
+        assert_eq!(fixture.host.reads(), 0);
+        assert_eq!(fixture.host.pending_len(), 1);
+
+        let registry = fixture.registry();
+        let provider = ScriptProvider::new(vec![
+            vec![
+                tool_call("c1", json!({"resource": id.clone()})),
+                completed(),
+            ],
+            vec![
+                tool_call("c2", json!({"resource": id.clone()})),
+                completed(),
+            ],
+            vec![text("done"), completed()],
+        ]);
+        let mut app = SiralosApplication::new(
+            &provider,
+            &registry,
+            ask_policy(),
+            None,
+            None,
+        );
+        let prompts = Rc::new(Cell::new(0usize));
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let (count, requests) = (prompts.clone(), seen.clone());
+        app.set_approval_resolver(SharedApprovalResolver::new(
+            move |request| {
+                count.set(count.get() + 1);
+                requests.borrow_mut().push(request.clone());
+                ApprovalVerdict::Approve
+            },
+        ))
+        .expect("install resolver");
+        app.send_prompt("read the prepared file".to_owned()).expect("prompt");
+        drive_dispatch(&mut app, &fixture.host);
+
+        assert_eq!(prompts.get(), 1, "one approval");
+        assert_eq!(fixture.host.reads(), 1, "one held-handle read");
+        recorded_preview(&seen.borrow()[0], &path_text);
+        let (read, _) = success(result_in_history(app.history(), "c1"));
+        assert_eq!(read["content"].as_str(), Some("approved contents"));
+        assert!(!contains_path(&format!("{read:?}"), &target));
+        assert!(matches!(
+            result_in_history(app.history(), "c2"),
+            ToolExecutionResult::Denied { .. }
+        ));
+        assert_eq!(prompts.get(), 1, "reuse does not prompt again");
+        assert_eq!(fixture.host.reads(), 1, "reuse does not read again");
+        for request in provider.requests.borrow().iter() {
+            assert!(!contains_path(&format!("{request:?}"), &path_text));
+        }
     }
 
     #[test]
