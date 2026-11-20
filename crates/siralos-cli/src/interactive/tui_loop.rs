@@ -18,6 +18,104 @@ use super::{
     switch_model_via_worker, transient_status, write_profile_config_at,
 };
 
+/// Whether the running turn is suspended on trusted input or approval.
+/// Status requests and queued chat prompts wait until it settles.
+fn awaiting_user_input(state: &Rc<RefCell<TuiState>>) -> bool {
+    awaiting_user_input_state(&state.borrow())
+}
+
+fn awaiting_user_input_state(state: &TuiState) -> bool {
+    state.outside_path_pending.is_some()
+        || state
+            .pending_approval
+            .as_ref()
+            .and_then(|approval| approval.suspended_exchange_id())
+            .is_some()
+}
+
+/// Take one queued chat prompt only when no trusted input or approval owns
+/// the turn. The queue is left untouched while the worker is suspended.
+pub(super) fn take_queued_prompt(
+    state: &Rc<RefCell<TuiState>>,
+    queued: &mut std::collections::VecDeque<String>,
+) -> Option<String> {
+    if awaiting_user_input_state(&state.borrow()) {
+        None
+    } else {
+        queued.pop_front()
+    }
+}
+
+/// Whether an idle status restage may run at `now`: due, not busy, and not
+/// suspended on trusted path/approval input.
+pub(super) fn status_refresh_allowed(
+    state: &TuiState,
+    now: std::time::Instant,
+) -> bool {
+    !awaiting_user_input_state(state)
+        && state.busy_since.is_none()
+        && state.status_tick_due(now)
+}
+
+/// Edit the pending outside-path input without ordinary chat handling:
+/// no history navigation, palette, slash commands, or reasoning keys. Only
+/// text insertion and backspace reach the private buffer.
+pub(super) fn handle_outside_path_edit_key(
+    state: &mut TuiState,
+    key: crossterm::event::KeyEvent,
+) {
+    use crossterm::event::{KeyCode, KeyEventKind, KeyModifiers};
+    if key.kind != KeyEventKind::Press {
+        return;
+    }
+    match key.code {
+        KeyCode::Char(ch)
+            if !key
+                .modifiers
+                .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+        {
+            if state.input.len() + ch.len_utf8() <= crate::tui::MAX_INPUT_BYTES
+            {
+                state.input.push(ch);
+            }
+        }
+        KeyCode::Backspace => {
+            state.input.pop();
+        }
+        _ => {}
+    }
+}
+
+/// Append trusted pasted text to the path buffer, bounded to the same input
+/// ceiling as typed characters.
+pub(super) fn append_outside_path_text(state: &mut TuiState, text: &str) {
+    let mut remaining =
+        crate::tui::MAX_INPUT_BYTES.saturating_sub(state.input.len());
+    if remaining == 0 {
+        return;
+    }
+    let mut end = 0;
+    for (index, ch) in text.char_indices() {
+        if ch.len_utf8() > remaining {
+            break;
+        }
+        remaining -= ch.len_utf8();
+        end = index + ch.len_utf8();
+    }
+    state.input.push_str(&text[..end]);
+}
+
+/// Take the path typed for a pending outside request without touching prompt
+/// history or the transcript. Blank input is a cancellation.
+pub(super) fn take_outside_path_input(state: &mut TuiState) -> Option<String> {
+    state.outside_path_pending = None;
+    state.palette = None;
+    state.palette_selected = None;
+    let value = std::mem::take(&mut state.input);
+    let trimmed = value.trim();
+    if trimmed.is_empty() { None } else { Some(trimmed.to_owned()) }
+}
+
 /// UI panels refresh (ADR 0039 P4): entering the view (F2 arm)
 /// asks for one panel report; the pump arm stages the snapshot and
 /// clears nothing else. Returns whether a fetch ran (test seam; the
@@ -30,6 +128,11 @@ pub(super) fn refresh_panels_if_requested(
     progress: &mut dyn FnMut() -> bool,
     reasoning: &mut dyn FnMut(&str),
 ) -> bool {
+    if awaiting_user_input(state) {
+        // The worker is blocked in the path/approval exchange and serves no
+        // queue; keep the request pending until the turn settles.
+        return false;
+    }
     let refresh = {
         let mut guard = state.borrow_mut();
         if guard.panels_view && guard.panels_refresh_pending {
@@ -72,8 +175,7 @@ pub(super) fn stage_status_tick_if_due(
 ) -> bool {
     let due = {
         let guard = state.borrow();
-        guard.status_tick_due(std::time::Instant::now())
-            && guard.busy_since.is_none()
+        status_refresh_allowed(&guard, std::time::Instant::now())
     };
     if !due {
         return false;
@@ -892,6 +994,67 @@ fn run_interactive_tui_inner(
                                 break;
                             } else if tui_state
                                 .borrow()
+                                .outside_path_pending
+                                .is_some()
+                            {
+                                // A pending outside-file path owns the input
+                                // line. It never becomes a chat prompt, a
+                                // transcript line, or history entry. Esc and a
+                                // blank line cancel.
+                                let path_id = tui_state
+                                    .borrow()
+                                    .outside_path_pending
+                                    .expect("checked above");
+                                let mut state = tui_state.borrow_mut();
+                                let path = match key.code {
+                                    crossterm::event::KeyCode::Esc => {
+                                        state.outside_path_pending = None;
+                                        state.palette = None;
+                                        state.palette_selected = None;
+                                        state.input.clear();
+                                        None
+                                    }
+                                    crossterm::event::KeyCode::Enter => {
+                                        take_outside_path_input(&mut state)
+                                    }
+                                    _ => {
+                                        handle_outside_path_edit_key(
+                                            &mut state, key,
+                                        );
+                                        drop(state);
+                                        continue;
+                                    }
+                                };
+                                state.palette = None;
+                                state.palette_selected = None;
+                                drop(state);
+                                let delivered = worker
+                                    .source()
+                                    .approval_exchange()
+                                    .deliver_path(path_id, path);
+                                if delivered {
+                                    resume_suspended_turn(
+                                        worker.source(),
+                                        &mut sink,
+                                        &tui_state,
+                                        &pane_cache,
+                                        &mut progress,
+                                        &mut reasoning_sink,
+                                    )?;
+                                    // Paint the approval modal (or the settled
+                                    // turn) now; no extra key or resize.
+                                    draw_now();
+                                } else {
+                                    let _ = sink.write_all(
+                                        sanitize_for_display(
+                                            "outside-file delivery failed (details hidden)\n",
+                                        )
+                                        .as_bytes(),
+                                    );
+                                }
+                                continue;
+                            } else if tui_state
+                                .borrow()
                                 .pending_approval
                                 .as_ref()
                                 .and_then(|approval| approval.modal())
@@ -1055,6 +1218,17 @@ fn run_interactive_tui_inner(
                             }
                         }
                         crossterm::event::Event::Resize(_, _) => {}
+                        crossterm::event::Event::Paste(text)
+                            if tui_state
+                                .borrow()
+                                .outside_path_pending
+                                .is_some() =>
+                        {
+                            // Pasted path text belongs only to the pending
+                            // outside-file request.
+                            let mut state = tui_state.borrow_mut();
+                            append_outside_path_text(&mut state, &text);
+                        }
                         _ => {}
                     }
                     if should_exit_outer {
@@ -1074,14 +1248,17 @@ fn run_interactive_tui_inner(
             // Status strip restaging runs on every outer pass while
             // the loop is idle (ADR 0039 amendment 2026-10-20); the
             // due check makes it a cheap compare across ~50 ms polls.
-            stage_status_tick_if_due(
-                worker.source(),
-                &mut sink,
-                &tui_state,
-                &pane_cache,
-                &mut progress,
-                &mut reasoning_sink,
-            );
+            // A turn suspended on a path or approval owns no idle request.
+            if !awaiting_user_input(&tui_state) {
+                stage_status_tick_if_due(
+                    worker.source(),
+                    &mut sink,
+                    &tui_state,
+                    &pane_cache,
+                    &mut progress,
+                    &mut reasoning_sink,
+                );
+            }
             // Part B: a delivered tool-approval verdict resumes the
             // suspended turn. The modal is closed (verdict above) but
             // the exchange id is still armed; the resume helper clears
@@ -1288,7 +1465,9 @@ fn run_interactive_tui_inner(
                 // buffer boundary and thinking anchor truthful.
                 continue;
             }
-            if let Some(input_line) = pending_submits.pop_front() {
+            let next_input =
+                take_queued_prompt(&tui_state, &mut pending_submits);
+            if let Some(input_line) = next_input {
                 tui_state.borrow_mut().begin_turn(std::time::Instant::now());
                 // I3 & I6/I7: parse once, handle unknown honesty before dispatch
                 // through the single shared helper (decision 114 Q3 — both loops

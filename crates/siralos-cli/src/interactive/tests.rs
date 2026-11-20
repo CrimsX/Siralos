@@ -6279,6 +6279,103 @@ fn exchange_delivers_verdict_to_a_blocked_hook() {
 }
 
 #[test]
+fn queued_chat_prompts_wait_for_path_or_approval() {
+    let state = Rc::new(RefCell::new(super::TuiState::new()));
+    let mut queue = std::collections::VecDeque::from(vec![
+        "first prompt".to_owned(),
+        "second prompt".to_owned(),
+    ]);
+    state.borrow_mut().outside_path_pending = Some(8);
+    assert_eq!(super::tui_loop::take_queued_prompt(&state, &mut queue), None);
+    assert_eq!(queue.len(), 2, "the queued prompt is not consumed");
+    state.borrow_mut().outside_path_pending = None;
+    assert_eq!(
+        super::tui_loop::take_queued_prompt(&state, &mut queue).as_deref(),
+        Some("first prompt")
+    );
+    state.borrow_mut().pending_approval =
+        Some(crate::tui::PendingApproval::ToolApproval {
+            modal: crate::tui::ApprovalModal::new(vec!["req".to_owned()]),
+            exchange_id: 9,
+        });
+    assert_eq!(super::tui_loop::take_queued_prompt(&state, &mut queue), None);
+    assert_eq!(queue.len(), 1);
+}
+
+#[test]
+fn outside_path_typing_never_navigates_history_or_opens_palette() {
+    use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+    fn press(code: KeyCode) -> KeyEvent {
+        KeyEvent::new_with_kind(code, KeyModifiers::NONE, KeyEventKind::Press)
+    }
+    let mut state = super::TuiState::new();
+    state.prompt_history = vec!["secret chat prompt".to_owned()];
+    state.palette = None;
+    state.outside_path_pending = Some(3);
+    let typed = "C:\\tmp\\meeting@team.txt";
+    for ch in typed.chars() {
+        super::tui_loop::handle_outside_path_edit_key(
+            &mut state,
+            press(KeyCode::Char(ch)),
+        );
+    }
+    assert_eq!(state.input, typed);
+    assert!(state.palette.is_none(), "a slash never opens the palette");
+    assert!(state.palette_selected.is_none());
+    assert!(state.history_index.is_none(), "typing never navigates history");
+    assert_eq!(state.prompt_history, vec!["secret chat prompt"]);
+
+    super::tui_loop::handle_outside_path_edit_key(
+        &mut state,
+        press(KeyCode::Up),
+    );
+    assert_eq!(state.input, typed, "Up is not a history key here");
+    assert!(state.history_index.is_none());
+    super::tui_loop::handle_outside_path_edit_key(
+        &mut state,
+        press(KeyCode::Backspace),
+    );
+    assert_eq!(state.input, "C:\\tmp\\meeting@team.tx");
+}
+
+#[test]
+fn outside_path_defers_a_due_status_refresh() {
+    let mut state = super::TuiState::new();
+    let now = std::time::Instant::now();
+    state.staged_panels_at = Some(now - std::time::Duration::from_secs(60));
+    state.busy_since = None;
+    assert!(state.status_tick_due(now), "the refresh is due");
+    state.outside_path_pending = Some(12);
+    assert!(!super::tui_loop::status_refresh_allowed(&state, now));
+    state.outside_path_pending = None;
+    assert!(super::tui_loop::status_refresh_allowed(&state, now));
+}
+
+#[test]
+fn outside_path_submission_never_enters_chat_history_or_transcript() {
+    let mut state = super::TuiState::new();
+    state.prompt_history.push("older prompt".to_owned());
+    state.transcript_lines.push("existing transcript".to_owned());
+    state.outside_path_pending = Some(4);
+    state.input = "  C:\\tmp\\meeting@team.txt  ".to_owned();
+    state.palette = Some(Vec::new());
+    state.palette_selected = Some(0);
+    let path = super::tui_loop::take_outside_path_input(&mut state);
+    assert_eq!(path.as_deref(), Some("C:\\tmp\\meeting@team.txt"));
+    assert!(state.input.is_empty());
+    assert_eq!(state.outside_path_pending, None);
+    assert!(state.palette.is_none());
+    assert_eq!(state.prompt_history, vec!["older prompt"]);
+    assert_eq!(state.transcript_lines, vec!["existing transcript"]);
+
+    state.outside_path_pending = Some(5);
+    state.input = "   ".to_owned();
+    assert_eq!(super::tui_loop::take_outside_path_input(&mut state), None);
+    assert!(state.prompt_history.len() == 1);
+    assert!(state.transcript_lines.len() == 1);
+}
+
+#[test]
 fn exchange_delivers_trusted_path_to_a_blocked_hook() {
     use super::ApprovalExchange;
     let (events, event_rx) = std::sync::mpsc::sync_channel(8);
@@ -7355,9 +7452,9 @@ mod scoped_read_permissions {
             .join(super::super::unique_scratch_name("outside-approved"));
         let _ = remove_dir_all(&external);
         create_dir_all(&external).expect("external directory");
-        write(external.join("outside.txt"), b"outside contents\n")
+        write(external.join("meeting@team.txt"), b"outside contents\n")
             .expect("outside file");
-        let target = external.join("outside.txt");
+        let target = external.join("meeting@team.txt");
         let target_text = target.to_string_lossy().to_string();
         let provider = outside_provider();
         let requests = provider.requests();
@@ -7444,7 +7541,14 @@ mod scoped_read_permissions {
                     .iter()
                     .find(|line| line.starts_with("Target: "))
                     .expect("target line");
-                assert!(target_line.contains("outside.txt"));
+                assert!(
+                    target_line.contains("meeting@team.txt"),
+                    "{target_line:?}"
+                );
+                assert!(
+                    target_line.contains('@'),
+                    "a legitimate @ in a filename survives projection"
+                );
                 assert!(!target_line.trim_end().ends_with("Target: "));
                 assert!(
                     request
@@ -7466,10 +7570,11 @@ mod scoped_read_permissions {
                 assert!(rendered.contains("Tool: outside.read"));
                 assert!(rendered.contains("Operation: Read"));
                 assert!(rendered.contains("Scope: Once"));
-                assert!(rendered.contains("outside.txt"));
+                assert!(rendered.contains("meeting@team.txt"));
+                assert!(rendered.contains('@'));
                 for request in requests.borrow().iter() {
                     assert!(
-                        !format!("{request:?}").contains("outside.txt"),
+                        !format!("{request:?}").contains("meeting@team.txt"),
                         "the provider request must not carry the host path"
                     );
                 }

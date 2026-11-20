@@ -200,6 +200,10 @@ impl OutsideReadHost {
         workspace: &Dir,
         tool_name: &str,
     ) -> Result<String, PrepareRefusal> {
+        // A pending prepared request is refused before the chooser opens.
+        if self.0.borrow().pending.is_some() {
+            return Err(PrepareRefusal::RequestPending);
+        }
         let resolver = {
             let state = self.0.borrow();
             state.path_resolver.clone()
@@ -475,9 +479,15 @@ impl Tool for OutsideRequestTool {
 
     fn execute(
         &self,
-        _input: &Value,
+        input: &Value,
         cancellation: CancellationSignal<'_>,
     ) -> ToolExecutionResult {
+        if !input.as_object().is_some_and(|object| object.is_empty()) {
+            return ToolExecutionResult::InvalidInput {
+                message: "outside.request accepts exactly an empty object."
+                    .to_owned(),
+            };
+        }
         if cancellation.is_cancelled() {
             return ToolExecutionResult::Cancelled {
                 message: "Outside-file selection was cancelled.".to_owned(),
@@ -1021,21 +1031,37 @@ mod tests {
         let fixture = OutsideFixture::new("prompt-prepare");
         let target = fixture.target.to_string_lossy().to_string();
         let path = target.clone();
-        fixture.host.set_path_resolver(Rc::new(move |_| Some(path.clone())));
+        let chooser_calls = Rc::new(Cell::new(0usize));
+        let calls = Rc::clone(&chooser_calls);
+        fixture.host.set_path_resolver(Rc::new(move |_| {
+            calls.set(calls.get() + 1);
+            Some(path.clone())
+        }));
         let tool = super::OutsideRequestTool::new(
             fixture.host.clone(),
             fixture.workspace_dir().try_clone().expect("workspace clone"),
         );
+        for malformed in [json!({"path": "C:\\x"}), json!([])] {
+            let invalid =
+                tool.execute(&malformed, CancellationToken::new().signal());
+            assert!(matches!(
+                invalid,
+                ToolExecutionResult::InvalidInput { .. }
+            ));
+        }
+        assert_eq!(chooser_calls.get(), 0, "malformed input never prompts");
         let result =
             tool.execute(&json!({}), CancellationToken::new().signal());
         let (output, summary) = success(&result);
+        assert_eq!(chooser_calls.get(), 1);
         let id = output["resource"].as_str().expect("resource id");
         assert!(id.starts_with("outside-resource-"));
         assert!(!format!("{output:?}").contains(&target));
         assert!(!summary.contains(&target));
         assert_eq!(fixture.host.reads(), 0, "preparation reads no bytes");
         assert_eq!(fixture.host.pending_len(), 1);
-        // A second prompt is refused while the prepared slot is pending.
+        // A second prompt is refused before the chooser while the prepared
+        // slot is pending.
         let second =
             tool.execute(&json!({}), CancellationToken::new().signal());
         assert!(matches!(
@@ -1043,6 +1069,7 @@ mod tests {
             ToolExecutionResult::Denied { message }
                 if message.contains("already pending")
         ));
+        assert_eq!(chooser_calls.get(), 1, "pending request never re-prompts");
         fixture.host.settle_unspent();
     }
 
