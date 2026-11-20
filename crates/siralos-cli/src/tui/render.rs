@@ -710,9 +710,9 @@ pub fn draw_with_pane(
         let backdrop = Block::default()
             .style(Style::default().bg(Color::DarkGray).fg(Color::White));
         frame.render_widget(backdrop, backdrop_area);
-        // An approval is a one-time decision over a complete target: size the
-        // frame to the decision it must show, not to a fixed percentage.
-        let modal_area = approval_modal_rect(modal, backdrop_area);
+        // An approval is a one-time decision over a complete target: keep the
+        // historical frame when it fits, otherwise expand to the decision.
+        let (modal_area, fits) = approval_modal_layout(modal, backdrop_area);
         // Clear underneath for determinism
         frame.render_widget(ratatui::widgets::Clear, modal_area);
         let modal_block = Block::default()
@@ -722,7 +722,6 @@ pub fn draw_with_pane(
             .style(Style::default().bg(Color::Black).fg(Color::Yellow));
         let inner = modal_block.inner(modal_area);
         frame.render_widget(modal_block, modal_area);
-        let fits = approval_fits(modal, inner.width, inner.height);
         state.approval_fits.set(fits);
         let lines: Vec<Line<'_>> = if fits {
             modal
@@ -1021,20 +1020,32 @@ fn body_union(transcript: Rect, input: Rect, pane: Rect) -> Rect {
     Rect::new(x, y, right.saturating_sub(x), bottom.saturating_sub(y))
 }
 
-/// Size the approval modal to the complete decision it must paint.
+/// Size the approval modal: try the historical centered frame first, then
+/// expand to the complete decision within the available backdrop. The
+/// returned boolean says whether that frame can show every line; a frame too
+/// small for the whole decision paints [`APPROVAL_RESIZE_HINT`] instead.
+fn approval_modal_layout(modal: &ApprovalModal, area: Rect) -> (Rect, bool) {
+    let legacy = centered_rect(60, 60, area);
+    if approval_fits_in(modal, legacy) {
+        return (legacy, true);
+    }
+    let expanded = expanded_approval_rect(modal, area);
+    let fits = approval_fits_in(modal, expanded);
+    (expanded, fits)
+}
+
+fn approval_fits_in(modal: &ApprovalModal, area: Rect) -> bool {
+    let inner_width = area.width.saturating_sub(2);
+    let inner_height = area.height.saturating_sub(2);
+    approval_fits(modal, inner_width, inner_height)
+}
+
+/// Content-sized approval frame, clamped to the available backdrop.
 ///
 /// The minimum width keeps the modal title readable; longer targets widen the
 /// frame up to the available backdrop. The height is the wrapped decision row
-/// count plus borders, clamped to the backdrop: a frame too small for the
-/// whole decision paints [`APPROVAL_RESIZE_HINT`] instead.
-fn approval_modal_rect(modal: &ApprovalModal, area: Rect) -> Rect {
-    // The pinned historical frame keeps the fixed centered modal for ordinary
-    // approvals. The structured outside-read decision is sized to its complete
-    // content so the verified target is readable at the smallest supported
-    // terminal; that decision did not exist when the frame was frozen.
-    if !modal.lines.iter().any(|line| line == "Tool: outside.read") {
-        return centered_rect(60, 60, area);
-    }
+/// count plus borders.
+fn expanded_approval_rect(modal: &ApprovalModal, area: Rect) -> Rect {
     let mut inner_width = APPROVAL_MODAL_MIN_WIDTH.saturating_sub(2);
     for line in &modal.lines {
         let width = u16::try_from(display_width(&safe_approval_message(line)))
@@ -1468,7 +1479,7 @@ pub fn render_to_buffer_with_pane(
         let backdrop = Block::default()
             .style(Style::default().bg(Color::DarkGray).fg(Color::White));
         backdrop.render(backdrop_area, &mut buf);
-        let modal_area = approval_modal_rect(modal, backdrop_area);
+        let (modal_area, fits) = approval_modal_layout(modal, backdrop_area);
         ratatui::widgets::Clear.render(modal_area, &mut buf);
         let modal_block = Block::default()
             .borders(Borders::ALL)
@@ -1477,7 +1488,6 @@ pub fn render_to_buffer_with_pane(
             .style(Style::default().bg(Color::Black).fg(Color::Yellow));
         let inner = modal_block.inner(modal_area);
         modal_block.render(modal_area, &mut buf);
-        let fits = approval_fits(modal, inner.width, inner.height);
         state.approval_fits.set(fits);
         let lines: Vec<Line<'_>> = if fits {
             modal

@@ -657,6 +657,52 @@ mod t4_frame_snapshot_tests {
     }
 
     #[test]
+    fn ordinary_ten_line_approval_expands_within_80x24() {
+        let digest = "0123456789abcdef".repeat(4);
+        let mut lines = vec![
+            "path: notes.txt".to_owned(),
+            format!("create new file, 120 bytes, sha256 {digest}"),
+            "content preview (10 lines):".to_owned(),
+        ];
+        for index in 1..=10 {
+            lines.push(format!("line {index} of the proposed file"));
+        }
+        let mut state = TuiState::new();
+        state.pending_approval = Some(PendingApproval::ToolApproval {
+            modal: ApprovalModal::new(lines),
+            exchange_id: 21,
+        });
+        let frame = canonical_frame(&state, None, 80, 24);
+        let joined = frame.join("\n");
+        assert!(
+            state.approval_fits.get(),
+            "80x24 must fit the expanded decision"
+        );
+        assert!(joined.contains("path: notes.txt"), "{joined}");
+        for index in 1..=10 {
+            assert!(
+                joined.contains(&format!("line {index} of the proposed file")),
+                "missing line {index}: {joined}"
+            );
+        }
+        assert!(!joined.contains(APPROVAL_RESIZE_HINT), "{joined}");
+        let buffer = render_to_buffer(&state, 80, 24);
+        let cells: Vec<String> = buffer
+            .content()
+            .iter()
+            .map(|cell| cell.symbol().to_owned())
+            .collect();
+        let buffer_rows: Vec<String> = cells
+            .chunks(80)
+            .map(|row| row.concat().trim_end().to_owned())
+            .collect();
+        assert_eq!(
+            frame, buffer_rows,
+            "live and headless approval renderers must agree"
+        );
+    }
+
+    #[test]
     fn t4_frame_context_pane_matches_harness_record() {
         // Mirrors `tui-render.context-pane`: pane with the metrics
         // snapshot (counters, 3 ring lines, 3 tool-activity lines).

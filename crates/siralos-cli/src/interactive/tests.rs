@@ -6462,6 +6462,108 @@ fn delivered_path_repaints_the_complete_approval_at_60x11_immediately() {
 }
 
 #[test]
+fn outside_path_prompt_saves_and_restores_the_chat_draft() {
+    let mut state = super::TuiState::new();
+    state.prompt_history.push("older prompt".to_owned());
+    state.transcript_lines.push("existing transcript".to_owned());
+    state.input = "unfinished follow-up".to_owned();
+
+    state.begin_outside_path_prompt(4);
+    assert_eq!(state.outside_path_pending, Some(4));
+    assert!(state.input.is_empty(), "the path field starts empty");
+    let expected = format!("C:\\tmp\\{AT_FILE_NAME}");
+    state.input = expected.clone();
+    let path = state.take_outside_path();
+    assert_eq!(path.as_deref(), Some(expected.as_str()));
+    assert_eq!(state.outside_path_pending, None);
+    assert_eq!(
+        state.input, "unfinished follow-up",
+        "the draft returns after a delivered path"
+    );
+    assert_eq!(state.prompt_history, vec!["older prompt"]);
+    assert_eq!(state.transcript_lines, vec!["existing transcript"]);
+
+    state.begin_outside_path_prompt(5);
+    assert!(state.input.is_empty());
+    state.input = "   ".to_owned();
+    assert_eq!(state.take_outside_path(), None);
+    assert_eq!(
+        state.input, "unfinished follow-up",
+        "a blank path cancels and restores the draft"
+    );
+
+    state.begin_outside_path_prompt(6);
+    state.input = "partial path".to_owned();
+    state.cancel_outside_path();
+    assert_eq!(state.outside_path_pending, None);
+    assert_eq!(
+        state.input, "unfinished follow-up",
+        "Esc cancels and restores the draft"
+    );
+    assert_eq!(state.prompt_history, vec!["older prompt"]);
+}
+
+#[test]
+fn path_wait_keeps_the_turn_working_state() {
+    let mut tui = ScriptedTui::new();
+    tui.state.borrow_mut().begin_turn(std::time::Instant::now());
+    tui.state.borrow_mut().begin_outside_path_prompt(8);
+    tui.answer(vec![crate::session_worker::WorkerEvent::TurnFinished]);
+    let mut progress = || false;
+    let mut reasoning = |_: &str| {};
+    super::resume_suspended_turn(
+        &mut tui.worker.source,
+        &mut tui.sink,
+        &tui.state,
+        &tui.pane,
+        &mut progress,
+        &mut reasoning,
+    )
+    .expect("resume");
+    let state = tui.state.borrow();
+    assert!(
+        state.busy_since.is_some(),
+        "the working clock survives a path wait"
+    );
+    assert!(
+        state.pending_reasoning_anchor.is_some(),
+        "the thinking anchor survives a path wait"
+    );
+}
+
+#[test]
+fn turn_completion_waits_for_path_or_approval() {
+    let state = Rc::new(RefCell::new(super::TuiState::new()));
+    state.borrow_mut().begin_turn(std::time::Instant::now());
+    state.borrow_mut().begin_outside_path_prompt(12);
+    assert!(
+        !super::tui_loop::finish_turn_if_settled(&state),
+        "a pending path keeps the turn open"
+    );
+    assert!(state.borrow().busy_since.is_some());
+    assert!(state.borrow().pending_reasoning_anchor.is_some());
+    state.borrow_mut().cancel_outside_path();
+    assert!(super::tui_loop::finish_turn_if_settled(&state));
+    assert!(state.borrow().busy_since.is_none());
+    assert!(state.borrow().pending_reasoning_anchor.is_none());
+
+    state.borrow_mut().begin_turn(std::time::Instant::now());
+    state.borrow_mut().pending_approval =
+        Some(crate::tui::PendingApproval::ToolApproval {
+            modal: crate::tui::ApprovalModal::new(vec!["req".to_owned()]),
+            exchange_id: 3,
+        });
+    assert!(
+        !super::tui_loop::finish_turn_if_settled(&state),
+        "a pending approval keeps the turn open"
+    );
+    assert!(state.borrow().busy_since.is_some());
+    state.borrow_mut().pending_approval = None;
+    assert!(super::tui_loop::finish_turn_if_settled(&state));
+    assert!(state.borrow().busy_since.is_none());
+}
+
+#[test]
 fn outside_path_defers_a_due_status_refresh() {
     let mut state = super::TuiState::new();
     let now = std::time::Instant::now();
@@ -6572,6 +6674,7 @@ fn exchange_delivers_trusted_path_to_a_blocked_hook() {
 fn pump_diverts_outside_path_request_to_trusted_input() {
     use super::{Until, pump_worker};
     let mut tui = ScriptedTui::new();
+    tui.state.borrow_mut().input = "unfinished draft".to_owned();
     tui.answer(vec![crate::session_worker::WorkerEvent::OutsidePathRequest {
         id: 9,
         tool_name: "outside.request".to_owned(),
@@ -6591,6 +6694,21 @@ fn pump_diverts_outside_path_request_to_trusted_input() {
     assert_eq!(effects.approval_pending, None);
     assert!(effects.answer.is_none());
     assert_eq!(tui.state.borrow().outside_path_pending, Some(9));
+    assert!(
+        tui.state.borrow().input.is_empty(),
+        "the chat draft leaves the path field"
+    );
+    tui.state.borrow_mut().input = "C:\\tmp\\file.txt".to_owned();
+    assert_eq!(
+        super::tui_loop::take_outside_path_input(&mut tui.state.borrow_mut())
+            .as_deref(),
+        Some("C:\\tmp\\file.txt")
+    );
+    assert_eq!(
+        tui.state.borrow().input,
+        "unfinished draft",
+        "the draft returns after path delivery"
+    );
     let transcript = tui.transcript();
     assert!(
         transcript.contains(

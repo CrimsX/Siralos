@@ -1601,9 +1601,25 @@ reads. The workspace
 pinned 4.0.2 set. Phase 2a stays open; live explorer controls, outside-folder
 edits, broader grants, revocation, and persisted rules remain later slices.
 
+Observed on Windows x86-64 at 80×24 through the real binaries and the same
+local scripted provider: while a prompt was waiting on the model, typing
+`follow-up draft` before an outside-file request arrived left that draft in the
+input. The path prompt showed an empty private field; the path went only to the
+pending request, and declining with Esc restored `follow-up draft` for editing.
+Appending ` edited` submitted exactly `follow-up draft edited`; the path
+appeared in no transcript echo, chat history, or provider request. A second run
+opened the ordinary CLI, proposed a ten-line `write` to `notes.txt`, and at
+80×24 the approval showed `path: notes.txt` and all ten content lines without a
+resize hint. Declining left `notes.txt` absent and recorded no approval. The
+approval layout tries the historical 60% frame first and expands within the
+terminal only when the complete decision does not fit; the compact 60×11
+outside-read frame still shows the full verified target. Focused tests pin the
+draft save/restore across Enter, blank cancellation, and Esc, the working clock
+and reasoning anchor surviving a path wait, and the expanded ten-line frame.
+
 _Verification._ `npm run check` passes end to end on this tree (siralos-adapters
-598 with 1 ignored, domain-conformance 28, siralos-cli 465, siralos-core 686,
-siralos-harness 80 with 2 ignored — 1,857 passed, 3 ignored, 0 failed), and
+598 with 1 ignored, domain-conformance 28, siralos-cli 469, siralos-core 686,
+siralos-harness 80 with 2 ignored — 1,861 passed, 3 ignored, 0 failed), and
 `npm run check:differential` holds **351/351 applicable required** v92 parity
 with four explicit platform skips and one accepted informational deviation.
 

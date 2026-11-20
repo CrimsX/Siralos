@@ -262,12 +262,7 @@ pub(super) fn pump_worker(
             WorkerEvent::OutsidePathRequest { id, tool_name } => {
                 {
                     let mut state = state.borrow_mut();
-                    state.outside_path_pending = Some(id);
-                    // The path box starts empty: an old chat draft must never
-                    // become the trusted path by accident.
-                    state.input.clear();
-                    state.palette = None;
-                    state.palette_selected = None;
+                    state.begin_outside_path_prompt(id);
                 }
                 let prompt = format!(
                     "Outside read request from {tool_name}: enter one absolute file path, then Enter; blank cancels.\n"

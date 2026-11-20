@@ -33,6 +33,17 @@ fn awaiting_user_input_state(state: &TuiState) -> bool {
             .is_some()
 }
 
+/// Close a turn only when no trusted input or approval owns it. Returns
+/// whether the turn ended.
+pub(super) fn finish_turn_if_settled(state: &Rc<RefCell<TuiState>>) -> bool {
+    if awaiting_user_input(state) {
+        false
+    } else {
+        state.borrow_mut().end_turn();
+        true
+    }
+}
+
 /// Take one queued chat prompt only when no trusted input or approval owns
 /// the turn. The queue is left untouched while the worker is suspended.
 pub(super) fn take_queued_prompt(
@@ -106,14 +117,10 @@ pub(super) fn append_outside_path_text(state: &mut TuiState, text: &str) {
 }
 
 /// Take the path typed for a pending outside request without touching prompt
-/// history or the transcript. Blank input is a cancellation.
+/// history or the transcript, then restore the saved chat draft. Blank input
+/// is a cancellation.
 pub(super) fn take_outside_path_input(state: &mut TuiState) -> Option<String> {
-    state.outside_path_pending = None;
-    state.palette = None;
-    state.palette_selected = None;
-    let value = std::mem::take(&mut state.input);
-    let trimmed = value.trim();
-    if trimmed.is_empty() { None } else { Some(trimmed.to_owned()) }
+    state.take_outside_path()
 }
 
 /// UI panels refresh (ADR 0039 P4): entering the view (F2 arm)
@@ -643,18 +650,10 @@ pub(super) fn resume_suspended_turn(
 ) -> Result<(), InteractiveError> {
     state.borrow_mut().pending_approval = None;
     relay_suspended_turn(worker, sink, state, pane, progress, reasoning)?;
-    // A fresh suspension re-arms the exchange id above; only a
-    // completed turn ends (ending a re-suspended turn would stop the
-    // `working` clock and disarm the thinking anchor mid-turn).
-    if state
-        .borrow()
-        .pending_approval
-        .as_ref()
-        .and_then(|approval| approval.suspended_exchange_id())
-        .is_none()
-    {
-        state.borrow_mut().end_turn();
-    }
+    // A fresh suspension re-arms trusted input above; only a completed
+    // turn ends (ending a re-suspended turn would stop the `working`
+    // clock and disarm the thinking anchor mid-turn).
+    finish_turn_if_settled(state);
     Ok(())
 }
 
@@ -1006,53 +1005,48 @@ fn run_interactive_tui_inner(
                                     .outside_path_pending
                                     .expect("checked above");
                                 let mut state = tui_state.borrow_mut();
+                                let mut decided = false;
                                 let path = match key.code {
                                     crossterm::event::KeyCode::Esc => {
-                                        state.outside_path_pending = None;
-                                        state.palette = None;
-                                        state.palette_selected = None;
-                                        state.input.clear();
+                                        state.cancel_outside_path();
+                                        decided = true;
                                         None
                                     }
                                     crossterm::event::KeyCode::Enter => {
+                                        decided = true;
                                         take_outside_path_input(&mut state)
                                     }
                                     _ => {
                                         handle_outside_path_edit_key(
                                             &mut state, key,
                                         );
-                                        drop(state);
-                                        continue;
+                                        None
                                     }
                                 };
-                                state.palette = None;
-                                state.palette_selected = None;
                                 drop(state);
-                                let delivered = worker
-                                    .source()
-                                    .approval_exchange()
-                                    .deliver_path(path_id, path);
-                                if delivered {
-                                    resume_suspended_turn(
-                                        worker.source(),
-                                        &mut sink,
-                                        &tui_state,
-                                        &pane_cache,
-                                        &mut progress,
-                                        &mut reasoning_sink,
-                                    )?;
-                                    // Paint the approval modal (or the settled
-                                    // turn) now; no extra key or resize.
-                                    draw_now();
-                                } else {
-                                    let _ = sink.write_all(
-                                        sanitize_for_display(
-                                            "outside-file delivery failed (details hidden)\n",
-                                        )
-                                        .as_bytes(),
-                                    );
+                                if decided {
+                                    let delivered = worker
+                                        .source()
+                                        .approval_exchange()
+                                        .deliver_path(path_id, path);
+                                    if delivered {
+                                        resume_suspended_turn(
+                                            worker.source(),
+                                            &mut sink,
+                                            &tui_state,
+                                            &pane_cache,
+                                            &mut progress,
+                                            &mut reasoning_sink,
+                                        )?;
+                                    } else {
+                                        let _ = sink.write_all(
+                                            sanitize_for_display(
+                                                "outside-file delivery failed (details hidden)\n",
+                                            )
+                                            .as_bytes(),
+                                        );
+                                    }
                                 }
-                                continue;
                             } else if tui_state
                                 .borrow()
                                 .pending_approval
@@ -1132,40 +1126,6 @@ fn run_interactive_tui_inner(
                                         crate::tui::accept_submitted_input(
                                             &mut tui_state.borrow_mut(),
                                         );
-                                    let outside_path_id = tui_state
-                                        .borrow_mut()
-                                        .outside_path_pending
-                                        .take();
-                                    if let Some(path_id) = outside_path_id {
-                                        // The submitted line is trusted input
-                                        // for the path prompt, never a provider
-                                        // prompt. Blank cancels the request.
-                                        let path = pending.filter(|value| {
-                                            !value.trim().is_empty()
-                                        });
-                                        if worker
-                                            .source()
-                                            .approval_exchange()
-                                            .deliver_path(path_id, path)
-                                        {
-                                            resume_suspended_turn(
-                                                worker.source(),
-                                                &mut sink,
-                                                &tui_state,
-                                                &pane_cache,
-                                                &mut progress,
-                                                &mut reasoning_sink,
-                                            )?;
-                                        } else {
-                                            let _ = sink.write_all(
-                                                sanitize_for_display(
-                                                    "outside-file delivery failed (details hidden)\n",
-                                                )
-                                                .as_bytes(),
-                                            );
-                                        }
-                                        continue;
-                                    }
                                     // The bottom bar no longer says ready or
                                     // working: the indicator above the input owns
                                     // that state.
@@ -1602,21 +1562,14 @@ fn run_interactive_tui_inner(
                     )?;
                     // The turn is over: the indicator above the input stops, and
                     // the thinking block stays where this turn anchored it.
-                    // A tool-approval suspension is not over (the resume
-                    // block ends it): ending it here would stop the
-                    // `working` clock and disarm the thinking anchor
-                    // mid-turn.
+                    // A tool approval or trusted path request is not over (the
+                    // resume block ends it): ending it here would stop the
+                    // `working` clock and disarm the thinking anchor mid-turn.
                     command_exit = should_exit;
                 }
-                if tui_state
-                    .borrow()
-                    .pending_approval
-                    .as_ref()
-                    .and_then(|approval| approval.suspended_exchange_id())
-                    .is_none()
-                {
-                    tui_state.borrow_mut().end_turn();
-                }
+                // Only a settled turn ends here; trusted input or an approval
+                // keeps the working clock and thinking anchor armed.
+                finish_turn_if_settled(&tui_state);
                 if command_exit {
                     break;
                 }
