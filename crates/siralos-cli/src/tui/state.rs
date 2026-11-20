@@ -127,6 +127,16 @@ impl PendingApproval {
     }
 }
 
+/// One pending trusted outside-file prompt: the exchange id the typed path
+/// resolves and the unsent chat draft the prompt displaced.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingOutsidePath {
+    /// Exchange id the typed path is delivered into.
+    pub exchange_id: u64,
+    /// Unsent chat draft restored when the prompt ends.
+    draft: String,
+}
+
 /// Pure render model for the TUI shell.
 ///
 /// `Eq` is deliberately absent: the reveal debt (S3c) is a float, and `f64`
@@ -154,12 +164,9 @@ pub struct TuiState {
     /// Set by the renderer; `y` is ignored while false.
     pub approval_fits: std::cell::Cell<bool>,
     /// When set, the next submitted input line is the trusted outside-file
-    /// path for this exchange id instead of a provider prompt. The path never
+    /// path for this exchange instead of a provider prompt. The path never
     /// enters provider messages.
-    pub outside_path_pending: Option<u64>,
-    /// Unsent chat draft saved when the outside-file path prompt took the
-    /// input line. Restored when the path is delivered or cancelled.
-    outside_path_saved_draft: Option<String>,
+    pub outside_path_pending: Option<PendingOutsidePath>,
     /// Command palette popup (I2): when `Some`, the input starts with `/` and
     /// this holds the filtered catalog entries (case-insensitive prefix filter).
     pub palette: Option<Vec<(String, String)>>,
@@ -327,7 +334,6 @@ impl Default for TuiState {
             pending_approval: None,
             approval_fits: std::cell::Cell::new(true),
             outside_path_pending: None,
-            outside_path_saved_draft: None,
             palette: None,
             palette_selected: None,
             provider: None,
@@ -471,14 +477,17 @@ impl TuiState {
     /// prompt ends. The user sees an empty path field; the draft is not sent
     /// anywhere and never becomes path input.
     pub fn begin_outside_path_prompt(&mut self, id: u64) {
-        if self.outside_path_pending.is_none() {
-            self.outside_path_saved_draft =
-                Some(std::mem::take(&mut self.input));
-        } else {
-            // A repeated request never steals the draft saved by the first.
+        if let Some(pending) = self.outside_path_pending.as_mut() {
+            // A repeated request never steals the draft saved by the first;
+            // it only re-targets the exchange and clears a half-typed path.
+            pending.exchange_id = id;
             self.input.clear();
+        } else {
+            self.outside_path_pending = Some(PendingOutsidePath {
+                exchange_id: id,
+                draft: std::mem::take(&mut self.input),
+            });
         }
-        self.outside_path_pending = Some(id);
         self.palette = None;
         self.palette_selected = None;
     }
@@ -486,21 +495,23 @@ impl TuiState {
     /// End the private path prompt, restore the chat draft, and return the
     /// trimmed path typed for the pending request (`None` for blank).
     pub fn take_outside_path(&mut self) -> Option<String> {
-        self.outside_path_pending = None;
+        let pending = self.outside_path_pending.take()?;
         self.palette = None;
         self.palette_selected = None;
         let value = std::mem::take(&mut self.input);
-        self.input = self.outside_path_saved_draft.take().unwrap_or_default();
+        self.input = pending.draft;
         let trimmed = value.trim();
         if trimmed.is_empty() { None } else { Some(trimmed.to_owned()) }
     }
 
     /// Cancel the private path prompt and restore the chat draft.
     pub fn cancel_outside_path(&mut self) {
-        self.outside_path_pending = None;
+        let Some(pending) = self.outside_path_pending.take() else {
+            return;
+        };
         self.palette = None;
         self.palette_selected = None;
-        self.input = self.outside_path_saved_draft.take().unwrap_or_default();
+        self.input = pending.draft;
     }
 
     /// Current turn identity for turn-scoped stream sanitizers.

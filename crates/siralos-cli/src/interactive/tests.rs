@@ -6340,10 +6340,10 @@ fn queued_chat_prompts_wait_for_path_or_approval() {
         "first prompt".to_owned(),
         "second prompt".to_owned(),
     ]);
-    state.borrow_mut().outside_path_pending = Some(8);
+    state.borrow_mut().begin_outside_path_prompt(8);
     assert_eq!(super::tui_loop::take_queued_prompt(&state, &mut queue), None);
     assert_eq!(queue.len(), 2, "the queued prompt is not consumed");
-    state.borrow_mut().outside_path_pending = None;
+    state.borrow_mut().cancel_outside_path();
     assert_eq!(
         super::tui_loop::take_queued_prompt(&state, &mut queue).as_deref(),
         Some("first prompt")
@@ -6366,7 +6366,7 @@ fn outside_path_typing_never_navigates_history_or_opens_palette() {
     let mut state = super::TuiState::new();
     state.prompt_history = vec!["secret chat prompt".to_owned()];
     state.palette = None;
-    state.outside_path_pending = Some(3);
+    state.begin_outside_path_prompt(3);
     let typed = format!("C:\\tmp\\{AT_FILE_NAME}");
     for ch in typed.chars() {
         super::tui_loop::handle_outside_path_edit_key(
@@ -6400,7 +6400,7 @@ fn delivered_path_repaints_the_complete_approval_at_60x11_immediately() {
     let mut tui = ScriptedTui::new();
     tui.state.borrow_mut().prompt_history =
         vec!["older chat prompt".to_owned()];
-    tui.state.borrow_mut().outside_path_pending = Some(2);
+    tui.state.borrow_mut().begin_outside_path_prompt(2);
     let expected = format!(r"C:\tmp\{AT_FILE_NAME}");
     tui.state.borrow_mut().input = expected.clone();
     let path =
@@ -6469,13 +6469,16 @@ fn outside_path_prompt_saves_and_restores_the_chat_draft() {
     state.input = "unfinished follow-up".to_owned();
 
     state.begin_outside_path_prompt(4);
-    assert_eq!(state.outside_path_pending, Some(4));
+    assert_eq!(
+        state.outside_path_pending.as_ref().map(|pending| pending.exchange_id),
+        Some(4)
+    );
     assert!(state.input.is_empty(), "the path field starts empty");
     let expected = format!("C:\\tmp\\{AT_FILE_NAME}");
     state.input = expected.clone();
     let path = state.take_outside_path();
     assert_eq!(path.as_deref(), Some(expected.as_str()));
-    assert_eq!(state.outside_path_pending, None);
+    assert!(state.outside_path_pending.is_none());
     assert_eq!(
         state.input, "unfinished follow-up",
         "the draft returns after a delivered path"
@@ -6495,7 +6498,7 @@ fn outside_path_prompt_saves_and_restores_the_chat_draft() {
     state.begin_outside_path_prompt(6);
     state.input = "partial path".to_owned();
     state.cancel_outside_path();
-    assert_eq!(state.outside_path_pending, None);
+    assert!(state.outside_path_pending.is_none());
     assert_eq!(
         state.input, "unfinished follow-up",
         "Esc cancels and restores the draft"
@@ -6570,9 +6573,9 @@ fn outside_path_defers_a_due_status_refresh() {
     state.staged_panels_at = Some(now - std::time::Duration::from_secs(60));
     state.busy_since = None;
     assert!(state.status_tick_due(now), "the refresh is due");
-    state.outside_path_pending = Some(12);
+    state.begin_outside_path_prompt(12);
     assert!(!super::tui_loop::status_refresh_allowed(&state, now));
-    state.outside_path_pending = None;
+    state.cancel_outside_path();
     assert!(super::tui_loop::status_refresh_allowed(&state, now));
     state.pending_approval = Some(crate::tui::PendingApproval::ToolApproval {
         modal: crate::tui::ApprovalModal::new(vec!["req".to_owned()]),
@@ -6586,7 +6589,7 @@ fn outside_path_submission_never_enters_chat_history_or_transcript() {
     let mut state = super::TuiState::new();
     state.prompt_history.push("older prompt".to_owned());
     state.transcript_lines.push("existing transcript".to_owned());
-    state.outside_path_pending = Some(4);
+    state.begin_outside_path_prompt(4);
     let expected = format!("C:\\tmp\\{AT_FILE_NAME}");
     state.input = format!("  {expected}  ");
     state.palette = Some(Vec::new());
@@ -6594,12 +6597,12 @@ fn outside_path_submission_never_enters_chat_history_or_transcript() {
     let path = super::tui_loop::take_outside_path_input(&mut state);
     assert_eq!(path.as_deref(), Some(expected.as_str()));
     assert!(state.input.is_empty());
-    assert_eq!(state.outside_path_pending, None);
+    assert!(state.outside_path_pending.is_none());
     assert!(state.palette.is_none());
     assert_eq!(state.prompt_history, vec!["older prompt"]);
     assert_eq!(state.transcript_lines, vec!["existing transcript"]);
 
-    state.outside_path_pending = Some(5);
+    state.begin_outside_path_prompt(5);
     state.input = "   ".to_owned();
     assert_eq!(super::tui_loop::take_outside_path_input(&mut state), None);
     assert!(state.prompt_history.len() == 1);
@@ -6693,7 +6696,14 @@ fn pump_diverts_outside_path_request_to_trusted_input() {
     .expect("pump");
     assert_eq!(effects.approval_pending, None);
     assert!(effects.answer.is_none());
-    assert_eq!(tui.state.borrow().outside_path_pending, Some(9));
+    assert_eq!(
+        tui.state
+            .borrow()
+            .outside_path_pending
+            .as_ref()
+            .map(|pending| pending.exchange_id),
+        Some(9)
+    );
     assert!(
         tui.state.borrow().input.is_empty(),
         "the chat draft leaves the path field"

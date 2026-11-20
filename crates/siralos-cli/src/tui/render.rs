@@ -1025,13 +1025,26 @@ fn body_union(transcript: Rect, input: Rect, pane: Rect) -> Rect {
 /// returned boolean says whether that frame can show every line; a frame too
 /// small for the whole decision paints [`APPROVAL_RESIZE_HINT`] instead.
 fn approval_modal_layout(modal: &ApprovalModal, area: Rect) -> (Rect, bool) {
-    let legacy = centered_rect(60, 60, area);
+    let legacy = honor_approval_title_width(centered_rect(60, 60, area), area);
     if approval_fits_in(modal, legacy) {
         return (legacy, true);
     }
     let expanded = expanded_approval_rect(modal, area);
     let fits = approval_fits_in(modal, expanded);
     (expanded, fits)
+}
+
+/// The historical 60% frame can be narrower than the approval title. Widen it
+/// to the title minimum when the available area allows, keeping it centered.
+fn honor_approval_title_width(mut area: Rect, backdrop: Rect) -> Rect {
+    if backdrop.width >= APPROVAL_MODAL_MIN_WIDTH
+        && area.width < APPROVAL_MODAL_MIN_WIDTH
+    {
+        area.x = backdrop.x
+            + backdrop.width.saturating_sub(APPROVAL_MODAL_MIN_WIDTH) / 2;
+        area.width = APPROVAL_MODAL_MIN_WIDTH;
+    }
+    area
 }
 
 fn approval_fits_in(modal: &ApprovalModal, area: Rect) -> bool {

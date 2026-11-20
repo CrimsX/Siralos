@@ -657,6 +657,25 @@ mod t4_frame_snapshot_tests {
     }
 
     #[test]
+    fn approval_honors_title_minimum_width_when_space_allows() {
+        let mut state = TuiState::new();
+        state.pending_approval = Some(PendingApproval::ToolApproval {
+            modal: ApprovalModal::new(vec![
+                "Approve the pending action?".to_owned(),
+            ]),
+            exchange_id: 4,
+        });
+        let frame = canonical_frame(&state, None, 40, 24);
+        let joined = frame.join("\n");
+        assert!(state.approval_fits.get());
+        assert!(
+            joined.contains("Approval required (y/n, Esc deny)"),
+            "the title must not be clipped when the terminal is wide enough: {joined}"
+        );
+        assert!(!joined.contains(APPROVAL_RESIZE_HINT), "{joined}");
+    }
+
+    #[test]
     fn ordinary_ten_line_approval_expands_within_80x24() {
         let digest = "0123456789abcdef".repeat(4);
         let mut lines = vec![

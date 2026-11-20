@@ -1003,7 +1003,9 @@ fn run_interactive_tui_inner(
                                 let path_id = tui_state
                                     .borrow()
                                     .outside_path_pending
-                                    .expect("checked above");
+                                    .as_ref()
+                                    .expect("checked above")
+                                    .exchange_id;
                                 let mut state = tui_state.borrow_mut();
                                 let mut decided = false;
                                 let path = match key.code {
