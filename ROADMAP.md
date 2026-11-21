@@ -1665,9 +1665,20 @@ and session policy merging, unvisited-rule retention, unreadable folders, the
 root boundary, and a failed folder open's local notice. The queue helper is
 gated to Windows/test builds.
 
+Observed in the real Windows `--permissions` session at 80×24 with
+`src/private.txt` denied and `src/public.txt` allowed: after the provider read
+both, `/context` reported `Workspace content sources (last projected request):`
+and listed only `src/public.txt`. The captured provider request agreed: its
+`c1` result was the Host denial for `src/private.txt`, while `c2` carried the
+public content. Changing `src/public.txt` to denied replaced the worker;
+`/context` in the fresh conversation reported the empty source state and no old
+path, and the provider request count stayed at two. Focused tests pin distinct
+successful `read` paths only, the pre-request empty state, blocked-projection
+labelling, and the bounded source list.
+
 _Verification._ `npm run check` passes end to end on this tree (siralos-adapters
-598 with 1 ignored, domain-conformance 28, siralos-cli 487, siralos-core 686,
-siralos-harness 80 with 2 ignored — 1,879 passed, 3 ignored, 0 failed), and
+598 with 1 ignored, domain-conformance 28, siralos-cli 492, siralos-core 686,
+siralos-harness 80 with 2 ignored — 1,884 passed, 3 ignored, 0 failed), and
 `npm run check:differential` holds **351/351 applicable required** v92 parity
 with four explicit platform skips and one accepted informational deviation.
 

@@ -275,12 +275,19 @@ impl crate::session_worker::WorkerSession for SessionComposition<'_> {
         // three inputs live here (decision 168 R4: a report belongs where the
         // control is applied). The frontend used to call this renderer itself,
         // so the bytes it renders do not move.
-        render_context_segment(
+        let mut report = render_context_segment(
             &self.application,
             self.context_control.as_ref(),
             self.context_system_enabled,
             &self.context_session_holder,
-        )
+        );
+        if self.scoped {
+            report.push_str(&crate::output::format_context_sources(
+                self.application.last_projection(),
+            ));
+            report = crate::sanitize::sanitize_for_display(&report);
+        }
+        report
     }
 
     fn tools_report(&self) -> String {

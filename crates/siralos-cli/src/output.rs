@@ -4,12 +4,18 @@
 //! and permission decisions are calculated by the existing core services;
 //! the formatter never creates authority or changes an approved surface.
 
+use std::collections::BTreeSet;
+
 use siralos_adapters::module::ModuleDeclaration;
 use siralos_core::projection::LastProjection;
+use siralos_core::provider::{ConversationItem, ToolExecutionResult};
 use siralos_core::tool::{
     PermissionDecision, PermissionPolicy, RegisteredToolInfo,
     evaluate_permission,
 };
+use siralos_core::workspace::path::WorkspaceRelativePath;
+
+use crate::sanitize::sanitize_for_display;
 
 /// Render the current detached projection using the frozen `/context`
 /// vocabulary.
@@ -53,6 +59,80 @@ pub fn format_context_status(last: Option<&LastProjection>) -> String {
         tool.counts.gated,
         tool.counts.hidden,
     )
+}
+
+/// Maximum distinct source paths and display length in the scoped
+/// `/context` source section.
+const MAX_CONTEXT_SOURCES: usize = 32;
+const MAX_CONTEXT_SOURCE_CHARS: usize = 160;
+
+/// List the workspace files whose successful `read` output was carried by the
+/// last projected model request.
+///
+/// Scoped `/context` only: this is a detached local view of
+/// `application.last_projection().request.messages`. It never rescans the
+/// workspace, reads more content, or changes what the provider receives.
+#[must_use]
+pub fn format_context_sources(last: Option<&LastProjection>) -> String {
+    let Some(last) = last else {
+        return "Workspace content sources: none yet (send a prompt first)\n"
+            .to_owned();
+    };
+    let mut paths = BTreeSet::new();
+    for item in &last.request.messages {
+        let ConversationItem::ToolResult { tool_name, result, .. } = item
+        else {
+            continue;
+        };
+        if tool_name != "read" {
+            continue;
+        }
+        let ToolExecutionResult::Success { output, .. } = result else {
+            continue;
+        };
+        let Some(path) = output.get("path").and_then(|value| value.as_str())
+        else {
+            continue;
+        };
+        let has_content = output
+            .get("content")
+            .and_then(|value| value.as_str())
+            .is_some_and(|content| !content.is_empty());
+        if !has_content || WorkspaceRelativePath::parse(path).is_err() {
+            continue;
+        }
+        let safe = sanitize_for_display(path);
+        if safe.is_empty() {
+            continue;
+        }
+        paths.insert(safe);
+    }
+
+    let label = match last.request.blocked.as_ref() {
+        Some(reason) => {
+            format!("projection blocked: {}; not sent", reason.kind())
+        }
+        None => "last projected request".to_owned(),
+    };
+    if paths.is_empty() {
+        return format!("Workspace content sources ({label}): none\n");
+    }
+    let mut out = format!("Workspace content sources ({label}):\n");
+    let total = paths.len();
+    for path in paths.iter().take(MAX_CONTEXT_SOURCES) {
+        let mut chars = path.chars();
+        let bounded: String =
+            chars.by_ref().take(MAX_CONTEXT_SOURCE_CHARS).collect();
+        if chars.next().is_some() {
+            out.push_str(&format!("  {bounded}…\n"));
+        } else {
+            out.push_str(&format!("  {bounded}\n"));
+        }
+    }
+    if total > MAX_CONTEXT_SOURCES {
+        out.push_str(&format!("  … ({} more)\n", total - MAX_CONTEXT_SOURCES));
+    }
+    out
 }
 
 /// Render the compact current Tool projection used by `/tools`.
@@ -240,16 +320,20 @@ pub fn format_modules(declarations: &[ModuleDeclaration]) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{format_context_status, format_tool_projection, format_tools};
+    use super::{
+        format_context_sources, format_context_status, format_tool_projection,
+        format_tools,
+    };
     use siralos_adapters::tool::{
         WorkspaceListTool, WorkspaceReadTool, WorkspaceSearchTool,
     };
     use siralos_core::projection::{
-        ProjectionInput, ProjectionService,
+        BlockedReason, ProjectionInput, ProjectionService,
         capacity::ContextCapacity,
         evidence::EvidenceProjectorOptions,
         segments::{SegmentInput, Stability},
     };
+    use siralos_core::provider::{ConversationItem, ToolExecutionResult};
     use siralos_core::tool::{
         PermissionPolicy, PermissionRule, PolicyRule, ToolRegistry,
     };
@@ -297,6 +381,127 @@ mod tests {
             task_revision: None,
         });
         service.last_projection().expect("projection").clone()
+    }
+
+    fn last_projection_with_messages(
+        messages: Vec<ConversationItem>,
+    ) -> siralos_core::projection::LastProjection {
+        let mut service = ProjectionService::new();
+        service.project(ProjectionInput {
+            mode:
+                siralos_core::projection::visibility::ProjectionMode::Generic,
+            messages: &messages,
+            registered_tools: &[],
+            provider_tool_calling: true,
+            capacity: ContextCapacity::default(),
+            pressure_limits: Default::default(),
+            segments: Vec::new(),
+            evidence_options: EvidenceProjectorOptions::default(),
+            allowed_tool_names: None,
+            policy: &PermissionPolicy::default(),
+            task_revision: None,
+        });
+        service.last_projection().expect("projection").clone()
+    }
+
+    fn read_success(
+        call_id: &str,
+        path: &str,
+        content: &str,
+    ) -> ConversationItem {
+        ConversationItem::ToolResult {
+            call_id: call_id.to_owned(),
+            tool_name: "read".to_owned(),
+            result: ToolExecutionResult::Success {
+                output: serde_json::json!({
+                    "path": path,
+                    "content": content,
+                }),
+                summary: format!("{} lines", content.lines().count()),
+            },
+        }
+    }
+
+    #[test]
+    fn scoped_context_sources_are_distinct_successful_read_paths() {
+        let last = last_projection_with_messages(vec![
+            read_success("c1", "src/private.txt", "secret"),
+            read_success("c2", "src/public.txt", "public"),
+            read_success("c3", "src/private.txt", "secret"),
+            read_success("c4", "src/empty.txt", ""),
+            read_success("c7", r"C:\abs\file.txt", "absolute"),
+            ConversationItem::ToolResult {
+                call_id: "c5".to_owned(),
+                tool_name: "read".to_owned(),
+                result: ToolExecutionResult::Denied {
+                    message: "Path is denied by the Host read policy."
+                        .to_owned(),
+                },
+            },
+            ConversationItem::ToolResult {
+                call_id: "c6".to_owned(),
+                tool_name: "workspace.list".to_owned(),
+                result: ToolExecutionResult::Success {
+                    output: serde_json::json!({
+                        "path": ".",
+                        "content": "not a read result",
+                    }),
+                    summary: "listing".to_owned(),
+                },
+            },
+        ]);
+        assert_eq!(
+            format_context_sources(None),
+            "Workspace content sources: none yet (send a prompt first)\n"
+        );
+        assert_eq!(
+            format_context_sources(Some(&last)),
+            "Workspace content sources (last projected request):\n  src/private.txt\n  src/public.txt\n"
+        );
+
+        let mut blocked = last.clone();
+        blocked.request.blocked =
+            Some(BlockedReason::Hard("over budget".to_owned()));
+        let rendered = format_context_sources(Some(&blocked));
+        assert!(
+            rendered.starts_with(
+                "Workspace content sources (projection blocked: hard; not sent):\n"
+            ),
+            "{rendered}"
+        );
+        assert!(rendered.contains("  src/private.txt\n"), "{rendered}");
+        assert!(rendered.contains("  src/public.txt\n"), "{rendered}");
+    }
+
+    #[test]
+    fn scoped_context_sources_are_bounded() {
+        let messages: Vec<ConversationItem> = (0..=super::MAX_CONTEXT_SOURCES)
+            .map(|index| {
+                read_success(
+                    &format!("c{index}"),
+                    &format!("src/file-{index:02}.txt"),
+                    "content",
+                )
+            })
+            .collect();
+        let last = last_projection_with_messages(messages);
+        let rendered = format_context_sources(Some(&last));
+        assert!(rendered.contains("  src/file-00.txt\n"), "{rendered}");
+        assert!(rendered.contains("… (1 more)\n"), "{rendered}");
+        assert!(!rendered.contains("src/file-32.txt"), "{rendered}");
+    }
+
+    #[test]
+    fn scoped_context_sources_sanitize_and_bound_paths() {
+        let long = format!("src/{}", "a".repeat(200));
+        let last = last_projection_with_messages(vec![
+            read_success("c1", "src/\u{1b}[31msecret.txt", "secret"),
+            read_success("c2", &long, "long"),
+        ]);
+        let rendered = format_context_sources(Some(&last));
+        assert!(!rendered.contains('\u{1b}'), "{rendered:?}");
+        assert!(rendered.contains("src/secret.txt"), "{rendered}");
+        assert!(rendered.contains('…'), "{rendered}");
     }
 
     #[test]
