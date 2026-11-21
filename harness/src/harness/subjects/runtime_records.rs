@@ -474,7 +474,7 @@ pub(in crate::harness) fn determinism_replay_record(
 pub(in crate::harness) fn icm_phase_contract_record(
     input: &Value,
 ) -> Result<Value, HarnessError> {
-    use crate::phase_contract::{
+    use crate::context::phase_contract::{
         CreatePhaseContractInput, PhaseAuthorityProfileInput,
         PhaseInputRequirement, PhaseOperation, PhaseOutputRequirement,
         PhaseVerificationRequirement, create_phase_contract, phase_contracts,
@@ -645,8 +645,8 @@ pub(in crate::harness) fn icm_phase_contract_record(
 
 fn icm_parse_dependency(
     value: &Value,
-) -> siralos_core::context::ArtifactDependency {
-    use siralos_core::context::ArtifactDependency;
+) -> crate::context::artifacts::ArtifactDependency {
+    use crate::context::artifacts::ArtifactDependency;
     ArtifactDependency {
         artifact_type: value
             .get("artifactType")
@@ -662,7 +662,7 @@ fn icm_parse_dependency(
 }
 
 fn icm_manifest_value(
-    manifest: &siralos_core::context::ArtifactDependencyManifest,
+    manifest: &crate::context::artifacts::ArtifactDependencyManifest,
 ) -> Value {
     json!({
         "artifactType": manifest.artifact_type,
@@ -678,10 +678,15 @@ fn icm_manifest_value(
 pub(in crate::harness) fn icm_dependency_manifests_record(
     input: &Value,
 ) -> Result<Value, HarnessError> {
-    use siralos_core::context::{
-        ArtifactStalenessInput, build_dependency_manifest,
-        compute_provenance_digest, compute_staleness_digest,
-        create_artifact_dependency_manifest, create_context_provenance_ref,
+    use crate::context::artifacts::{
+        build_dependency_manifest, create_artifact_dependency_manifest,
+    };
+    use crate::context::provenance::{
+        compute_provenance_digest, create_context_provenance_ref,
+        render_why_validation_required, why_validation_required,
+    };
+    use crate::context::staleness::{
+        ArtifactStalenessInput, compute_staleness_digest,
         derive_artifact_staleness, is_prepared_mutation_stale,
     };
     let op = input.get("op").and_then(Value::as_str).unwrap_or_default();
@@ -821,14 +826,15 @@ pub(in crate::harness) fn icm_dependency_manifests_record(
                         .map(icm_manifest_value),
                 }));
             }
-            let dependencies: Vec<siralos_core::context::ArtifactDependency> =
-                input
-                    .get("dependsOn")
-                    .and_then(Value::as_array)
-                    .map(|entries| {
-                        entries.iter().map(icm_parse_dependency).collect()
-                    })
-                    .unwrap_or_default();
+            let dependencies: Vec<
+                crate::context::artifacts::ArtifactDependency,
+            > = input
+                .get("dependsOn")
+                .and_then(Value::as_array)
+                .map(|entries| {
+                    entries.iter().map(icm_parse_dependency).collect()
+                })
+                .unwrap_or_default();
             match create_artifact_dependency_manifest(
                 input
                     .get("artifactType")
@@ -867,37 +873,36 @@ pub(in crate::harness) fn icm_dependency_manifests_record(
                     return Ok(json!({ "ok": false, "error": error.message }));
                 }
             };
-            let mut refs: Vec<siralos_core::context::ContextProvenanceRef> =
-                input
-                    .get("refs")
-                    .and_then(Value::as_array)
-                    .map(|entries| {
-                        entries
-                            .iter()
-                            .filter_map(|reference| {
-                                let source = reference.get("source")?;
-                                create_context_provenance_ref(
-                                    reference
-                                        .get("item")
-                                        .and_then(Value::as_str)
-                                        .unwrap_or_default(),
-                                    source
-                                        .get("kind")
-                                        .and_then(Value::as_str)
-                                        .unwrap_or_default(),
-                                    source
-                                        .get("id")
-                                        .and_then(Value::as_str)
-                                        .unwrap_or_default(),
-                                    source
-                                        .get("digest")
-                                        .and_then(Value::as_str),
-                                )
-                                .ok()
-                            })
-                            .collect()
-                    })
-                    .unwrap_or_default();
+            let mut refs: Vec<
+                crate::context::provenance::ContextProvenanceRef,
+            > = input
+                .get("refs")
+                .and_then(Value::as_array)
+                .map(|entries| {
+                    entries
+                        .iter()
+                        .filter_map(|reference| {
+                            let source = reference.get("source")?;
+                            create_context_provenance_ref(
+                                reference
+                                    .get("item")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or_default(),
+                                source
+                                    .get("kind")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or_default(),
+                                source
+                                    .get("id")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or_default(),
+                                source.get("digest").and_then(Value::as_str),
+                            )
+                            .ok()
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
             refs.push(created.clone());
             let digest = compute_provenance_digest(&refs)
                 .map_err(|error| HarnessError::corpus(error.message))?;
@@ -914,7 +919,6 @@ pub(in crate::harness) fn icm_dependency_manifests_record(
             }))
         }
         "why-validation-required" => {
-            use siralos_core::context::render_why_validation_required;
             use siralos_core::determinism::ImpactRelationship;
             use siralos_core::determinism::decisions::ValidationRequirementClass;
             let plan_items: Vec<siralos_core::determinism::ValidationItem> =
@@ -981,7 +985,7 @@ pub(in crate::harness) fn icm_dependency_manifests_record(
                 .get("itemId")
                 .and_then(Value::as_str)
                 .unwrap_or_default();
-            let diagnostic = siralos_core::context::why_validation_required(
+            let diagnostic = why_validation_required(
                 item_id,
                 &plan_items,
                 &string_list("changedSurfaces"),

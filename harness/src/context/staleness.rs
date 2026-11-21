@@ -1,6 +1,10 @@
 //! Targeted incremental staleness (Stage 3 — Interpretable Context
 //! Architecture, ADR 0030; R10b ICM).
 //!
+//! Replay-only harness module: the product core no longer exports the
+//! staleness vocabulary. This preserves the frozen differential oracle
+//! surface for the `icm.dependency-manifests` subject.
+//!
 //! Mirrors `packages/core/src/context/staleness.ts`. Staleness
 //! propagates ONLY along explicit dependency manifests: unrelated
 //! repository changes never stale unrelated artifacts. A change to one
@@ -12,8 +16,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::artifacts::ArtifactDependencyManifest;
 use super::{ContextError, context_error};
-use crate::determinism::{SourceRevision, stable_sort_by_key};
-use crate::identity::{CanonicalValue, compute_artifact_digest};
+use siralos_core::determinism::{SourceRevision, stable_sort_by_key};
+use siralos_core::identity::{CanonicalValue, compute_artifact_digest};
 
 fn object(entries: Vec<(&str, CanonicalValue)>) -> CanonicalValue {
     CanonicalValue::Object(
@@ -187,7 +191,7 @@ mod tests {
         derive_artifact_staleness, is_prepared_mutation_stale,
     };
     use crate::context::artifacts::ArtifactDependency;
-    use crate::determinism::SourceRevision;
+    use siralos_core::determinism::SourceRevision;
     use std::collections::BTreeMap;
 
     fn digest(character: char) -> String {
@@ -198,7 +202,7 @@ mod tests {
         artifact_id: &str,
         dependencies: &[(&str, String)],
     ) -> ArtifactDependencyManifest {
-        crate::context::create_artifact_dependency_manifest(
+        crate::context::artifacts::create_artifact_dependency_manifest(
             "Derived",
             artifact_id,
             &dependencies

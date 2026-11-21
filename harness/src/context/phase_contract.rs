@@ -1,6 +1,10 @@
 //! Formal context classes and PhaseContract (Stage 3 — Interpretable
 //! Context Architecture, ADR 0030; R10b ICM).
 //!
+//! Replay-only harness module: the product core no longer exports the
+//! phase-contract vocabulary. This preserves the frozen differential
+//! oracle surface for the `icm.phase-contract` subject.
+//!
 //! Mirrors `packages/core/src/context/phase-contract.ts`. Context
 //! classes formalize the categories Siralos already approximates; no
 //! phase defaults to repository-wide context.
@@ -16,14 +20,10 @@
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
-use siralos_core::context::ContextError;
+use super::{ContextError, context_error};
 use siralos_core::identity::{
     ArtifactDigest, CanonicalValue, compute_artifact_digest,
 };
-
-fn context_error(message: impl Into<String>) -> ContextError {
-    ContextError { message: message.into() }
-}
 
 fn object(entries: Vec<(&str, CanonicalValue)>) -> CanonicalValue {
     CanonicalValue::Object(
@@ -913,9 +913,7 @@ mod tests {
         context_classes_for_phase, create_phase_contract, phase_contracts,
         validate_authority_profile,
     };
-    use siralos_core::context::ContextError;
-
-    use super::context_error;
+    use crate::context::{ContextError, context_error};
 
     fn read_only() -> PhaseAuthorityProfileInput {
         PhaseAuthorityProfileInput {

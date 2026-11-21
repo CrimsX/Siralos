@@ -6,9 +6,9 @@
 //!
 //! This crate is excluded from the root workspace (see `Cargo.toml`).
 
+mod context;
 pub mod context_benchmark;
 pub mod harness;
 pub mod harness_cli_session;
 pub mod harness_r134;
-pub mod phase_contract;
 mod replay_commands;

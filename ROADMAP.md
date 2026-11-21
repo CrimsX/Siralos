@@ -1687,17 +1687,24 @@ non-empty text, deduplication against a later direct read, ignored names-only
 listings, and the existing validation, sanitization, and display bounds.
 
 Moved the ICM `phase_contract` module and its seven tests from `siralos-core`
-into `siralos-harness`: the 1,196-line module now lives at
-`harness/src/phase_contract.rs`, and `siralos-core::context` no longer declares
-or re-exports it. The `icm.phase-contract` replay caller imports the harness
-module, which reuses the existing core `ContextError` and `siralos_core::identity`
-types (`ArtifactDigest`, `CanonicalValue`, `compute_artifact_digest`). The
-harness exposes the module as dev-only public API; the pinned registry digests
-and differential records are unchanged.
+into the harness's internal `context` module. The `icm.phase-contract` replay
+caller imports `crate::context::phase_contract`, which reuses the existing core
+`ContextError` and `siralos_core::identity` types (`ArtifactDigest`,
+`CanonicalValue`, `compute_artifact_digest`). `siralos-core::context` no longer
+declares or re-exports it, and the harness keeps the module internal.
+
+Moved the ICM artifact-dependency, staleness, and provenance modules and their
+ten tests from `siralos-core` into the same internal harness `context` module.
+The `icm.dependency-manifests` replay caller imports
+`crate::context::artifacts`, `crate::context::staleness`, and
+`crate::context::provenance`; those modules reuse the core identity,
+determinism, and `ContextError` types. Context controls remain in
+`siralos-core::context`. All replay modules stay internal to the harness, and
+the pinned corpus and oracle records are unchanged.
 
 _Verification._ `npm run check` passes end to end on this tree (siralos-adapters
-598 with 1 ignored, domain-conformance 28, siralos-cli 494, siralos-core 679,
-siralos-harness 87 with 2 ignored — 1,886 passed, 3 ignored, 0 failed), and
+598 with 1 ignored, domain-conformance 28, siralos-cli 494, siralos-core 669,
+siralos-harness 97 with 2 ignored — 1,886 passed, 3 ignored, 0 failed), and
 `npm run check:differential` holds **351/351 applicable required** v92 parity
 with four explicit platform skips and one accepted informational deviation.
 

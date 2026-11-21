@@ -1,6 +1,10 @@
 //! Workflow artifact dependency manifests (Stage 3 — Interpretable
 //! Context Architecture, ADR 0030; R10b ICM).
 //!
+//! Replay-only harness module: the product core no longer exports the
+//! artifact-dependency vocabulary. This preserves the frozen differential
+//! oracle surface for the `icm.dependency-manifests` subject.
+//!
 //! Dependency-manifest subset of
 //! `packages/core/src/context/artifacts.ts`: major phases communicate
 //! through typed, digest-bound artifacts rather than conversation
@@ -12,8 +16,8 @@
 use std::collections::BTreeMap;
 
 use super::{ContextError, context_error};
-use crate::determinism::stable_sort_by_key;
-use crate::identity::{CanonicalValue, compute_artifact_digest};
+use siralos_core::determinism::stable_sort_by_key;
+use siralos_core::identity::{CanonicalValue, compute_artifact_digest};
 
 fn object(entries: Vec<(&str, CanonicalValue)>) -> CanonicalValue {
     CanonicalValue::Object(

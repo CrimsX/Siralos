@@ -1,16 +1,20 @@
 //! Context provenance and why-diagnostics (Stage 3 — Interpretable
 //! Context Architecture, ADR 0030; R10b ICM).
 //!
+//! Replay-only harness module: the product core no longer exports the
+//! provenance vocabulary. This preserves the frozen differential oracle
+//! surface for the `icm.dependency-manifests` subject.
+//!
 //! Mirrors `packages/core/src/context/provenance.ts`. Important context
 //! items carry bounded provenance references; why-diagnostics derive
 //! from structured provenance/evidence deterministically — never by
 //! asking another model to reconstruct reasoning.
 
 use super::{ContextError, context_error};
-use crate::determinism::{
+use siralos_core::determinism::{
     ImpactRelationship, ValidationItem, stable_sort_by_key,
 };
-use crate::identity::{CanonicalValue, compute_artifact_digest};
+use siralos_core::identity::{CanonicalValue, compute_artifact_digest};
 
 fn object(entries: Vec<(&str, CanonicalValue)>) -> CanonicalValue {
     CanonicalValue::Object(
@@ -250,7 +254,7 @@ mod tests {
         render_why_validation_required, why_validation_required,
     };
     use crate::context::context_error;
-    use crate::determinism::{ImpactRelationship, ValidationItem};
+    use siralos_core::determinism::{ImpactRelationship, ValidationItem};
 
     fn reference(
         item: &str,
@@ -321,7 +325,7 @@ mod tests {
         let items = vec![ValidationItem {
             id: "check-syntax".to_owned(),
             class:
-                crate::determinism::decisions::ValidationRequirementClass::Required,
+                siralos_core::determinism::decisions::ValidationRequirementClass::Required,
             rationale: "applies to changed surface(s)".to_owned(),
         }];
         let changed = vec!["src/a.rs".to_owned()];

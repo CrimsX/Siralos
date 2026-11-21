@@ -1,16 +1,13 @@
-//! Interpretable Context Architecture (Stage 3 — ICM, ADR 0030;
+//! Interpretable Context Architecture controls (Stage 3 — ICM, ADR 0030;
 //! Stage 3R R10b).
 //!
-//! Mirrors `packages/core/src/context/**`: typed phase contracts with
-//! narrowing-only authority, digest-bound dependency manifests,
-//! targeted content-addressed staleness, and deterministic provenance /
-//! why-diagnostics. Context is reconstructable from host-owned state;
-//! provenance and authority are carried explicitly, never inferred.
+//! The product core retains context-control policy and the shared
+//! [`ContextError`] boundary. The replay-only ICM artifact, staleness,
+//! provenance, and phase-contract modules live in the differential harness;
+//! they preserve the frozen oracle vocabulary and are not product API.
 //!
 //! Submodules:
-//! - [`artifacts`] — digest-bound artifact dependency manifests
-//! - [`provenance`] — provenance references and why-diagnostics
-//! - [`staleness`] — targeted incremental staleness propagation
+//! - [`controls`] — context control policy and evidence
 //!
 //! Scope boundaries (decision 15): the projection extension
 //! (`projection.ts`) is covered by the existing `context-projection`
@@ -18,37 +15,17 @@
 //! waits on S3M8-11 manifests; artifact envelope identity and lineage
 //! rendering are not exercised by any wired subject yet.
 
-mod artifacts;
 mod controls;
-mod provenance;
-mod staleness;
 
-pub use artifacts::{
-    ArtifactDependency, ArtifactDependencyManifest, HighValueDependency,
-    build_dependency_manifest, create_artifact_dependency_manifest,
-    high_value_dependencies,
-};
 pub use controls::{
     ContextControlEvidence, ContextControlOutcome, ContextPolicy,
     create_context_control_evidence, evaluate_context_policy,
     render_context_control_evidence,
 };
-pub use provenance::{
-    ContextProvenanceRef, ContextProvenanceRefSource, WhyAcceptanceFailed,
-    WhyBlocked, WhyStale, WhyValidationRequired, compute_provenance_digest,
-    create_context_provenance_ref, render_why_acceptance_failed,
-    render_why_blocked, render_why_stale, render_why_validation_required,
-    why_validation_required,
-};
-pub use staleness::{
-    ArtifactStalenessInput, ArtifactStalenessResult,
-    PreparedMutationStaleness, compute_staleness_digest,
-    derive_artifact_staleness, is_prepared_mutation_stale,
-};
 
-/// Validation failure at an ICM context boundary. The message mirrors
-/// the TypeScript oracle exactly so both implementations reject
-/// malformed contracts identically.
+/// Validation failure at an ICM context boundary. Messages mirror the
+/// TypeScript oracle exactly so both implementations reject malformed
+/// input identically.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ContextError {
     /// Bounded truthful message.
