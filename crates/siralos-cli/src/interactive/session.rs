@@ -20,7 +20,7 @@ use super::{
     compose_skills_segment, declare_and_compose_profile,
     effective_profile_protocol, load_replay_store, load_sourced_user_specs,
     load_user_configuration, load_workspace_profile_snapshot, module_ui_state,
-    non_live_state_digest, redacted_credential_display,
+    non_live_state_digest, redact_skill_text, redacted_credential_display,
     reload_authority_is_revalidated, reload_report_from_load,
     render_context_segment, render_tools_segment, render_ui_preview_text,
     resolve_spec_content, resolve_workspace_root, safe_alias_for_display,
@@ -97,26 +97,34 @@ impl SessionSkills {
         task: &str,
     ) -> Result<(), String> {
         if scoped {
-            return Err(
+            return Err(redact_skill_text(
                 "skill unavailable: workspace skills are unavailable in this session"
                     .to_owned(),
-            );
+                credential,
+            ));
         }
         if self.selected.is_empty() {
-            return Err(
+            return Err(redact_skill_text(
                 "skill unavailable: no skills are selected by the applied profile"
                     .to_owned(),
-            );
+                credential,
+            ));
         }
         let safe_name = crate::sanitize::sanitize_for_display(name);
         if !self.selected.iter().any(|selected| selected == name) {
-            return Err(format!(
-                "skill unavailable: {safe_name} (not selected by the applied profile)"
+            return Err(redact_skill_text(
+                format!(
+                    "skill unavailable: {safe_name} (not selected by the applied profile)"
+                ),
+                credential,
             ));
         }
         if !self.declared.contains(name) {
-            return Err(format!(
-                "skill unavailable: {safe_name} (not in the workspace catalog)"
+            return Err(redact_skill_text(
+                format!(
+                    "skill unavailable: {safe_name} (not in the workspace catalog)"
+                ),
+                credential,
             ));
         }
         let skill = match siralos_adapters::skills_loader::load_workspace_skill(
@@ -131,14 +139,20 @@ impl SessionSkills {
             Ok(
                 siralos_adapters::skills_loader::SkillDefinitionLoad::Absent,
             ) => {
-                return Err(format!(
-                    "skill unavailable: {safe_name} (not in the workspace catalog)"
+                return Err(redact_skill_text(
+                    format!(
+                        "skill unavailable: {safe_name} (not in the workspace catalog)"
+                    ),
+                    credential,
                 ));
             }
             Err(failure) => {
                 eprintln!("siralos: skill not trusted: {}", failure.message);
-                return Err(format!(
-                    "skill unavailable: {safe_name} (skill catalog is not trusted)"
+                return Err(redact_skill_text(
+                    format!(
+                        "skill unavailable: {safe_name} (skill catalog is not trusted)"
+                    ),
+                    credential,
                 ));
             }
         };
@@ -1521,7 +1535,12 @@ fn compose_session_with_scope_inner<R>(
             declared: std::collections::BTreeSet::new(),
         }
     } else {
-        compose_skills_segment(&workspace_root, &loaded_profile, &effective)
+        compose_skills_segment(
+            &workspace_root,
+            &loaded_profile,
+            &effective,
+            resolved_profile_credential.as_ref(),
+        )
     };
     let mut segments = vec![SegmentInput {
         id: "siralos-core-instructions".to_owned(),

@@ -27,8 +27,8 @@ use crate::evaluation::{
     drive_started_turn, drive_turn, json_optional_string, json_string,
 };
 use crate::interactive::{
-    InteractiveOptions, compose_session, parse_skill_invocation,
-    render_startup_notices, safe_alias_for_display,
+    InteractiveOptions, SKILL_USAGE, SkillInvocation, compose_session,
+    parse_skill_invocation, render_startup_notices, safe_alias_for_display,
 };
 use crate::sanitize::sanitize_for_display;
 use crate::session_worker::{FlushError, FlushOutcome, WorkerSession};
@@ -147,35 +147,35 @@ pub fn run_headless<W: Write>(
             // the single replay flush, then preserve both causes if either side
             // failed; a persistence error must not erase a turn/quiesce diagnostic.
             let turn_result = match parse_skill_invocation(prompt) {
-                Some((name, task)) => match session.invoke_skill(name, task) {
-                    Ok(()) => {
-                        drive_started_turn(&mut session, DEFAULT_TURN_TIMEOUT)
-                    }
-                    Err(message) => {
-                        let rendered = if json {
-                            let turn = TurnOutcome {
-                                answer: String::new(),
-                                tool_rounds: 0,
-                                cancelled: false,
-                                answer_truncated: false,
-                                failure: Some(message.clone()),
-                            };
-                            record(&provider, model.as_deref(), "", &turn)
-                        } else {
-                            sanitize_for_display(&format!("{message}\n"))
-                        };
-                        if let Err(error) = out
-                            .write_all(rendered.as_bytes())
-                            .and_then(|()| out.flush())
-                        {
-                            return Err(HeadlessError::Prompt(
-                                error.to_string(),
-                            ));
+                SkillInvocation::Skill { name, task } => {
+                    match session.invoke_skill(name, task) {
+                        Ok(()) => drive_started_turn(
+                            &mut session,
+                            DEFAULT_TURN_TIMEOUT,
+                        ),
+                        Err(message) => {
+                            return write_skill_refusal(
+                                out,
+                                json,
+                                &provider,
+                                model.as_deref(),
+                                &message,
+                            );
                         }
-                        return Err(HeadlessError::Prompt(message));
                     }
-                },
-                None => drive_turn(&mut session, prompt, DEFAULT_TURN_TIMEOUT),
+                }
+                SkillInvocation::Incomplete => {
+                    return write_skill_refusal(
+                        out,
+                        json,
+                        &provider,
+                        model.as_deref(),
+                        SKILL_USAGE.trim_end(),
+                    );
+                }
+                SkillInvocation::Ordinary => {
+                    drive_turn(&mut session, prompt, DEFAULT_TURN_TIMEOUT)
+                }
             };
             let flush_error = replay_flush_error(session.flush_replay());
             let turn = match turn_result {
@@ -218,6 +218,33 @@ pub fn run_headless<W: Write>(
     )
     .map_err(|error| HeadlessError::Composition(error.to_string()))
     .and_then(std::convert::identity)
+}
+
+/// Write the local skill refusal/usage result, then report a non-zero exit.
+/// JSON mode emits the same structured record shape as a failed turn.
+fn write_skill_refusal<W: Write>(
+    out: &mut W,
+    json: bool,
+    provider: &str,
+    model: Option<&str>,
+    message: &str,
+) -> Result<(), HeadlessError> {
+    let rendered = if json {
+        let turn = TurnOutcome {
+            answer: String::new(),
+            tool_rounds: 0,
+            cancelled: false,
+            answer_truncated: false,
+            failure: Some(message.to_owned()),
+        };
+        record(provider, model, "", &turn)
+    } else {
+        sanitize_for_display(&format!("{message}\n"))
+    };
+    out.write_all(rendered.as_bytes())
+        .and_then(|()| out.flush())
+        .map_err(|error| HeadlessError::Prompt(error.to_string()))?;
+    Err(HeadlessError::Prompt(message.to_owned()))
 }
 
 /// Collect the finalizer's failed observations, flattening one cause to itself
@@ -344,6 +371,36 @@ mod tests {
         let (result, out) = run(&root, "hello", false);
         assert!(result.is_ok(), "{result:?}");
         assert_eq!(out, "Siralos received: hello\n");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn incomplete_skill_usage_is_local() {
+        let root = workspace("skill-usage");
+        for prompt in ["/skill", "/skill alpha"] {
+            let (result, out) = run(&root, prompt, false);
+            assert!(
+                matches!(result, Err(HeadlessError::Prompt(_))),
+                "{prompt}: {result:?}"
+            );
+            assert_eq!(out, "usage: /skill <name> <task>\n", "{prompt}");
+        }
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn incomplete_skill_json_is_a_failure_record() {
+        let root = workspace("skill-usage-json");
+        let (result, out) = run(&root, "/skill alpha", true);
+        assert!(matches!(result, Err(HeadlessError::Prompt(_))), "{result:?}");
+        let value: serde_json::Value =
+            serde_json::from_str(&out).expect("valid JSON");
+        assert_eq!(value["answer"], serde_json::json!(""));
+        assert_eq!(value["toolRounds"], serde_json::json!(0));
+        assert_eq!(
+            value["failure"],
+            serde_json::json!("usage: /skill <name> <task>")
+        );
         let _ = std::fs::remove_dir_all(root);
     }
 

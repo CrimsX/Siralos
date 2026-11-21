@@ -464,6 +464,19 @@ impl ComposedSkills {
     }
 }
 
+/// Redact the active credential from a final display string. Lookup
+/// identifiers stay raw; only the text the model or terminal sees is
+/// redacted.
+pub(super) fn redact_skill_text(
+    text: String,
+    active_credential: Option<&HostCredential>,
+) -> String {
+    match active_credential {
+        Some(credential) => credential.redact_text(&text),
+        None => text,
+    }
+}
+
 /// Advertise the applied profile's eligible selected skill names.
 ///
 /// Guidance only: names are bound from the workspace catalog's directory
@@ -473,6 +486,7 @@ pub(super) fn compose_skills_segment(
     workspace_root: &Path,
     loaded_profile: &WorkspaceProfileLoad,
     effective: &EffectiveRunPolicy,
+    active_credential: Option<&HostCredential>,
 ) -> ComposedSkills {
     let selected: Option<Vec<String>> = if effective.applied_profile.is_some()
     {
@@ -525,10 +539,14 @@ pub(super) fn compose_skills_segment(
         .map(|name| safe_report_identifier(name))
         .collect();
     if !unknown.is_empty() {
-        eprintln!(
-            "siralos: skills not in the workspace catalog: {}",
-            unknown.join(", ")
+        let diagnostic = redact_skill_text(
+            format!(
+                "siralos: skills not in the workspace catalog: {}",
+                unknown.join(", ")
+            ),
+            active_credential,
         );
+        eprintln!("{diagnostic}");
     }
     let segment = (!eligible.is_empty()).then(|| {
         let names = eligible
@@ -540,7 +558,10 @@ pub(super) fn compose_skills_segment(
             id: "workspace-skill-catalog".to_owned(),
             stability: Stability::Stable,
             title: "Selected skills".to_owned(),
-            content: format!("Selected skills: {names}\n"),
+            content: redact_skill_text(
+                format!("Selected skills: {names}\n"),
+                active_credential,
+            ),
         }
     });
     ComposedSkills { segment, selected, declared }
@@ -558,14 +579,14 @@ pub(super) fn compose_skill_turn_segment(
         "{SKILL_GUIDANCE_START_DELIMITER} name={name} digest={}>>>\n{content}\n{SKILL_GUIDANCE_END_DELIMITER}\n",
         skill.digest()
     );
-    let guidance = match active_credential {
-        Some(credential) => credential.redact_text(&guidance),
-        None => guidance,
-    };
+    let guidance = redact_skill_text(guidance, active_credential);
     SegmentInput {
         id: "workspace-skill-turn".to_owned(),
-        stability: Stability::Stable,
-        title: format!("Selected skill: {name}"),
+        stability: Stability::Contextual,
+        title: redact_skill_text(
+            format!("Selected skill: {name}"),
+            active_credential,
+        ),
         content: guidance,
     }
 }

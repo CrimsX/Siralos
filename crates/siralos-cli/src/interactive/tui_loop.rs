@@ -3,8 +3,8 @@
 
 use super::{
     InteractiveError, InteractiveOptions, ModelListingGate, Path, Rc, RefCell,
-    SessionReadScope, SlashCommand, TuiState, Until, VecDeque, WorkerCommand,
-    WorkerEvent, WorkerGuard, WorkerSource, Write, ask_worker,
+    SKILL_USAGE, SessionReadScope, SlashCommand, TuiState, Until, VecDeque,
+    WorkerCommand, WorkerEvent, WorkerGuard, WorkerSource, Write, ask_worker,
     ask_worker_effects, await_worker_ready, drain_pending_worker,
     drain_ui_spec_form, execute_ui_remove,
     handle_pending_approval_key_outcome, handle_tui_mouse, io,
@@ -584,6 +584,10 @@ pub(super) fn dispatch_tui_command(
             // Intercepted in-loop (flipping needs the live `TuiState` plus
             // the `TerminalGuard` re-pair held by the loop), so this
             // sink-only arm is unreachable — kept for exhaustiveness.
+        }
+        SlashCommand::SkillUsage => {
+            let rendered = sanitize_for_display(SKILL_USAGE);
+            let _ = sink.write_all(rendered.as_bytes());
         }
         SlashCommand::Skill { name, task } => {
             let _ = ask_worker_effects(

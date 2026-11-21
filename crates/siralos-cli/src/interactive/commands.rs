@@ -61,6 +61,8 @@ pub(super) enum SlashCommand<'a> {
         /// The user's task for the requested turn.
         task: &'a str,
     },
+    /// `/skill` or `/skill <name>` without a task.
+    SkillUsage,
     /// Anything else: a prompt for the application.
     Prompt(&'a str),
 }
@@ -139,57 +141,94 @@ pub(super) fn parse_slash_command(input: &str) -> SlashCommand<'_> {
         "/reload" => SlashCommand::Reload,
         "/evolve" => SlashCommand::Evolve,
         "/exit" => SlashCommand::Exit,
-        _ => {
-            if let Some((name, task)) = parse_skill_invocation(input) {
+        _ => match parse_skill_invocation(input) {
+            SkillInvocation::Skill { name, task } => {
                 SlashCommand::Skill { name, task }
-            } else if input.starts_with("/rebuild") {
-                // `/rebuild` takes no arguments: anything beyond the exact
-                // form stays an unknown command (honesty gate).
-                SlashCommand::Prompt(input)
-            } else if let Some(id) = input.strip_prefix("/ui-edit ") {
-                SlashCommand::UiEdit(Some(id))
-            } else if let Some(id) = input.strip_prefix("/ui-remove ") {
-                SlashCommand::UiRemove(Some(id))
-            } else if let Some(id) = input.strip_prefix("/ui-preview ") {
-                SlashCommand::UiPreview(Some(id))
-            } else if input.starts_with("/undo --last ") {
-                // `--last` takes no arguments: anything beyond the exact
-                // form stays an unknown command (honesty gate), matching
-                // `/models` and `/reload` above.
-                SlashCommand::Prompt(input)
-            } else if let Some(id) = input.strip_prefix("/undo ") {
-                SlashCommand::Undo(Some(id))
-            } else if input.starts_with("/models") {
-                // `/models` takes no arguments: anything beyond the exact
-                // form stays an unknown command (honesty gate), exactly as
-                // before the `/model <id>` form existed.
-                SlashCommand::Prompt(input)
-            } else if input.starts_with("/reload") {
-                // `/reload` takes no arguments: anything beyond the exact
-                // form stays an unknown command (honesty gate), matching
-                // `/models` above.
-                SlashCommand::Prompt(input)
-            } else if let Some(id) = input.strip_prefix("/model ") {
-                SlashCommand::Model(Some(id))
-            } else {
-                SlashCommand::Prompt(input)
             }
-        }
+            SkillInvocation::Incomplete => SlashCommand::SkillUsage,
+            SkillInvocation::Ordinary => {
+                if input.starts_with("/rebuild") {
+                    // `/rebuild` takes no arguments: anything beyond the exact
+                    // form stays an unknown command (honesty gate).
+                    SlashCommand::Prompt(input)
+                } else if let Some(id) = input.strip_prefix("/ui-edit ") {
+                    SlashCommand::UiEdit(Some(id))
+                } else if let Some(id) = input.strip_prefix("/ui-remove ") {
+                    SlashCommand::UiRemove(Some(id))
+                } else if let Some(id) = input.strip_prefix("/ui-preview ") {
+                    SlashCommand::UiPreview(Some(id))
+                } else if input.starts_with("/undo --last ") {
+                    // `--last` takes no arguments: anything beyond the exact
+                    // form stays an unknown command (honesty gate), matching
+                    // `/models` and `/reload` above.
+                    SlashCommand::Prompt(input)
+                } else if let Some(id) = input.strip_prefix("/undo ") {
+                    SlashCommand::Undo(Some(id))
+                } else if input.starts_with("/models") {
+                    // `/models` takes no arguments: anything beyond the exact
+                    // form stays an unknown command (honesty gate), exactly as
+                    // before the `/model <id>` form existed.
+                    SlashCommand::Prompt(input)
+                } else if input.starts_with("/reload") {
+                    // `/reload` takes no arguments: anything beyond the exact
+                    // form stays an unknown command (honesty gate), matching
+                    // `/models` above.
+                    SlashCommand::Prompt(input)
+                } else if let Some(id) = input.strip_prefix("/model ") {
+                    SlashCommand::Model(Some(id))
+                } else {
+                    SlashCommand::Prompt(input)
+                }
+            }
+        },
     }
 }
 
-/// Parse `/skill <name> <task>` into its two non-empty parts.
-///
-/// The name is one whitespace-delimited token; the task is the remaining
-/// trimmed text. A bare or malformed form is not a skill invocation, so the
-/// shared unknown-command honesty gate can report it.
-pub(crate) fn parse_skill_invocation(input: &str) -> Option<(&str, &str)> {
-    let rest = input.strip_prefix("/skill ")?;
+/// The shared, three-way parse of a `/skill` line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SkillInvocation<'a> {
+    /// Not a `/skill` line; normal command parsing continues.
+    Ordinary,
+    /// A complete `/skill <name> <task>` invocation.
+    Skill {
+        /// Skill name token.
+        name: &'a str,
+        /// The non-empty task.
+        task: &'a str,
+    },
+    /// `/skill` or `/skill <name>` with no task.
+    Incomplete,
+}
+
+/// The local usage shown for an incomplete `/skill` command.
+pub(crate) const SKILL_USAGE: &str = "usage: /skill <name> <task>\n";
+
+/// Classify a line as ordinary input, a complete skill invocation, or an
+/// incomplete `/skill` command.
+pub(crate) fn parse_skill_invocation(input: &str) -> SkillInvocation<'_> {
+    let Some(rest) = input.strip_prefix("/skill") else {
+        return SkillInvocation::Ordinary;
+    };
+    if rest.is_empty() {
+        return SkillInvocation::Incomplete;
+    }
+    if !rest.chars().next().is_some_and(char::is_whitespace) {
+        return SkillInvocation::Ordinary;
+    }
     let rest = rest.trim_start();
-    let split = rest.find(char::is_whitespace)?;
+    if rest.is_empty() {
+        return SkillInvocation::Incomplete;
+    }
+    let Some(split) = rest.find(char::is_whitespace) else {
+        return SkillInvocation::Incomplete;
+    };
     let name = &rest[..split];
     let task = rest[split..].trim();
-    (!name.is_empty() && !task.is_empty()).then_some((name, task))
+    if name.is_empty() || task.is_empty() {
+        SkillInvocation::Incomplete
+    } else {
+        SkillInvocation::Skill { name, task }
+    }
 }
 
 /// Returns `true` when `line` is an unknown slash command.

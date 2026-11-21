@@ -5,7 +5,7 @@ use super::{
     BTreeMap, BufRead, ContextPolicy, HostCredential, InteractiveError,
     InteractiveOptions, ModelListingGate, ModuleHost, ModuleLifecycle,
     ModuleManifest, Path, PermissionPolicy, Rc, RefCell,
-    ReloadAuthorityEvidence, SessionComposition, SessionProvider,
+    ReloadAuthorityEvidence, SKILL_USAGE, SessionComposition, SessionProvider,
     SiralosApplication, SlashCommand, StdioApprovalPrompter,
     WorkspaceProfileLoad, Write, apply_model_switch,
     apply_provider_remove_confirmation_at, apply_reloaded_config,
@@ -970,6 +970,12 @@ where
                 .write_all(
                     b"skill invocation is unavailable in this dispatch path\n",
                 )
+                .map_err(InteractiveError::Io)?;
+        }
+        SlashCommand::SkillUsage => {
+            writer
+                .borrow_mut()
+                .write_all(SKILL_USAGE.as_bytes())
                 .map_err(InteractiveError::Io)?;
         }
         SlashCommand::Prompt(prompt) => {

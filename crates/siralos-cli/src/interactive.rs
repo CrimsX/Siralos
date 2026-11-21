@@ -117,10 +117,12 @@ pub use approval::shared_evaluate_approval;
 pub(crate) use approval::{ApprovalExchange, exchange_resolver};
 use commands::SlashCommand;
 pub use commands::is_unknown_slash_command;
-pub(crate) use commands::parse_skill_invocation;
 use commands::parse_slash_command;
 use commands::render_evolve_lines;
 pub use commands::slash_command_catalog;
+pub(crate) use commands::{
+    SKILL_USAGE, SkillInvocation, parse_skill_invocation,
+};
 use config::ReloadAuthorityEvidence;
 #[cfg(test)]
 use config::ReloadedConfig;
@@ -155,6 +157,7 @@ use display::safe_report_text;
 use display::transient_status;
 use display::{
     ComposedSkills, compose_skill_turn_segment, compose_skills_segment,
+    redact_skill_text,
 };
 pub use model::InteractiveError;
 pub use model::InteractiveOptions;

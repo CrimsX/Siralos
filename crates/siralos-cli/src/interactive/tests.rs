@@ -419,6 +419,22 @@ fn the_dispatcher_applies_the_header_pane_and_failure_it_receives() {
 }
 
 #[test]
+fn the_dispatcher_renders_incomplete_skill_usage_without_a_worker() {
+    let root = temporary_directory("worker-skill-usage");
+    let mut tui = ScriptedTui::new();
+    let mut ticks = 0usize;
+    let exit = tui.dispatch(&SlashCommand::SkillUsage, &root, &mut ticks);
+    assert!(!exit);
+    assert_eq!(tui.command(), None, "usage must not reach the worker");
+    assert!(
+        tui.transcript().contains("usage: /skill <name> <task>"),
+        "got {:?}",
+        tui.transcript()
+    );
+    let _ = remove_dir_all(root);
+}
+
+#[test]
 fn the_dispatcher_renders_the_provider_line_from_the_cached_snapshot() {
     // Decision 168 R2: the RAW credential never crosses, so the provider
     // line renders from the ALREADY-REDACTED display form the snapshot
@@ -2143,6 +2159,7 @@ fn session_skill_consumption_surfaces_names_only_guidance() {
         &root,
         &WorkspaceProfileLoad::Absent,
         &effective,
+        None,
     );
     assert!(absent_profile.segment.is_none());
     assert!(absent_profile.selected.is_empty());
@@ -2168,7 +2185,7 @@ fn session_skill_consumption_surfaces_names_only_guidance() {
     let effective_with_profile =
         compose_effective_policy(&host_rules, &declared);
     let composed =
-        compose_skills_segment(&root, &loaded, &effective_with_profile);
+        compose_skills_segment(&root, &loaded, &effective_with_profile, None);
     let segment = composed.segment.as_ref().expect("skills segment");
     assert_eq!(segment.id, "workspace-skill-catalog");
     assert_eq!(segment.title, "Selected skills");
@@ -2186,9 +2203,78 @@ fn session_skill_consumption_surfaces_names_only_guidance() {
     .expect("bad profile");
     let loaded_bad =
         siralos_adapters::profile_config::load_workspace_profile(&root);
-    let segment =
-        compose_skills_segment(&root, &loaded_bad, &effective_with_profile);
+    let segment = compose_skills_segment(
+        &root,
+        &loaded_bad,
+        &effective_with_profile,
+        None,
+    );
     assert!(segment.segment.is_none());
+    let _ = remove_dir_all(root);
+}
+#[test]
+fn credential_redaction_covers_catalog_title_and_diagnostics() {
+    use super::{
+        DeclaredProfile, PermissionPolicy, PermissionRule, PolicyRule,
+        WorkspaceProfileLoad, compose_effective_policy, declare_profile,
+    };
+    use super::{
+        compose_skill_turn_segment, compose_skills_segment, redact_skill_text,
+    };
+    use siralos_adapters::provider::HostCredential;
+    use siralos_core::skills::SkillDefinition;
+
+    let secret = "alpha";
+    let root = temporary_directory("skill-redaction");
+    create_dir_all(root.join(".siralos").join("skills")).expect("skills dir");
+    write(root.join(".siralos").join("skills").join("alpha.md"), "guidance")
+        .expect("skill file");
+    write(
+        root.join("siralos.toml"),
+        format!(
+            "\n[profile]\nname = \"dev\"\nskills = [\"alpha\"]\ncredential = \"key:{secret}\"\n"
+        ),
+    )
+    .expect("profile");
+    let loaded =
+        siralos_adapters::profile_config::load_workspace_profile(&root);
+    let host_rules = vec![PolicyRule {
+        capability: siralos_core::tool::CapabilityId::parse("workspace.read")
+            .expect("capability id"),
+        rule: PermissionRule::Allow,
+    }];
+    let declared = match &loaded {
+        WorkspaceProfileLoad::Record(record) => declare_profile(
+            Some(record),
+            &PermissionPolicy::from_rules(host_rules.clone()),
+        ),
+        WorkspaceProfileLoad::Absent => DeclaredProfile::Absent,
+        WorkspaceProfileLoad::Invalid { diagnostic } => {
+            DeclaredProfile::Invalid { diagnostic: diagnostic.clone() }
+        }
+    };
+    let effective = compose_effective_policy(&host_rules, &declared);
+    let credential =
+        HostCredential::from_credential_str(&format!("key:{secret}"))
+            .expect("credential");
+    let composed =
+        compose_skills_segment(&root, &loaded, &effective, Some(&credential));
+    let segment = composed.segment.as_ref().expect("catalog segment");
+    assert!(!segment.content.contains(secret), "{segment:?}");
+    assert!(
+        composed.selected.contains(&"alpha".to_owned()),
+        "raw identifiers stay available for lookup"
+    );
+    let skill =
+        SkillDefinition::new("alpha", "alpha guidance").expect("skill");
+    let body = compose_skill_turn_segment(&skill, Some(&credential));
+    assert!(!body.title.contains("alpha"), "{:?}", body.title);
+    assert!(!body.content.contains("alpha"), "{:?}", body.content);
+    let diagnostic = redact_skill_text(
+        "skill unavailable: alpha (not selected)".to_owned(),
+        Some(&credential),
+    );
+    assert!(!diagnostic.contains("alpha"), "{diagnostic:?}");
     let _ = remove_dir_all(root);
 }
 #[test]
@@ -2228,6 +2314,24 @@ fn skill_guidance_escapes_delimiters_and_redacts_active_credential() {
         1
     );
 }
+#[test]
+fn stdio_incomplete_skill_shows_usage_without_provider_calls() {
+    let root = temporary_directory("stdio-skill-usage");
+    write(
+        root.join("siralos.toml"),
+        "\n[profile]\nname = \"default\"\nprovider = \"deterministic-fake\"\nmodel = \"echo\"\n",
+    )
+    .expect("profile");
+    let output = run("/skill\n/skill alpha\n/exit\n", &root, None);
+    assert_eq!(
+        output.matches("usage: /skill <name> <task>").count(),
+        2,
+        "{output}"
+    );
+    assert!(!output.contains("Siralos received"), "{output}");
+    let _ = remove_dir_all(root);
+}
+
 #[test]
 fn stdio_unavailable_skill_is_a_local_result() {
     let root = temporary_directory("stdio-skill-unavailable");
@@ -2329,6 +2433,14 @@ mod on_demand_skills {
                 drain(&mut session);
                 let first = requests.borrow().clone();
                 assert_eq!(first.len(), 1);
+                let stable_before = session
+                    .application
+                    .last_projection()
+                    .expect("projection")
+                    .request
+                    .context_projection
+                    .stable_fingerprint
+                    .clone();
                 let before =
                     first[0].system.as_deref().expect("system message");
                 assert!(
@@ -2347,6 +2459,24 @@ mod on_demand_skills {
                 drain(&mut session);
                 let invoked = requests.borrow().clone();
                 assert_eq!(invoked.len(), 3);
+                let skill_projection =
+                    session.application.last_projection().expect("projection");
+                assert_eq!(
+                    stable_before,
+                    skill_projection
+                        .request
+                        .context_projection
+                        .stable_fingerprint,
+                    "the one-turn skill body must be contextual"
+                );
+                assert!(
+                    skill_projection
+                        .request
+                        .context_projection
+                        .contextual_segments
+                        .iter()
+                        .any(|segment| segment.id == "workspace-skill-turn")
+                );
                 let skill_system = invoked[1]
                     .system
                     .as_deref()
@@ -2375,6 +2505,17 @@ mod on_demand_skills {
                 drain(&mut session);
                 let after = requests.borrow().clone();
                 assert_eq!(after.len(), 4);
+                assert_eq!(
+                    stable_before,
+                    session
+                        .application
+                        .last_projection()
+                        .expect("projection")
+                        .request
+                        .context_projection
+                        .stable_fingerprint,
+                    "the stable fingerprint must return unchanged"
+                );
                 let after_system =
                     after[3].system.as_deref().expect("system message");
                 assert_eq!(after_system, before);
@@ -2527,7 +2668,8 @@ fn t4_dispatch_same_parse_both_loops_call() {
             "/skill alpha do the task",
             SlashCommand::Skill { name: "alpha", task: "do the task" },
         ),
-        ("/skill alpha", SlashCommand::Prompt("/skill alpha")),
+        ("/skill", SlashCommand::SkillUsage),
+        ("/skill alpha", SlashCommand::SkillUsage),
         ("hello there", SlashCommand::Prompt("hello there")),
         (
             "/definitely-not-a-command",
