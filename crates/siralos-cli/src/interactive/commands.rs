@@ -68,7 +68,7 @@ pub fn slash_command_catalog() -> Vec<(&'static str, &'static str)> {
         ("/tools", "List available tools"),
         ("/modules", "List declared modules"),
         ("/rebuild", "Apply declared modules"),
-        ("/permissions", "Change workspace Read permissions for this session"),
+        ("/permissions", "Read rules: Windows --permissions"),
         ("/provider", "Show applied provider"),
         ("/provider remove", "Remove configured provider"),
         ("/model", "Show applied model"),

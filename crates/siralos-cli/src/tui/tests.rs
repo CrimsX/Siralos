@@ -2118,6 +2118,20 @@ fn rounded_borders_on_pane_and_palette() {
 }
 
 #[test]
+fn permissions_palette_entry_shows_the_windows_qualifier() {
+    let mut state = TuiState::new();
+    state.input = "/per".to_owned();
+    state.update_palette();
+    let buf = render(&state, 80, 24);
+    let content: String =
+        buf.content().iter().map(|cell| cell.symbol()).collect();
+    assert!(
+        content.contains("Windows --permissions"),
+        "the palette must show the qualified entry: {content}"
+    );
+}
+
+#[test]
 fn palette_bounded_and_prefix_highlight() {
     let mut state = TuiState::new();
     state.input = "/".to_owned();

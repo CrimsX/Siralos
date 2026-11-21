@@ -1634,9 +1634,26 @@ warning and session controls, and the fresh-conversation reset. The reopened
 picker is session-local and only opens between completed turns; a changed rule
 set replaces the worker and starts a fresh model conversation.
 
+Observed again on Windows x86-64 with harmless chat lines queued behind
+`/permissions`: Esc and unchanged Enter preserved the queue, and the provider
+received `queued esc` and `queued enter` after each picker returned. A changed
+Apply cleared one queued line, printed `Cancelled 1 queued submission(s) from
+the previous conversation`, and the replacement provider received nothing until
+`after apply` was submitted; that request carried neither the old private
+marker, `c1`, nor the cancelled line. At 60×11, after Space the selected
+`[ ] private.txt` row, shortened fresh-conversation warning, and
+`Enter apply`/`Esc return` controls all remained visible; after applying and
+reopening, `[ ] private.txt` and `[x] public.txt` were visible. Small policy
+fixtures refuse an exact-file denial whose target is now a directory and two
+visible names that fold to one Host policy key, keeping the active policy; the
+missing-root listing failure is pinned by a focused test and caught locally for
+retry (no live retry run). The shared palette entry now reads
+`Read rules: Windows --permissions` inside the fixed palette width and is
+pinned by a render test.
+
 _Verification._ `npm run check` passes end to end on this tree (siralos-adapters
-598 with 1 ignored, domain-conformance 28, siralos-cli 475, siralos-core 686,
-siralos-harness 80 with 2 ignored — 1,867 passed, 3 ignored, 0 failed), and
+598 with 1 ignored, domain-conformance 28, siralos-cli 480, siralos-core 686,
+siralos-harness 80 with 2 ignored — 1,872 passed, 3 ignored, 0 failed), and
 `npm run check:differential` holds **351/351 applicable required** v92 parity
 with four explicit platform skips and one accepted informational deviation.
 

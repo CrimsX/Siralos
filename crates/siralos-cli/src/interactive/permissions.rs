@@ -196,6 +196,9 @@ impl PermissionsPicker {
         if !self.changed() {
             return Ok(None);
         }
+        if let Some(ambiguity) = self.host_policy_ambiguity(current) {
+            return Err(format!("{ambiguity}; the active policy was kept"));
+        }
         let mut rules = current.rules().to_vec();
         let root = current.root_rule();
         for (entry, seeded) in self.entries.iter().zip(&self.baseline) {
@@ -226,6 +229,38 @@ impl PermissionsPicker {
             }
         }
         Ok(Some(ReadPolicy::new(root, rules)))
+    }
+
+    /// Detect visible rows whose independent checkbox cannot state Host policy.
+    ///
+    /// Two cases are refused rather than guessed: an exact-file denial whose
+    /// target is now a directory, and two visible names that fold to the same
+    /// Host policy key. Both would make a per-row checkbox claim authority the
+    /// active policy does not have.
+    fn host_policy_ambiguity(
+        &self,
+        current: &ReadPolicy,
+    ) -> Option<&'static str> {
+        let mut seen: Vec<WorkspaceRelativePath> = Vec::new();
+        for entry in &self.entries {
+            let Ok(path) = WorkspaceRelativePath::parse(&entry.name) else {
+                continue;
+            };
+            if entry.is_dir
+                && current.rules().iter().any(|rule| {
+                    rule.rule == PermissionRule::Deny
+                        && rule.scope == ReadRuleScope::File
+                        && same_path(&rule.path, &path)
+                })
+            {
+                return Some("an exact-file denial now names a directory");
+            }
+            if seen.iter().any(|other| same_path(other, &path)) {
+                return Some("two visible names share one Host policy key");
+            }
+            seen.push(path);
+        }
+        None
     }
 
     /// The number of entries unchecked for denial. One folder counts once.
@@ -359,7 +394,7 @@ fn picker_layout(area: Rect, picker: &PermissionsPicker) -> PickerLayout {
     for text in [
         "Select files and folders to allow.",
         "Unchecked items are denied for this run.",
-        "Folder checkboxes cover their contents; unchecking denies them.",
+        "Folder checkboxes cover their contents.",
         "Only immediate entries are listed.",
         "Edit: off for this run.",
     ] {
@@ -367,7 +402,7 @@ fn picker_layout(area: Rect, picker: &PermissionsPicker) -> PickerLayout {
     }
     if picker.warns_fresh_conversation() {
         header_rows.extend(wrap_line_to_width(
-            "Applying changed permissions starts a fresh model conversation.",
+            "Applying changes starts a fresh model conversation.",
             inner_width,
         ));
     }
@@ -723,8 +758,8 @@ pub fn run_permissions_picker(
 #[cfg(test)]
 mod tests {
     use super::{
-        PermissionsPicker, PickerAction, draw_picker, handle_key,
-        handle_key_with_visibility, picker_layout,
+        PermissionEntry, PermissionsPicker, PickerAction, draw_picker,
+        handle_key, handle_key_with_visibility, picker_layout,
     };
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
     use ratatui::Terminal;
@@ -938,6 +973,72 @@ mod tests {
     }
 
     #[test]
+    fn ambiguous_host_policy_rows_refuse_without_changing_policy() {
+        let root = fixture();
+        fs::create_dir(root.join("private-dir")).expect("private dir");
+        let private_dir =
+            WorkspaceRelativePath::parse("private-dir").expect("path");
+        let current = ReadPolicy::new(
+            PermissionRule::Allow,
+            vec![ReadRule {
+                path: private_dir.clone(),
+                scope: ReadRuleScope::File,
+                rule: PermissionRule::Deny,
+            }],
+        );
+        let mut picker =
+            PermissionsPicker::from_workspace_for_session(&root, &current)
+                .expect("session picker");
+        picker.selected = picker
+            .entries()
+            .iter()
+            .position(|entry| entry.name == "public.txt")
+            .expect("public row");
+        picker.toggle();
+        let error = picker
+            .policy_from_changes(&current)
+            .expect_err("file denial on a directory must refuse");
+        assert!(
+            error.contains("exact-file denial now names a directory"),
+            "{error}"
+        );
+        assert!(error.contains("active policy was kept"), "{error}");
+        assert!(matches!(
+            current.decide(&private_dir, true),
+            PermissionDecision::Deny { .. }
+        ));
+
+        let mut shared = PermissionsPicker {
+            entries: vec![
+                PermissionEntry {
+                    name: "Data.txt".to_owned(),
+                    read: true,
+                    is_dir: false,
+                },
+                PermissionEntry {
+                    name: "data.txt".to_owned(),
+                    read: true,
+                    is_dir: false,
+                },
+            ],
+            baseline: vec![true, true],
+            selected: 0,
+            truncated: false,
+            session_reopen: true,
+        };
+        shared.toggle();
+        let error = shared
+            .policy_from_changes(&ReadPolicy::allow_all())
+            .expect_err("case-folded visible names must refuse");
+        assert!(
+            error.contains("two visible names share one Host policy key"),
+            "{error}"
+        );
+        assert!(error.contains("active policy was kept"), "{error}");
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
     fn session_picker_warns_only_after_a_change() {
         let root = fixture();
         let current = ReadPolicy::allow_all();
@@ -965,7 +1066,7 @@ mod tests {
         let after = normalized_content(&frame_rows(&terminal));
         assert!(
             after.contains(
-                "Applying changed permissions starts a fresh model conversation."
+                "Applying changes starts a fresh model conversation."
             ),
             "{after}"
         );
@@ -984,6 +1085,20 @@ mod tests {
         );
         assert!(!truncated.contains("stay Read-allowed"), "{truncated}");
         let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn session_picker_missing_root_reports_a_listing_error() {
+        let root = std::env::temp_dir().join(
+            super::super::unique_scratch_name("permissions-missing-root"),
+        );
+        let _ = fs::remove_dir_all(&root);
+        let error = PermissionsPicker::from_workspace_for_session(
+            &root,
+            &ReadPolicy::allow_all(),
+        )
+        .expect_err("a missing workspace root must surface a listing error");
+        assert!(!error.is_empty());
     }
 
     #[test]
@@ -1177,9 +1292,9 @@ mod tests {
             "the complete controls must stay visible: {rows:?}"
         );
         assert!(
-            rows.iter().any(|row| row.contains(
-                "Folder checkboxes cover their contents; unchecking denies them."
-            )),
+            rows.iter()
+                .any(|row| row
+                    .contains("Folder checkboxes cover their contents.")),
             "the folder explanation must be visible: {rows:?}"
         );
         let _ = fs::remove_dir_all(&root);
@@ -1207,9 +1322,7 @@ mod tests {
             "the file row must be visible: {rows:?}"
         );
         assert!(
-            content.contains(
-                "Folder checkboxes cover their contents; unchecking denies them."
-            ),
+            content.contains("Folder checkboxes cover their contents."),
             "the full folder explanation must be visible: {content:?}"
         );
         assert!(
@@ -1256,9 +1369,7 @@ mod tests {
                  file row must be visible before Space: {rows:?}"
             );
             assert!(
-                content.contains(
-                    "Folder checkboxes cover their contents; unchecking denies them."
-                ),
+                content.contains("Folder checkboxes cover their contents."),
                 "case {width}x{height} truncated={truncated}: the full deny \
                  explanation must be visible: {content:?}"
             );
@@ -1400,6 +1511,56 @@ mod tests {
             );
             let _ = fs::remove_dir_all(&root);
         }
+    }
+
+    #[test]
+    fn session_picker_keeps_checkbox_warning_and_controls_at_60x11() {
+        let root = std::env::temp_dir().join(
+            super::super::unique_scratch_name("permissions-session-60x11"),
+        );
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).expect("workspace");
+        fs::write(root.join("only.txt"), b"x").expect("file");
+        let mut picker = PermissionsPicker::from_workspace_for_session(
+            &root,
+            &ReadPolicy::allow_all(),
+        )
+        .expect("session picker");
+        let area = Rect::new(0, 0, 60, 11);
+        let layout = picker_layout(area, &picker);
+        assert!(layout.selected_visible);
+        assert_eq!(
+            handle_key_with_visibility(
+                &mut picker,
+                key(KeyCode::Char(' ')),
+                layout.selected_visible,
+            ),
+            PickerAction::Continue
+        );
+        assert!(!picker.entries()[0].read);
+
+        let backend = TestBackend::new(60, 11);
+        let mut terminal = Terminal::new(backend).expect("terminal");
+        draw_picker_test(&mut terminal, &picker);
+        let rows = frame_rows(&terminal);
+        let content = normalized_content(&rows);
+        assert!(
+            rows.iter().any(|row| row.contains("[ ] only.txt")),
+            "the changed checkbox must stay visible: {rows:?}"
+        );
+        assert!(
+            content.contains(
+                "Applying changes starts a fresh model conversation."
+            ),
+            "the warning must stay visible: {content:?}"
+        );
+        assert!(
+            content.contains(
+                "Up/Down select Space toggle Enter apply Esc return"
+            ),
+            "the apply/return controls must stay visible: {content:?}"
+        );
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
