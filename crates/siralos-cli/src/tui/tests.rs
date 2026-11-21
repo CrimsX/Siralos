@@ -576,6 +576,29 @@ mod t4_frame_snapshot_tests {
     }
 
     #[test]
+    fn fresh_conversation_clears_model_state_but_keeps_local_history() {
+        let mut state = TuiState::new();
+        state.push_line("old answer".to_owned());
+        state.prompt_history.push("old prompt".to_owned());
+        state.input = "draft".to_owned();
+        state.status = "working".to_owned();
+        state.busy_since = Some(std::time::Instant::now());
+        state.reasoning = "old thinking".to_owned();
+        state.stream_buffer.push_str("old answer text");
+        state.mouse_capture = true;
+        state.begin_fresh_conversation();
+        assert!(state.transcript.is_empty());
+        assert!(state.transcript_lines.is_empty());
+        assert!(state.input.is_empty());
+        assert_eq!(state.status, "ready");
+        assert!(state.busy_since.is_none());
+        assert!(state.reasoning.is_empty());
+        assert!(state.stream_buffer.is_empty());
+        assert_eq!(state.prompt_history, vec!["old prompt"]);
+        assert!(state.mouse_capture, "terminal preference survives");
+    }
+
+    #[test]
     fn t4_frame_approval_modal_matches_harness_record() {
         // Mirrors `tui-render.approval-modal`: modal over dimmed
         // transcript, status `awaiting approval`.
@@ -1217,6 +1240,7 @@ mod context_pane_tests {
         assert!(names.contains(&"/reload"));
         assert!(names.contains(&"/evolve"));
         assert!(names.contains(&"/context"));
+        assert!(names.contains(&"/permissions"));
         assert!(names.contains(&"/mouse"));
         assert!(names.contains(&"/ui-list"));
         assert!(names.contains(&"/ui-add"));
@@ -1227,7 +1251,7 @@ mod context_pane_tests {
         assert!(names.contains(&"/undo <id>"));
         assert!(names.contains(&"/undo --last"));
         assert!(names.contains(&"/exit"));
-        assert_eq!(names.len(), 21);
+        assert_eq!(names.len(), 22);
     }
 
     #[test]
@@ -1236,7 +1260,7 @@ mod context_pane_tests {
         state.input = "/".to_owned();
         state.update_palette();
         let palette_len = state.palette.as_ref().expect("palette for /").len();
-        assert_eq!(palette_len, 21);
+        assert_eq!(palette_len, 22);
         // I3: palette shows ALL filtered entries, bounded by terminal height minus input/status rows; scroll indicator only if overflow.
         // At 80x24, available 21, 15 entries fit fully with no indicator.
         let buf = super::render(&state, 80, 24);
@@ -2098,8 +2122,8 @@ fn palette_bounded_and_prefix_highlight() {
     let mut state = TuiState::new();
     state.input = "/".to_owned();
     state.update_palette();
-    // Full catalog 21, palette shows all filtered entries
-    assert_eq!(state.palette.as_ref().unwrap().len(), 21);
+    // Full catalog 22, palette shows all filtered entries
+    assert_eq!(state.palette.as_ref().unwrap().len(), 22);
     let buf = render(&state, 80, 24);
     let content: String = buf.content().iter().map(|c| c.symbol()).collect();
     assert!(content.contains("/context"));
@@ -3280,10 +3304,12 @@ fn add_form_modal_renders_deterministically() {
 
 #[test]
 fn palette_arrow_navigation_and_enter_tab_selection() {
-    // I2: /p + Down to /provider + Enter -> input becomes /provider, palette None; Tab also completes to selected.
+    // I2: /pro + Down to /provider + Enter -> input becomes /provider, palette None; Tab also completes to selected.
     let mut state = TuiState::new();
     handle_key(&mut state, t108_key(crossterm::event::KeyCode::Char('/')), 10);
     handle_key(&mut state, t108_key(crossterm::event::KeyCode::Char('p')), 10);
+    handle_key(&mut state, t108_key(crossterm::event::KeyCode::Char('r')), 10);
+    handle_key(&mut state, t108_key(crossterm::event::KeyCode::Char('o')), 10);
     assert!(state.palette.is_some());
     let palette = state.palette.as_ref().unwrap();
     assert!(palette.iter().any(|(n, _)| n == "/provider"));
@@ -3296,7 +3322,7 @@ fn palette_arrow_navigation_and_enter_tab_selection() {
     assert!(state.palette.is_none());
     assert!(state.palette_selected.is_none());
     // Tab with selected also completes
-    state.input = "/p".to_owned();
+    state.input = "/pro".to_owned();
     state.update_palette();
     assert!(state.palette.is_some());
     handle_key(&mut state, t108_key(crossterm::event::KeyCode::Down), 10);

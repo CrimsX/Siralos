@@ -315,6 +315,15 @@ pub(super) fn dispatch_tui_command(
                 let _ = sink.write_all(rendered.as_bytes());
             }
         }
+        SlashCommand::Permissions => {
+            // The live loop intercepts this between turns, where it owns the
+            // terminal and the worker replacement. A direct dispatch has no
+            // picker and must not pretend to change anything.
+            let rendered = sanitize_for_display(
+                "permissions can only be changed between turns in the interactive Windows --permissions session\n",
+            );
+            let _ = sink.write_all(rendered.as_bytes());
+        }
         SlashCommand::Exit => return Ok(true),
         // The module rebuild mutates the session's module registry and
         // activates hosts, so the session does it (decision 168 R4).
@@ -657,6 +666,122 @@ pub(super) fn resume_suspended_turn(
     Ok(())
 }
 
+/// Reopen the workspace Read picker between turns and replace the scoped
+/// worker when the user changes at least one row.
+///
+/// The picker borrows the live terminal, so it uses the same input owner and
+/// draw path as the picker that starts the session. A changed policy stops and
+/// joins the old worker first, clears the model-visible conversation, then
+/// composes a fresh scoped worker with the merged policy.
+#[cfg(windows)]
+#[allow(clippy::too_many_arguments)]
+fn reopen_session_permissions(
+    terminal: &Rc<
+        RefCell<
+            ratatui::Terminal<ratatui::backend::CrosstermBackend<io::Stdout>>,
+        >,
+    >,
+    worker: &mut WorkerGuard,
+    scope: &mut Option<SessionReadScope>,
+    config_path: Option<&Path>,
+    workspace_root: &Path,
+    state: &Rc<RefCell<TuiState>>,
+    pane: &Rc<RefCell<Option<crate::tui::ContextPaneData>>>,
+    sink: &mut crate::tui::TuiSink,
+) -> Result<(), InteractiveError> {
+    let Some(current) = scope.as_ref() else {
+        let _ = sink.write_all(
+            sanitize_for_display(
+                "permissions: available only in the interactive Windows --permissions session\n",
+            )
+            .as_bytes(),
+        );
+        return Ok(());
+    };
+    let selected = {
+        let mut terminal = terminal.borrow_mut();
+        crate::interactive::pick_session_permissions(
+            &mut terminal,
+            workspace_root,
+            &current.policy,
+        )?
+    };
+    let Some(policy) = selected else {
+        let _ = sink.write_all(
+            sanitize_for_display("permissions unchanged\n").as_bytes(),
+        );
+        return Ok(());
+    };
+    if let Err(error) = worker.shutdown_result() {
+        let _ = sink.write_all(
+            sanitize_for_display(
+                "permissions replacement failed; stopping the scoped run\n",
+            )
+            .as_bytes(),
+        );
+        return Err(InteractiveError::Worker(error));
+    }
+    let new_scope =
+        SessionReadScope { denied_items: policy.rules().len(), policy };
+    let denied_items = new_scope.denied_items;
+    {
+        let mut state = state.borrow_mut();
+        state.begin_fresh_conversation();
+        crate::tui::push_banner_and_greeting(&mut state);
+    }
+    *pane.borrow_mut() = None;
+    let source = WorkerSource::new(spawn_tui_worker(
+        workspace_root,
+        config_path,
+        Some(&new_scope),
+    ));
+    let source = match await_worker_ready(source, state, pane) {
+        Ok(source) => source,
+        Err(error) => {
+            let _ = sink.write_all(
+                sanitize_for_display(
+                    "permissions replacement failed; stopping the scoped run\n",
+                )
+                .as_bytes(),
+            );
+            return Err(error);
+        }
+    };
+    *worker = WorkerGuard::new(source);
+    *scope = Some(new_scope);
+    state.borrow_mut().push_line(format!(
+        "Read permissions updated: {denied_items} item(s) denied; new model conversation"
+    ));
+    Ok(())
+}
+
+/// Non-Windows live loops keep the local command but refuse to open the
+/// Windows-only picker.
+#[cfg(not(windows))]
+#[allow(clippy::too_many_arguments)]
+fn reopen_session_permissions(
+    _terminal: &Rc<
+        RefCell<
+            ratatui::Terminal<ratatui::backend::CrosstermBackend<io::Stdout>>,
+        >,
+    >,
+    _worker: &mut WorkerGuard,
+    _scope: &mut Option<SessionReadScope>,
+    _config_path: Option<&Path>,
+    _workspace_root: &Path,
+    _state: &Rc<RefCell<TuiState>>,
+    _pane: &Rc<RefCell<Option<crate::tui::ContextPaneData>>>,
+    sink: &mut crate::tui::TuiSink,
+) -> Result<(), InteractiveError> {
+    let _ = sink.write_all(
+        sanitize_for_display(
+            "permissions: available only in the interactive Windows --permissions session\n",
+        )
+        .as_bytes(),
+    );
+    Ok(())
+}
+
 /// Run the TUI shell session (the default frontend when stdout is a TTY;
 /// `--stdio` forces the stdio frontend, plain non-TTY uses stdio silently).
 ///
@@ -704,7 +829,7 @@ pub fn run_interactive_tui_scoped(
 
 fn run_interactive_tui_inner(
     options: InteractiveOptions<'_>,
-    scope: Option<SessionReadScope>,
+    mut scope: Option<SessionReadScope>,
 ) -> Result<(), InteractiveError> {
     use std::cell::RefCell;
     use std::rc::Rc;
@@ -1430,13 +1555,29 @@ fn run_interactive_tui_inner(
             let next_input =
                 take_queued_prompt(&tui_state, &mut pending_submits);
             if let Some(input_line) = next_input {
-                tui_state.borrow_mut().begin_turn(std::time::Instant::now());
                 // I3 & I6/I7: parse once, handle unknown honesty before dispatch
                 // through the single shared helper (decision 114 Q3 — both loops
                 // call one definition).
                 let trimmed = input_line.trim().to_owned();
-                let mut command_exit = false;
                 let command = parse_slash_command(&trimmed);
+                if let SlashCommand::Permissions = command {
+                    // Local between-turn command: it owns the terminal and the
+                    // worker replacement, so it never enters the prompt path.
+                    reopen_session_permissions(
+                        &terminal,
+                        &mut worker,
+                        &mut scope,
+                        options.config_path,
+                        &workspace_root,
+                        &tui_state,
+                        &pane_cache,
+                        &mut sink,
+                    )?;
+                    draw_now();
+                    continue;
+                }
+                tui_state.borrow_mut().begin_turn(std::time::Instant::now());
+                let mut command_exit = false;
                 let is_unknown = is_unknown_slash_command(&trimmed);
                 if is_unknown {
                     let catalog_names = slash_command_catalog()

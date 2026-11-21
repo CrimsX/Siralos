@@ -167,7 +167,8 @@ use modules::module_ui_state;
 use modules::render_modules;
 #[cfg(windows)]
 pub use permissions::{
-    PermissionEntry, PermissionsPicker, run_permissions_picker,
+    PermissionEntry, PermissionsPicker, pick_session_permissions,
+    run_permissions_picker,
 };
 use profile::apply_model_switch;
 pub use profile::persist_switched_model;

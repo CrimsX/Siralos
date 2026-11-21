@@ -898,6 +898,16 @@ where
                 .write_all(rendered.as_bytes())
                 .map_err(InteractiveError::Io)?;
         }
+        SlashCommand::Permissions => {
+            // The picker owns the alternate screen and the TUI terminal, so
+            // the stdio frontend cannot reopen it safely.
+            writer
+                .borrow_mut()
+                .write_all(
+                    b"permissions: available only in the interactive Windows --permissions session\n",
+                )
+                .map_err(InteractiveError::Io)?;
+        }
         SlashCommand::Prompt(prompt) => {
             if *authority_revoked {
                 writer

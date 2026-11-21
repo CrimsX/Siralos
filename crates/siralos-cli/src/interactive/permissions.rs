@@ -24,7 +24,7 @@ use siralos_adapters::workspace::list::{
     EntryKind, ListOutcome, list_directory,
 };
 use siralos_core::tool::permission::{
-    PermissionRule, ReadPolicy, ReadRule, ReadRuleScope,
+    PermissionDecision, PermissionRule, ReadPolicy, ReadRule, ReadRuleScope,
 };
 use siralos_core::workspace::bounds::WORKSPACE_LIMITS;
 use siralos_core::workspace::path::WorkspaceRelativePath;
@@ -54,17 +54,41 @@ impl PermissionEntry {
     }
 }
 
-/// The pre-run picker state.
+/// The pre-run and in-session picker state.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PermissionsPicker {
     entries: Vec<PermissionEntry>,
+    /// The seeded checkbox values. A row is applied only when its current
+    /// value differs from this baseline.
+    baseline: Vec<bool>,
     selected: usize,
     truncated: bool,
+    /// In-session reopen: warn before a changed apply and label the controls
+    /// as returning to / applying within the running conversation.
+    session_reopen: bool,
 }
 
 impl PermissionsPicker {
     /// List the eligible regular files and directories directly in `root`.
     pub fn from_workspace(root: &Path) -> Result<Self, String> {
+        Self::from_workspace_seeded(root, &ReadPolicy::allow_all(), false)
+    }
+
+    /// List the entries and seed each checkbox from an active ReadPolicy.
+    ///
+    /// Used by `/permissions`: only rows the user changes are applied later.
+    pub fn from_workspace_for_session(
+        root: &Path,
+        policy: &ReadPolicy,
+    ) -> Result<Self, String> {
+        Self::from_workspace_seeded(root, policy, true)
+    }
+
+    fn from_workspace_seeded(
+        root: &Path,
+        policy: &ReadPolicy,
+        session_reopen: bool,
+    ) -> Result<Self, String> {
         let outcome = list_directory(
             root,
             ".",
@@ -95,7 +119,11 @@ impl PermissionsPicker {
             })
             .collect();
         entries.sort_by(|left, right| left.name.cmp(&right.name));
-        Ok(Self { entries, selected: 0, truncated })
+        for entry in &mut entries {
+            entry.read = read_is_allowed(policy, &entry.name);
+        }
+        let baseline = entries.iter().map(|entry| entry.read).collect();
+        Ok(Self { entries, baseline, selected: 0, truncated, session_reopen })
     }
 
     /// The listed entries.
@@ -135,6 +163,71 @@ impl PermissionsPicker {
         }
     }
 
+    /// Whether any row differs from the seeded policy.
+    #[must_use]
+    pub fn changed(&self) -> bool {
+        self.entries
+            .iter()
+            .zip(&self.baseline)
+            .any(|(entry, seeded)| entry.read != *seeded)
+    }
+
+    /// Whether the picker should show the fresh-conversation warning.
+    #[must_use]
+    pub fn warns_fresh_conversation(&self) -> bool {
+        self.session_reopen && self.changed()
+    }
+
+    /// Whether this picker is the in-session `/permissions` reopen.
+    #[must_use]
+    pub fn session_reopen(&self) -> bool {
+        self.session_reopen
+    }
+
+    /// Merge only the rows whose checkbox changed into `current`.
+    ///
+    /// Rules for unlisted or unchanged entries are copied verbatim: a bounded
+    /// listing can never silently drop an existing denial. `Ok(None)` means
+    /// the user returned to the seeded choices and no replacement is needed.
+    pub fn policy_from_changes(
+        &self,
+        current: &ReadPolicy,
+    ) -> Result<Option<ReadPolicy>, String> {
+        if !self.changed() {
+            return Ok(None);
+        }
+        let mut rules = current.rules().to_vec();
+        let root = current.root_rule();
+        for (entry, seeded) in self.entries.iter().zip(&self.baseline) {
+            if entry.read == *seeded {
+                continue;
+            }
+            let path =
+                WorkspaceRelativePath::parse(&entry.name).map_err(|_| {
+                    "a listed entry is not a valid workspace-relative path"
+                        .to_owned()
+                })?;
+            rules.retain(|rule| !same_path(&rule.path, &path));
+            let desired = if entry.read {
+                PermissionRule::Allow
+            } else {
+                PermissionRule::Deny
+            };
+            if desired != root {
+                rules.push(ReadRule {
+                    path,
+                    scope: if entry.is_dir {
+                        ReadRuleScope::Folder
+                    } else {
+                        ReadRuleScope::File
+                    },
+                    rule: desired,
+                });
+            }
+        }
+        Ok(Some(ReadPolicy::new(root, rules)))
+    }
+
     /// The number of entries unchecked for denial. One folder counts once.
     #[must_use]
     pub fn denied_count(&self) -> usize {
@@ -165,6 +258,31 @@ impl PermissionsPicker {
             });
         }
         Ok(ReadPolicy::new(PermissionRule::Allow, rules))
+    }
+}
+
+/// Whether the active policy allows Read for one listed top-level entry.
+fn read_is_allowed(policy: &ReadPolicy, name: &str) -> bool {
+    let Ok(path) = WorkspaceRelativePath::parse(name) else {
+        return false;
+    };
+    matches!(policy.decide(&path, cfg!(windows)), PermissionDecision::Allow)
+}
+
+/// Path equality under the platform case policy (Windows folds).
+fn same_path(
+    left: &WorkspaceRelativePath,
+    right: &WorkspaceRelativePath,
+) -> bool {
+    if cfg!(windows) {
+        left.components().iter().map(|component| component.to_lowercase()).eq(
+            right
+                .components()
+                .iter()
+                .map(|component| component.to_lowercase()),
+        )
+    } else {
+        left == right
     }
 }
 
@@ -247,17 +365,27 @@ fn picker_layout(area: Rect, picker: &PermissionsPicker) -> PickerLayout {
     ] {
         header_rows.extend(wrap_line_to_width(text, inner_width));
     }
-    let mut warning_rows: Vec<String> = Vec::new();
-    if picker.truncated {
-        warning_rows.extend(wrap_line_to_width(
-            "Truncated; omitted top-level entries stay Read-allowed.",
+    if picker.warns_fresh_conversation() {
+        header_rows.extend(wrap_line_to_width(
+            "Applying changed permissions starts a fresh model conversation.",
             inner_width,
         ));
     }
-    let control_rows = wrap_line_to_width(
-        "Up/Down select  Space toggle  Enter start  Esc cancel",
-        inner_width,
-    );
+    let mut warning_rows: Vec<String> = Vec::new();
+    if picker.truncated {
+        let warning = if picker.session_reopen {
+            "Truncated; omitted top-level entries keep their current Read choice."
+        } else {
+            "Truncated; omitted top-level entries stay Read-allowed."
+        };
+        warning_rows.extend(wrap_line_to_width(warning, inner_width));
+    }
+    let control_text = if picker.session_reopen {
+        "Up/Down select  Space toggle  Enter apply  Esc return"
+    } else {
+        "Up/Down select  Space toggle  Enter start  Esc cancel"
+    };
+    let control_rows = wrap_line_to_width(control_text, inner_width);
     // Keep at least one physical row for the selected file (or the empty-list
     // message) before allocating optional blank separators.
     let mut free_rows = usize::from(inner.height).saturating_sub(
@@ -339,11 +467,18 @@ fn picker_layout(area: Rect, picker: &PermissionsPicker) -> PickerLayout {
     }
 }
 
-fn draw_resize_hint(frame: &mut Frame, layout: &PickerLayout) {
-    let hint_rows = wrap_line_to_width(
-        "Resize to show the selected entry; Esc cancels.",
-        usize::from(layout.inner.width),
-    );
+fn draw_resize_hint(
+    frame: &mut Frame,
+    layout: &PickerLayout,
+    session_reopen: bool,
+) {
+    let hint_text = if session_reopen {
+        "Resize to show the selected entry; Esc returns."
+    } else {
+        "Resize to show the selected entry; Esc cancels."
+    };
+    let hint_rows =
+        wrap_line_to_width(hint_text, usize::from(layout.inner.width));
     let hint_height = u16::try_from(hint_rows.len())
         .unwrap_or(u16::MAX)
         .min(layout.inner.height);
@@ -415,7 +550,7 @@ pub fn draw_picker(frame: &mut Frame, picker: &PermissionsPicker) -> bool {
     let layout = picker_layout(area, picker);
 
     if !picker.entries.is_empty() && !layout.selected_visible {
-        draw_resize_hint(frame, &layout);
+        draw_resize_hint(frame, &layout, picker.session_reopen);
         return false;
     }
 
@@ -503,21 +638,20 @@ pub fn draw_picker(frame: &mut Frame, picker: &PermissionsPicker) -> bool {
     layout.selected_visible
 }
 
-/// Run the interactive picker. `None` means the user cancelled.
-pub fn run_permissions_picker(
-    root: &Path,
-) -> Result<Option<ReadPolicy>, InteractiveError> {
-    let mut picker = PermissionsPicker::from_workspace(root)
-        .map_err(InteractiveError::Permissions)?;
-    let guard = TerminalGuard::enter().map_err(InteractiveError::Io)?;
-    let backend = CrosstermBackend::new(io::stdout());
-    let mut terminal = Terminal::new(backend).map_err(InteractiveError::Io)?;
-    let _ = terminal.hide_cursor();
+/// Run the picker over one terminal and return its final action.
+///
+/// This is the single drawing/input loop both the pre-run picker and the
+/// in-session `/permissions` reopen use. The caller owns the terminal and the
+/// input stream, so the TUI keeps its existing input owner.
+fn run_picker_loop(
+    terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
+    picker: &mut PermissionsPicker,
+) -> Result<PickerAction, InteractiveError> {
     loop {
         let mut selection_visible = false;
         terminal
             .draw(|frame| {
-                selection_visible = draw_picker(frame, &picker);
+                selection_visible = draw_picker(frame, picker);
             })
             .map_err(InteractiveError::Io)?;
         if !event::poll(Duration::from_millis(100))
@@ -529,22 +663,59 @@ pub fn run_permissions_picker(
         let Event::Key(key) = event else {
             continue;
         };
-        match handle_key_with_visibility(&mut picker, key, selection_visible) {
+        match handle_key_with_visibility(picker, key, selection_visible) {
             PickerAction::Continue => {}
-            PickerAction::Apply => {
-                let policy =
-                    picker.policy().map_err(InteractiveError::Permissions)?;
-                let _ = terminal.show_cursor();
-                drop(terminal);
-                drop(guard);
-                return Ok(Some(policy));
-            }
-            PickerAction::Cancel => {
-                let _ = terminal.show_cursor();
-                drop(terminal);
-                drop(guard);
-                return Ok(None);
-            }
+            PickerAction::Apply => return Ok(PickerAction::Apply),
+            PickerAction::Cancel => return Ok(PickerAction::Cancel),
+        }
+    }
+}
+
+/// Reopen the picker inside a running scoped session.
+///
+/// Returns the merged policy only when the user changed at least one row;
+/// Esc or Enter with the seeded choices returns `None` and the caller keeps
+/// the same conversation.
+pub fn pick_session_permissions(
+    terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
+    root: &Path,
+    current: &ReadPolicy,
+) -> Result<Option<ReadPolicy>, InteractiveError> {
+    let mut picker =
+        PermissionsPicker::from_workspace_for_session(root, current)
+            .map_err(InteractiveError::Permissions)?;
+    match run_picker_loop(terminal, &mut picker)? {
+        PickerAction::Apply => picker
+            .policy_from_changes(current)
+            .map_err(InteractiveError::Permissions),
+        PickerAction::Cancel => Ok(None),
+        PickerAction::Continue => {
+            unreachable!("the picker loop only returns apply or cancel")
+        }
+    }
+}
+
+/// Run the interactive picker. `None` means the user cancelled.
+pub fn run_permissions_picker(
+    root: &Path,
+) -> Result<Option<ReadPolicy>, InteractiveError> {
+    let mut picker = PermissionsPicker::from_workspace(root)
+        .map_err(InteractiveError::Permissions)?;
+    let guard = TerminalGuard::enter().map_err(InteractiveError::Io)?;
+    let backend = CrosstermBackend::new(io::stdout());
+    let mut terminal = Terminal::new(backend).map_err(InteractiveError::Io)?;
+    let _ = terminal.hide_cursor();
+    let action = run_picker_loop(&mut terminal, &mut picker);
+    let _ = terminal.show_cursor();
+    drop(terminal);
+    drop(guard);
+    match action? {
+        PickerAction::Apply => {
+            picker.policy().map(Some).map_err(InteractiveError::Permissions)
+        }
+        PickerAction::Cancel => Ok(None),
+        PickerAction::Continue => {
+            unreachable!("the picker loop only returns apply or cancel")
         }
     }
 }
@@ -563,7 +734,8 @@ mod tests {
     use std::path::PathBuf;
 
     use siralos_core::tool::permission::{
-        PermissionRule, ReadPolicy, ReadRuleScope,
+        PermissionDecision, PermissionRule, ReadPolicy, ReadRule,
+        ReadRuleScope,
     };
     use siralos_core::workspace::path::WorkspaceRelativePath;
 
@@ -656,6 +828,187 @@ mod tests {
         assert_eq!(policy.rules().len(), 1);
         assert_eq!(policy.rules()[0].scope, ReadRuleScope::File);
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn session_picker_seeds_and_merges_only_changed_rows() {
+        let root = fixture();
+        fs::create_dir(root.join("private-dir")).expect("private dir");
+        let private =
+            WorkspaceRelativePath::parse("private.txt").expect("path");
+        let public = WorkspaceRelativePath::parse("public.txt").expect("path");
+        let ghost = WorkspaceRelativePath::parse("ghost.txt").expect("path");
+        let private_dir =
+            WorkspaceRelativePath::parse("private-dir").expect("path");
+        let current = ReadPolicy::new(
+            PermissionRule::Allow,
+            vec![
+                ReadRule {
+                    path: private.clone(),
+                    scope: ReadRuleScope::File,
+                    rule: PermissionRule::Deny,
+                },
+                ReadRule {
+                    path: ghost.clone(),
+                    scope: ReadRuleScope::File,
+                    rule: PermissionRule::Deny,
+                },
+                ReadRule {
+                    path: private_dir.clone(),
+                    scope: ReadRuleScope::Folder,
+                    rule: PermissionRule::Deny,
+                },
+            ],
+        );
+        let mut picker =
+            PermissionsPicker::from_workspace_for_session(&root, &current)
+                .expect("session picker");
+        let seeded: Vec<(String, bool)> = picker
+            .entries()
+            .iter()
+            .map(|entry| (entry.name.clone(), entry.read))
+            .collect();
+        assert!(seeded.contains(&("private.txt".to_owned(), false)));
+        assert!(seeded.contains(&("public.txt".to_owned(), true)));
+        assert!(seeded.contains(&("private-dir".to_owned(), false)));
+        assert!(!picker.changed());
+        assert!(!picker.warns_fresh_conversation());
+        assert!(
+            picker
+                .policy_from_changes(&current)
+                .expect("unchanged merge")
+                .is_none()
+        );
+
+        // Re-check the private file: only that row changes, while the omitted
+        // ghost denial and the unchanged folder denial survive.
+        picker.selected = picker
+            .entries()
+            .iter()
+            .position(|entry| entry.name == "private.txt")
+            .expect("private row");
+        picker.toggle();
+        assert!(picker.changed());
+        assert!(picker.warns_fresh_conversation());
+        let merged = picker
+            .policy_from_changes(&current)
+            .expect("merge")
+            .expect("changed policy");
+        assert!(matches!(
+            merged.decide(&private, true),
+            PermissionDecision::Allow
+        ));
+        assert!(matches!(
+            merged.decide(&ghost, true),
+            PermissionDecision::Deny { .. }
+        ));
+        assert!(matches!(
+            merged.decide(&private_dir, true),
+            PermissionDecision::Deny { .. }
+        ));
+
+        // Unchecking the public file adds only its denial; the seed-restored
+        // private denial and the omitted ghost denial remain.
+        let mut picker =
+            PermissionsPicker::from_workspace_for_session(&root, &current)
+                .expect("session picker");
+        picker.selected = picker
+            .entries()
+            .iter()
+            .position(|entry| entry.name == "public.txt")
+            .expect("public row");
+        picker.toggle();
+        let merged = picker
+            .policy_from_changes(&current)
+            .expect("merge")
+            .expect("changed policy");
+        assert!(matches!(
+            merged.decide(&public, true),
+            PermissionDecision::Deny { .. }
+        ));
+        assert!(matches!(
+            merged.decide(&private, true),
+            PermissionDecision::Deny { .. }
+        ));
+        assert!(matches!(
+            merged.decide(&ghost, true),
+            PermissionDecision::Deny { .. }
+        ));
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn session_picker_warns_only_after_a_change() {
+        let root = fixture();
+        let current = ReadPolicy::allow_all();
+        let mut picker =
+            PermissionsPicker::from_workspace_for_session(&root, &current)
+                .expect("session picker");
+        let mut terminal =
+            Terminal::new(TestBackend::new(80, 24)).expect("terminal");
+        terminal
+            .draw(|frame| {
+                draw_picker(frame, &picker);
+            })
+            .expect("draw");
+        let before = normalized_content(&frame_rows(&terminal));
+        assert!(!before.contains("fresh model conversation"));
+        assert!(before.contains("Enter apply"));
+        assert!(before.contains("Esc return"));
+
+        picker.toggle();
+        terminal
+            .draw(|frame| {
+                draw_picker(frame, &picker);
+            })
+            .expect("draw");
+        let after = normalized_content(&frame_rows(&terminal));
+        assert!(
+            after.contains(
+                "Applying changed permissions starts a fresh model conversation."
+            ),
+            "{after}"
+        );
+        picker.truncated = true;
+        terminal
+            .draw(|frame| {
+                draw_picker(frame, &picker);
+            })
+            .expect("draw");
+        let truncated = normalized_content(&frame_rows(&terminal));
+        assert!(
+            truncated.contains(
+                "omitted top-level entries keep their current Read choice"
+            ),
+            "{truncated}"
+        );
+        assert!(!truncated.contains("stay Read-allowed"), "{truncated}");
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn session_picker_resize_hint_returns_instead_of_cancels() {
+        let root = fixture();
+        let picker = PermissionsPicker::from_workspace_for_session(
+            &root,
+            &ReadPolicy::allow_all(),
+        )
+        .expect("session picker");
+        let mut terminal =
+            Terminal::new(TestBackend::new(40, 6)).expect("terminal");
+        terminal
+            .draw(|frame| {
+                draw_picker(frame, &picker);
+            })
+            .expect("draw");
+        let content = normalized_content(&frame_rows(&terminal));
+        assert!(
+            content
+                .contains("Resize to show the selected entry; Esc returns."),
+            "{content}"
+        );
+        assert!(!content.contains("Esc cancels."), "{content}");
+        let _ = fs::remove_dir_all(root);
     }
 
     #[test]

@@ -16,6 +16,9 @@ pub(super) enum SlashCommand<'a> {
     Modules,
     /// `/rebuild` - re-read and apply declarative module declarations.
     Rebuild,
+    /// `/permissions` — revisit workspace Read choices in the interactive
+    /// Windows `--permissions` session.
+    Permissions,
     /// `/exit` - no arguments.
     Exit,
     /// `/provider` - display-only (U7).
@@ -65,6 +68,7 @@ pub fn slash_command_catalog() -> Vec<(&'static str, &'static str)> {
         ("/tools", "List available tools"),
         ("/modules", "List declared modules"),
         ("/rebuild", "Apply declared modules"),
+        ("/permissions", "Change workspace Read permissions for this session"),
         ("/provider", "Show applied provider"),
         ("/provider remove", "Remove configured provider"),
         ("/model", "Show applied model"),
@@ -110,6 +114,7 @@ pub(super) fn parse_slash_command(input: &str) -> SlashCommand<'_> {
         "/tools" => SlashCommand::Tools,
         "/modules" => SlashCommand::Modules,
         "/rebuild" => SlashCommand::Rebuild,
+        "/permissions" => SlashCommand::Permissions,
         "/provider" => SlashCommand::Provider,
         "/provider remove" => SlashCommand::ProviderRemove,
         "/mouse" => SlashCommand::Mouse,

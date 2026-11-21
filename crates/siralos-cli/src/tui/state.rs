@@ -471,6 +471,45 @@ impl TuiState {
         self.pending_reasoning_anchor = None;
     }
 
+    /// Clear the model-visible conversation for a replacement scoped worker.
+    ///
+    /// Local prompt history and terminal preferences (mouse capture) stay:
+    /// they belong to the user, not to the model context being discarded.
+    pub fn begin_fresh_conversation(&mut self) {
+        self.transcript.clear();
+        self.transcript_lines.clear();
+        self.input.clear();
+        self.status = "ready".to_owned();
+        self.scroll_offset = 0;
+        self.pending_approval = None;
+        self.approval_fits.set(true);
+        self.outside_path_pending = None;
+        self.palette = None;
+        self.palette_selected = None;
+        self.metrics = SessionMetrics::default();
+        self.provider_picker = None;
+        self.provider_add_form = None;
+        self.model_switch_picker = None;
+        self.pending_model_switch = None;
+        self.history_index = None;
+        self.history_draft = None;
+        self.reasoning.clear();
+        self.reasoning_expanded = false;
+        self.reasoning_anchor = 0;
+        self.pending_reasoning_anchor = None;
+        self.busy_since = None;
+        self.stream_buffer.clear();
+        self.stream_cursor = 0;
+        self.stream_tail.clear();
+        self.reasoning_shown = 0;
+        self.turn_epoch = self.turn_epoch.wrapping_add(1);
+        self.panels_view = false;
+        self.panels = None;
+        self.ui_spec_form = None;
+        self.panels_refresh_pending = false;
+        self.staged_panels_at = None;
+    }
+
     /// Open the private outside-path prompt for `id`.
     ///
     /// The unsent chat draft moves out of the input line and is held until the

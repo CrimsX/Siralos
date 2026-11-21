@@ -2967,6 +2967,7 @@ fn slash_command_catalog_lists_provider_model_evolve() {
     assert!(names.contains(&"/evolve"));
     assert!(names.contains(&"/context"));
     assert!(names.contains(&"/mouse"));
+    assert!(names.contains(&"/permissions"));
     assert!(names.contains(&"/ui-list"));
     assert!(names.contains(&"/ui-add"));
     assert!(names.contains(&"/ui-edit"));
@@ -2975,7 +2976,7 @@ fn slash_command_catalog_lists_provider_model_evolve() {
     assert!(names.contains(&"/undo"));
     assert!(names.contains(&"/undo <id>"));
     assert!(names.contains(&"/undo --last"));
-    assert_eq!(names.len(), 21);
+    assert_eq!(names.len(), 22);
 }
 
 #[test]
@@ -3003,6 +3004,16 @@ fn parse_slash_recognizes_provider_model_evolve() {
     ));
     assert!(is_unknown_slash_command("/reload extra"));
     assert!(matches!(parse_slash_command("/evolve"), SlashCommand::Evolve));
+    assert!(matches!(
+        parse_slash_command("/permissions"),
+        SlashCommand::Permissions
+    ));
+    assert!(!is_unknown_slash_command("/permissions"));
+    assert!(matches!(
+        parse_slash_command("/permissions extra"),
+        SlashCommand::Prompt("/permissions extra")
+    ));
+    assert!(is_unknown_slash_command("/permissions extra"));
     assert!(matches!(parse_slash_command("/ui-list"), SlashCommand::UiList));
     assert!(matches!(parse_slash_command("/ui-add"), SlashCommand::UiAdd));
     assert!(matches!(
@@ -4161,6 +4172,23 @@ fn is_unknown_slash_command_shared_helper_both_loops_call() {
     let stdio_is_unknown = is_unknown_slash_command("/nope arg");
     assert_eq!(tui_is_unknown, stdio_is_unknown);
     assert!(tui_is_unknown);
+}
+
+#[test]
+fn stdio_permissions_is_a_local_refusal() {
+    let root = temporary_directory("stdio-permissions-refusal");
+    let output = run("/permissions\n/exit\n", &root, None);
+    assert!(
+        output.contains(
+            "available only in the interactive Windows --permissions session"
+        ),
+        "{output:?}"
+    );
+    assert!(
+        !output.contains("Siralos received: /permissions"),
+        "the local command must not become a provider prompt: {output:?}"
+    );
+    let _ = remove_dir_all(root);
 }
 
 #[test]

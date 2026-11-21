@@ -1617,9 +1617,26 @@ outside-read frame still shows the full verified target. Focused tests pin the
 draft save/restore across Enter, blank cancellation, and Esc, the working clock
 and reasoning anchor surviving a path wait, and the expanded ten-line frame.
 
+Observed on Windows x86-64 in the real `siralos --permissions` session at 80×24
+with the local scripted provider and disposable `private.txt`/`public.txt`:
+after reading `PRIVATE-MARKER-7F3A` from `private.txt`, reopening
+`/permissions` and pressing Esc or Enter with no changes returned to the same
+conversation; the next provider requests still carried the earlier `c1` tool
+result and the private marker. A third reopen unchecked `private.txt`; the
+picker showed the fresh-conversation warning before Enter, and applying
+replaced the worker. The new conversation denied `private.txt` with the Host
+read-policy reason, read `public.txt` successfully (`PUBLIC-MARKER-91BC`), and
+its captured provider requests contained neither the old private marker nor
+`c1`; no `/permissions` command reached the provider. Reopening the picker again
+showed `[ ] private.txt` and `[x] public.txt`. Focused tests pin policy seeding
+and change-only merging (an omitted denial survives a bounded listing), the
+warning and session controls, and the fresh-conversation reset. The reopened
+picker is session-local and only opens between completed turns; a changed rule
+set replaces the worker and starts a fresh model conversation.
+
 _Verification._ `npm run check` passes end to end on this tree (siralos-adapters
-598 with 1 ignored, domain-conformance 28, siralos-cli 469, siralos-core 686,
-siralos-harness 80 with 2 ignored — 1,861 passed, 3 ignored, 0 failed), and
+598 with 1 ignored, domain-conformance 28, siralos-cli 475, siralos-core 686,
+siralos-harness 80 with 2 ignored — 1,867 passed, 3 ignored, 0 failed), and
 `npm run check:differential` holds **351/351 applicable required** v92 parity
 with four explicit platform skips and one accepted informational deviation.
 
