@@ -7,7 +7,7 @@
 //! they preserve the frozen oracle vocabulary and are not product API.
 //!
 //! Submodules:
-//! - [`controls`] — context control policy and evidence
+//! - `controls` — context control policy and evidence
 //!
 //! Scope boundaries (decision 15): the projection extension
 //! (`projection.ts`) is covered by the existing `context-projection`

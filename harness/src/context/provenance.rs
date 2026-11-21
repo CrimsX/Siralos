@@ -181,6 +181,7 @@ pub fn render_why_validation_required(
 }
 
 /// One stale-artifact diagnostic.
+#[cfg(test)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WhyStale {
     /// The stale artifact id.
@@ -190,12 +191,14 @@ pub struct WhyStale {
 }
 
 /// Rendered stale diagnostic.
+#[cfg(test)]
 #[must_use]
 pub fn render_why_stale(diagnostic: &WhyStale) -> String {
     format!("Stale because: {}", diagnostic.reason)
 }
 
 /// One blocked-operation diagnostic.
+#[cfg(test)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WhyBlocked {
     /// Blocking reason.
@@ -203,12 +206,14 @@ pub struct WhyBlocked {
 }
 
 /// Rendered blocked diagnostic.
+#[cfg(test)]
 #[must_use]
 pub fn render_why_blocked(diagnostic: &WhyBlocked) -> String {
     format!("Blocked because: {}", diagnostic.reason)
 }
 
 /// One failed-acceptance diagnostic.
+#[cfg(test)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WhyAcceptanceFailed {
     /// The unsatisfied criterion.
@@ -220,6 +225,7 @@ pub struct WhyAcceptanceFailed {
 }
 
 /// Rendered failed-acceptance diagnostic.
+#[cfg(test)]
 #[must_use]
 pub fn render_why_acceptance_failed(
     diagnostic: &WhyAcceptanceFailed,

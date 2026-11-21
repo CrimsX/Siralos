@@ -58,18 +58,6 @@ pub enum ContextClass {
 }
 
 impl ContextClass {
-    /// Canonical protocol string.
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Global => "global",
-            Self::Routing => "routing",
-            Self::PhaseContract => "phase_contract",
-            Self::StableReference => "stable_reference",
-            Self::Working => "working",
-        }
-    }
-
     /// Parse a protocol string; unknown values are rejected.
     pub fn parse(value: &str) -> Option<Self> {
         match value {
@@ -84,10 +72,12 @@ impl ContextClass {
 }
 
 /// The bounded context-class vocabulary, in oracle declaration order.
+#[cfg(test)]
 pub const CONTEXT_CLASSES: [&str; 5] =
     ["global", "routing", "phase_contract", "stable_reference", "working"];
 
 /// Bounded artifact-kind vocabulary per context class (by reference).
+#[cfg(test)]
 pub const CONTEXT_CLASS_ARTIFACT_KINDS: [&[&str]; 5] = [
     &["ExecutionContract", "RuntimeIdentity"],
     &[
@@ -120,6 +110,7 @@ pub const CONTEXT_CLASS_ARTIFACT_KINDS: [&[&str]; 5] = [
 ///
 /// Order mirrors the `CONTEXT_CLASS_ARTIFACT_KINDS` table above:
 /// global, routing, phase_contract, stable_reference, working.
+#[cfg(test)]
 #[must_use]
 pub fn class_artifact_kinds(
     context_class: ContextClass,
@@ -234,15 +225,6 @@ pub enum PhaseMutation {
 }
 
 impl PhaseMutation {
-    /// Canonical protocol string.
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::None => "none",
-            Self::PreparedOnly => "prepared_only",
-        }
-    }
-
     /// Parse a protocol string; unknown values are rejected.
     pub fn parse(value: &str) -> Option<Self> {
         match value {
@@ -510,6 +492,7 @@ pub fn create_phase_contract(
 
 /// Deterministic phase → context-class mapping (host-owned table).
 /// Unknown phases map to an empty list.
+#[cfg(test)]
 #[must_use]
 pub fn context_classes_for_phase(phase_id: &str) -> Vec<ContextClass> {
     phase_contracts()

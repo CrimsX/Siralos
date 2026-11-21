@@ -1700,7 +1700,8 @@ The `icm.dependency-manifests` replay caller imports
 `crate::context::provenance`; those modules reuse the core identity,
 determinism, and `ContextError` types. Context controls remain in
 `siralos-core::context`. All replay modules stay internal to the harness, and
-the pinned corpus and oracle records are unchanged.
+the pinned corpus and oracle records are unchanged. The extraction removes
+**1,078 net lines from product core** (1,087 deletions, 9 additions).
 
 _Verification._ `npm run check` passes end to end on this tree (siralos-adapters
 598 with 1 ignored, domain-conformance 28, siralos-cli 494, siralos-core 669,

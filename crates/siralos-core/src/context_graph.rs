@@ -2,8 +2,8 @@
 //!
 //! The graph is reconstructable from existing host sources and carries no
 //! new persisted store in v1. It bridges the existing seams
-//! `artifact-digest`, `context::staleness`, and `context::provenance`
-//! without duplicating their engines.
+//! `artifact-digest` and the harness replay-only `context::staleness` /
+//! `context::provenance` semantics without duplicating their engines.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -378,11 +378,11 @@ pub struct StaleContextNode {
 /// current digest differing from the bound digest. A binding whose
 /// dependency is absent from `current` is **not** stale — absent
 /// evidence never fabricates staleness. This mirrors the semantics of
-/// `crate::identity::derive_identity_staleness` and
-/// `crate::context::derive_artifact_staleness` (targeted, content-addressed),
-/// but is implemented locally because that helper treats missing inputs as
-/// stale (`no longer observable`), while this graph treats absent as not-stale.
-/// Tests pin the identical targeting.
+/// `crate::identity::derive_identity_staleness` and the harness replay-only
+/// `context::staleness::derive_artifact_staleness` (targeted,
+/// content-addressed), but is implemented locally because that helper treats
+/// missing inputs as stale (`no longer observable`), while this graph treats
+/// absent as not-stale. Tests pin the identical targeting.
 #[must_use]
 pub fn stale_context_nodes(
     graph: &ContextGraph,

@@ -8,7 +8,6 @@
 //!
 //! The full oracle vocabulary is kept for replay and module tests even where
 //! the wired callers consume only part of it.
-#![allow(dead_code)]
 
 pub(crate) mod artifacts;
 pub(crate) mod phase_contract;
