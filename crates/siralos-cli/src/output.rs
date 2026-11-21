@@ -66,8 +66,21 @@ pub fn format_context_status(last: Option<&LastProjection>) -> String {
 const MAX_CONTEXT_SOURCES: usize = 32;
 const MAX_CONTEXT_SOURCE_CHARS: usize = 160;
 
-/// List the workspace files whose successful `read` output was carried by the
-/// last projected model request.
+/// One validated, sanitized workspace-relative source path.
+fn source_path(path: &str) -> Option<String> {
+    if WorkspaceRelativePath::parse(path).is_err() {
+        return None;
+    }
+    let safe = sanitize_for_display(path);
+    (!safe.is_empty()).then_some(safe)
+}
+
+/// List the workspace files whose successful `read` or `workspace.search`
+/// output was carried by the last projected model request.
+///
+/// A direct `read` contributes its Host-reported `path` when `content` is
+/// non-empty. A `workspace.search` contributes each match's own `path` when
+/// that match's `text` is non-empty, so a names-only listing adds nothing.
 ///
 /// Scoped `/context` only: this is a detached local view of
 /// `application.last_projection().request.messages`. It never rescans the
@@ -84,28 +97,53 @@ pub fn format_context_sources(last: Option<&LastProjection>) -> String {
         else {
             continue;
         };
-        if tool_name != "read" {
-            continue;
-        }
         let ToolExecutionResult::Success { output, .. } = result else {
             continue;
         };
-        let Some(path) = output.get("path").and_then(|value| value.as_str())
-        else {
-            continue;
-        };
-        let has_content = output
-            .get("content")
-            .and_then(|value| value.as_str())
-            .is_some_and(|content| !content.is_empty());
-        if !has_content || WorkspaceRelativePath::parse(path).is_err() {
-            continue;
+        match tool_name.as_str() {
+            "read" => {
+                let has_content = output
+                    .get("content")
+                    .and_then(|value| value.as_str())
+                    .is_some_and(|content| !content.is_empty());
+                if !has_content {
+                    continue;
+                }
+                let Some(path) =
+                    output.get("path").and_then(|value| value.as_str())
+                else {
+                    continue;
+                };
+                if let Some(safe) = source_path(path) {
+                    paths.insert(safe);
+                }
+            }
+            "workspace.search" => {
+                let Some(matches) =
+                    output.get("matches").and_then(|value| value.as_array())
+                else {
+                    continue;
+                };
+                for entry in matches {
+                    let has_text = entry
+                        .get("text")
+                        .and_then(|value| value.as_str())
+                        .is_some_and(|text| !text.is_empty());
+                    if !has_text {
+                        continue;
+                    }
+                    let Some(path) =
+                        entry.get("path").and_then(|value| value.as_str())
+                    else {
+                        continue;
+                    };
+                    if let Some(safe) = source_path(path) {
+                        paths.insert(safe);
+                    }
+                }
+            }
+            _ => {}
         }
-        let safe = sanitize_for_display(path);
-        if safe.is_empty() {
-            continue;
-        }
-        paths.insert(safe);
     }
 
     let label = match last.request.blocked.as_ref() {
@@ -420,6 +458,81 @@ mod tests {
                 summary: format!("{} lines", content.lines().count()),
             },
         }
+    }
+
+    fn search_success(
+        call_id: &str,
+        matches: &[(&str, &str)],
+    ) -> ConversationItem {
+        let matches: Vec<serde_json::Value> = matches
+            .iter()
+            .map(|(path, text)| {
+                serde_json::json!({
+                    "path": path,
+                    "line": 1,
+                    "column": 1,
+                    "text": text,
+                })
+            })
+            .collect();
+        ConversationItem::ToolResult {
+            call_id: call_id.to_owned(),
+            tool_name: "workspace.search".to_owned(),
+            result: ToolExecutionResult::Success {
+                output: serde_json::json!({
+                    "query": "sharedword",
+                    "path": ".",
+                    "matches": matches,
+                    "scannedFiles": 2,
+                    "skippedFiles": 0,
+                    "truncated": false,
+                    "truncationReason": serde_json::Value::Null,
+                }),
+                summary: format!("{} matches", matches.len()),
+            },
+        }
+    }
+
+    #[test]
+    fn scoped_context_sources_include_search_matches_with_text() {
+        let last = last_projection_with_messages(vec![
+            search_success(
+                "c1",
+                &[("src/private.txt", "sharedword"), ("src/public.txt", "")],
+            ),
+            search_success(
+                "c2",
+                &[
+                    ("src/public.txt", "sharedword"),
+                    ("src/empty.txt", ""),
+                    (r"C:\abs\file.txt", "sharedword"),
+                ],
+            ),
+            read_success("c3", "src/public.txt", "public"),
+            ConversationItem::ToolResult {
+                call_id: "c4".to_owned(),
+                tool_name: "workspace.list".to_owned(),
+                result: ToolExecutionResult::Success {
+                    output: serde_json::json!({
+                        "path": ".",
+                        "entries": ["src/private.txt", "src/public.txt"],
+                    }),
+                    summary: "2 entries".to_owned(),
+                },
+            },
+            ConversationItem::ToolResult {
+                call_id: "c5".to_owned(),
+                tool_name: "workspace.search".to_owned(),
+                result: ToolExecutionResult::Denied {
+                    message: "Path is denied by the Host read policy."
+                        .to_owned(),
+                },
+            },
+        ]);
+        assert_eq!(
+            format_context_sources(Some(&last)),
+            "Workspace content sources (last projected request):\n  src/private.txt\n  src/public.txt\n"
+        );
     }
 
     #[test]

@@ -7761,6 +7761,39 @@ mod scoped_read_permissions {
         })
     }
 
+    fn search_read_list_provider() -> super::super::model::ScriptedProvider {
+        super::super::model::ScriptedProvider::dynamic(|request| {
+            let seen = |call_id: &str| {
+                request.messages.iter().any(|item| {
+                    matches!(
+                        item,
+                        ConversationItem::ToolResult { call_id: id, .. }
+                            if id == call_id
+                    )
+                })
+            };
+            if seen("c3") {
+                return vec![text("done"), completed()];
+            }
+            if seen("c2") {
+                return vec![
+                    call("c3", "workspace.list", json!({"path": "."})),
+                    completed(),
+                ];
+            }
+            if seen("c1") {
+                return vec![
+                    call("c2", "read", json!({"path": "public.txt"})),
+                    completed(),
+                ];
+            }
+            vec![
+                call("c1", "workspace.search", json!({"query": SHARED_WORD})),
+                completed(),
+            ]
+        })
+    }
+
     #[test]
     fn scoped_context_report_lists_only_successful_content_sources() {
         let root = fixture("scoped-context-sources");
@@ -7806,6 +7839,103 @@ mod scoped_read_permissions {
                 assert!(report.contains("  public.txt\n"), "{report}");
                 assert!(!report.contains("  private.txt\n"), "{report}");
                 assert!(!report.contains(PRIVATE_MARKER), "{report}");
+            },
+        )
+        .expect("scoped context composition");
+        let _ = remove_dir_all(root);
+    }
+
+    #[test]
+    fn scoped_context_report_tracks_search_matches_and_dedups_reads() {
+        let root = fixture("scoped-context-search-sources");
+        let private =
+            WorkspaceRelativePath::parse("private.txt").expect("path");
+        let policy = siralos_core::tool::permission::ReadPolicy::new(
+            siralos_core::tool::permission::PermissionRule::Allow,
+            vec![siralos_core::tool::permission::ReadRule {
+                path: private,
+                scope: siralos_core::tool::permission::ReadRuleScope::File,
+                rule: siralos_core::tool::permission::PermissionRule::Deny,
+            }],
+        );
+        let provider = search_read_list_provider();
+        super::super::session::compose_session_with_scope_for_test(
+            InteractiveOptions {
+                workspace_root: Some(&root),
+                config_path: None,
+            },
+            Some(super::super::SessionReadScope { denied_items: 1, policy }),
+            provider,
+            |mut session| {
+                crate::session_worker::WorkerSession::send_prompt(
+                    &mut session,
+                    "search sharedword",
+                )
+                .expect("search prompt");
+                while crate::session_worker::WorkerSession::poll_event(
+                    &mut session,
+                )
+                .is_some()
+                {}
+                let searched =
+                    crate::session_worker::WorkerSession::context_report(
+                        &session,
+                    );
+                assert!(
+                    searched.contains(
+                        "Workspace content sources (last projected request):"
+                    ),
+                    "{searched}"
+                );
+                assert_eq!(
+                    searched.matches("  public.txt\n").count(),
+                    1,
+                    "{searched}"
+                );
+                assert!(!searched.contains("  private.txt\n"), "{searched}");
+                assert!(!searched.contains(PRIVATE_MARKER), "{searched}");
+
+                crate::session_worker::WorkerSession::send_prompt(
+                    &mut session,
+                    "read it",
+                )
+                .expect("read prompt");
+                while crate::session_worker::WorkerSession::poll_event(
+                    &mut session,
+                )
+                .is_some()
+                {}
+                let read =
+                    crate::session_worker::WorkerSession::context_report(
+                        &session,
+                    );
+                assert_eq!(
+                    read.matches("  public.txt\n").count(),
+                    1,
+                    "{read}"
+                );
+                assert!(!read.contains("  private.txt\n"), "{read}");
+
+                crate::session_worker::WorkerSession::send_prompt(
+                    &mut session,
+                    "list names",
+                )
+                .expect("list prompt");
+                while crate::session_worker::WorkerSession::poll_event(
+                    &mut session,
+                )
+                .is_some()
+                {}
+                let listed =
+                    crate::session_worker::WorkerSession::context_report(
+                        &session,
+                    );
+                assert_eq!(
+                    listed.matches("  public.txt\n").count(),
+                    1,
+                    "{listed}"
+                );
+                assert!(!listed.contains("  private.txt\n"), "{listed}");
             },
         )
         .expect("scoped context composition");
