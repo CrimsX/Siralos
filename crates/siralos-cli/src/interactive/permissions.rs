@@ -6,7 +6,7 @@
 //! session-lifetime `ReadPolicy`. It never reads file contents or composes a
 //! session; cancelling starts no provider.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -198,13 +198,21 @@ impl PermissionsPicker {
         if self.current_dir == "." {
             return false;
         }
+        let exited = self.current_dir.clone();
         let parent = self
             .current_dir
             .rsplit_once('/')
             .map_or(".", |(parent, _)| parent)
             .to_owned();
         match self.load_directory(&parent) {
-            Ok(()) => true,
+            Ok(()) => {
+                if let Some(index) =
+                    self.entries.iter().position(|entry| entry.name == exited)
+                {
+                    self.selected = index;
+                }
+                true
+            }
             Err(_) => {
                 self.notice = Some("Cannot load the parent folder.");
                 false
@@ -341,7 +349,7 @@ impl PermissionsPicker {
         &self,
         current: &ReadPolicy,
     ) -> Option<&'static str> {
-        let mut seen: Vec<WorkspaceRelativePath> = Vec::new();
+        let mut seen: BTreeSet<Vec<String>> = BTreeSet::new();
         for (name, choice) in &self.choices {
             let Ok(path) = WorkspaceRelativePath::parse(name) else {
                 continue;
@@ -355,10 +363,9 @@ impl PermissionsPicker {
             {
                 return Some("an exact-file denial now names a directory");
             }
-            if seen.iter().any(|other| same_path(other, &path)) {
+            if !seen.insert(folded_path_key(&path)) {
                 return Some("two visible names share one Host policy key");
             }
-            seen.push(path);
         }
         None
     }
@@ -399,8 +406,9 @@ impl PermissionsPicker {
 /// leaf end of a deep path visible.
 fn directory_header(label: &str, width: usize) -> String {
     const PREFIX: &str = "Directory: ";
+    let label = sanitize_for_display(label);
     let budget = width.saturating_sub(PREFIX.len());
-    if crate::tui::truncate_to_width(label, budget) == label {
+    if crate::tui::truncate_to_width(&label, budget) == label {
         return format!("{PREFIX}{label}");
     }
     let reversed: String = label.chars().rev().collect();
@@ -419,21 +427,27 @@ fn read_is_allowed(policy: &ReadPolicy, name: &str) -> bool {
     matches!(policy.decide(&path, cfg!(windows)), PermissionDecision::Allow)
 }
 
+/// Path components under the same platform case policy as `ReadPolicy`.
+fn folded_path_key(path: &WorkspaceRelativePath) -> Vec<String> {
+    let fold = cfg!(windows);
+    path.components()
+        .iter()
+        .map(|component| {
+            if fold {
+                component.to_lowercase()
+            } else {
+                (*component).to_owned()
+            }
+        })
+        .collect()
+}
+
 /// Path equality under the platform case policy (Windows folds).
 fn same_path(
     left: &WorkspaceRelativePath,
     right: &WorkspaceRelativePath,
 ) -> bool {
-    if cfg!(windows) {
-        left.components().iter().map(|component| component.to_lowercase()).eq(
-            right
-                .components()
-                .iter()
-                .map(|component| component.to_lowercase()),
-        )
-    } else {
-        left == right
-    }
+    folded_path_key(left) == folded_path_key(right)
 }
 
 /// What one key did to the picker.
@@ -1494,6 +1508,11 @@ mod tests {
             PickerAction::Continue
         );
         assert_eq!(picker.current_directory(), ".");
+        assert_eq!(
+            picker.entries()[picker.selected()].name,
+            "src",
+            "Left restores the exited folder as the selection"
+        );
         let src = picker
             .entries()
             .iter()
@@ -1714,6 +1733,13 @@ mod tests {
             "the controls must stay visible: {content:?}"
         );
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn directory_header_sanitizes_before_clipping() {
+        let header = super::directory_header("src/\u{1b}[31mprivate", 60);
+        assert!(!header.contains('\u{1b}'), "{header:?}");
+        assert!(header.contains("private"), "{header:?}");
     }
 
     #[test]
