@@ -1720,9 +1720,36 @@ alpha carried only alpha across its tool round, and the next ordinary turn
 returned to names-only. System-message bytes were 1,648 names-only, 5,928 with
 alpha, and 1,648 afterward, with identical tool definitions.
 
+Closed the on-demand skill review. The final catalog text, the invoked skill
+title, and name-bearing diagnostics now pass through the active credential
+redactor; raw identifiers remain the lookup keys. The shared parser now
+distinguishes ordinary input, a complete `/skill <name> <task>` invocation,
+and an incomplete `/skill` command. `/skill` and `/skill alpha` render local
+usage with zero provider calls in the TUI, `--stdio`, and `--print`, and
+`--print --json` returns a structured failure record with a non-zero exit.
+The one-turn skill body is contextual, so the stable fingerprint stays
+constant before, during, and after invocation. Focused tests pin redaction,
+the three parser outcomes, local usage, the JSON failure record, and the
+fingerprint.
+
+Fixed Phase 5 request budgeting. The projector's estimator now counts the
+serialized successful tool output the provider receives, and reduction keeps
+the active turn and its tool results first, then the newest complete earlier
+turns that fit, emitted chronologically with call/result pairs intact. An
+active turn that alone exceeds the budget is left to the existing hard-limit
+failure. A real `--stdio` capture with four distinct 47,000-byte reads showed
+the baseline fourth follow-up at 195,110 request bytes / 190,469 content
+bytes, 1,213 estimated tokens, retaining `read-1` through `read-4`; after the
+fix the same follow-up was 100,086 request bytes / 96,031 content bytes,
+24,771 estimated tokens, retaining `read-3` and `read-4` with the fourth file
+still present and older turns dropped. `/context` reflected the retained
+24,771 estimate. The deliberate `context-projection.estimate`, `.trim`, and
+`.pipeline` changes are recorded as post-freeze supersessions (reason and
+decision disclosed by the harness); the historical oracle is untouched.
+
 _Verification._ `npm run check` passes end to end on this tree (siralos-adapters
-600 with 1 ignored, domain-conformance 28, siralos-cli 501, siralos-core 669,
-siralos-harness 97 with 2 ignored — 1,895 passed, 3 ignored, 0 failed), and
+600 with 1 ignored, domain-conformance 28, siralos-cli 506, siralos-core 673,
+siralos-harness 97 with 2 ignored — 1,904 passed, 3 ignored, 0 failed), and
 `npm run check:differential` holds **351/351 applicable required** v92 parity
 with four explicit platform skips and one accepted informational deviation.
 

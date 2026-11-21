@@ -1,6 +1,6 @@
 {
   "corpusVersion": 92,
-  "entriesSha256": "c4251c16532dff57a9ec166ee69f632bc1667363da63f7eb81c3b4e371da7622",
+  "entriesSha256": "0827b0be60997dbae8023d30daf64b2be4889a7c9f99c0c34bc65c5eb9937bbb",
   "schemaVersion": 1,
   "supersessions": [
     {
@@ -1425,6 +1425,491 @@
       },
       "scenarioId": "cli-session-set",
       "supersededIn": 92
+    },
+    {
+      "scenarioId": "context-projection.estimate",
+      "supersededIn": 92,
+      "decision": "Post-freeze amendment: count the serialized successful tool output the provider receives in the request estimator.",
+      "reason": "The prior estimator counted only a successful tool result summary. The provider also receives the serialized output, so the corrected byte/token estimate is the deliberate new outcome.",
+      "oracleRecordSha256": "d89bfb88d22e232473e9135fa1e8c2c0ddd2a07954715c0e29766545f20b2386",
+      "record": {
+        "outcome": "COMPLETED",
+        "result": {
+          "cases": [
+            {
+              "kind": "estimate",
+              "result": {
+                "itemEstimates": [
+                  {
+                    "bytes": 2,
+                    "item": {
+                      "content": "u1",
+                      "type": "user_message"
+                    },
+                    "tokens": 1
+                  },
+                  {
+                    "bytes": 2,
+                    "item": {
+                      "content": "a1",
+                      "type": "assistant_message"
+                    },
+                    "tokens": 1
+                  },
+                  {
+                    "bytes": 5,
+                    "item": {
+                      "callId": "c1",
+                      "input": {},
+                      "toolName": "t",
+                      "type": "assistant_tool_call"
+                    },
+                    "tokens": 2
+                  },
+                  {
+                    "bytes": 16,
+                    "item": {
+                      "callId": "c1",
+                      "result": {
+                        "output": {
+                          "ok": true
+                        },
+                        "status": "success",
+                        "summary": "r1"
+                      },
+                      "toolName": "t",
+                      "type": "tool_result"
+                    },
+                    "tokens": 4
+                  },
+                  {
+                    "bytes": 7,
+                    "item": {
+                      "callId": "c2",
+                      "result": {
+                        "message": "boom",
+                        "status": "failed"
+                      },
+                      "toolName": "t",
+                      "type": "tool_result"
+                    },
+                    "tokens": 2
+                  }
+                ],
+                "textEstimates": [
+                  {
+                    "bytes": 0,
+                    "text": "",
+                    "tokens": 0
+                  },
+                  {
+                    "bytes": 4,
+                    "text": "abcd",
+                    "tokens": 1
+                  },
+                  {
+                    "bytes": 2,
+                    "text": "é",
+                    "tokens": 1
+                  },
+                  {
+                    "bytes": 11,
+                    "text": "hello world",
+                    "tokens": 3
+                  },
+                  {
+                    "bytes": 100,
+                    "text": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "tokens": 25
+                  }
+                ]
+              }
+            },
+            {
+              "kind": "estimate",
+              "result": {
+                "itemEstimates": [
+                  {
+                    "bytes": 41,
+                    "item": {
+                      "callId": "c3",
+                      "input": {
+                        "nested": {
+                          "arr": [
+                            1,
+                            2
+                          ],
+                          "key": "value"
+                        }
+                      },
+                      "toolName": "t",
+                      "type": "assistant_tool_call"
+                    },
+                    "tokens": 11
+                  },
+                  {
+                    "bytes": 56,
+                    "item": {
+                      "callId": "c3",
+                      "result": {
+                        "output": {
+                          "data": 1,
+                          "revision": "rev1"
+                        },
+                        "status": "success",
+                        "summary": "summary with unicode 😀"
+                      },
+                      "toolName": "t",
+                      "type": "tool_result"
+                    },
+                    "tokens": 14
+                  }
+                ],
+                "textEstimates": [
+                  {
+                    "bytes": 4,
+                    "text": "😀",
+                    "tokens": 1
+                  },
+                  {
+                    "bytes": 3,
+                    "text": "é",
+                    "tokens": 1
+                  },
+                  {
+                    "bytes": 3,
+                    "text": "界",
+                    "tokens": 1
+                  }
+                ]
+              }
+            }
+          ]
+        },
+        "scenarioId": "context-projection.estimate",
+        "subject": "context-projection"
+      }
+    },
+    {
+      "scenarioId": "context-projection.trim",
+      "supersededIn": 92,
+      "decision": "Post-freeze amendment: keep the active turn and its tool results first, then the newest complete earlier turns that fit.",
+      "reason": "The prior trimmer scanned oldest-first and always retained earlier user messages. The corrected reducer preserves the current turn, emits retained turns chronologically, and drops older whole turns as needed.",
+      "oracleRecordSha256": "fef90d7c26200b7d4493fa5a50e72981067c2f998787a7cafa8ed07963578d7b",
+      "record": {
+        "outcome": "COMPLETED",
+        "result": {
+          "cases": [
+            {
+              "kind": "trim",
+              "result": {
+                "droppedItems": 0,
+                "estimatedTokens": 12,
+                "kept": [
+                  {
+                    "content": "u1",
+                    "type": "user_message"
+                  },
+                  {
+                    "content": "a1",
+                    "type": "assistant_message"
+                  },
+                  {
+                    "callId": "c1",
+                    "input": {},
+                    "toolName": "t",
+                    "type": "assistant_tool_call"
+                  },
+                  {
+                    "callId": "c1",
+                    "result": {
+                      "output": {},
+                      "status": "success",
+                      "summary": "r1"
+                    },
+                    "toolName": "t",
+                    "type": "tool_result"
+                  },
+                  {
+                    "content": "a2",
+                    "type": "assistant_message"
+                  },
+                  {
+                    "callId": "c2",
+                    "input": {},
+                    "toolName": "t",
+                    "type": "assistant_tool_call"
+                  },
+                  {
+                    "callId": "c2",
+                    "result": {
+                      "output": {},
+                      "status": "success",
+                      "summary": "r2"
+                    },
+                    "toolName": "t",
+                    "type": "tool_result"
+                  },
+                  {
+                    "content": "u2",
+                    "type": "user_message"
+                  }
+                ],
+                "maxTokens": 1000,
+                "originalTokens": 12
+              }
+            },
+            {
+              "kind": "trim",
+              "result": {
+                "droppedItems": 7,
+                "estimatedTokens": 1,
+                "kept": [
+                  {
+                    "content": "u2",
+                    "type": "user_message"
+                  }
+                ],
+                "maxTokens": 8,
+                "originalTokens": 12
+              }
+            },
+            {
+              "kind": "trim",
+              "result": {
+                "droppedItems": 7,
+                "estimatedTokens": 1,
+                "kept": [
+                  {
+                    "content": "u2",
+                    "type": "user_message"
+                  }
+                ],
+                "maxTokens": 1,
+                "originalTokens": 12
+              }
+            },
+            {
+              "kind": "trim",
+              "result": {
+                "droppedItems": 0,
+                "estimatedTokens": 3,
+                "kept": [
+                  {
+                    "callId": "c1",
+                    "result": {
+                      "message": "orphan",
+                      "status": "failed"
+                    },
+                    "toolName": "t",
+                    "type": "tool_result"
+                  }
+                ],
+                "maxTokens": 1,
+                "originalTokens": 3
+              }
+            },
+            {
+              "kind": "trim",
+              "result": {
+                "droppedItems": 0,
+                "estimatedTokens": 3,
+                "kept": [
+                  {
+                    "callId": "c1",
+                    "input": {},
+                    "toolName": "t",
+                    "type": "assistant_tool_call"
+                  },
+                  {
+                    "content": "u1",
+                    "type": "user_message"
+                  }
+                ],
+                "maxTokens": 100,
+                "originalTokens": 3
+              }
+            }
+          ]
+        },
+        "scenarioId": "context-projection.trim",
+        "subject": "context-projection"
+      }
+    },
+    {
+      "scenarioId": "context-projection.pipeline",
+      "supersededIn": 92,
+      "decision": "Post-freeze amendment: the corrected estimator exposes an oversized tool result and blocks the provider call under a tight working maximum.",
+      "reason": "The prior pipeline record was normal because tool output was not budgeted. Counting serialized output now makes the oversized result hard-block instead of silently exceeding the request budget.",
+      "oracleRecordSha256": "681477f306d40e7f6495b76b2856b462805e3e11afbe0537ba9ab2fa57aaa59b",
+      "record": {
+        "outcome": "COMPLETED",
+        "result": {
+          "cases": [
+            {
+              "kind": "pipeline",
+              "result": {
+                "blocked": null,
+                "contextFingerprint": "8b2cc05288cf688effef64b33ac462499a8d14dcb8a4917b2440560ff1831b1b",
+                "estimatedTokens": 22,
+                "pressure": {
+                  "estimatedTokens": 22,
+                  "ratio": 0.00067138671875,
+                  "state": "normal",
+                  "workingMaximum": 32768
+                },
+                "providerCalled": true,
+                "systemPrefixBytes": 39,
+                "toolProjection": {
+                  "counts": {
+                    "available": 1,
+                    "gated": 0,
+                    "hidden": 0
+                  },
+                  "fingerprint": "9c3906368c9cffa82ec525724dcd6da51192d05b966d63004fc3d82ed224ad64"
+                },
+                "workingMaximum": 32768
+              }
+            },
+            {
+              "kind": "pipeline",
+              "result": {
+                "blocked": null,
+                "contextFingerprint": "8b2cc05288cf688effef64b33ac462499a8d14dcb8a4917b2440560ff1831b1b",
+                "estimatedTokens": 12,
+                "pressure": {
+                  "estimatedTokens": 12,
+                  "ratio": 0.12,
+                  "state": "normal",
+                  "workingMaximum": 100
+                },
+                "providerCalled": true,
+                "systemPrefixBytes": 39,
+                "toolProjection": {
+                  "counts": {
+                    "available": 0,
+                    "gated": 0,
+                    "hidden": 0
+                  },
+                  "fingerprint": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+                },
+                "workingMaximum": 100
+              }
+            },
+            {
+              "kind": "pipeline",
+              "result": {
+                "blocked": null,
+                "contextFingerprint": "8b2cc05288cf688effef64b33ac462499a8d14dcb8a4917b2440560ff1831b1b",
+                "estimatedTokens": 22,
+                "pressure": {
+                  "estimatedTokens": 22,
+                  "ratio": 0.22,
+                  "state": "normal",
+                  "workingMaximum": 100
+                },
+                "providerCalled": true,
+                "systemPrefixBytes": 39,
+                "toolProjection": {
+                  "counts": {
+                    "available": 0,
+                    "gated": 0,
+                    "hidden": 0
+                  },
+                  "fingerprint": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+                },
+                "workingMaximum": 100
+              }
+            },
+            {
+              "kind": "pipeline",
+              "result": {
+                "blocked": {
+                  "reason": "Projected context is 135 tokens against a working maximum of 10; the provider call was blocked.",
+                  "type": "hard"
+                },
+                "contextFingerprint": "8b2cc05288cf688effef64b33ac462499a8d14dcb8a4917b2440560ff1831b1b",
+                "estimatedTokens": 135,
+                "pressure": {
+                  "estimatedTokens": 135,
+                  "ratio": 13.5,
+                  "state": "hard",
+                  "workingMaximum": 10
+                },
+                "providerCalled": false,
+                "systemPrefixBytes": 39,
+                "toolProjection": {
+                  "counts": {
+                    "available": 0,
+                    "gated": 0,
+                    "hidden": 0
+                  },
+                  "fingerprint": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+                },
+                "workingMaximum": 10
+              }
+            },
+            {
+              "kind": "pipeline",
+              "result": {
+                "blocked": {
+                  "reason": "Projected context is 145 tokens against a working maximum of 11; the provider call was blocked.",
+                  "type": "hard"
+                },
+                "contextFingerprint": "8b2cc05288cf688effef64b33ac462499a8d14dcb8a4917b2440560ff1831b1b",
+                "estimatedTokens": 145,
+                "pressure": {
+                  "estimatedTokens": 145,
+                  "ratio": 13.181818181818182,
+                  "state": "hard",
+                  "workingMaximum": 11
+                },
+                "providerCalled": false,
+                "systemPrefixBytes": 39,
+                "toolProjection": {
+                  "counts": {
+                    "available": 1,
+                    "gated": 0,
+                    "hidden": 0
+                  },
+                  "fingerprint": "9c3906368c9cffa82ec525724dcd6da51192d05b966d63004fc3d82ed224ad64"
+                },
+                "workingMaximum": 11
+              }
+            },
+            {
+              "kind": "pipeline",
+              "result": {
+                "blocked": {
+                  "reason": "Projected context is 1317 tokens against a working maximum of 50; the provider call was blocked.",
+                  "type": "hard"
+                },
+                "contextFingerprint": "8b2cc05288cf688effef64b33ac462499a8d14dcb8a4917b2440560ff1831b1b",
+                "estimatedTokens": 1317,
+                "pressure": {
+                  "estimatedTokens": 1317,
+                  "ratio": 26.34,
+                  "state": "hard",
+                  "workingMaximum": 50
+                },
+                "providerCalled": false,
+                "systemPrefixBytes": 39,
+                "toolProjection": {
+                  "counts": {
+                    "available": 0,
+                    "gated": 0,
+                    "hidden": 0
+                  },
+                  "fingerprint": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+                },
+                "workingMaximum": 50
+              }
+            }
+          ]
+        },
+        "scenarioId": "context-projection.pipeline",
+        "subject": "context-projection"
+      }
     }
   ]
 }

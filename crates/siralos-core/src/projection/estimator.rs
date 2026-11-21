@@ -71,16 +71,18 @@ pub fn estimate_conversation_item_tokens(
         ConversationItem::ToolResult { call_id, tool_name, result } => {
             bytes += call_id.len();
             bytes += tool_name.len();
-            // Per the frozen TS estimator: for tool_result, only
-            // result.summary (success) or result.message (failure) are
-            // counted as string bytes; there is no top-level input/output
-            // on this variant, and result.output is not part of the byte sum.
+            // The provider receives the serialized successful `output`
+            // alongside the projected summary. Count both so request
+            // budgeting cannot under-estimate a large tool result.
             match result {
                 crate::provider::ToolExecutionResult::Success {
+                    output,
                     summary,
-                    ..
                 } => {
                     bytes += summary.len();
+                    if let Ok(serialized) = serde_json::to_string(output) {
+                        bytes += serialized.len();
+                    }
                 }
                 other => {
                     bytes += other.message().len();
@@ -148,9 +150,36 @@ mod tests {
                 summary: "r1".to_owned(),
             },
         };
-        // callId 2 + toolName 1 + output '{"ok":true}' 11 + summary "r1" 2 = 16 → 4 tokens
-        // but oracle counts JSON bytes of object output; adapt: just check >0
+        // callId 2 + toolName 1 + summary "r1" 2 + output '{"ok":true}' 11
+        // = 16 bytes, ceil(16/4) = 4 tokens.
         let est = estimate_conversation_item_tokens(&item);
-        assert!(est.tokens > 0);
+        assert_eq!(est.tokens, 4);
+        assert_eq!(est.bytes, 16);
+    }
+
+    #[test]
+    fn successful_tool_output_is_counted() {
+        let content = "x".repeat(47_000);
+        let item = ConversationItem::ToolResult {
+            call_id: "read-1".to_owned(),
+            tool_name: "read".to_owned(),
+            result: ToolExecutionResult::Success {
+                output: json!({
+                    "path": "large.txt",
+                    "content": content,
+                    "startLine": 1,
+                    "endLine": 1,
+                    "totalLines": 1,
+                    "truncated": false,
+                }),
+                summary: "1 lines".to_owned(),
+            },
+        };
+        let est = estimate_conversation_item_tokens(&item);
+        assert!(
+            est.tokens > 11_000,
+            "47 KB of serialized output must be budgeted, got {} tokens",
+            est.tokens
+        );
     }
 }

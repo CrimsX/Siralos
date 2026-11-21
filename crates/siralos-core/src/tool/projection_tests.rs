@@ -855,7 +855,7 @@ mod tests {
             ProjectionService::new(),
             ApplicationProjectionConfig {
                 mode: Some(ProjectionMode::Generic),
-                capacity: Some(ContextCapacity::with_working_maximum(32)),
+                capacity: Some(ContextCapacity::with_working_maximum(40)),
                 ..Default::default()
             },
         );
@@ -875,7 +875,7 @@ mod tests {
         let (pressure_state, pressure_tokens, working_maximum) =
             pressure.expect("the ToolResult must pressure the second request");
         assert_ne!(pressure_state, "normal");
-        assert_eq!(working_maximum, 32);
+        assert_eq!(working_maximum, 40);
 
         let requests = provider.requests.borrow();
         assert_eq!(requests.len(), 2);
@@ -971,8 +971,14 @@ mod tests {
         let last_projection = app.last_projection().unwrap();
         assert_eq!(last_projection.request.pressure.state.as_str(), "hard");
         assert!(last_projection.request.blocked.is_some());
-        assert!(last_projection.reduced);
-        assert!(last_projection.dropped_items > 0);
+        assert!(
+            !last_projection.reduced,
+            "the active turn alone cannot fit, so reduction is not attempted"
+        );
+        assert_eq!(
+            last_projection.dropped_items, 0,
+            "the active turn's tool result must not be dropped"
+        );
     }
 
     #[test]
