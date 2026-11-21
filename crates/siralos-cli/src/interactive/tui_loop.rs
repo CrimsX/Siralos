@@ -57,6 +57,16 @@ pub(super) fn take_queued_prompt(
     }
 }
 
+/// Drop queued submissions that belong to the conversation being replaced.
+/// Returns the count; contents are never surfaced.
+pub(super) fn cancel_queued_submissions(
+    queued: &mut VecDeque<String>,
+) -> usize {
+    let count = queued.len();
+    queued.clear();
+    count
+}
+
 /// Whether an idle status restage may run at `now`: due, not busy, and not
 /// suspended on trusted path/approval input.
 pub(super) fn status_refresh_allowed(
@@ -688,6 +698,7 @@ fn reopen_session_permissions(
     state: &Rc<RefCell<TuiState>>,
     pane: &Rc<RefCell<Option<crate::tui::ContextPaneData>>>,
     sink: &mut crate::tui::TuiSink,
+    pending_submits: &mut VecDeque<String>,
 ) -> Result<(), InteractiveError> {
     let Some(current) = scope.as_ref() else {
         let _ = sink.write_all(
@@ -704,7 +715,20 @@ fn reopen_session_permissions(
             &mut terminal,
             workspace_root,
             &current.policy,
-        )?
+        )
+    };
+    let selected = match selected {
+        Ok(selected) => selected,
+        Err(InteractiveError::Permissions(message)) => {
+            let _ = sink.write_all(
+                sanitize_for_display(&format!(
+                    "permissions not applied: {message}\n"
+                ))
+                .as_bytes(),
+            );
+            return Ok(());
+        }
+        Err(error) => return Err(error),
     };
     let Some(policy) = selected else {
         let _ = sink.write_all(
@@ -712,6 +736,7 @@ fn reopen_session_permissions(
         );
         return Ok(());
     };
+    let cancelled = cancel_queued_submissions(pending_submits);
     if let Err(error) = worker.shutdown_result() {
         let _ = sink.write_all(
             sanitize_for_display(
@@ -728,6 +753,11 @@ fn reopen_session_permissions(
         let mut state = state.borrow_mut();
         state.begin_fresh_conversation();
         crate::tui::push_banner_and_greeting(&mut state);
+        if cancelled > 0 {
+            state.push_line(format!(
+                "Cancelled {cancelled} queued submission(s) from the previous conversation."
+            ));
+        }
     }
     *pane.borrow_mut() = None;
     let source = WorkerSource::new(spawn_tui_worker(
@@ -772,6 +802,7 @@ fn reopen_session_permissions(
     _state: &Rc<RefCell<TuiState>>,
     _pane: &Rc<RefCell<Option<crate::tui::ContextPaneData>>>,
     sink: &mut crate::tui::TuiSink,
+    _pending_submits: &mut VecDeque<String>,
 ) -> Result<(), InteractiveError> {
     let _ = sink.write_all(
         sanitize_for_display(
@@ -1572,6 +1603,7 @@ fn run_interactive_tui_inner(
                         &tui_state,
                         &pane_cache,
                         &mut sink,
+                        &mut pending_submits,
                     )?;
                     draw_now();
                     continue;

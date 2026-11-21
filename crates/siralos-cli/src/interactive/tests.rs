@@ -6386,6 +6386,17 @@ fn queued_chat_prompts_wait_for_path_or_approval() {
 }
 
 #[test]
+fn changed_apply_cancels_queued_submissions_and_reports_count() {
+    let mut queue = std::collections::VecDeque::from(vec![
+        "private queued line".to_owned(),
+        "another queued line".to_owned(),
+    ]);
+    let cancelled = super::tui_loop::cancel_queued_submissions(&mut queue);
+    assert_eq!(cancelled, 2);
+    assert!(queue.is_empty(), "the old conversation's queue is cleared");
+}
+
+#[test]
 fn outside_path_typing_never_navigates_history_or_opens_palette() {
     use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
     fn press(code: KeyCode) -> KeyEvent {
