@@ -1,12 +1,14 @@
-//! Pre-run Workspace Read permission picker (Windows; `--permissions`).
+//! Pre-run and in-session Workspace Read permission picker (Windows;
+//! `--permissions`).
 //!
-//! The picker runs before the TUI worker exists: it lists the eligible regular
-//! files directly in the launch folder, lets the user uncheck files that should
-//! be denied for this run, and returns one session-lifetime `ReadPolicy`.
-//! Nothing here composes a session, so cancelling starts no provider.
+//! The picker lists one workspace-relative directory at a time, lets the user
+//! uncheck files or folders that should be denied for this run, and returns one
+//! session-lifetime `ReadPolicy`. It never reads file contents or composes a
+//! session; cancelling starts no provider.
 
+use std::collections::BTreeMap;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crossterm::event::{
@@ -35,10 +37,10 @@ use crate::tui::TerminalGuard;
 use crate::tui::truncate_to_width;
 use crate::tui::wrap_line_to_width;
 
-/// One selectable top-level entry and its one-run Read choice.
+/// One selectable entry in the current directory.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PermissionEntry {
-    /// Workspace-relative entry name (a top-level path, no trailing slash).
+    /// Full workspace-relative path (`/` separators, no trailing slash).
     pub name: String,
     /// Whether Read is allowed for this run.
     pub read: bool,
@@ -50,22 +52,38 @@ impl PermissionEntry {
     /// The label shown in the picker; folders carry a trailing slash.
     #[must_use]
     pub fn display_name(&self) -> String {
-        if self.is_dir { format!("{}/", self.name) } else { self.name.clone() }
+        let base = self.name.rsplit('/').next().unwrap_or(&self.name);
+        if self.is_dir { format!("{base}/") } else { base.to_owned() }
     }
+}
+
+/// One pending checkbox value keyed by its full workspace-relative path.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PendingChoice {
+    read: bool,
+    /// Value the active policy gave this path when first visited.
+    seeded: bool,
+    is_dir: bool,
 }
 
 /// The pre-run and in-session picker state.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PermissionsPicker {
+    root: PathBuf,
+    /// Canonical workspace-relative directory currently listed (`"."` at root).
+    current_dir: String,
     entries: Vec<PermissionEntry>,
-    /// The seeded checkbox values. A row is applied only when its current
-    /// value differs from this baseline.
-    baseline: Vec<bool>,
+    /// Every visited choice, keyed by full workspace-relative path.
+    choices: BTreeMap<String, PendingChoice>,
+    /// Active policy used to seed newly visited paths.
+    seed_policy: ReadPolicy,
     selected: usize,
     truncated: bool,
     /// In-session reopen: warn before a changed apply and label the controls
     /// as returning to / applying within the running conversation.
     session_reopen: bool,
+    /// One short navigation error, shown without leaving the picker.
+    notice: Option<&'static str>,
 }
 
 impl PermissionsPicker {
@@ -89,41 +107,123 @@ impl PermissionsPicker {
         policy: &ReadPolicy,
         session_reopen: bool,
     ) -> Result<Self, String> {
+        let mut picker = Self {
+            root: root.to_path_buf(),
+            current_dir: ".".to_owned(),
+            entries: Vec::new(),
+            choices: BTreeMap::new(),
+            seed_policy: policy.clone(),
+            selected: 0,
+            truncated: false,
+            session_reopen,
+            notice: None,
+        };
+        picker.load_directory(".")?;
+        Ok(picker)
+    }
+
+    /// Load exactly one directory through the bounded lister.
+    fn load_directory(&mut self, requested: &str) -> Result<(), String> {
         let outcome = list_directory(
-            root,
-            ".",
+            &self.root,
+            requested,
             &WORKSPACE_LIMITS,
             &ReadPolicy::allow_all(),
         );
-        let (entries, truncated) = match outcome {
-            ListOutcome::Success { entries, truncated, .. } => {
-                (entries, truncated)
+        let (path, listed, truncated) = match outcome {
+            ListOutcome::Success { path, entries, truncated } => {
+                (path, entries, truncated)
             }
             ListOutcome::Denied { message }
             | ListOutcome::Failed { message } => return Err(message),
         };
-        let mut entries: Vec<PermissionEntry> = entries
-            .into_iter()
-            .filter_map(|entry| match entry.kind {
-                EntryKind::File { .. } => Some(PermissionEntry {
-                    name: entry.path,
-                    read: true,
-                    is_dir: false,
-                }),
-                EntryKind::Directory => Some(PermissionEntry {
-                    name: entry.path,
-                    read: true,
-                    is_dir: true,
-                }),
-                EntryKind::Symlink | EntryKind::Other => None,
-            })
-            .collect();
-        entries.sort_by(|left, right| left.name.cmp(&right.name));
-        for entry in &mut entries {
-            entry.read = read_is_allowed(policy, &entry.name);
+        let mut entries = Vec::new();
+        let effective_seed = self
+            .policy_from_changes(&self.seed_policy)
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| self.seed_policy.clone());
+        for entry in listed {
+            let is_dir = match entry.kind {
+                EntryKind::Directory => true,
+                EntryKind::File { .. } => false,
+                EntryKind::Symlink | EntryKind::Other => continue,
+            };
+            let seeded = if self.choices.contains_key(&entry.path) {
+                None
+            } else {
+                Some(read_is_allowed(&effective_seed, &entry.path))
+            };
+            let choice =
+                self.choices.entry(entry.path.clone()).or_insert_with(|| {
+                    let read = seeded.unwrap_or(false);
+                    PendingChoice { read, seeded: read, is_dir }
+                });
+            choice.is_dir = is_dir;
+            entries.push(PermissionEntry {
+                name: entry.path,
+                read: choice.read,
+                is_dir,
+            });
         }
-        let baseline = entries.iter().map(|entry| entry.read).collect();
-        Ok(Self { entries, baseline, selected: 0, truncated, session_reopen })
+        entries.sort_by(|left, right| left.name.cmp(&right.name));
+        self.current_dir = path;
+        self.entries = entries;
+        self.truncated = truncated;
+        self.selected = 0;
+        self.notice = None;
+        Ok(())
+    }
+
+    /// Open the selected readable folder one level down.
+    pub fn open_selected(&mut self) -> bool {
+        let Some(entry) = self.entries.get(self.selected) else {
+            return false;
+        };
+        if !entry.is_dir || !entry.read {
+            return false;
+        }
+        let path = entry.name.clone();
+        match self.load_directory(&path) {
+            Ok(()) => true,
+            Err(_) => {
+                self.notice = Some("Cannot open that folder.");
+                false
+            }
+        }
+    }
+
+    /// Return to the parent directory; a no-op at the workspace root.
+    pub fn go_parent(&mut self) -> bool {
+        if self.current_dir == "." {
+            return false;
+        }
+        let parent = self
+            .current_dir
+            .rsplit_once('/')
+            .map_or(".", |(parent, _)| parent)
+            .to_owned();
+        match self.load_directory(&parent) {
+            Ok(()) => true,
+            Err(_) => {
+                self.notice = Some("Cannot load the parent folder.");
+                false
+            }
+        }
+    }
+
+    /// The current workspace-relative directory (`"."` at root).
+    #[must_use]
+    pub fn current_directory(&self) -> &str {
+        &self.current_dir
+    }
+
+    fn directory_label(&self) -> String {
+        if self.current_dir == "." {
+            "workspace root".to_owned()
+        } else {
+            format!("{}/", self.current_dir)
+        }
     }
 
     /// The listed entries.
@@ -160,16 +260,16 @@ impl PermissionsPicker {
     pub fn toggle(&mut self) {
         if let Some(entry) = self.entries.get_mut(self.selected) {
             entry.read = !entry.read;
+            if let Some(choice) = self.choices.get_mut(&entry.name) {
+                choice.read = entry.read;
+            }
         }
     }
 
-    /// Whether any row differs from the seeded policy.
+    /// Whether any visited row differs from the seeded policy.
     #[must_use]
     pub fn changed(&self) -> bool {
-        self.entries
-            .iter()
-            .zip(&self.baseline)
-            .any(|(entry, seeded)| entry.read != *seeded)
+        self.choices.values().any(|choice| choice.read != choice.seeded)
     }
 
     /// Whether the picker should show the fresh-conversation warning.
@@ -186,9 +286,10 @@ impl PermissionsPicker {
 
     /// Merge only the rows whose checkbox changed into `current`.
     ///
-    /// Rules for unlisted or unchanged entries are copied verbatim: a bounded
-    /// listing can never silently drop an existing denial. `Ok(None)` means
-    /// the user returned to the seeded choices and no replacement is needed.
+    /// Rules for unvisited or unchanged entries are copied verbatim: navigating
+    /// one directory at a time can never silently drop an existing denial.
+    /// `Ok(None)` means the user returned to the seeded choices and no
+    /// replacement is needed.
     pub fn policy_from_changes(
         &self,
         current: &ReadPolicy,
@@ -201,17 +302,16 @@ impl PermissionsPicker {
         }
         let mut rules = current.rules().to_vec();
         let root = current.root_rule();
-        for (entry, seeded) in self.entries.iter().zip(&self.baseline) {
-            if entry.read == *seeded {
+        for (name, choice) in &self.choices {
+            if choice.read == choice.seeded {
                 continue;
             }
-            let path =
-                WorkspaceRelativePath::parse(&entry.name).map_err(|_| {
-                    "a listed entry is not a valid workspace-relative path"
-                        .to_owned()
-                })?;
+            let path = WorkspaceRelativePath::parse(name).map_err(|_| {
+                "a listed entry is not a valid workspace-relative path"
+                    .to_owned()
+            })?;
             rules.retain(|rule| !same_path(&rule.path, &path));
-            let desired = if entry.read {
+            let desired = if choice.read {
                 PermissionRule::Allow
             } else {
                 PermissionRule::Deny
@@ -219,7 +319,7 @@ impl PermissionsPicker {
             if desired != root {
                 rules.push(ReadRule {
                     path,
-                    scope: if entry.is_dir {
+                    scope: if choice.is_dir {
                         ReadRuleScope::Folder
                     } else {
                         ReadRuleScope::File
@@ -231,7 +331,7 @@ impl PermissionsPicker {
         Ok(Some(ReadPolicy::new(root, rules)))
     }
 
-    /// Detect visible rows whose independent checkbox cannot state Host policy.
+    /// Detect visited rows whose independent checkbox cannot state Host policy.
     ///
     /// Two cases are refused rather than guessed: an exact-file denial whose
     /// target is now a directory, and two visible names that fold to the same
@@ -242,11 +342,11 @@ impl PermissionsPicker {
         current: &ReadPolicy,
     ) -> Option<&'static str> {
         let mut seen: Vec<WorkspaceRelativePath> = Vec::new();
-        for entry in &self.entries {
-            let Ok(path) = WorkspaceRelativePath::parse(&entry.name) else {
+        for (name, choice) in &self.choices {
+            let Ok(path) = WorkspaceRelativePath::parse(name) else {
                 continue;
             };
-            if entry.is_dir
+            if choice.is_dir
                 && current.rules().iter().any(|rule| {
                     rule.rule == PermissionRule::Deny
                         && rule.scope == ReadRuleScope::File
@@ -266,25 +366,24 @@ impl PermissionsPicker {
     /// The number of entries unchecked for denial. One folder counts once.
     #[must_use]
     pub fn denied_count(&self) -> usize {
-        self.entries.iter().filter(|entry| !entry.read).count()
+        self.choices.values().filter(|choice| !choice.read).count()
     }
 
     /// Build the one-run policy: root Allow plus one exact File Deny per
     /// unchecked file and one Folder Deny per unchecked folder.
     pub fn policy(&self) -> Result<ReadPolicy, String> {
         let mut rules = Vec::new();
-        for entry in &self.entries {
-            if entry.read {
+        for (name, choice) in &self.choices {
+            if choice.read {
                 continue;
             }
-            let path =
-                WorkspaceRelativePath::parse(&entry.name).map_err(|_| {
-                    "a listed entry is not a valid workspace-relative path"
-                        .to_owned()
-                })?;
+            let path = WorkspaceRelativePath::parse(name).map_err(|_| {
+                "a listed entry is not a valid workspace-relative path"
+                    .to_owned()
+            })?;
             rules.push(ReadRule {
                 path,
-                scope: if entry.is_dir {
+                scope: if choice.is_dir {
                     ReadRuleScope::Folder
                 } else {
                     ReadRuleScope::File
@@ -296,7 +395,23 @@ impl PermissionsPicker {
     }
 }
 
-/// Whether the active policy allows Read for one listed top-level entry.
+/// The current directory shown as a single bounded header row, keeping the
+/// leaf end of a deep path visible.
+fn directory_header(label: &str, width: usize) -> String {
+    const PREFIX: &str = "Directory: ";
+    let budget = width.saturating_sub(PREFIX.len());
+    if crate::tui::truncate_to_width(label, budget) == label {
+        return format!("{PREFIX}{label}");
+    }
+    let reversed: String = label.chars().rev().collect();
+    let tail =
+        crate::tui::truncate_to_width(&reversed, budget.saturating_sub(1));
+    let mut tail: String = tail.chars().rev().collect();
+    tail.insert(0, '…');
+    crate::tui::truncate_to_width(&format!("{PREFIX}{tail}"), width)
+}
+
+/// Whether the active policy allows Read for one listed entry.
 fn read_is_allowed(policy: &ReadPolicy, name: &str) -> bool {
     let Ok(path) = WorkspaceRelativePath::parse(name) else {
         return false;
@@ -349,6 +464,14 @@ pub fn handle_key(
             picker.move_down();
             PickerAction::Continue
         }
+        KeyCode::Right => {
+            picker.open_selected();
+            PickerAction::Continue
+        }
+        KeyCode::Left => {
+            picker.go_parent();
+            PickerAction::Continue
+        }
         KeyCode::Char(' ') => {
             picker.toggle();
             PickerAction::Continue
@@ -392,13 +515,15 @@ fn picker_layout(area: Rect, picker: &PermissionsPicker) -> PickerLayout {
     let inner_width = usize::from(inner.width);
     let mut header_rows: Vec<String> = Vec::new();
     for text in [
-        "Select files and folders to allow.",
-        "Unchecked items are denied for this run.",
-        "Folder checkboxes cover their contents.",
-        "Only immediate entries are listed.",
-        "Edit: off for this run.",
+        "Check to allow Read; unchecked denies this run.",
+        "Folders cover their contents.",
+        "Only immediate entries; Edit is off.",
     ] {
         header_rows.extend(wrap_line_to_width(text, inner_width));
+    }
+    header_rows.push(directory_header(&picker.directory_label(), inner_width));
+    if let Some(notice) = picker.notice {
+        header_rows.extend(wrap_line_to_width(notice, inner_width));
     }
     if picker.warns_fresh_conversation() {
         header_rows.extend(wrap_line_to_width(
@@ -409,16 +534,16 @@ fn picker_layout(area: Rect, picker: &PermissionsPicker) -> PickerLayout {
     let mut warning_rows: Vec<String> = Vec::new();
     if picker.truncated {
         let warning = if picker.session_reopen {
-            "Truncated; omitted top-level entries keep their current Read choice."
+            "Truncated; omitted entries keep their current choice."
         } else {
-            "Truncated; omitted top-level entries stay Read-allowed."
+            "Truncated; omitted entries stay Read-allowed."
         };
         warning_rows.extend(wrap_line_to_width(warning, inner_width));
     }
     let control_text = if picker.session_reopen {
-        "Up/Down select  Space toggle  Enter apply  Esc return"
+        "↑↓ select Space toggle → open ← up Enter apply Esc return"
     } else {
-        "Up/Down select  Space toggle  Enter start  Esc cancel"
+        "↑↓ select Space toggle → open ← up Enter start Esc cancel"
     };
     let control_rows = wrap_line_to_width(control_text, inner_width);
     // Keep at least one physical row for the selected file (or the empty-list
@@ -617,7 +742,8 @@ pub fn draw_picker(frame: &mut Frame, picker: &PermissionsPicker) -> bool {
         {
             let index = layout.window_start + offset;
             let mark = if entry.read { "[x] " } else { "[ ] " };
-            let name = sanitize_for_display(&entry.name);
+            let base = entry.name.rsplit('/').next().unwrap_or(&entry.name);
+            let name = sanitize_for_display(base);
             let name_width =
                 usize::from(layout.file_area.width).saturating_sub(mark.len());
             let label = if entry.is_dir {
@@ -1008,7 +1134,20 @@ mod tests {
             PermissionDecision::Deny { .. }
         ));
 
+        let mut choices = std::collections::BTreeMap::new();
+        for name in ["Data.txt", "data.txt"] {
+            choices.insert(
+                name.to_owned(),
+                super::PendingChoice {
+                    read: true,
+                    seeded: true,
+                    is_dir: false,
+                },
+            );
+        }
         let mut shared = PermissionsPicker {
+            root: PathBuf::new(),
+            current_dir: ".".to_owned(),
             entries: vec![
                 PermissionEntry {
                     name: "Data.txt".to_owned(),
@@ -1021,10 +1160,12 @@ mod tests {
                     is_dir: false,
                 },
             ],
-            baseline: vec![true, true],
+            choices,
+            seed_policy: ReadPolicy::allow_all(),
             selected: 0,
             truncated: false,
             session_reopen: true,
+            notice: None,
         };
         shared.toggle();
         let error = shared
@@ -1078,9 +1219,7 @@ mod tests {
             .expect("draw");
         let truncated = normalized_content(&frame_rows(&terminal));
         assert!(
-            truncated.contains(
-                "omitted top-level entries keep their current Read choice"
-            ),
+            truncated.contains("omitted entries keep their current choice"),
             "{truncated}"
         );
         assert!(!truncated.contains("stay Read-allowed"), "{truncated}");
@@ -1287,15 +1426,359 @@ mod tests {
         );
         assert!(
             rows.iter().any(|row| row.contains(
-                "Up/Down select  Space toggle  Enter start  Esc cancel"
+                "↑↓ select Space toggle → open ← up Enter start Esc cancel"
             )),
             "the complete controls must stay visible: {rows:?}"
         );
         assert!(
             rows.iter()
-                .any(|row| row
-                    .contains("Folder checkboxes cover their contents.")),
+                .any(|row| row.contains("Folders cover their contents.")),
             "the folder explanation must be visible: {rows:?}"
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn cross_directory_choices_persist_and_apply_only_changes() {
+        let root = fixture();
+        fs::create_dir(root.join("src")).expect("src");
+        fs::write(root.join("src").join("private.txt"), b"private")
+            .expect("private");
+        fs::write(root.join("src").join("public.txt"), b"public")
+            .expect("public");
+        let ghost = WorkspaceRelativePath::parse("ghost.txt").expect("path");
+        let current = ReadPolicy::new(
+            PermissionRule::Allow,
+            vec![ReadRule {
+                path: ghost.clone(),
+                scope: ReadRuleScope::File,
+                rule: PermissionRule::Deny,
+            }],
+        );
+        let mut picker =
+            PermissionsPicker::from_workspace_for_session(&root, &current)
+                .expect("session picker");
+        let src = picker
+            .entries()
+            .iter()
+            .position(|entry| entry.name == "src")
+            .expect("src folder");
+        while picker.selected() != src {
+            picker.move_down();
+        }
+        assert_eq!(
+            handle_key(&mut picker, key(KeyCode::Right)),
+            PickerAction::Continue
+        );
+        assert_eq!(picker.current_directory(), "src");
+        let names: Vec<&str> =
+            picker.entries().iter().map(|entry| entry.name.as_str()).collect();
+        assert_eq!(names, vec!["src/private.txt", "src/public.txt"]);
+
+        let private = picker
+            .entries()
+            .iter()
+            .position(|entry| entry.name == "src/private.txt")
+            .expect("private row");
+        while picker.selected() != private {
+            picker.move_down();
+        }
+        assert_eq!(
+            handle_key(&mut picker, key(KeyCode::Char(' '))),
+            PickerAction::Continue
+        );
+        assert!(!picker.entries()[private].read);
+
+        assert_eq!(
+            handle_key(&mut picker, key(KeyCode::Left)),
+            PickerAction::Continue
+        );
+        assert_eq!(picker.current_directory(), ".");
+        let src = picker
+            .entries()
+            .iter()
+            .position(|entry| entry.name == "src")
+            .expect("src folder");
+        while picker.selected() != src {
+            picker.move_down();
+        }
+        assert_eq!(
+            handle_key(&mut picker, key(KeyCode::Right)),
+            PickerAction::Continue
+        );
+        let private = picker
+            .entries()
+            .iter()
+            .position(|entry| entry.name == "src/private.txt")
+            .expect("private row");
+        assert!(
+            !picker.entries()[private].read,
+            "choice survives a round trip"
+        );
+        assert!(
+            picker
+                .entries()
+                .iter()
+                .find(|entry| entry.name == "src/public.txt")
+                .expect("public row")
+                .read
+        );
+
+        let merged = picker
+            .policy_from_changes(&current)
+            .expect("merge")
+            .expect("changed policy");
+        let private_path =
+            WorkspaceRelativePath::parse("src/private.txt").expect("path");
+        let public_path =
+            WorkspaceRelativePath::parse("src/public.txt").expect("path");
+        assert!(matches!(
+            merged.decide(&private_path, true),
+            PermissionDecision::Deny { .. }
+        ));
+        assert!(matches!(
+            merged.decide(&public_path, true),
+            PermissionDecision::Allow
+        ));
+        assert!(
+            matches!(
+                merged.decide(&ghost, true),
+                PermissionDecision::Deny { .. }
+            ),
+            "an unvisited rule must survive"
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn pre_run_policy_includes_nested_denials() {
+        let root = fixture();
+        fs::create_dir(root.join("src")).expect("src");
+        fs::write(root.join("src").join("private.txt"), b"private")
+            .expect("private");
+        fs::write(root.join("src").join("public.txt"), b"public")
+            .expect("public");
+        let mut picker =
+            PermissionsPicker::from_workspace(&root).expect("picker");
+        let src = picker
+            .entries()
+            .iter()
+            .position(|entry| entry.name == "src")
+            .expect("src folder");
+        while picker.selected() != src {
+            picker.move_down();
+        }
+        assert!(picker.open_selected());
+        picker.toggle();
+        let policy = picker.policy().expect("policy");
+        let private_path =
+            WorkspaceRelativePath::parse("src/private.txt").expect("path");
+        let public_path =
+            WorkspaceRelativePath::parse("src/public.txt").expect("path");
+        assert!(matches!(
+            policy.decide(&private_path, true),
+            PermissionDecision::Deny { .. }
+        ));
+        assert!(matches!(
+            policy.decide(&public_path, true),
+            PermissionDecision::Allow
+        ));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn unreadable_folder_does_not_open_and_left_at_root_is_a_noop() {
+        let root = fixture();
+        fs::create_dir(root.join("src")).expect("src");
+        fs::write(root.join("src").join("inner.txt"), b"inner")
+            .expect("inner");
+        let mut picker =
+            PermissionsPicker::from_workspace(&root).expect("picker");
+        assert!(!picker.go_parent());
+        assert_eq!(picker.current_directory(), ".");
+        let src = picker
+            .entries()
+            .iter()
+            .position(|entry| entry.name == "src")
+            .expect("src folder");
+        while picker.selected() != src {
+            picker.move_down();
+        }
+        picker.toggle();
+        assert!(!picker.open_selected());
+        assert_eq!(picker.current_directory(), ".");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn pending_parent_allow_seeds_nested_entries_as_allowed() {
+        let root = fixture();
+        fs::create_dir(root.join("src")).expect("src");
+        fs::write(root.join("src").join("private.txt"), b"private")
+            .expect("private");
+        fs::write(root.join("src").join("public.txt"), b"public")
+            .expect("public");
+        let src_path = WorkspaceRelativePath::parse("src").expect("path");
+        let current = ReadPolicy::new(
+            PermissionRule::Allow,
+            vec![ReadRule {
+                path: src_path,
+                scope: ReadRuleScope::Folder,
+                rule: PermissionRule::Deny,
+            }],
+        );
+        let mut picker =
+            PermissionsPicker::from_workspace_for_session(&root, &current)
+                .expect("session picker");
+        let src = picker
+            .entries()
+            .iter()
+            .position(|entry| entry.name == "src")
+            .expect("src folder");
+        while picker.selected() != src {
+            picker.move_down();
+        }
+        assert!(!picker.entries()[src].read);
+        picker.toggle();
+        assert!(picker.open_selected());
+        assert!(
+            picker.entries().iter().all(|entry| entry.read),
+            "a pending parent allow must seed newly visited children as readable"
+        );
+        let merged = picker
+            .policy_from_changes(&current)
+            .expect("merge")
+            .expect("changed policy");
+        assert!(matches!(
+            merged.decide(
+                &WorkspaceRelativePath::parse("src/private.txt")
+                    .expect("path"),
+                true
+            ),
+            PermissionDecision::Allow
+        ));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn nested_session_picker_keeps_navigation_state_at_60x11() {
+        let root = fixture();
+        fs::create_dir(root.join("src")).expect("src");
+        fs::write(root.join("src").join("private.txt"), b"private")
+            .expect("private");
+        fs::write(root.join("src").join("public.txt"), b"public")
+            .expect("public");
+        let mut picker = PermissionsPicker::from_workspace_for_session(
+            &root,
+            &ReadPolicy::allow_all(),
+        )
+        .expect("session picker");
+        let src = picker
+            .entries()
+            .iter()
+            .position(|entry| entry.name == "src")
+            .expect("src folder");
+        while picker.selected() != src {
+            picker.move_down();
+        }
+        assert!(picker.open_selected());
+        assert_eq!(picker.current_directory(), "src");
+        assert_eq!(
+            handle_key(&mut picker, key(KeyCode::Char(' '))),
+            PickerAction::Continue
+        );
+
+        let backend = TestBackend::new(60, 11);
+        let mut terminal = Terminal::new(backend).expect("terminal");
+        draw_picker_test(&mut terminal, &picker);
+        let rows = frame_rows(&terminal);
+        let content = normalized_content(&rows);
+        assert!(
+            content.contains("Directory: src/"),
+            "the current directory must be visible: {content:?}"
+        );
+        assert!(
+            rows.iter().any(|row| row.contains("[ ] private.txt")),
+            "the selected nested checkbox must stay visible: {rows:?}"
+        );
+        assert!(
+            content.contains(
+                "Applying changes starts a fresh model conversation."
+            ),
+            "the warning must stay visible: {content:?}"
+        );
+        assert!(
+            content.contains(
+                "↑↓ select Space toggle → open ← up Enter apply Esc return"
+            ),
+            "the controls must stay visible: {content:?}"
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn deep_directory_header_stays_one_row_and_keeps_the_leaf() {
+        let root = fixture();
+        let mut path = root.clone();
+        for index in 1..=7 {
+            path = path.join(format!("level-{index:02}"));
+            fs::create_dir(&path).expect("level");
+        }
+        fs::write(path.join("leaf.txt"), b"leaf").expect("leaf");
+        let mut picker =
+            PermissionsPicker::from_workspace(&root).expect("picker");
+        for _ in 1..=7 {
+            let next = picker
+                .entries()
+                .iter()
+                .position(|entry| entry.is_dir)
+                .expect("next directory");
+            while picker.selected() != next {
+                picker.move_down();
+            }
+            assert!(picker.open_selected());
+        }
+        let backend = TestBackend::new(60, 11);
+        let mut terminal = Terminal::new(backend).expect("terminal");
+        draw_picker_test(&mut terminal, &picker);
+        let rows = frame_rows(&terminal);
+        let content = normalized_content(&rows);
+        assert!(
+            content.contains("Directory: …") && content.contains("level-07/"),
+            "the deep path must keep its leaf on one row: {content:?}"
+        );
+        assert!(
+            rows.iter().any(|row| row.contains("[x] leaf.txt")),
+            "the selected leaf must stay visible: {rows:?}"
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn folder_open_failure_shows_a_local_notice() {
+        let root = fixture();
+        fs::create_dir(root.join("src")).expect("src");
+        fs::write(root.join("src").join("inner.txt"), b"inner")
+            .expect("inner");
+        let mut picker =
+            PermissionsPicker::from_workspace(&root).expect("picker");
+        let src = picker
+            .entries()
+            .iter()
+            .position(|entry| entry.name == "src")
+            .expect("src folder");
+        while picker.selected() != src {
+            picker.move_down();
+        }
+        fs::remove_dir_all(root.join("src")).expect("remove src");
+        assert!(!picker.open_selected());
+        let backend = TestBackend::new(80, 24);
+        let mut terminal = Terminal::new(backend).expect("terminal");
+        draw_picker_test(&mut terminal, &picker);
+        let content = normalized_content(&frame_rows(&terminal));
+        assert!(
+            content.contains("Cannot open that folder."),
+            "a local failure notice must be visible: {content:?}"
         );
         let _ = fs::remove_dir_all(&root);
     }
@@ -1322,19 +1805,17 @@ mod tests {
             "the file row must be visible: {rows:?}"
         );
         assert!(
-            content.contains("Folder checkboxes cover their contents."),
+            content.contains("Folders cover their contents."),
             "the full folder explanation must be visible: {content:?}"
         );
         assert!(
             content.contains(
-                "Up/Down select Space toggle Enter start Esc cancel"
+                "↑↓ select Space toggle → open ← up Enter start Esc cancel"
             ),
             "all four controls must be visible: {content:?}"
         );
         assert!(
-            content.contains(
-                "Truncated; omitted top-level entries stay Read-allowed."
-            ),
+            content.contains("Truncated; omitted entries stay Read-allowed."),
             "the full truncation warning must be visible: {content:?}"
         );
         let _ = fs::remove_dir_all(&root);
@@ -1369,13 +1850,13 @@ mod tests {
                  file row must be visible before Space: {rows:?}"
             );
             assert!(
-                content.contains("Folder checkboxes cover their contents."),
+                content.contains("Folders cover their contents."),
                 "case {width}x{height} truncated={truncated}: the full deny \
                  explanation must be visible: {content:?}"
             );
             assert!(
                 content.contains(
-                    "Up/Down select Space toggle Enter start Esc cancel"
+                    "↑↓ select Space toggle → open ← up Enter start Esc cancel"
                 ),
                 "case {width}x{height} truncated={truncated}: the complete \
                  controls must be visible: {content:?}"
@@ -1383,7 +1864,7 @@ mod tests {
             if truncated {
                 assert!(
                     content.contains(
-                        "Truncated; omitted top-level entries stay Read-allowed."
+                        "Truncated; omitted entries stay Read-allowed."
                     ),
                     "case {width}x{height}: the full Read-allowed warning \
                      must be visible: {content:?}"
@@ -1405,7 +1886,7 @@ mod tests {
             );
             assert!(
                 content.contains(
-                    "Up/Down select Space toggle Enter start Esc cancel"
+                    "↑↓ select Space toggle → open ← up Enter start Esc cancel"
                 ),
                 "case {width}x{height} truncated={truncated}: the controls \
                  must remain visible after Space: {content:?}"
@@ -1413,7 +1894,7 @@ mod tests {
             if truncated {
                 assert!(
                     content.contains(
-                        "Truncated; omitted top-level entries stay Read-allowed."
+                        "Truncated; omitted entries stay Read-allowed."
                     ),
                     "case {width}x{height}: the Read-allowed warning must \
                      remain visible after Space: {content:?}"
@@ -1556,7 +2037,7 @@ mod tests {
         );
         assert!(
             content.contains(
-                "Up/Down select Space toggle Enter apply Esc return"
+                "↑↓ select Space toggle → open ← up Enter apply Esc return"
             ),
             "the apply/return controls must stay visible: {content:?}"
         );
@@ -1587,14 +2068,12 @@ mod tests {
             "the selected entry must be visible at 60x11: {rows:?}"
         );
         assert!(
-            content.contains(
-                "Truncated; omitted top-level entries stay Read-allowed."
-            ),
+            content.contains("Truncated; omitted entries stay Read-allowed."),
             "the shortened warning must be visible: {content:?}"
         );
         assert!(
             content.contains(
-                "Up/Down select Space toggle Enter start Esc cancel"
+                "↑↓ select Space toggle → open ← up Enter start Esc cancel"
             ),
             "the controls must be visible: {content:?}"
         );
@@ -1630,10 +2109,10 @@ mod tests {
         picker.truncated = true;
         assert_eq!(picker.entries().len(), 2);
 
-        let backend = TestBackend::new(60, 9);
+        let backend = TestBackend::new(60, 8);
         let mut terminal = Terminal::new(backend).expect("terminal");
         let visible = draw_picker_test(&mut terminal, &picker);
-        assert!(!visible, "60x9 cannot show the selected entry");
+        assert!(!visible, "60x8 cannot show the selected entry");
         let rows = frame_rows(&terminal);
         assert!(
             rows.iter().any(|row| row
@@ -1741,7 +2220,7 @@ mod tests {
         assert!(content.contains("Workspace Read permissions"));
         assert!(content.contains("[x] private.txt"));
         assert!(content.contains("[ ] public.txt"));
-        assert!(content.contains("Edit: off for this run."));
+        assert!(content.contains("Only immediate entries; Edit is off."));
         assert!(content.contains("Enter start"));
         let _ = fs::remove_dir_all(&root);
     }

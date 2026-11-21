@@ -1651,9 +1651,23 @@ retry (no live retry run). The shared palette entry now reads
 `Read rules: Windows --permissions` inside the fixed palette width and is
 pinned by a render test.
 
+Observed in the real 60×11 `siralos --permissions` session with disposable
+`src/private.txt` and `src/public.txt`: Right opened `src/`, Space unchecked
+`private.txt`, Left returned to the root, and Right reopened `src/` with
+`[ ] private.txt` still set. Applying announced one denied item. A provider
+request for both files received the Host read-policy denial for
+`src/private.txt` and `PUBLIC-MARKER-NESTED-51D2` from `src/public.txt`; no
+private content reached the provider. Reopening `/permissions` and opening
+`src/` again showed `[ ] private.txt` and `[x] public.txt`. The directory row,
+warning and Apply/Esc controls remained visible at 60×11; deep directory labels
+are bounded to one row with the leaf preserved. Focused tests pin nested pre-run
+and session policy merging, unvisited-rule retention, unreadable folders, the
+root boundary, and a failed folder open's local notice. The queue helper is
+gated to Windows/test builds.
+
 _Verification._ `npm run check` passes end to end on this tree (siralos-adapters
-598 with 1 ignored, domain-conformance 28, siralos-cli 480, siralos-core 686,
-siralos-harness 80 with 2 ignored — 1,872 passed, 3 ignored, 0 failed), and
+598 with 1 ignored, domain-conformance 28, siralos-cli 487, siralos-core 686,
+siralos-harness 80 with 2 ignored — 1,879 passed, 3 ignored, 0 failed), and
 `npm run check:differential` holds **351/351 applicable required** v92 parity
 with four explicit platform skips and one accepted informational deviation.
 

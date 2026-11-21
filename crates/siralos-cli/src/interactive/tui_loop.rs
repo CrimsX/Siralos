@@ -59,6 +59,7 @@ pub(super) fn take_queued_prompt(
 
 /// Drop queued submissions that belong to the conversation being replaced.
 /// Returns the count; contents are never surfaced.
+#[cfg(any(windows, test))]
 pub(super) fn cancel_queued_submissions(
     queued: &mut VecDeque<String>,
 ) -> usize {
