@@ -9,7 +9,6 @@
 //!
 //! Submodules:
 //! - [`artifacts`] — digest-bound artifact dependency manifests
-//! - [`phase_contract`] — PhaseContract and the fixed authority vocabulary
 //! - [`provenance`] — provenance references and why-diagnostics
 //! - [`staleness`] — targeted incremental staleness propagation
 //!
@@ -21,7 +20,6 @@
 
 mod artifacts;
 mod controls;
-mod phase_contract;
 mod provenance;
 mod staleness;
 
@@ -34,15 +32,6 @@ pub use controls::{
     ContextControlEvidence, ContextControlOutcome, ContextPolicy,
     create_context_control_evidence, evaluate_context_policy,
     render_context_control_evidence,
-};
-pub use phase_contract::{
-    CONTEXT_CLASS_ARTIFACT_KINDS, CONTEXT_CLASSES, ContextClass,
-    CreatePhaseContractInput, PhaseAuthorityProfile,
-    PhaseAuthorityProfileInput, PhaseContract, PhaseContractId,
-    PhaseInputRequirement, PhaseMutation, PhaseOperation,
-    PhaseOutputRequirement, PhaseVerificationRequirement,
-    class_artifact_kinds, context_classes_for_phase, create_phase_contract,
-    phase_contracts, validate_authority_profile,
 };
 pub use provenance::{
     ContextProvenanceRef, ContextProvenanceRefSource, WhyAcceptanceFailed,

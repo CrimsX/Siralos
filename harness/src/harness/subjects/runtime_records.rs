@@ -474,7 +474,7 @@ pub(in crate::harness) fn determinism_replay_record(
 pub(in crate::harness) fn icm_phase_contract_record(
     input: &Value,
 ) -> Result<Value, HarnessError> {
-    use siralos_core::context::{
+    use crate::phase_contract::{
         CreatePhaseContractInput, PhaseAuthorityProfileInput,
         PhaseInputRequirement, PhaseOperation, PhaseOutputRequirement,
         PhaseVerificationRequirement, create_phase_contract, phase_contracts,

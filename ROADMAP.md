@@ -1676,9 +1676,28 @@ path, and the provider request count stayed at two. Focused tests pin distinct
 successful `read` paths only, the pre-request empty state, blocked-projection
 labelling, and the bounded source list.
 
+Observed again in the real Windows `--permissions` session at 80×24 over
+disposable `src/private.txt` and `src/public.txt` sharing
+`CONTEXTSEARCHTERM`: a `workspace.search` turn made `/context` list
+`src/public.txt` once, and the captured provider request's `c1` result carried
+exactly that match; the denied file never appeared. Reading
+`src/public.txt` afterward still yielded one entry, and a names-only
+`workspace.list` of `src` added none. Focused tests pin search-match paths with
+non-empty text, deduplication against a later direct read, ignored names-only
+listings, and the existing validation, sanitization, and display bounds.
+
+Moved the ICM `phase_contract` module and its seven tests from `siralos-core`
+into `siralos-harness`: the 1,196-line module now lives at
+`harness/src/phase_contract.rs`, and `siralos-core::context` no longer declares
+or re-exports it. The `icm.phase-contract` replay caller imports the harness
+module, which reuses the existing core `ContextError` and `siralos_core::identity`
+types (`ArtifactDigest`, `CanonicalValue`, `compute_artifact_digest`). The
+harness exposes the module as dev-only public API; the pinned registry digests
+and differential records are unchanged.
+
 _Verification._ `npm run check` passes end to end on this tree (siralos-adapters
-598 with 1 ignored, domain-conformance 28, siralos-cli 492, siralos-core 686,
-siralos-harness 80 with 2 ignored — 1,884 passed, 3 ignored, 0 failed), and
+598 with 1 ignored, domain-conformance 28, siralos-cli 494, siralos-core 679,
+siralos-harness 87 with 2 ignored — 1,886 passed, 3 ignored, 0 failed), and
 `npm run check:differential` holds **351/351 applicable required** v92 parity
 with four explicit platform skips and one accepted informational deviation.
 

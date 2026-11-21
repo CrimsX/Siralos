@@ -16,10 +16,14 @@
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
-use super::{ContextError, context_error};
-use crate::identity::{
+use siralos_core::context::ContextError;
+use siralos_core::identity::{
     ArtifactDigest, CanonicalValue, compute_artifact_digest,
 };
+
+fn context_error(message: impl Into<String>) -> ContextError {
+    ContextError { message: message.into() }
+}
 
 fn object(entries: Vec<(&str, CanonicalValue)>) -> CanonicalValue {
     CanonicalValue::Object(
@@ -909,7 +913,9 @@ mod tests {
         context_classes_for_phase, create_phase_contract, phase_contracts,
         validate_authority_profile,
     };
-    use crate::context::{ContextError, context_error};
+    use siralos_core::context::ContextError;
+
+    use super::context_error;
 
     fn read_only() -> PhaseAuthorityProfileInput {
         PhaseAuthorityProfileInput {
