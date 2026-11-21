@@ -131,9 +131,15 @@ pub fn run_headless<W: Write>(
         |mut session| {
             // Degraded-surface notices go to the owned writer through the
             // sanitizer before the turn runs (headless dispatches tools, so a
-            // read-only degradation is material to the outcome).
-            if let Err(error) = out.write_all(
-                render_startup_notices(&session.startup_notices).as_bytes(),
+            // read-only degradation is material to the outcome). JSON mode
+            // keeps stdout to exactly one record, so those notices go to
+            // stderr instead of preceding the record on stdout.
+            let notices = render_startup_notices(&session.startup_notices);
+            if let Err(error) = write_startup_notices(
+                &notices,
+                json,
+                out,
+                &mut std::io::stderr(),
             ) {
                 return Err(HeadlessError::Prompt(error.to_string()));
             }
@@ -146,7 +152,7 @@ pub fn run_headless<W: Write>(
             // The turn and the finalizer are independent observations. Always attempt
             // the single replay flush, then preserve both causes if either side
             // failed; a persistence error must not erase a turn/quiesce diagnostic.
-            let turn_result = match parse_skill_invocation(prompt) {
+            let turn_result = match headless_skill_invocation(prompt) {
                 SkillInvocation::Skill { name, task } => {
                     match session.invoke_skill(name, task) {
                         Ok(()) => drive_started_turn(
@@ -218,6 +224,35 @@ pub fn run_headless<W: Write>(
     )
     .map_err(|error| HeadlessError::Composition(error.to_string()))
     .and_then(std::convert::identity)
+}
+
+/// Write startup notices before the turn without ever contaminating the JSON
+/// record. JSON mode keeps stdout to one record and sends the notices to
+/// stderr; the plain text mode keeps them on stdout ahead of the answer.
+fn write_startup_notices<W: Write>(
+    notices: &str,
+    json: bool,
+    out: &mut W,
+    err: &mut dyn Write,
+) -> std::io::Result<()> {
+    if json {
+        err.write_all(notices.as_bytes())
+    } else {
+        out.write_all(notices.as_bytes())
+    }
+}
+
+/// Classify a headless prompt for the reserved `/skill` command.
+///
+/// The command is recognised after leading whitespace, so a piped or quoted
+/// prompt cannot smuggle an incomplete invocation into the provider. Every
+/// other prompt keeps its exact bytes, leading whitespace included.
+fn headless_skill_invocation(prompt: &str) -> SkillInvocation<'_> {
+    let trimmed = prompt.trim_start();
+    if !trimmed.starts_with("/skill") {
+        return SkillInvocation::Ordinary;
+    }
+    parse_skill_invocation(trimmed)
 }
 
 /// Write the local skill refusal/usage result, then report a non-zero exit.
@@ -355,6 +390,17 @@ mod tests {
         root
     }
 
+    /// The same workspace, with a profile that produces a startup notice
+    /// (`[profile] modules` is accepted but ignored).
+    fn notified_workspace(label: &str) -> PathBuf {
+        let root = workspace(label);
+        let mut document = std::fs::read_to_string(root.join("siralos.toml"))
+            .expect("profile");
+        document.push_str("\nmodules = []\n");
+        std::fs::write(root.join("siralos.toml"), document).expect("notice");
+        root
+    }
+
     fn run(
         root: &Path,
         prompt: &str,
@@ -386,6 +432,110 @@ mod tests {
             assert_eq!(out, "usage: /skill <name> <task>\n", "{prompt}");
         }
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn headless_recognises_skill_after_leading_whitespace() {
+        use crate::interactive::SkillInvocation;
+
+        assert_eq!(
+            super::headless_skill_invocation("/skill alpha task"),
+            SkillInvocation::Skill { name: "alpha", task: "task" }
+        );
+        assert_eq!(
+            super::headless_skill_invocation("   /skill alpha"),
+            SkillInvocation::Incomplete
+        );
+        assert_eq!(
+            super::headless_skill_invocation("\n/skill"),
+            SkillInvocation::Incomplete
+        );
+        assert_eq!(
+            super::headless_skill_invocation(" /skillful"),
+            SkillInvocation::Ordinary,
+            "only the reserved command is recognised"
+        );
+        assert_eq!(
+            super::headless_skill_invocation("hello"),
+            SkillInvocation::Ordinary
+        );
+    }
+
+    #[test]
+    fn ordinary_prompts_keep_their_leading_text_exactly() {
+        let root = workspace("leading-ordinary");
+        let (result, out) = run(&root, "   hello", false);
+        assert!(result.is_ok(), "{result:?}");
+        assert_eq!(out, "Siralos received:    hello\n");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn json_mode_keeps_stdout_to_one_record_and_sends_notices_to_stderr() {
+        let root = notified_workspace("json-notices");
+        let (plain, plain_out) = run(&root, "hello", false);
+        assert!(plain.is_ok(), "{plain:?}");
+        assert!(
+            plain_out.contains("is ignored"),
+            "the fixture must produce a startup notice: {plain_out}"
+        );
+
+        let (result, out) = run(&root, "hello", true);
+        assert!(result.is_ok(), "{result:?}");
+        let value: serde_json::Value =
+            serde_json::from_str(&out).expect("stdout is exactly one record");
+        assert_eq!(
+            value["answer"],
+            serde_json::json!("Siralos received: hello")
+        );
+        assert!(!out.contains("is ignored"), "{out}");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_leading_space_skill_command_is_local_and_json_stays_parseable() {
+        let root = notified_workspace("leading-skill-json");
+        let (result, out) = run(&root, "  /skill alpha", true);
+        assert!(matches!(result, Err(HeadlessError::Prompt(_))), "{result:?}");
+        let value: serde_json::Value =
+            serde_json::from_str(&out).expect("stdout is exactly one record");
+        assert_eq!(value["answer"], serde_json::json!(""));
+        assert_eq!(value["toolRounds"], serde_json::json!(0));
+        assert_eq!(value["cancelled"], serde_json::json!(false));
+        assert_eq!(
+            value["failure"],
+            serde_json::json!("usage: /skill <name> <task>")
+        );
+        assert!(!out.contains("Siralos received"), "{out}");
+        assert!(!out.contains("is ignored"), "{out}");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn startup_notices_route_by_output_mode() {
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        super::write_startup_notices(
+            "notice\n",
+            true,
+            &mut stdout,
+            &mut stderr,
+        )
+        .expect("json route");
+        assert!(stdout.is_empty(), "json stdout must stay record-only");
+        assert_eq!(stderr, b"notice\n");
+
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        super::write_startup_notices(
+            "notice\n",
+            false,
+            &mut stdout,
+            &mut stderr,
+        )
+        .expect("plain route");
+        assert_eq!(stdout, b"notice\n");
+        assert!(stderr.is_empty());
     }
 
     #[test]

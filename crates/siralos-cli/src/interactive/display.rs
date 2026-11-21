@@ -442,6 +442,9 @@ fn escape_skill_guidance_delimiters(content: &str) -> String {
         .replace(SKILL_GUIDANCE_END_DELIMITER, "[escaped end marker]")
 }
 
+/// Stable id of the names-only skill catalog segment.
+pub(super) const SKILL_CATALOG_SEGMENT_ID: &str = "workspace-skill-catalog";
+
 /// The ordinary-session skill advertisement plus the state needed for an
 /// on-demand `/skill` invocation.
 pub(super) struct ComposedSkills {
@@ -452,6 +455,11 @@ pub(super) struct ComposedSkills {
     pub selected: Vec<String>,
     /// Names declared by the workspace catalog, read without opening bodies.
     pub declared: std::collections::BTreeSet<String>,
+    /// Raw selected names that the workspace catalog actually declares, in
+    /// advertisement order. Retained so a live credential change can
+    /// re-render the catalog from the same identifiers without rescanning
+    /// the workspace.
+    pub eligible: Vec<String>,
 }
 
 impl ComposedSkills {
@@ -460,6 +468,7 @@ impl ComposedSkills {
             segment: None,
             selected: Vec::new(),
             declared: std::collections::BTreeSet::new(),
+            eligible: Vec::new(),
         }
     }
 }
@@ -548,23 +557,40 @@ pub(super) fn compose_skills_segment(
         );
         eprintln!("{diagnostic}");
     }
-    let segment = (!eligible.is_empty()).then(|| {
-        let names = eligible
-            .iter()
-            .map(|name| safe_report_identifier(name))
-            .collect::<Vec<_>>()
-            .join(", ");
-        SegmentInput {
-            id: "workspace-skill-catalog".to_owned(),
-            stability: Stability::Stable,
-            title: "Selected skills".to_owned(),
-            content: redact_skill_text(
-                format!("Selected skills: {names}\n"),
-                active_credential,
-            ),
-        }
-    });
-    ComposedSkills { segment, selected, declared }
+    let segment = skill_catalog_segment(&eligible, active_credential);
+    ComposedSkills { segment, selected, declared, eligible }
+}
+
+/// Render the names-only catalog from retained raw identifiers.
+///
+/// The identifiers stay raw for lookup; only this rendered text and its
+/// title pass through the active credential redactor. A live credential
+/// change re-runs this function over the retained names, so the cached
+/// catalog can never keep the previous credential's redaction.
+pub(super) fn skill_catalog_segment(
+    eligible: &[String],
+    active_credential: Option<&HostCredential>,
+) -> Option<SegmentInput> {
+    if eligible.is_empty() {
+        return None;
+    }
+    let names = eligible
+        .iter()
+        .map(|name| safe_report_identifier(name))
+        .collect::<Vec<_>>()
+        .join(", ");
+    Some(SegmentInput {
+        id: SKILL_CATALOG_SEGMENT_ID.to_owned(),
+        stability: Stability::Stable,
+        title: redact_skill_text(
+            "Selected skills".to_owned(),
+            active_credential,
+        ),
+        content: redact_skill_text(
+            format!("Selected skills: {names}\n"),
+            active_credential,
+        ),
+    })
 }
 
 /// Project one explicitly invoked skill body as untrusted guidance for the

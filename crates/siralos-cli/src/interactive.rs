@@ -156,8 +156,8 @@ use display::safe_profile_diagnostic;
 use display::safe_report_text;
 use display::transient_status;
 use display::{
-    ComposedSkills, compose_skill_turn_segment, compose_skills_segment,
-    redact_skill_text,
+    ComposedSkills, SKILL_CATALOG_SEGMENT_ID, compose_skill_turn_segment,
+    compose_skills_segment, redact_skill_text, skill_catalog_segment,
 };
 pub use model::InteractiveError;
 pub use model::InteractiveOptions;

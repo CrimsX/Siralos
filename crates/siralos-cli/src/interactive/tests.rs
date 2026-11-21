@@ -1392,6 +1392,150 @@ fn a_freshly_approved_dangerous_profile_reloads_live_once() {
 }
 
 #[test]
+fn a_live_credential_change_re_renders_the_cached_skill_catalog() {
+    // The names-only catalog is rendered once at composition with the
+    // then-active redactor. A successful live credential change must
+    // re-render it from the retained raw eligible names; otherwise every
+    // later ordinary turn, `/skill` turn, and post-turn restoration would
+    // keep the previous credential's redaction (or leak a name the new
+    // credential covers).
+    use crate::session_worker::WorkerSession;
+    let root = temporary_directory("skill-catalog-credential-reload");
+    create_dir_all(root.join(".siralos").join("skills")).expect("skills dir");
+    write(root.join(".siralos").join("skills").join("alpha.md"), "guidance")
+        .expect("skill file");
+    let profile = |secret: &str| {
+        format!(
+            "[profile]\nname = \"default\"\nprovider = \"example-vendor\"\nmodel = \"example/model\"\nendpoint = \"https://api.example.com/v1\"\nprotocol = \"openai-completions\"\ncredential = \"key:{secret}\"\nskills = [\"alpha\"]\n"
+        )
+    };
+    write(root.join("siralos.toml"), profile("alpha")).expect("profile");
+    let config = write_test_profile_approval(&root);
+    compose_session(
+        InteractiveOptions {
+            workspace_root: Some(&root),
+            config_path: Some(&config),
+        },
+        |mut session| {
+            let before = session
+                .skills
+                .catalog_segment()
+                .expect("catalog")
+                .content
+                .clone();
+            assert!(before.contains("Selected skills:"), "{before}");
+            assert!(
+                !before.contains("alpha"),
+                "the composed credential redacts the catalog: {before}"
+            );
+
+            write(root.join("siralos.toml"), profile("beta")).expect("edit");
+            write_test_profile_approval(&root);
+            let report = session.reload().expect("reload applies");
+            assert!(
+                report.contains("applied: credential changed"),
+                "{report}"
+            );
+
+            let after = session
+                .skills
+                .catalog_segment()
+                .expect("catalog")
+                .content
+                .clone();
+            assert!(
+                after.contains("Selected skills: alpha"),
+                "the catalog must be re-rendered with the new redactor: {after}"
+            );
+            assert_eq!(
+                session.applied_credential_raw.as_deref(),
+                Some("key:beta")
+            );
+        },
+    )
+    .expect("compose");
+    let _ = remove_dir_all(root);
+}
+
+#[test]
+fn the_refreshed_catalog_is_what_the_next_turns_project() {
+    // The ordinary turn and the `/skill` turn read the same cached base
+    // segments, so refreshing those is what makes one live credential
+    // change visible everywhere without a new provider route.
+    use siralos_adapters::provider::HostCredential;
+    use siralos_core::provider::{ModelEvent, ProviderEvent};
+
+    fn reply(value: &str) -> ProviderEvent {
+        ProviderEvent::Event(ModelEvent::TextDelta { text: value.to_owned() })
+    }
+    fn completed() -> ProviderEvent {
+        ProviderEvent::Event(ModelEvent::Completed)
+    }
+    fn drain<S: crate::session_worker::WorkerSession>(session: &mut S) {
+        while crate::session_worker::WorkerSession::poll_event(session)
+            .is_some()
+        {}
+        crate::session_worker::WorkerSession::turn_settled(session);
+    }
+
+    let root = temporary_directory("skill-catalog-refresh-usage");
+    create_dir_all(root.join(".siralos").join("skills")).expect("skills dir");
+    write(root.join(".siralos").join("skills").join("alpha.md"), "guidance")
+        .expect("skill file");
+    write(
+        root.join("siralos.toml"),
+        "\n[profile]\nname = \"dev\"\nskills = [\"alpha\"]\n",
+    )
+    .expect("profile");
+    let config = write_test_profile_digest_approval(&root);
+    let provider = super::model::ScriptedProvider::new(vec![
+        vec![reply("one"), completed()],
+        vec![reply("two"), completed()],
+    ]);
+    let requests = provider.requests();
+    super::session::compose_session_with_provider_for_test(
+        InteractiveOptions {
+            workspace_root: Some(&root),
+            config_path: Some(&config),
+        },
+        provider,
+        |mut session| {
+            let alpha = HostCredential::from_credential_str("key:alpha")
+                .expect("alpha credential");
+            session
+                .skills
+                .refresh_catalog(&mut session.application, Some(&alpha))
+                .expect("refresh with alpha");
+            crate::session_worker::WorkerSession::send_prompt(
+                &mut session,
+                "first",
+            )
+            .expect("first prompt");
+            drain(&mut session);
+            let first = requests.borrow()[0].system.clone().expect("system");
+            assert!(!first.contains("alpha"), "{first}");
+
+            let beta = HostCredential::from_credential_str("key:beta")
+                .expect("beta credential");
+            session
+                .skills
+                .refresh_catalog(&mut session.application, Some(&beta))
+                .expect("refresh with beta");
+            crate::session_worker::WorkerSession::send_prompt(
+                &mut session,
+                "second",
+            )
+            .expect("second prompt");
+            drain(&mut session);
+            let second = requests.borrow()[1].system.clone().expect("system");
+            assert!(second.contains("Selected skills: alpha"), "{second}");
+        },
+    )
+    .expect("compose");
+    let _ = remove_dir_all(root);
+}
+
+#[test]
 fn profile_digest_command_matches_the_approval_gate() {
     let root = temporary_directory("profile-digest-command");
     let profile = "[profile]\nname = \"dev\"\nprovider = \"example\"\nmodel = \"example/model\"\nendpoint = \"https://api.example.com/v1\"\ncredential = \"key:secret\"\n";

@@ -12,20 +12,21 @@ use super::{
     PermissionPolicy, PermissionRule, PolicyRule, ProjectionService, Rc,
     ReadTool, RecordedReplayProvider, ReplayStoreLoadError,
     RetainingReplayRecorder, SCOPED_SYSTEM_INSTRUCTIONS,
-    SIRALOS_SYSTEM_INSTRUCTIONS, SegmentInput, SessionProvider,
-    SessionReadScope, SiralosApplication, Stability, ToolLoopEvent,
-    ToolRegistry, UiFeedInputs, WorkspaceListTool, WorkspaceProfileLoad,
-    WorkspaceSearchTool, WriteTool, apply_reloaded_config,
-    approve_workspace_profile, compose_skill_turn_segment,
-    compose_skills_segment, declare_and_compose_profile,
-    effective_profile_protocol, load_replay_store, load_sourced_user_specs,
-    load_user_configuration, load_workspace_profile_snapshot, module_ui_state,
-    non_live_state_digest, redact_skill_text, redacted_credential_display,
+    SIRALOS_SYSTEM_INSTRUCTIONS, SKILL_CATALOG_SEGMENT_ID, SegmentInput,
+    SessionProvider, SessionReadScope, SiralosApplication, Stability,
+    ToolLoopEvent, ToolRegistry, UiFeedInputs, WorkspaceListTool,
+    WorkspaceProfileLoad, WorkspaceSearchTool, WriteTool,
+    apply_reloaded_config, approve_workspace_profile,
+    compose_skill_turn_segment, compose_skills_segment,
+    declare_and_compose_profile, effective_profile_protocol,
+    load_replay_store, load_sourced_user_specs, load_user_configuration,
+    load_workspace_profile_snapshot, module_ui_state, non_live_state_digest,
+    redact_skill_text, redacted_credential_display,
     reload_authority_is_revalidated, reload_report_from_load,
     render_context_segment, render_tools_segment, render_ui_preview_text,
     resolve_spec_content, resolve_workspace_root, safe_alias_for_display,
     safe_profile_diagnostic, safe_report_text, session_host_rules,
-    verify_session_lock, write_replay_store,
+    skill_catalog_segment, verify_session_lock, write_replay_store,
 };
 
 #[cfg(test)]
@@ -67,6 +68,8 @@ pub(super) fn flush_record_replay(
 pub(super) struct SessionSkills {
     selected: Vec<String>,
     declared: std::collections::BTreeSet<String>,
+    /// Raw eligible selected names, retained for a live credential refresh.
+    eligible: Vec<String>,
     base_segments: Vec<SegmentInput>,
     active: bool,
 }
@@ -79,9 +82,56 @@ impl SessionSkills {
         Self {
             selected: composed.selected,
             declared: composed.declared,
+            eligible: composed.eligible,
             base_segments,
             active: false,
         }
+    }
+
+    /// Re-render the cached names-only catalog with the active redactor.
+    ///
+    /// The raw eligible identifiers are the retained lookup keys; only the
+    /// rendered segment changes. A live credential change must not leave a
+    /// catalog rendered with the previous credential's redactor, because the
+    /// ordinary turn, the next `/skill` turn, and the post-turn restoration
+    /// all read these same base segments.
+    pub(super) fn refresh_catalog<P>(
+        &mut self,
+        application: &mut SiralosApplication<'_, P>,
+        credential: Option<&HostCredential>,
+    ) -> Result<(), String>
+    where
+        P: siralos_core::provider::ModelProvider,
+    {
+        let Some(segment) = skill_catalog_segment(&self.eligible, credential)
+        else {
+            return Ok(());
+        };
+        let Some(existing) = self
+            .base_segments
+            .iter_mut()
+            .find(|candidate| candidate.id == SKILL_CATALOG_SEGMENT_ID)
+        else {
+            return Err(
+                "the cached skill catalog segment is missing".to_owned()
+            );
+        };
+        *existing = segment;
+        if !self.active {
+            application
+                .set_projection_segments(self.base_segments.clone())
+                .map_err(|error| error.to_string())?;
+        }
+        Ok(())
+    }
+
+    /// The cached names-only catalog segment, for regression tests that must
+    /// observe a live credential refresh without a provider request.
+    #[cfg(test)]
+    pub(super) fn catalog_segment(&self) -> Option<&SegmentInput> {
+        self.base_segments
+            .iter()
+            .find(|segment| segment.id == SKILL_CATALOG_SEGMENT_ID)
     }
 
     /// Validate and start one on-demand skill turn. Only an approved,
@@ -787,6 +837,12 @@ impl crate::session_worker::WorkerSession for SessionComposition<'_> {
         let provider_would_change = reload_authorized
             && recomposed.as_ref().and_then(|value| value.provider.as_deref())
                 != self.applied_provider.as_deref();
+        // A live credential change must re-render the cached skill catalog
+        // with the new redactor. Compare the resolved secret and the raw
+        // reference before the live cells move; a changed env reference can
+        // resolve to the same secret and still be a display change.
+        let credential_before = self.applied_credential.clone();
+        let credential_raw_before = self.applied_credential_raw.clone();
         let route_applied = reload_authorized
             && apply_reloaded_config(
                 live_provider,
@@ -801,6 +857,13 @@ impl crate::session_worker::WorkerSession for SessionComposition<'_> {
                 recomposed,
                 &mut report,
             );
+        let credential_changed = credential_raw_before
+            != self.applied_credential_raw
+            || match (&credential_before, &self.applied_credential) {
+                (Some(before), Some(after)) => !before.same_credential(after),
+                (None, None) => false,
+                _ => true,
+            };
         let revoke_authority = !reload_authorized
             || !route_applied
             || provider_would_change
@@ -820,6 +883,23 @@ impl crate::session_worker::WorkerSession for SessionComposition<'_> {
             report.push_str(
                 "profile reload invalidated live authority; further turns are refused until restart\n",
             );
+        } else if credential_changed {
+            // The ordinary turn, the next `/skill` turn, and the post-turn
+            // restoration all read these base segments; rendering them from
+            // the retained raw identifiers keeps the catalog consistent with
+            // the credential the next request will carry.
+            let refreshed = {
+                let Self { skills, application, applied_credential, .. } =
+                    self;
+                skills
+                    .refresh_catalog(application, applied_credential.as_ref())
+            };
+            if refreshed.is_err() {
+                self.invalidate_live_authority();
+                report.push_str(
+                    "restart required: the skill catalog could not be refreshed with the new credential\n",
+                );
+            }
         }
         self.credential_present = self.applied_credential.is_some();
         Ok(report)
@@ -1533,6 +1613,7 @@ fn compose_session_with_scope_inner<R>(
             segment: None,
             selected: Vec::new(),
             declared: std::collections::BTreeSet::new(),
+            eligible: Vec::new(),
         }
     } else {
         compose_skills_segment(
