@@ -7686,6 +7686,24 @@ mod scoped_read_permissions {
             .expect("tool result must be paired")
     }
 
+    fn captured_result(
+        requests: &[siralos_core::provider::ModelRequest],
+        call_id: &str,
+    ) -> ToolExecutionResult {
+        requests
+            .iter()
+            .flat_map(|request| request.messages.iter())
+            .find_map(|item| match item {
+                ConversationItem::ToolResult {
+                    call_id: item_call_id,
+                    result,
+                    ..
+                } if item_call_id == call_id => Some(result.clone()),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("{call_id} result must be captured"))
+    }
+
     fn fixture(label: &str) -> PathBuf {
         let root = std::env::temp_dir()
             .join(super::super::unique_scratch_name(label));
@@ -7761,39 +7779,6 @@ mod scoped_read_permissions {
         })
     }
 
-    fn search_read_list_provider() -> super::super::model::ScriptedProvider {
-        super::super::model::ScriptedProvider::dynamic(|request| {
-            let seen = |call_id: &str| {
-                request.messages.iter().any(|item| {
-                    matches!(
-                        item,
-                        ConversationItem::ToolResult { call_id: id, .. }
-                            if id == call_id
-                    )
-                })
-            };
-            if seen("c3") {
-                return vec![text("done"), completed()];
-            }
-            if seen("c2") {
-                return vec![
-                    call("c3", "workspace.list", json!({"path": "."})),
-                    completed(),
-                ];
-            }
-            if seen("c1") {
-                return vec![
-                    call("c2", "read", json!({"path": "public.txt"})),
-                    completed(),
-                ];
-            }
-            vec![
-                call("c1", "workspace.search", json!({"query": SHARED_WORD})),
-                completed(),
-            ]
-        })
-    }
-
     #[test]
     fn scoped_context_report_lists_only_successful_content_sources() {
         let root = fixture("scoped-context-sources");
@@ -7848,6 +7833,8 @@ mod scoped_read_permissions {
     #[test]
     fn scoped_context_report_tracks_search_matches_and_dedups_reads() {
         let root = fixture("scoped-context-search-sources");
+        write(root.join("other.txt"), "OTHER-MARKER no match here\n")
+            .expect("other");
         let private =
             WorkspaceRelativePath::parse("private.txt").expect("path");
         let policy = siralos_core::tool::permission::ReadPolicy::new(
@@ -7858,7 +7845,24 @@ mod scoped_read_permissions {
                 rule: siralos_core::tool::permission::PermissionRule::Deny,
             }],
         );
-        let provider = search_read_list_provider();
+        let provider = super::super::model::ScriptedProvider::new(vec![
+            vec![
+                call("c1", "workspace.search", json!({"query": SHARED_WORD})),
+                completed(),
+            ],
+            vec![text("search done"), completed()],
+            vec![
+                call("c2", "read", json!({"path": "public.txt"})),
+                completed(),
+            ],
+            vec![text("read done"), completed()],
+            vec![
+                call("c3", "workspace.list", json!({"path": "."})),
+                completed(),
+            ],
+            vec![text("list done"), completed()],
+        ]);
+        let requests = provider.requests();
         super::super::session::compose_session_with_scope_for_test(
             InteractiveOptions {
                 workspace_root: Some(&root),
@@ -7887,12 +7891,60 @@ mod scoped_read_permissions {
                     ),
                     "{searched}"
                 );
+                {
+                    let captured = requests.borrow();
+                    assert_eq!(
+                        captured.len(),
+                        2,
+                        "the first report must precede any read"
+                    );
+                    assert!(
+                        !captured
+                            .iter()
+                            .flat_map(|request| request.messages.iter())
+                            .any(|item| matches!(
+                                item,
+                                ConversationItem::ToolResult {
+                                    call_id, ..
+                                } if call_id == "c2"
+                            )),
+                        "no read may run before the first report"
+                    );
+                    let search = captured_result(&captured, "c1");
+                    let ToolExecutionResult::Success { output, .. } = search
+                    else {
+                        panic!("search must succeed");
+                    };
+                    let matches = output
+                        .get("matches")
+                        .and_then(|value| value.as_array())
+                        .expect("search matches");
+                    assert_eq!(matches.len(), 1, "{matches:?}");
+                    assert_eq!(
+                        matches[0]
+                            .get("path")
+                            .and_then(|value| value.as_str()),
+                        Some("public.txt")
+                    );
+                    let expected_line =
+                        format!("{PUBLIC_MARKER} {SHARED_WORD}");
+                    assert_eq!(
+                        matches[0]
+                            .get("text")
+                            .and_then(|value| value.as_str()),
+                        Some(expected_line.as_str())
+                    );
+                    let rendered = output.to_string();
+                    assert!(!rendered.contains("private.txt"), "{rendered}");
+                    assert!(!rendered.contains(PRIVATE_MARKER), "{rendered}");
+                }
                 assert_eq!(
                     searched.matches("  public.txt\n").count(),
                     1,
                     "{searched}"
                 );
                 assert!(!searched.contains("  private.txt\n"), "{searched}");
+                assert!(!searched.contains("  other.txt\n"), "{searched}");
                 assert!(!searched.contains(PRIVATE_MARKER), "{searched}");
 
                 crate::session_worker::WorkerSession::send_prompt(
@@ -7909,12 +7961,31 @@ mod scoped_read_permissions {
                     crate::session_worker::WorkerSession::context_report(
                         &session,
                     );
+                {
+                    let captured = requests.borrow();
+                    assert_eq!(captured.len(), 4);
+                    let read = captured_result(&captured, "c2");
+                    let ToolExecutionResult::Success { output, .. } = read
+                    else {
+                        panic!("read must succeed");
+                    };
+                    assert_eq!(
+                        output.get("path").and_then(|value| value.as_str()),
+                        Some("public.txt")
+                    );
+                    let content = output
+                        .get("content")
+                        .and_then(|value| value.as_str())
+                        .expect("read content");
+                    assert!(content.contains(PUBLIC_MARKER), "{content}");
+                }
                 assert_eq!(
                     read.matches("  public.txt\n").count(),
                     1,
                     "{read}"
                 );
                 assert!(!read.contains("  private.txt\n"), "{read}");
+                assert!(!read.contains("  other.txt\n"), "{read}");
 
                 crate::session_worker::WorkerSession::send_prompt(
                     &mut session,
@@ -7930,12 +8001,35 @@ mod scoped_read_permissions {
                     crate::session_worker::WorkerSession::context_report(
                         &session,
                     );
+                {
+                    let captured = requests.borrow();
+                    assert_eq!(captured.len(), 6);
+                    let list = captured_result(&captured, "c3");
+                    let ToolExecutionResult::Success { output, .. } = list
+                    else {
+                        panic!("list must succeed");
+                    };
+                    assert!(output.get("content").is_none());
+                    assert!(output.get("matches").is_none());
+                    let entries = output
+                        .get("entries")
+                        .and_then(|value| value.as_array())
+                        .expect("list entries");
+                    assert!(
+                        entries.iter().any(|entry| {
+                            entry.get("path").and_then(|value| value.as_str())
+                                == Some("other.txt")
+                        }),
+                        "{entries:?}"
+                    );
+                }
                 assert_eq!(
                     listed.matches("  public.txt\n").count(),
                     1,
                     "{listed}"
                 );
                 assert!(!listed.contains("  private.txt\n"), "{listed}");
+                assert!(!listed.contains("  other.txt\n"), "{listed}");
             },
         )
         .expect("scoped context composition");
