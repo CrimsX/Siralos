@@ -173,6 +173,36 @@ pub fn format_context_sources(last: Option<&LastProjection>) -> String {
     out
 }
 
+/// Report how the last projected request treated earlier history.
+///
+/// `dropped_items` counts the earlier conversation items the reducer removed
+/// from the provider-facing copy; the active turn is never among them.
+#[must_use]
+pub fn format_context_reduction(last: Option<&LastProjection>) -> String {
+    let Some(last) = last else {
+        return "History reduction: none yet (send a prompt first)\n"
+            .to_owned();
+    };
+    if last.reduced {
+        return format!(
+            "History reduction: {} earlier item{} dropped from the last projected request\n",
+            last.dropped_items,
+            if last.dropped_items == 1 { "" } else { "s" },
+        );
+    }
+    let blocked_hard = last
+        .request
+        .blocked
+        .as_ref()
+        .is_some_and(|reason| reason.kind() == "hard");
+    if blocked_hard {
+        "History reduction: none (the active turn alone exhausted the working maximum)\n"
+            .to_owned()
+    } else {
+        "History reduction: none (all history fits)\n".to_owned()
+    }
+}
+
 /// Render the compact current Tool projection used by `/tools`.
 pub fn format_tool_projection(last: Option<&LastProjection>) -> String {
     let Some(last) = last else {
@@ -359,8 +389,8 @@ pub fn format_modules(declarations: &[ModuleDeclaration]) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        format_context_sources, format_context_status, format_tool_projection,
-        format_tools,
+        format_context_reduction, format_context_sources,
+        format_context_status, format_tool_projection, format_tools,
     };
     use siralos_adapters::tool::{
         WorkspaceListTool, WorkspaceReadTool, WorkspaceSearchTool,
@@ -615,6 +645,43 @@ mod tests {
         assert!(!rendered.contains('\u{1b}'), "{rendered:?}");
         assert!(rendered.contains("src/secret.txt"), "{rendered}");
         assert!(rendered.contains('…'), "{rendered}");
+    }
+
+    #[test]
+    fn context_reduction_labels_are_truthful() {
+        assert_eq!(
+            format_context_reduction(None),
+            "History reduction: none yet (send a prompt first)\n"
+        );
+
+        let fits = last_projection_with_messages(vec![read_success(
+            "c1", "a.txt", "a",
+        )]);
+        assert_eq!(
+            format_context_reduction(Some(&fits)),
+            "History reduction: none (all history fits)\n"
+        );
+
+        let mut reduced = fits.clone();
+        reduced.reduced = true;
+        reduced.dropped_items = 2;
+        assert_eq!(
+            format_context_reduction(Some(&reduced)),
+            "History reduction: 2 earlier items dropped from the last projected request\n"
+        );
+        reduced.dropped_items = 1;
+        assert_eq!(
+            format_context_reduction(Some(&reduced)),
+            "History reduction: 1 earlier item dropped from the last projected request\n"
+        );
+
+        let mut blocked = fits.clone();
+        blocked.request.blocked =
+            Some(BlockedReason::Hard("over budget".to_owned()));
+        assert_eq!(
+            format_context_reduction(Some(&blocked)),
+            "History reduction: none (the active turn alone exhausted the working maximum)\n"
+        );
     }
 
     #[test]

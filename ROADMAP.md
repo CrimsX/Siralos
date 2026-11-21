@@ -1735,21 +1735,54 @@ fingerprint.
 Fixed Phase 5 request budgeting. The projector's estimator now counts the
 serialized successful tool output the provider receives, and reduction keeps
 the active turn and its tool results first, then the newest complete earlier
-turns that fit, emitted chronologically with call/result pairs intact. An
-active turn that alone exceeds the budget is left to the existing hard-limit
-failure. A real `--stdio` capture with four distinct 47,000-byte reads showed
-the baseline fourth follow-up at 195,110 request bytes / 190,469 content
-bytes, 1,213 estimated tokens, retaining `read-1` through `read-4`; after the
-fix the same follow-up was 100,086 request bytes / 96,031 content bytes,
-24,771 estimated tokens, retaining `read-3` and `read-4` with the fourth file
-still present and older turns dropped. `/context` reflected the retained
-24,771 estimate. The deliberate `context-projection.estimate`, `.trim`, and
-`.pipeline` changes are recorded as post-freeze supersessions (reason and
-decision disclosed by the harness); the historical oracle is untouched.
+turns that stay below the inclusive hard threshold, emitted chronologically
+with call/result pairs intact. A turn that would land exactly on the working
+maximum is skipped rather than kept, and an older smaller turn is still
+considered behind it. An active turn at or over the limit is left to the
+existing hard-limit failure. A real `--stdio` capture with four distinct
+47,000-byte reads showed the baseline fourth follow-up at 195,110 request
+bytes / 190,469 content bytes, 1,213 estimated tokens, retaining `read-1`
+through `read-4`; after the fix the same follow-up was 100,086 request bytes /
+96,031 content bytes, 24,771 estimated tokens, retaining `read-3` and `read-4`
+with the fourth file still present and older turns dropped. `/context`
+reflected the retained 24,771 estimate. The deliberate
+`context-projection.estimate`, `.trim`, and `.pipeline` changes are recorded
+as post-freeze supersessions (reason and decision disclosed by the harness);
+the historical oracle is untouched.
+
+Closed the CLI review. A successful live credential change now re-renders the
+cached names-only skill catalog from the retained raw eligible identifiers
+with the new redactor, and a refresh failure revokes live authority; the
+ordinary turn, the next `/skill` turn, and the post-turn restoration all read
+that one cache. `--print` recognises the reserved `/skill` command after
+leading whitespace while every ordinary prompt keeps its exact bytes, and
+`--json` keeps stdout to one record with startup notices on stderr. Observed
+against the real binary with a profile that emits a notice:
+`--print "  /skill alpha" --json` exited 1 and printed exactly one parseable
+record with an empty answer, `toolRounds: 0`, and the usage failure, with no
+provider call.
+
+Finished the everyday context inspector. Ordinary TUI, `--stdio`, and scoped
+sessions now share the same `/context` bytes: the workspace content sources
+plus a truthful history-reduction counter from `LastProjection.dropped_items`.
+Dropped items are labelled as earlier items removed from the last projected
+request; the existing relative-path bounds and blocked-request wording are
+unchanged. The unused `project_with_policy` and its private duplicate
+`project_tool_result_cached` are removed from the core projection module; the
+workspace application and the replay harness both call
+`ProjectionService::project`. A repeated real `--stdio` capture with four
+distinct 47,000-byte reads retained `read-3` and `read-4` in the fourth
+follow-up, the request's two paths matched the inspector's source list,
+`/context` reported eight earlier items dropped at 24,771 estimated tokens,
+and a second session proved that a genuinely oversized active turn (three
+47,000-byte reads in one turn) blocks with the hard-limit message while the
+following small turn still completes. The credential-resolution adapter tests
+now pick a bounded host environment variable instead of `PATH`, whose length
+on this host exceeds the 4096-byte credential bound under the npm gate.
 
 _Verification._ `npm run check` passes end to end on this tree (siralos-adapters
-600 with 1 ignored, domain-conformance 28, siralos-cli 506, siralos-core 673,
-siralos-harness 97 with 2 ignored — 1,904 passed, 3 ignored, 0 failed), and
+600 with 1 ignored, domain-conformance 28, siralos-cli 515, siralos-core 675,
+siralos-harness 97 with 2 ignored — 1,915 passed, 3 ignored, 0 failed), and
 `npm run check:differential` holds **351/351 applicable required** v92 parity
 with four explicit platform skips and one accepted informational deviation.
 

@@ -3,11 +3,13 @@
 //! Operates on a detached provider-request copy only. The active turn and
 //! its tool results are always kept first; older complete turns are then
 //! retained newest-first while they fit, and the result is emitted in
-//! chronological order. Whole tool-call/result pairs are atomic. User
-//! messages from dropped older turns leave with their turn; the active
-//! user message always survives. Invalid transcripts remain unreduced
-//! (fail closed), and an active turn that cannot fit is left for the
-//! existing hard-limit failure.
+//! chronological order. A turn that would reach the inclusive hard
+//! threshold is skipped and older turns are still considered, so one
+//! oversized turn cannot hide a smaller one behind it. Whole
+//! tool-call/result pairs are atomic. User messages from dropped older
+//! turns leave with their turn; the active user message always survives.
+//! Invalid transcripts remain unreduced (fail closed), and an active turn
+//! at or over the hard limit is left for the existing hard-limit failure.
 
 use crate::provider::{ConversationItem, validate_conversation_items};
 
@@ -39,11 +41,12 @@ fn unchanged(items: &[ConversationItem], tokens: usize) -> TrimResult {
 ///   without validating the transcript;
 /// - if over budget, validate; an invalid transcript is returned unchanged;
 /// - the active turn is everything after the final user message. If that turn
-///   alone exceeds the budget, return the transcript unchanged so the existing
-///   hard-limit failure remains authoritative;
-/// - otherwise keep the active turn, then the newest complete earlier turns
-///   that fit. Stop at the first earlier turn that does not fit, so older
-///   turns are dropped as a contiguous suffix;
+///   alone reaches the inclusive hard threshold, return the transcript
+///   unchanged so the existing hard-limit failure remains authoritative;
+/// - otherwise keep the active turn, then walk earlier complete turns
+///   newest-first. A turn whose cost would bring the kept total to or over
+///   `max_tokens` is skipped, and older turns are still considered: a single
+///   oversized turn must not hide a smaller turn that fits;
 /// - emit the kept earlier turns oldest-first, followed by the active turn,
 ///   with every call/result pair in its original order.
 pub fn trim_conversation_preserving_pairs(
@@ -65,9 +68,10 @@ pub fn trim_conversation_preserving_pairs(
     };
     let active = &items[active_start..];
     let active_tokens = estimate_conversation_tokens(active);
-    if active_tokens > max_tokens {
+    if active_tokens >= max_tokens {
         // The existing pressure hard-limit owns this failure. Do not split
-        // the active turn or drop its tool results.
+        // the active turn or drop its tool results. The threshold is
+        // inclusive: exactly at the working maximum already refuses.
         return unchanged(items, original_tokens);
     }
 
@@ -86,15 +90,17 @@ pub fn trim_conversation_preserving_pairs(
         turns.push(&earlier[start..]);
     }
 
-    let mut budget = max_tokens - active_tokens;
+    let mut used = active_tokens;
     let mut kept_turns: Vec<&[ConversationItem]> = Vec::new();
     for turn in turns.iter().rev() {
         let tokens = estimate_conversation_tokens(turn);
-        if tokens > budget {
-            break;
+        // Inclusive hard threshold: a turn that would land exactly on the
+        // working maximum is not kept, because that request would refuse.
+        if used.saturating_add(tokens) >= max_tokens {
+            continue;
         }
+        used += tokens;
         kept_turns.push(turn);
-        budget -= tokens;
     }
     kept_turns.reverse();
 
@@ -159,10 +165,13 @@ mod tests {
         let full = trim_conversation_preserving_pairs(&items, 1000);
         assert_eq!(full.dropped_items, 0);
         assert_eq!(full.items.len(), 8);
-        // Tight budget: only the active turn (u2) fits.
-        let tight = trim_conversation_preserving_pairs(&items, 1);
+        // Tight budget: only the active turn (u2) fits. The next token would
+        // reach the inclusive hard threshold, so no earlier turn is kept.
+        let active = estimate_conversation_tokens(&items[7..]);
+        let tight = trim_conversation_preserving_pairs(&items, active + 1);
         assert_eq!(tight.items, vec![user("u2")]);
         assert_eq!(tight.dropped_items, 7);
+        assert_eq!(tight.estimated_tokens, active);
     }
 
     #[test]
@@ -182,12 +191,45 @@ mod tests {
         let active = &items[8..];
         let newest = &items[4..8];
         let max = estimate_conversation_tokens(active)
-            + estimate_conversation_tokens(newest);
+            + estimate_conversation_tokens(newest)
+            + 1;
         let out = trim_conversation_preserving_pairs(&items, max);
         let expected = [newest, active].concat();
         assert_eq!(out.items, expected);
         assert_eq!(out.dropped_items, 4);
-        assert_eq!(out.estimated_tokens, max);
+        assert_eq!(out.estimated_tokens, max - 1);
+    }
+
+    #[test]
+    fn skips_a_too_large_earlier_turn_and_keeps_older_ones() {
+        // Turn costs stand in for the owner's 2 / 18 / 12 at a 30-token cap:
+        // the middle turn plus the active turn lands exactly on the cap, which
+        // the inclusive hard threshold refuses, and the older small turn is
+        // still considered instead of being blocked by the skipped turn.
+        let big = "x".repeat(400);
+        let items = vec![
+            user("u1"),
+            assistant("a1"),
+            user("u2"),
+            assistant(&big),
+            user("u3"),
+            assistant("a3"),
+        ];
+        let small = estimate_conversation_tokens(&items[..2]);
+        let large = estimate_conversation_tokens(&items[2..4]);
+        let active = estimate_conversation_tokens(&items[4..]);
+        assert!(small < large, "fixture: the middle turn must be larger");
+        let max = active + large;
+
+        let out = trim_conversation_preserving_pairs(&items, max);
+        let expected = [&items[..2], &items[4..]].concat();
+        assert_eq!(out.items, expected);
+        assert_eq!(out.dropped_items, 2);
+        assert_eq!(out.estimated_tokens, small + active);
+        assert!(
+            out.estimated_tokens < max,
+            "the kept request must stay below the inclusive hard threshold"
+        );
     }
 
     #[test]
@@ -197,6 +239,16 @@ mod tests {
         let active_tokens = estimate_conversation_tokens(&items[2..]);
         let out =
             trim_conversation_preserving_pairs(&items, active_tokens - 1);
+        assert_eq!(out.items, items);
+        assert_eq!(out.dropped_items, 0);
+    }
+
+    #[test]
+    fn an_active_turn_at_the_hard_limit_is_left_unchanged() {
+        let items =
+            vec![user("u1"), assistant("a1"), user("u2"), assistant("a2")];
+        let active_tokens = estimate_conversation_tokens(&items[2..]);
+        let out = trim_conversation_preserving_pairs(&items, active_tokens);
         assert_eq!(out.items, items);
         assert_eq!(out.dropped_items, 0);
     }

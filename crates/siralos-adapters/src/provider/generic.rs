@@ -2505,17 +2505,44 @@ mod tests {
         assert_eq!(cred.as_bytes(), b"my-secret-value");
     }
 
+    /// A short, valid credential env name that exists on this host.
+    ///
+    /// The credential resolver bounds a resolved value at 4096 bytes, and a
+    /// developer machine's `PATH` can legitimately exceed that (the npm gate
+    /// prepends its own entries). Picking a bounded variable keeps the test
+    /// about `env:` resolution instead of about the host's PATH length.
+    fn short_env_name() -> &'static str {
+        [
+            "USERNAME",
+            "USER",
+            "LOGNAME",
+            "HOME",
+            "USERPROFILE",
+            "TEMP",
+            "TMP",
+            "OS",
+        ]
+        .into_iter()
+        .find(|name| {
+            std::env::var(name)
+                .is_ok_and(|value| !value.is_empty() && value.len() < 4096)
+        })
+        .expect("the test host must expose at least one short environment variable")
+    }
+
     #[test]
     fn credential_resolution_env_prefix_resolves_env_var() {
-        let cred = HostCredential::from_credential_str("env:PATH")
-            .expect("env:PATH must resolve");
+        let name = short_env_name();
+        let cred = HostCredential::from_credential_str(&format!("env:{name}"))
+            .expect("env reference must resolve");
         assert!(!cred.as_bytes().is_empty());
     }
 
     #[test]
     fn credential_resolution_bare_is_env_compat() {
-        let cred = HostCredential::from_credential_str("PATH")
-            .expect("bare PATH must resolve");
+        let name = short_env_name();
+        let cred = HostCredential::from_credential_str(name)
+            .expect("bare env name must resolve");
         assert!(!cred.as_bytes().is_empty());
     }
 

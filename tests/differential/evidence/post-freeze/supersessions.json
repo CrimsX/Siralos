@@ -1,6 +1,6 @@
 {
   "corpusVersion": 92,
-  "entriesSha256": "0827b0be60997dbae8023d30daf64b2be4889a7c9f99c0c34bc65c5eb9937bbb",
+  "entriesSha256": "a7e61e7fa4fc9a982cf5cb90b9e90190beee7bff3afde14661f7110b42c56b50",
   "schemaVersion": 1,
   "supersessions": [
     {
@@ -1593,8 +1593,8 @@
     {
       "scenarioId": "context-projection.trim",
       "supersededIn": 92,
-      "decision": "Post-freeze amendment: keep the active turn and its tool results first, then the newest complete earlier turns that fit.",
-      "reason": "The prior trimmer scanned oldest-first and always retained earlier user messages. The corrected reducer preserves the current turn, emits retained turns chronologically, and drops older whole turns as needed.",
+      "decision": "Post-freeze amendment: apply the inclusive hard threshold when choosing earlier turns, and skip one oversized turn instead of stopping the scan.",
+      "reason": "The previous amendment kept a contiguous suffix and admitted a request exactly at the working maximum. The corrected reducer skips a turn that would reach the threshold and still keeps older smaller turns, so the tight-cap outcome is the deliberate new result.",
       "oracleRecordSha256": "fef90d7c26200b7d4493fa5a50e72981067c2f998787a7cafa8ed07963578d7b",
       "record": {
         "outcome": "COMPLETED",
@@ -1677,9 +1677,53 @@
             {
               "kind": "trim",
               "result": {
-                "droppedItems": 7,
-                "estimatedTokens": 1,
+                "droppedItems": 0,
+                "estimatedTokens": 12,
                 "kept": [
+                  {
+                    "content": "u1",
+                    "type": "user_message"
+                  },
+                  {
+                    "content": "a1",
+                    "type": "assistant_message"
+                  },
+                  {
+                    "callId": "c1",
+                    "input": {},
+                    "toolName": "t",
+                    "type": "assistant_tool_call"
+                  },
+                  {
+                    "callId": "c1",
+                    "result": {
+                      "output": {},
+                      "status": "success",
+                      "summary": "r1"
+                    },
+                    "toolName": "t",
+                    "type": "tool_result"
+                  },
+                  {
+                    "content": "a2",
+                    "type": "assistant_message"
+                  },
+                  {
+                    "callId": "c2",
+                    "input": {},
+                    "toolName": "t",
+                    "type": "assistant_tool_call"
+                  },
+                  {
+                    "callId": "c2",
+                    "result": {
+                      "output": {},
+                      "status": "success",
+                      "summary": "r2"
+                    },
+                    "toolName": "t",
+                    "type": "tool_result"
+                  },
                   {
                     "content": "u2",
                     "type": "user_message"

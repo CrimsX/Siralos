@@ -2137,6 +2137,25 @@ fn prompt_then_context_and_tools_render_the_current_projection() {
 }
 
 #[test]
+fn ordinary_context_reports_sources_and_history_reduction() {
+    let root = temporary_directory("context-inspector");
+    write(root.join("README.md"), "# Siralos\n").expect("readme");
+    let output = run("read README.md\n/context\n/exit\n", &root, None);
+    assert!(output.contains("Siralos read README.md."), "{output}");
+    assert!(
+        output.contains(
+            "Workspace content sources (last projected request):\n  README.md\n"
+        ),
+        "{output}"
+    );
+    assert!(
+        output.contains("History reduction: none (all history fits)\n"),
+        "{output}"
+    );
+    let _ = remove_dir_all(root);
+}
+
+#[test]
 fn tool_round_refreshes_the_projection_before_context_rendering() {
     let root = temporary_directory("tool-round");
     let output = run("list files\n/context\n/tools\n/exit\n", &root, None);

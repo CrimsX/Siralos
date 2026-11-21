@@ -477,23 +477,17 @@ impl crate::session_worker::WorkerSession for SessionComposition<'_> {
 
     fn context_report(&self) -> String {
         // The SAME renderer the stdio dispatcher writes: the projection claim,
+        // the shared workspace-source and history-reduction inspector view,
         // the applied profile's context control, and the audit segment. All
-        // three inputs live here (decision 168 R4: a report belongs where the
-        // control is applied). The frontend used to call this renderer itself,
-        // so the bytes it renders do not move.
-        let mut report = render_context_segment(
+        // inputs live here (decision 168 R4: a report belongs where the
+        // control is applied). Ordinary TUI, `--stdio`, and scoped sessions
+        // render the same inspector bytes.
+        render_context_segment(
             &self.application,
             self.context_control.as_ref(),
             self.context_system_enabled,
             &self.context_session_holder,
-        );
-        if self.scoped {
-            report.push_str(&crate::output::format_context_sources(
-                self.application.last_projection(),
-            ));
-            report = crate::sanitize::sanitize_for_display(&report);
-        }
-        report
+        )
     }
 
     fn tools_report(&self) -> String {

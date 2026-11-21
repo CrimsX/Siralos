@@ -9,6 +9,7 @@ use super::{
     format_context_status, format_tool_projection, format_tools,
     sanitize_for_display,
 };
+use crate::output::{format_context_reduction, format_context_sources};
 
 /// Render host-owned startup notices for the owned writer.
 ///
@@ -336,10 +337,14 @@ pub(super) fn render_context_segment<P>(
 where
     P: siralos_core::provider::ModelProvider,
 {
-    let base = render_context_claim(
+    let mut base = render_context_claim(
         &format_context_status(application.last_projection()),
         context_control,
     );
+    // The sources and the reduction counters are one shared inspector view:
+    // ordinary TUI, `--stdio`, and scoped sessions render the same bytes.
+    base.push_str(&format_context_sources(application.last_projection()));
+    base.push_str(&format_context_reduction(application.last_projection()));
     // T3: the shared audit gate (same condition the pane uses).
     let audit = match context_audit_session(
         context_system_enabled,
