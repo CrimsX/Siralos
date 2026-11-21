@@ -4,8 +4,8 @@
 
 use super::apply_declared_modules;
 use super::{
-    ApplicationProjectionConfig, BTreeMap, BashTool, ConfigurationError,
-    ContextCapacity, ContextPolicy, ConversationItem,
+    ApplicationProjectionConfig, BTreeMap, BashTool, ComposedSkills,
+    ConfigurationError, ContextCapacity, ContextPolicy, ConversationItem,
     DEFAULT_REVIEW_PROVIDER_ID, EditTool, EffectiveRunPolicy, FlushError,
     FlushOutcome, HostCredential, HostProvider, InteractiveError,
     InteractiveOptions, ModuleHost, ModuleLifecycle, ModuleManifest,
@@ -16,18 +16,19 @@ use super::{
     SessionReadScope, SiralosApplication, Stability, ToolLoopEvent,
     ToolRegistry, UiFeedInputs, WorkspaceListTool, WorkspaceProfileLoad,
     WorkspaceSearchTool, WriteTool, apply_reloaded_config,
-    approve_workspace_profile, compose_skills_segment,
-    declare_and_compose_profile, effective_profile_protocol,
-    load_replay_store, load_sourced_user_specs, load_user_configuration,
-    load_workspace_profile_snapshot, module_ui_state, non_live_state_digest,
-    redacted_credential_display, reload_authority_is_revalidated,
-    reload_report_from_load, render_context_segment, render_tools_segment,
-    render_ui_preview_text, resolve_spec_content, resolve_workspace_root,
-    safe_alias_for_display, safe_profile_diagnostic, safe_report_text,
-    session_host_rules, verify_session_lock, write_replay_store,
+    approve_workspace_profile, compose_skill_turn_segment,
+    compose_skills_segment, declare_and_compose_profile,
+    effective_profile_protocol, load_replay_store, load_sourced_user_specs,
+    load_user_configuration, load_workspace_profile_snapshot, module_ui_state,
+    non_live_state_digest, redacted_credential_display,
+    reload_authority_is_revalidated, reload_report_from_load,
+    render_context_segment, render_tools_segment, render_ui_preview_text,
+    resolve_spec_content, resolve_workspace_root, safe_alias_for_display,
+    safe_profile_diagnostic, safe_report_text, session_host_rules,
+    verify_session_lock, write_replay_store,
 };
 
-#[cfg(all(test, windows))]
+#[cfg(test)]
 use super::model::ScriptedProvider;
 
 /// Flush the retaining record-replay recorder at session exit — the SINGLE
@@ -58,6 +59,117 @@ pub(super) fn flush_record_replay(
     }
 }
 
+/// On-demand selected-skill state for one session.
+///
+/// The ordinary projection carries only eligible selected names. A
+/// `/skill` invocation temporarily appends exactly one bounded body
+/// segment and restores the base segments when the turn settles.
+pub(super) struct SessionSkills {
+    selected: Vec<String>,
+    declared: std::collections::BTreeSet<String>,
+    base_segments: Vec<SegmentInput>,
+    active: bool,
+}
+
+impl SessionSkills {
+    fn new(
+        composed: ComposedSkills,
+        base_segments: Vec<SegmentInput>,
+    ) -> Self {
+        Self {
+            selected: composed.selected,
+            declared: composed.declared,
+            base_segments,
+            active: false,
+        }
+    }
+
+    /// Validate and start one on-demand skill turn. Only an approved,
+    /// selected, declared name can be loaded; the body is projected for
+    /// this turn and its tool rounds, then restored by [`Self::settle`].
+    pub(super) fn invoke<P: siralos_core::provider::ModelProvider>(
+        &mut self,
+        application: &mut SiralosApplication<'_, P>,
+        workspace_root: &std::path::Path,
+        scoped: bool,
+        credential: Option<&HostCredential>,
+        name: &str,
+        task: &str,
+    ) -> Result<(), String> {
+        if scoped {
+            return Err(
+                "skill unavailable: workspace skills are unavailable in this session"
+                    .to_owned(),
+            );
+        }
+        if self.selected.is_empty() {
+            return Err(
+                "skill unavailable: no skills are selected by the applied profile"
+                    .to_owned(),
+            );
+        }
+        let safe_name = crate::sanitize::sanitize_for_display(name);
+        if !self.selected.iter().any(|selected| selected == name) {
+            return Err(format!(
+                "skill unavailable: {safe_name} (not selected by the applied profile)"
+            ));
+        }
+        if !self.declared.contains(name) {
+            return Err(format!(
+                "skill unavailable: {safe_name} (not in the workspace catalog)"
+            ));
+        }
+        let skill = match siralos_adapters::skills_loader::load_workspace_skill(
+            workspace_root,
+            name,
+        ) {
+            Ok(
+                siralos_adapters::skills_loader::SkillDefinitionLoad::Found(
+                    skill,
+                ),
+            ) => skill,
+            Ok(
+                siralos_adapters::skills_loader::SkillDefinitionLoad::Absent,
+            ) => {
+                return Err(format!(
+                    "skill unavailable: {safe_name} (not in the workspace catalog)"
+                ));
+            }
+            Err(failure) => {
+                eprintln!("siralos: skill not trusted: {}", failure.message);
+                return Err(format!(
+                    "skill unavailable: {safe_name} (skill catalog is not trusted)"
+                ));
+            }
+        };
+        let mut segments = self.base_segments.clone();
+        segments.push(compose_skill_turn_segment(&skill, credential));
+        application
+            .set_projection_segments(segments)
+            .map_err(|error| error.to_string())?;
+        self.active = true;
+        if let Err(error) = application.send_prompt(task.to_owned()) {
+            let _ = self.settle(application);
+            return Err(error.to_string());
+        }
+        Ok(())
+    }
+
+    /// Restore the ordinary names-only projection after the skill turn.
+    pub(super) fn settle<P: siralos_core::provider::ModelProvider>(
+        &mut self,
+        application: &mut SiralosApplication<'_, P>,
+    ) -> Result<(), String> {
+        if !self.active {
+            return Ok(());
+        }
+        self.active = false;
+        application
+            .set_projection_segments(self.base_segments.clone())
+            .map_err(|error| error.to_string())
+    }
+}
+
 /// One composed session: every host-owned handle both frontends need.
 ///
 /// T4 (decision 108) permanent residual: `compose_session` stops where the
@@ -77,6 +189,8 @@ pub(super) fn flush_record_replay(
 /// Both owners are locals of the [`compose_session`] frame, so the borrow is
 /// bounded by the composition's own scope rather than leaked to `'static`.
 pub(crate) struct SessionComposition<'a> {
+    /// On-demand selected-skill state for this session.
+    pub(super) skills: SessionSkills,
     /// Canonical workspace root.
     pub(super) workspace_root: std::path::PathBuf,
     /// Registration-ordered tool definitions snapshot (same content as
@@ -235,7 +349,35 @@ impl crate::session_worker::WorkerSession for SessionComposition<'_> {
             .map_err(|error| error.to_string())
     }
 
+    fn invoke_skill(&mut self, name: &str, task: &str) -> Result<(), String> {
+        if self.authority_revoked {
+            return Err(
+                "session authority was revoked by profile reload; restart required"
+                    .to_owned(),
+            );
+        }
+        let Self {
+            skills,
+            application,
+            workspace_root,
+            scoped,
+            applied_credential,
+            ..
+        } = self;
+        skills.invoke(
+            application,
+            workspace_root,
+            *scoped,
+            applied_credential.as_ref(),
+            name,
+            task,
+        )
+    }
+
     fn turn_settled(&mut self) {
+        // Restore the ordinary names-only skill projection before the
+        // demand loop snapshots the settled turn.
+        let _ = self.skills.settle(&mut self.application);
         // C2: the demand loop reads the session's OWN history, so it runs with
         // the session -- after the turn's events, exactly where the frontends
         // call it today (`send_prompt` -> drain -> demand).
@@ -838,6 +980,21 @@ pub(crate) fn compose_session_with_scope_for_test<R>(
     )
 }
 
+/// Compose an ordinary session with a scripted provider for tests.
+#[cfg(test)]
+pub(crate) fn compose_session_with_provider_for_test<R>(
+    options: InteractiveOptions<'_>,
+    provider: ScriptedProvider,
+    run: impl for<'s> FnOnce(SessionComposition<'s>) -> R,
+) -> Result<R, InteractiveError> {
+    compose_session_with_scope_inner(
+        options,
+        None,
+        Some(SessionProvider::Test(provider)),
+        run,
+    )
+}
+
 fn compose_session_with_scope_inner<R>(
     options: InteractiveOptions<'_>,
     scope: Option<SessionReadScope>,
@@ -1352,20 +1509,19 @@ fn compose_session_with_scope_inner<R>(
             eprintln!("siralos: lock not trusted: {reason}");
         }
     }
-    // Stage 5.10 (decision 56): the applied profile's opt-in skill
-    // selection resolves against the workspace skill catalog. Guidance only —
-    // the consumption can never add capability, Tool, or permission —
-    // and absent selection/catalog stays byte-transparent (R7.5). A scoped
-    // session omits workspace skill bodies.
-    let skills_segment = if scoped {
-        None
+    // Stage 5.10 (decision 56) is deliberately narrowed for the CLI:
+    // an approved ordinary profile advertises only its eligible selected
+    // skill names. Bodies are loaded by an explicit `/skill` invocation
+    // for one turn, never by ordinary composition. A scoped session
+    // omits workspace skills entirely.
+    let composed_skills = if scoped {
+        ComposedSkills {
+            segment: None,
+            selected: Vec::new(),
+            declared: std::collections::BTreeSet::new(),
+        }
     } else {
-        compose_skills_segment(
-            &workspace_root,
-            &loaded_profile,
-            &effective,
-            resolved_profile_credential.as_ref(),
-        )
+        compose_skills_segment(&workspace_root, &loaded_profile, &effective)
     };
     let mut segments = vec![SegmentInput {
         id: "siralos-core-instructions".to_owned(),
@@ -1378,9 +1534,10 @@ fn compose_session_with_scope_inner<R>(
         }
         .to_owned(),
     }];
-    if let Some(segment) = skills_segment {
+    if let Some(segment) = composed_skills.segment.clone() {
         segments.push(segment);
     }
+    let skills = SessionSkills::new(composed_skills, segments.clone());
     let policy = PermissionPolicy::from_rules(effective.rules.clone());
     let projection_config = ApplicationProjectionConfig {
         capacity: Some(ContextCapacity::default()),
@@ -1425,6 +1582,7 @@ fn compose_session_with_scope_inner<R>(
         ));
     }
     Ok(run(SessionComposition {
+        skills,
         workspace_root,
         tool_definitions,
         policy,

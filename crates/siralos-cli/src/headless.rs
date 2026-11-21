@@ -24,11 +24,11 @@ use std::path::Path;
 
 use crate::evaluation::{
     DEFAULT_TURN_TIMEOUT, EvaluationRunError, TurnOutcome, bounded_failure,
-    drive_turn, json_optional_string, json_string,
+    drive_started_turn, drive_turn, json_optional_string, json_string,
 };
 use crate::interactive::{
-    InteractiveOptions, compose_session, render_startup_notices,
-    safe_alias_for_display,
+    InteractiveOptions, compose_session, parse_skill_invocation,
+    render_startup_notices, safe_alias_for_display,
 };
 use crate::sanitize::sanitize_for_display;
 use crate::session_worker::{FlushError, FlushOutcome, WorkerSession};
@@ -146,8 +146,37 @@ pub fn run_headless<W: Write>(
             // The turn and the finalizer are independent observations. Always attempt
             // the single replay flush, then preserve both causes if either side
             // failed; a persistence error must not erase a turn/quiesce diagnostic.
-            let turn_result =
-                drive_turn(&mut session, prompt, DEFAULT_TURN_TIMEOUT);
+            let turn_result = match parse_skill_invocation(prompt) {
+                Some((name, task)) => match session.invoke_skill(name, task) {
+                    Ok(()) => {
+                        drive_started_turn(&mut session, DEFAULT_TURN_TIMEOUT)
+                    }
+                    Err(message) => {
+                        let rendered = if json {
+                            let turn = TurnOutcome {
+                                answer: String::new(),
+                                tool_rounds: 0,
+                                cancelled: false,
+                                answer_truncated: false,
+                                failure: Some(message.clone()),
+                            };
+                            record(&provider, model.as_deref(), "", &turn)
+                        } else {
+                            sanitize_for_display(&format!("{message}\n"))
+                        };
+                        if let Err(error) = out
+                            .write_all(rendered.as_bytes())
+                            .and_then(|()| out.flush())
+                        {
+                            return Err(HeadlessError::Prompt(
+                                error.to_string(),
+                            ));
+                        }
+                        return Err(HeadlessError::Prompt(message));
+                    }
+                },
+                None => drive_turn(&mut session, prompt, DEFAULT_TURN_TIMEOUT),
+            };
             let flush_error = replay_flush_error(session.flush_replay());
             let turn = match turn_result {
                 Ok(turn) => turn,
@@ -315,6 +344,37 @@ mod tests {
         let (result, out) = run(&root, "hello", false);
         assert!(result.is_ok(), "{result:?}");
         assert_eq!(out, "Siralos received: hello\n");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn unavailable_skill_is_a_local_result() {
+        let root = workspace("skill-unavailable");
+        let (result, out) = run(&root, "/skill alpha do it", false);
+        assert!(matches!(result, Err(HeadlessError::Prompt(_))), "{result:?}");
+        assert_eq!(
+            out,
+            "skill unavailable: no skills are selected by the applied profile\n"
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn unavailable_skill_json_is_a_structured_record() {
+        let root = workspace("skill-unavailable-json");
+        let (result, out) = run(&root, "/skill alpha do it", true);
+        assert!(matches!(result, Err(HeadlessError::Prompt(_))), "{result:?}");
+        let value: serde_json::Value =
+            serde_json::from_str(&out).expect("valid JSON");
+        assert_eq!(value["answer"], serde_json::json!(""));
+        assert_eq!(value["toolRounds"], serde_json::json!(0));
+        assert_eq!(value["cancelled"], serde_json::json!(false));
+        assert_eq!(
+            value["failure"],
+            serde_json::json!(
+                "skill unavailable: no skills are selected by the applied profile"
+            )
+        );
         let _ = std::fs::remove_dir_all(root);
     }
 

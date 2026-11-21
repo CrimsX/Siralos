@@ -583,6 +583,23 @@ pub(crate) fn drive_turn<S: WorkerSession>(
     prompt: &str,
     timeout: Duration,
 ) -> Result<TurnOutcome, EvaluationRunError> {
+    drive_turn_inner(session, Some(prompt), timeout)
+}
+
+/// Drain a turn that the caller has already started through a shared
+/// invocation path (for example `/skill`).
+pub(crate) fn drive_started_turn<S: WorkerSession>(
+    session: &mut S,
+    timeout: Duration,
+) -> Result<TurnOutcome, EvaluationRunError> {
+    drive_turn_inner(session, None, timeout)
+}
+
+fn drive_turn_inner<S: WorkerSession>(
+    session: &mut S,
+    prompt: Option<&str>,
+    timeout: Duration,
+) -> Result<TurnOutcome, EvaluationRunError> {
     let mut outcome = TurnOutcome::default();
     // Start the clock before the fallible/blocking start operation. A transport
     // that returns after the budget is still handled as a deadline violation;
@@ -595,24 +612,26 @@ pub(crate) fn drive_turn<S: WorkerSession>(
         Some(limit) => Instant::now() >= limit,
         None => true,
     };
-    if let Err(error) = session.send_prompt(prompt) {
-        // A provider may have started partially before reporting the refusal;
-        // request cancellation and restore the state before the caller's final
-        // replay flush.
-        if session.is_responding() {
-            session.cancel();
-            if !drain_until_settled(session, QUIESCE_TIMEOUT) {
+    if let Some(prompt) = prompt {
+        if let Err(error) = session.send_prompt(prompt) {
+            // A provider may have started partially before reporting the refusal;
+            // request cancellation and restore the state before the caller's final
+            // replay flush.
+            if session.is_responding() {
                 session.cancel();
-                return Err(EvaluationRunError::Quiesce(bounded_failure(
-                    &format!(
-                        "{error}; cancelled turn did not quiesce within {} ms",
-                        QUIESCE_TIMEOUT.as_millis()
-                    ),
-                )));
+                if !drain_until_settled(session, QUIESCE_TIMEOUT) {
+                    session.cancel();
+                    return Err(EvaluationRunError::Quiesce(bounded_failure(
+                        &format!(
+                            "{error}; cancelled turn did not quiesce within {} ms",
+                            QUIESCE_TIMEOUT.as_millis()
+                        ),
+                    )));
+                }
+                session.turn_settled();
             }
-            session.turn_settled();
+            return Err(EvaluationRunError::Prompt(error));
         }
-        return Err(EvaluationRunError::Prompt(error));
     }
     let mut events = 0usize;
     let mut quiesce_required = false;

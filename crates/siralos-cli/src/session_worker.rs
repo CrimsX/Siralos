@@ -59,6 +59,15 @@ pub(crate) fn safe_shutdown_detail(value: &str) -> String {
 pub enum WorkerCommand {
     /// Run one prompt turn.
     Prompt(String),
+    /// Run one on-demand selected-skill turn. The name and task remain
+    /// separate: the worker projects guidance, the task stays the user's
+    /// prompt.
+    Skill {
+        /// Selected skill name.
+        name: String,
+        /// User task for this turn.
+        task: String,
+    },
     /// Cancel the active turn. The worker ALSO watches an external flag, so a
     /// cancellation request can be recorded while a provider read is blocked;
     /// the transport seam must make that read abortable to stop the turn.
@@ -372,6 +381,15 @@ impl std::error::Error for WorkerShutdownError {}
 pub trait WorkerSession {
     /// Start one prompt turn.
     fn send_prompt(&mut self, prompt: &str) -> Result<(), String>;
+    /// Start one on-demand selected-skill turn. The default refuses: only
+    /// a session that owns an approved skill selection may project a body.
+    fn invoke_skill(
+        &mut self,
+        _name: &str,
+        _task: &str,
+    ) -> Result<(), String> {
+        Err("skills are unavailable in this session".to_owned())
+    }
     /// The next session event, or `None` when the turn is over.
     fn poll_event(&mut self) -> Option<ToolLoopEvent>;
     /// Whether a turn is currently running.
@@ -654,6 +672,35 @@ fn flush_and_stop<S: WorkerSession>(
     outcome
 }
 
+fn run_started_turn<S: WorkerSession>(
+    session: &mut S,
+    events: &StopAwareEvents<'_>,
+    cancel: &CancelFlag,
+) {
+    while let Some(event) = session.poll_event() {
+        if events.send(WorkerEvent::Session(event)).is_err() {
+            break;
+        }
+        if cancel.is_requested() {
+            session.cancel();
+        }
+        if let Some(pane) = session.pane() {
+            let _ = events.send(WorkerEvent::Pane(pane));
+        }
+    }
+    // If the event relay was stopped, the response may still be active.
+    // Leave settlement to the common shutdown path.
+    if !session.is_responding() {
+        session.turn_settled();
+    }
+    if let Some(pane) = session.pane() {
+        let _ = events.send(WorkerEvent::Pane(pane));
+    }
+    let _ = events.send(WorkerEvent::Ready(Box::new(session.status())));
+    let _ = events.send(WorkerEvent::TurnFinished);
+    cancel.clear();
+}
+
 fn run_worker_loop_with_stop<S: WorkerSession>(
     commands: &std::sync::mpsc::Receiver<WorkerCommand>,
     events: &std::sync::mpsc::SyncSender<WorkerEvent>,
@@ -705,45 +752,32 @@ fn run_worker_loop_with_stop<S: WorkerSession>(
                     continue;
                 }
                 match session.send_prompt(&prompt) {
-                    Ok(()) => {
-                        while let Some(event) = session.poll_event() {
-                            if events
-                                .send(WorkerEvent::Session(event))
-                                .is_err()
-                            {
-                                break;
-                            }
-                            if cancel.is_requested() {
-                                session.cancel();
-                            }
-                            if let Some(pane) = session.pane() {
-                                let _ = events.send(WorkerEvent::Pane(pane));
-                            }
-                        }
-                        // If the event relay was stopped, the response may
-                        // still be active. Leave settlement to the common
-                        // shutdown path so it can cancel, drain, and settle
-                        // before the replay recorder is flushed.
-                        if !session.is_responding() {
-                            session.turn_settled();
-                        }
-                        // The settled pane: the demand loop has just run, so
-                        // this is the first snapshot that can show its effect.
-                        if let Some(pane) = session.pane() {
-                            let _ = events.send(WorkerEvent::Pane(pane));
-                        }
-                        // The turn observed new provider facts (tokens,
-                        // round time), so re-announce the header: the
-                        // bottom row shows real values without a command
-                        // of its own.
-                        let _ = events.send(WorkerEvent::Ready(Box::new(
-                            session.status(),
-                        )));
+                    Ok(()) => run_started_turn(session, &events, cancel),
+                    Err(message) => {
+                        let _ = events.send(WorkerEvent::Failed(message));
                         let _ = events.send(WorkerEvent::TurnFinished);
                         cancel.clear();
                     }
+                }
+            }
+            WorkerCommand::Skill { name, task } => {
+                if cancel.is_requested() {
+                    session.cancel();
+                    let _ = events.send(WorkerEvent::Failed(
+                        "skill invocation cancelled before it started"
+                            .to_owned(),
+                    ));
+                    let _ = events.send(WorkerEvent::TurnFinished);
+                    cancel.clear();
+                    continue;
+                }
+                match session.invoke_skill(&name, &task) {
+                    Ok(()) => run_started_turn(session, &events, cancel),
                     Err(message) => {
-                        let _ = events.send(WorkerEvent::Failed(message));
+                        // A refused name is a local result, not a provider
+                        // turn and not a worker failure.
+                        let _ = events
+                            .send(WorkerEvent::Report(format!("{message}\n")));
                         let _ = events.send(WorkerEvent::TurnFinished);
                         cancel.clear();
                     }
@@ -883,6 +917,9 @@ impl WorkerHandle {
             WorkerCommand::Prompt(value)
             | WorkerCommand::SetModel(value)
             | WorkerCommand::UiPreview(value) => Some(value.len()),
+            WorkerCommand::Skill { name, task } => {
+                Some(name.len().saturating_add(task.len()))
+            }
             WorkerCommand::Cancel
             | WorkerCommand::ContextReport
             | WorkerCommand::ToolsReport
@@ -2023,6 +2060,8 @@ mod loop_tests {
     struct FakeSession {
         events: std::collections::VecDeque<ToolLoopEvent>,
         prompts: Vec<String>,
+        skills: Vec<(String, String)>,
+        skill_refusal: Option<String>,
         cancels: usize,
         flushes: usize,
         refuse: Option<String>,
@@ -2046,6 +2085,18 @@ mod loop_tests {
                 return Err(message);
             }
             self.prompts.push(prompt.to_owned());
+            self.responding = true;
+            Ok(())
+        }
+        fn invoke_skill(
+            &mut self,
+            name: &str,
+            task: &str,
+        ) -> Result<(), String> {
+            if let Some(message) = self.skill_refusal.take() {
+                return Err(message);
+            }
+            self.skills.push((name.to_owned(), task.to_owned()));
             self.responding = true;
             Ok(())
         }
@@ -2226,6 +2277,59 @@ mod loop_tests {
             events.contains(&WorkerEvent::TurnFinished),
             "and the frontend still hears the turn is over"
         );
+    }
+
+    #[test]
+    fn a_skill_command_reaches_the_session_and_finishes_the_turn() {
+        let mut session = FakeSession::default();
+        let cancel = CancelFlag::new();
+        let events = run(
+            vec![WorkerCommand::Skill {
+                name: "alpha".to_owned(),
+                task: "do the task".to_owned(),
+            }],
+            &mut session,
+            &cancel,
+        );
+        assert_eq!(
+            session.skills,
+            vec![("alpha".to_owned(), "do the task".to_owned())],
+            "the worker must call the shared session invocation path"
+        );
+        assert!(session.prompts.is_empty(), "the task is not a plain prompt");
+        assert_eq!(session.settled, 1);
+        assert!(events.contains(&WorkerEvent::TurnFinished));
+    }
+
+    #[test]
+    fn a_refused_skill_is_a_local_report_not_a_worker_failure() {
+        let mut session = FakeSession {
+            skill_refusal: Some(
+                "skill unavailable: alpha (not selected by the applied profile)"
+                    .to_owned(),
+            ),
+            ..FakeSession::default()
+        };
+        let cancel = CancelFlag::new();
+        let events = run(
+            vec![WorkerCommand::Skill {
+                name: "alpha".to_owned(),
+                task: "do the task".to_owned(),
+            }],
+            &mut session,
+            &cancel,
+        );
+        assert_eq!(session.settled, 0);
+        assert!(events.contains(&WorkerEvent::Report(
+            "skill unavailable: alpha (not selected by the applied profile)\n"
+                .to_owned()
+        )));
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event, WorkerEvent::Failed(_)))
+        );
+        assert!(events.contains(&WorkerEvent::TurnFinished));
     }
 
     #[test]

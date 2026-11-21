@@ -140,7 +140,8 @@ where
             workspace_root,
             tool_definitions,
             policy,
-            scoped: _,
+            scoped,
+            mut skills,
             read_scope: _,
             #[cfg(windows)]
                 outside_host: _,
@@ -170,7 +171,6 @@ where
             mut authority_revoked,
             startup_notices,
         } = session;
-
         // Host-owned startup notices cross the terminal sanitizer to the
         // owned writer before the first prompt (composition owns no
         // writer, so it returns them instead of printing them).
@@ -232,6 +232,49 @@ where
                     continue;
                 }
                 let command = parse_slash_command(trimmed);
+                if let SlashCommand::Skill { name, task } = &command {
+                    if authority_revoked {
+                        writer
+                            .borrow_mut()
+                            .write_all(
+                                b"session authority was revoked; restart required\n",
+                            )
+                            .map_err(InteractiveError::Io)?;
+                        continue;
+                    }
+                    match skills.invoke(
+                        &mut application,
+                        &workspace_root,
+                        scoped,
+                        applied_credential.as_ref(),
+                        name,
+                        task,
+                    ) {
+                        Ok(()) => {
+                            drain_events(
+                                &mut application,
+                                &writer,
+                                &mut || false,
+                                &mut |_| {},
+                            )?;
+                            let _ = skills.settle(&mut application);
+                            settle_stdio_turn(
+                                &mut application,
+                                &mut context_session_holder,
+                                &mut context_history_len,
+                            );
+                        }
+                        Err(message) => {
+                            let rendered =
+                                sanitize_for_display(&format!("{message}\n"));
+                            writer
+                                .borrow_mut()
+                                .write_all(rendered.as_bytes())
+                                .map_err(InteractiveError::Io)?;
+                        }
+                    }
+                    continue;
+                }
                 if dispatch_stdio_command(
                     &command,
                     &workspace_root,
@@ -345,6 +388,19 @@ where
         .write_all(rendered.as_bytes())
         .map_err(InteractiveError::Io)?;
     Ok(())
+}
+
+/// Drive the single post-turn demand pass for the stdio owner.
+fn settle_stdio_turn<P: siralos_core::provider::ModelProvider>(
+    application: &mut SiralosApplication<'_, P>,
+    context_session_holder: &mut Option<
+        siralos_adapters::context_session::ContextSystemSession,
+    >,
+    context_history_len: &mut usize,
+) {
+    if let Some(session) = context_session_holder.as_mut() {
+        drive_context_demand(application, session, context_history_len);
+    }
 }
 
 /// Dispatch one parsed [`SlashCommand`] to the stdio writer — one of the
@@ -908,6 +964,14 @@ where
                 )
                 .map_err(InteractiveError::Io)?;
         }
+        SlashCommand::Skill { .. } => {
+            writer
+                .borrow_mut()
+                .write_all(
+                    b"skill invocation is unavailable in this dispatch path\n",
+                )
+                .map_err(InteractiveError::Io)?;
+        }
         SlashCommand::Prompt(prompt) => {
             if *authority_revoked {
                 writer
@@ -924,13 +988,11 @@ where
                 },
             )?;
             drain_events(application, writer, &mut || false, &mut |_| {})?;
-            if let Some(session) = context_session_holder {
-                drive_context_demand(
-                    application,
-                    session,
-                    context_history_len,
-                );
-            }
+            settle_stdio_turn(
+                application,
+                context_session_holder,
+                context_history_len,
+            );
         }
     }
     Ok(false)

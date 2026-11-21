@@ -3,11 +3,10 @@
 
 use super::{
     ContextPolicy, EffectiveRunPolicy, HostCredential, InteractiveError, Path,
-    PermissionPolicy, SegmentInput, SiralosApplication, SkillCatalogLoad,
-    SkillCatalogState, Stability, TerminalSanitizer, TuiState, WorkerEvent,
-    WorkspaceProfileLoad, compose_skill_consumption, context_audit_session,
-    decide_context_control, format_context_audit, format_context_status,
-    format_tool_projection, format_tools, load_workspace_skills,
+    PermissionPolicy, SegmentInput, SiralosApplication, Stability,
+    TerminalSanitizer, TuiState, WorkerEvent, WorkspaceProfileLoad,
+    context_audit_session, decide_context_control, format_context_audit,
+    format_context_status, format_tool_projection, format_tools,
     sanitize_for_display,
 };
 
@@ -443,98 +442,132 @@ fn escape_skill_guidance_delimiters(content: &str) -> String {
         .replace(SKILL_GUIDANCE_END_DELIMITER, "[escaped end marker]")
 }
 
-/// Stage 5.10 (decision 56): resolve the applied profile's opt-in skill
-/// selection against the workspace skill catalog. Guidance only — the
-/// consumption can never add capability, Tool, or permission. Returns
-/// the bounded, deterministic workspace-skills guidance segment when at
-/// least one skill binds; absent selection/catalog or unknown
-/// selections are reported truthfully and leave the session
-/// byte-transparent (R7.5 preserved). `active_credential` is redacted at
-/// the final projection boundary when one is resolved for the session.
+/// The ordinary-session skill advertisement plus the state needed for an
+/// on-demand `/skill` invocation.
+pub(super) struct ComposedSkills {
+    /// Names-only guidance segment, when at least one selected skill is
+    /// declared. No body is read for this segment.
+    pub segment: Option<SegmentInput>,
+    /// Approved selected names from the applied profile, sorted.
+    pub selected: Vec<String>,
+    /// Names declared by the workspace catalog, read without opening bodies.
+    pub declared: std::collections::BTreeSet<String>,
+}
+
+impl ComposedSkills {
+    fn none() -> Self {
+        Self {
+            segment: None,
+            selected: Vec::new(),
+            declared: std::collections::BTreeSet::new(),
+        }
+    }
+}
+
+/// Advertise the applied profile's eligible selected skill names.
+///
+/// Guidance only: names are bound from the workspace catalog's directory
+/// stems, never from a body. With no selection the catalog is not read at
+/// all. The body is loaded only by an explicit `/skill` invocation.
 pub(super) fn compose_skills_segment(
     workspace_root: &Path,
     loaded_profile: &WorkspaceProfileLoad,
     effective: &EffectiveRunPolicy,
-    active_credential: Option<&HostCredential>,
-) -> Option<SegmentInput> {
-    let session_skills: Option<Vec<String>> =
-        if effective.applied_profile.is_some() {
-            match loaded_profile {
-                WorkspaceProfileLoad::Record(record) => record.skills.clone(),
-                _ => None,
-            }
-        } else {
-            None
-        };
-    let loaded_catalog = match load_workspace_skills(workspace_root) {
-        Ok(SkillCatalogLoad::Catalog(catalog)) => Some(catalog),
-        Ok(SkillCatalogLoad::Absent) => None,
-        Err(failure) => {
-            eprintln!(
-                "siralos: skill catalog not trusted: {}",
-                failure.message
-            );
-            None
+) -> ComposedSkills {
+    let selected: Option<Vec<String>> = if effective.applied_profile.is_some()
+    {
+        match loaded_profile {
+            WorkspaceProfileLoad::Record(record) => record.skills.clone(),
+            _ => None,
         }
+    } else {
+        None
     };
-    let skill_catalog_state = match &loaded_catalog {
-        Some(catalog) => SkillCatalogState::Loaded(catalog),
-        None => SkillCatalogState::Absent,
+    let Some(selected) = selected else {
+        return ComposedSkills::none();
     };
-    let skill_consumption = compose_skill_consumption(
-        session_skills.as_deref(),
-        skill_catalog_state,
-    );
-    if !skill_consumption.resolution.unknown.is_empty() {
-        let safe_unknown = skill_consumption
-            .resolution
-            .unknown
+    let selected: Vec<String> = selected
+        .into_iter()
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    if selected.is_empty() {
+        return ComposedSkills::none();
+    }
+    let declared =
+        match siralos_adapters::skills_loader::load_workspace_skill_names(
+            workspace_root,
+        ) {
+            Ok(
+                siralos_adapters::skills_loader::SkillNameCatalogLoad::Names(
+                    names,
+                ),
+            ) => names.into_iter().collect(),
+            Ok(
+                siralos_adapters::skills_loader::SkillNameCatalogLoad::Absent,
+            ) => std::collections::BTreeSet::new(),
+            Err(failure) => {
+                eprintln!(
+                    "siralos: skill catalog not trusted: {}",
+                    failure.message
+                );
+                std::collections::BTreeSet::new()
+            }
+        };
+    let eligible: Vec<String> = selected
+        .iter()
+        .filter(|name| declared.contains(*name))
+        .cloned()
+        .collect();
+    let unknown: Vec<String> = selected
+        .iter()
+        .filter(|name| !declared.contains(*name))
+        .map(|name| safe_report_identifier(name))
+        .collect();
+    if !unknown.is_empty() {
+        eprintln!(
+            "siralos: skills not in the workspace catalog: {}",
+            unknown.join(", ")
+        );
+    }
+    let segment = (!eligible.is_empty()).then(|| {
+        let names = eligible
             .iter()
             .map(|name| safe_report_identifier(name))
             .collect::<Vec<_>>()
             .join(", ");
-        eprintln!(
-            "siralos: skills not in the workspace catalog: {safe_unknown}"
-        );
-    }
-    // Bound guidance applies for both `bound` and `unknown` outcomes
-    // (the bound subset applies; unknown names are reported truthfully
-    // above). Only `none` leaves the session byte-transparent.
-    if skill_consumption.resolution.bound.is_empty() {
-        return None;
-    }
-    // Bounded, deterministic guidance segment: sorted by name (the
-    // catalog and resolution are sorted), capped at the skill-content
-    // bound per skill by the loader.
-    let mut guidance = String::new();
-    for reference in &skill_consumption.resolution.bound {
-        if let Some(skill) = loaded_catalog
-            .as_ref()
-            .and_then(|catalog| catalog.get(&reference.name))
-        {
-            let name = safe_report_identifier(skill.name());
-            let content = escape_skill_guidance_delimiters(skill.content());
-            guidance.push_str(&format!(
-                "{SKILL_GUIDANCE_START_DELIMITER} name={name} digest={}>>>\n{content}\n{SKILL_GUIDANCE_END_DELIMITER}\n",
-                skill.digest()
-            ));
+        SegmentInput {
+            id: "workspace-skill-catalog".to_owned(),
+            stability: Stability::Stable,
+            title: "Selected skills".to_owned(),
+            content: format!("Selected skills: {names}\n"),
         }
-    }
-    if guidance.is_empty() {
-        return None;
-    }
-    // Redact at the final projection boundary so resolved credential bytes
-    // cannot survive in either untrusted content or host-added metadata.
+    });
+    ComposedSkills { segment, selected, declared }
+}
+
+/// Project one explicitly invoked skill body as untrusted guidance for the
+/// requested turn. This is the only path that reads a skill body.
+pub(super) fn compose_skill_turn_segment(
+    skill: &siralos_core::skills::SkillDefinition,
+    active_credential: Option<&HostCredential>,
+) -> SegmentInput {
+    let name = safe_report_identifier(skill.name());
+    let content = escape_skill_guidance_delimiters(skill.content());
+    let guidance = format!(
+        "{SKILL_GUIDANCE_START_DELIMITER} name={name} digest={}>>>\n{content}\n{SKILL_GUIDANCE_END_DELIMITER}\n",
+        skill.digest()
+    );
     let guidance = match active_credential {
         Some(credential) => credential.redact_text(&guidance),
         None => guidance,
     };
-    Some(SegmentInput {
-        id: "workspace-skills".to_owned(),
+    SegmentInput {
+        id: "workspace-skill-turn".to_owned(),
         stability: Stability::Stable,
-        title: "Workspace skills".to_owned(),
+        title: format!("Selected skill: {name}"),
         content: guidance,
-    })
+    }
 }
 /// The base status text for a transient row (owner 2026-10-17).
 ///

@@ -199,6 +199,7 @@ fn print_usage() -> ExitCode {
          \x20                   Print the canonical [profile] approval digest for <dir> and exit\n\
          \n\
          With no arguments, start the interactive terminal session.\n\
+         Interactive command: /skill <name> <task> loads one selected skill for the next turn (also accepted by --stdio and --print).\n\
          \n\
          User state directory: (hidden)"
     );

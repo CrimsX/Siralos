@@ -82,3 +82,15 @@ records, audit 299/299 applicable required, zero spawn/fs-write paths;
 the guidance-only property is unit- and session-proven; gates green
 (fmt, clippy -D warnings, workspace tests, CLI libtest 70, differential
 299/299, `check:differential` exit 0).
+
+## Later CLI change (2026-11-21)
+
+The CLI deliberately no longer projects all selected skill bodies eagerly at
+session composition. It advertises eligible selected names in deterministic
+order, reports unknown selected names as a bounded startup diagnostic, and
+loads one body only for `/skill <name> <task>`, for that turn and its tool
+rounds. The CLI uses a names-only advertisement path rather than constructing
+the full catalog/evidence at composition; the frozen core resolution seam and
+its pinned evidence remain unchanged and are still exercised by their own
+subjects. This is a CLI consumption change, not a change to the frozen
+5.6/5.10 seam.

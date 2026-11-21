@@ -53,6 +53,14 @@ pub(super) enum SlashCommand<'a> {
     UndoLast,
     /// `/evolve` — display-only (U8).
     Evolve,
+    /// `/skill <name> <task>` — load one approved selected skill body for
+    /// this turn, with the task kept separate from the guidance.
+    Skill {
+        /// Skill name selected by the applied profile.
+        name: &'a str,
+        /// The user's task for the requested turn.
+        task: &'a str,
+    },
     /// Anything else: a prompt for the application.
     Prompt(&'a str),
 }
@@ -85,6 +93,7 @@ pub fn slash_command_catalog() -> Vec<(&'static str, &'static str)> {
         ("/undo <id>", "Restore a checkpoint preimage"),
         ("/undo --last", "Restore the most recent restorable checkpoint"),
         ("/evolve", "Show Stage 6 evolution surfaces"),
+        ("/skill <name> <task>", "Load one selected skill for this turn"),
         ("/exit", "Exit the session"),
     ]
 }
@@ -131,7 +140,9 @@ pub(super) fn parse_slash_command(input: &str) -> SlashCommand<'_> {
         "/evolve" => SlashCommand::Evolve,
         "/exit" => SlashCommand::Exit,
         _ => {
-            if input.starts_with("/rebuild") {
+            if let Some((name, task)) = parse_skill_invocation(input) {
+                SlashCommand::Skill { name, task }
+            } else if input.starts_with("/rebuild") {
                 // `/rebuild` takes no arguments: anything beyond the exact
                 // form stays an unknown command (honesty gate).
                 SlashCommand::Prompt(input)
@@ -165,6 +176,20 @@ pub(super) fn parse_slash_command(input: &str) -> SlashCommand<'_> {
             }
         }
     }
+}
+
+/// Parse `/skill <name> <task>` into its two non-empty parts.
+///
+/// The name is one whitespace-delimited token; the task is the remaining
+/// trimmed text. A bare or malformed form is not a skill invocation, so the
+/// shared unknown-command honesty gate can report it.
+pub(crate) fn parse_skill_invocation(input: &str) -> Option<(&str, &str)> {
+    let rest = input.strip_prefix("/skill ")?;
+    let rest = rest.trim_start();
+    let split = rest.find(char::is_whitespace)?;
+    let name = &rest[..split];
+    let task = rest[split..].trim();
+    (!name.is_empty() && !task.is_empty()).then_some((name, task))
 }
 
 /// Returns `true` when `line` is an unknown slash command.

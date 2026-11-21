@@ -969,6 +969,23 @@ impl<'a, P: ModelProvider> SiralosApplication<'a, P> {
         Ok(())
     }
 
+    /// Replace only the projection segments for the next turn (only when
+    /// not currently responding).
+    ///
+    /// The CLI uses this for one-turn selected-skill guidance: the
+    /// projection service, mode, tool surface, and cache stay in place
+    /// while the next turn carries one additional untrusted segment.
+    pub fn set_projection_segments(
+        &mut self,
+        segments: Vec<SegmentInput>,
+    ) -> Result<(), PromptStartError> {
+        if matches!(&self.state, AppState::Responding(_)) {
+            return Err(PromptStartError::AlreadyResponding);
+        }
+        self.projection_config.segments = segments;
+        Ok(())
+    }
+
     /// Detached last projection snapshot (disposable, for CLI observability).
     pub fn last_projection(&self) -> Option<&LastProjection> {
         self.projection_service.as_ref().and_then(|svc| svc.last_projection())

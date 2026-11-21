@@ -1700,12 +1700,29 @@ The `icm.dependency-manifests` replay caller imports
 `crate::context::provenance`; those modules reuse the core identity,
 determinism, and `ContextError` types. Context controls remain in
 `siralos-core::context`. All replay modules stay internal to the harness, and
-the pinned corpus and oracle records are unchanged. The extraction removes
-**1,078 net lines from product core** (1,087 deletions, 9 additions).
+the pinned corpus and oracle records are unchanged. This move removes
+**1,078 net lines from product core** (1,087 deletions, 9 additions); with the
+earlier phase-contract move the two-move total is 2,279 net.
+
+Implemented on-demand selected skills. An approved ordinary profile now
+advertises eligible selected names in deterministic order; unknown selected
+names remain a bounded startup diagnostic. Ordinary prompts carry no skill
+body, and no selection skips the catalog. `/skill <name> <task>`
+is shared by the TUI, `--stdio`, and `--print`: it resolves only an approved
+selected name, loads one body through the bounded reader and digest binding,
+and projects it as untrusted guidance for that turn and its tool rounds,
+restoring names-only guidance afterward. Credential redaction, delimiter
+escaping, and scoped-session exclusion are preserved. The user-facing usage
+and the Decision 56 record note the deliberate end of eager CLI body
+projection; the pinned skill-resolution evidence is unchanged. Observed with
+two distinct 4 KiB skills: an unrelated prompt carried neither body, invoking
+alpha carried only alpha across its tool round, and the next ordinary turn
+returned to names-only. System-message bytes were 1,648 names-only, 5,928 with
+alpha, and 1,648 afterward, with identical tool definitions.
 
 _Verification._ `npm run check` passes end to end on this tree (siralos-adapters
-598 with 1 ignored, domain-conformance 28, siralos-cli 494, siralos-core 669,
-siralos-harness 97 with 2 ignored — 1,886 passed, 3 ignored, 0 failed), and
+600 with 1 ignored, domain-conformance 28, siralos-cli 501, siralos-core 669,
+siralos-harness 97 with 2 ignored — 1,895 passed, 3 ignored, 0 failed), and
 `npm run check:differential` holds **351/351 applicable required** v92 parity
 with four explicit platform skips and one accepted informational deviation.
 

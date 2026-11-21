@@ -206,6 +206,11 @@ Every field is validated by the composition parser: an unknown key, a permission
 rule that is not `allow`/`ask`/`deny`, a malformed capability id, or a malformed
 credential reference leaves the profile unapplied rather than half-applied.
 
+Selected skills are advertised by name only. Load one for a single turn with
+`/skill <name> <task>` in the TUI or `--stdio`, or
+`siralos --print "/skill <name> <task>"`; the skill body is not sent on
+ordinary prompts.
+
 Credential references come in two forms:
 
 - `env:NAME` (recommended) — resolved from the environment when the provider is

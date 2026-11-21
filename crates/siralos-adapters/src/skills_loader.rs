@@ -145,11 +145,118 @@ pub enum SkillCatalogLoad {
 pub fn load_workspace_skills(
     root: &Path,
 ) -> Result<SkillCatalogLoad, SkillLoadFailure> {
+    let Some(paths) = load_skill_paths(root)? else {
+        return Ok(SkillCatalogLoad::Absent);
+    };
+
+    let mut skills = Vec::with_capacity(MAX_SKILL_FILES);
+    for path in paths {
+        if !has_markdown_extension(&path) {
+            continue;
+        }
+        let name = skill_name_from_path(&path)?;
+        if skills.len() >= MAX_SKILL_FILES {
+            return Err(catalog_overflow_failure());
+        }
+        skills.push(read_skill_definition(&path, name)?);
+    }
+    let catalog = SkillCatalog::new(skills)
+        .map_err(|_| failure("skill catalog is invalid"))?;
+    Ok(SkillCatalogLoad::Catalog(catalog))
+}
+
+/// The names-only catalog outcome: eligible file stems without opening
+/// any skill body.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SkillNameCatalogLoad {
+    /// The workspace declares no `.siralos/skills` directory.
+    Absent,
+    /// Sorted eligible skill names.
+    Names(Vec<String>),
+}
+
+/// The single-skill loading outcome.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SkillDefinitionLoad {
+    /// The named skill is not declared by the workspace.
+    Absent,
+    /// The validated, digest-bound definition.
+    Found(SkillDefinition),
+}
+
+/// List eligible workspace skill names without reading any skill body.
+///
+/// The directory checks and bounded listing match
+/// [`load_workspace_skills`]; only the file stems are read. This is the
+/// ordinary-session advertisement path, so a selected skill's body is
+/// opened only when the user explicitly invokes it.
+///
+/// # Errors
+///
+/// Returns [`SkillLoadFailure`] for unreadable listings, malformed
+/// names, and directory count overflow.
+pub fn load_workspace_skill_names(
+    root: &Path,
+) -> Result<SkillNameCatalogLoad, SkillLoadFailure> {
+    let Some(paths) = load_skill_paths(root)? else {
+        return Ok(SkillNameCatalogLoad::Absent);
+    };
+    let mut names = Vec::with_capacity(MAX_SKILL_FILES);
+    for path in paths {
+        if !has_markdown_extension(&path) {
+            continue;
+        }
+        names.push(skill_name_from_path(&path)?.to_owned());
+    }
+    names.sort();
+    names.dedup();
+    Ok(SkillNameCatalogLoad::Names(names))
+}
+
+/// Load one named skill body through the same bounded reader and digest
+/// validation as the full catalog.
+///
+/// # Errors
+///
+/// Returns [`SkillLoadFailure`] for an invalid name, unreadable target,
+/// oversized content, invalid UTF-8, or invalid definition.
+pub fn load_workspace_skill(
+    root: &Path,
+    name: &str,
+) -> Result<SkillDefinitionLoad, SkillLoadFailure> {
+    if !is_conservative_skill_name(name) {
+        return Err(failure(
+            "skill names must use only letters, digits, `_`, or `-`",
+        ));
+    }
+    if is_protected_material_stem(name) {
+        return Err(failure(
+            "credential and policy material cannot be loaded as skills",
+        ));
+    }
+    let Some(paths) = load_skill_paths(root)? else {
+        return Ok(SkillDefinitionLoad::Absent);
+    };
+    let Some(path) = paths.into_iter().find(|path| {
+        has_markdown_extension(path)
+            && path.file_stem().and_then(|stem| stem.to_str()) == Some(name)
+    }) else {
+        return Ok(SkillDefinitionLoad::Absent);
+    };
+    Ok(SkillDefinitionLoad::Found(read_skill_definition(&path, name)?))
+}
+
+/// Validate the `.siralos/skills` directory and list its bounded,
+/// sorted entries. `None` means the workspace declares no skills
+/// directory.
+fn load_skill_paths(
+    root: &Path,
+) -> Result<Option<Vec<std::path::PathBuf>>, SkillLoadFailure> {
     let siralos_dir = root.join(".siralos");
     let siralos_metadata = match std::fs::symlink_metadata(&siralos_dir) {
         Ok(metadata) => metadata,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(SkillCatalogLoad::Absent);
+            return Ok(None);
         }
         Err(_) => return Err(failure("skill catalog is unreadable")),
     };
@@ -166,7 +273,7 @@ pub fn load_workspace_skills(
     let skills_metadata = match std::fs::symlink_metadata(&dir) {
         Ok(metadata) => metadata,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(SkillCatalogLoad::Absent);
+            return Ok(None);
         }
         Err(_) => return Err(failure("skill catalog is unreadable")),
     };
@@ -182,7 +289,7 @@ pub fn load_workspace_skills(
     let entries = match std::fs::read_dir(&dir) {
         Ok(entries) => entries,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(SkillCatalogLoad::Absent);
+            return Ok(None);
         }
         Err(_) => return Err(failure("skill catalog is unreadable")),
     };
@@ -192,56 +299,50 @@ pub fn load_workspace_skills(
             .map_err(|_| failure("skill catalog is unreadable"))
     }))?;
     paths.sort();
+    Ok(Some(paths))
+}
 
-    let mut skills = Vec::with_capacity(MAX_SKILL_FILES);
-    for path in paths {
-        if !has_markdown_extension(&path) {
-            continue;
-        }
-        let Some(name) = path.file_stem().and_then(|stem| stem.to_str())
-        else {
-            return Err(failure("a skill file name must be valid UTF-8"));
-        };
-        if !is_conservative_skill_name(name) {
-            return Err(failure(
-                "skill names must use only letters, digits, `_`, or `-`",
-            ));
-        }
-        if is_protected_material_stem(name) {
-            return Err(failure(
-                "credential and policy material cannot be loaded as skills",
-            ));
-        }
-        if skills.len() >= MAX_SKILL_FILES {
-            return Err(catalog_overflow_failure());
-        }
-
-        let bytes = match read_skill_file(&path) {
-            SkillFileRead::Complete(bytes) => bytes,
-            SkillFileRead::TooLarge => {
-                return Err(failure(format!(
-                    "skill file exceeds the {MAX_SKILL_CONTENT_BYTES}-byte bound."
-                )));
-            }
-            SkillFileRead::Unreadable => {
-                return Err(failure(
-                    "skill file is unreadable or not a regular file",
-                ));
-            }
-        };
-        let content = String::from_utf8(bytes)
-            .map_err(|_| failure("skill file is not valid UTF-8"))?;
-        if content.is_empty() {
-            return Err(failure("skill content must not be empty"));
-        }
-        skills.push(
-            SkillDefinition::new(name, &content)
-                .map_err(|_| failure("skill definition is invalid"))?,
-        );
+fn skill_name_from_path(path: &Path) -> Result<&str, SkillLoadFailure> {
+    let Some(name) = path.file_stem().and_then(|stem| stem.to_str()) else {
+        return Err(failure("a skill file name must be valid UTF-8"));
+    };
+    if !is_conservative_skill_name(name) {
+        return Err(failure(
+            "skill names must use only letters, digits, `_`, or `-`",
+        ));
     }
-    let catalog = SkillCatalog::new(skills)
-        .map_err(|_| failure("skill catalog is invalid"))?;
-    Ok(SkillCatalogLoad::Catalog(catalog))
+    if is_protected_material_stem(name) {
+        return Err(failure(
+            "credential and policy material cannot be loaded as skills",
+        ));
+    }
+    Ok(name)
+}
+
+fn read_skill_definition(
+    path: &Path,
+    name: &str,
+) -> Result<SkillDefinition, SkillLoadFailure> {
+    let bytes = match read_skill_file(path) {
+        SkillFileRead::Complete(bytes) => bytes,
+        SkillFileRead::TooLarge => {
+            return Err(failure(format!(
+                "skill file exceeds the {MAX_SKILL_CONTENT_BYTES}-byte bound."
+            )));
+        }
+        SkillFileRead::Unreadable => {
+            return Err(failure(
+                "skill file is unreadable or not a regular file",
+            ));
+        }
+    };
+    let content = String::from_utf8(bytes)
+        .map_err(|_| failure("skill file is not valid UTF-8"))?;
+    if content.is_empty() {
+        return Err(failure("skill content must not be empty"));
+    }
+    SkillDefinition::new(name, &content)
+        .map_err(|_| failure("skill definition is invalid"))
 }
 
 fn catalog_overflow_failure() -> SkillLoadFailure {
@@ -299,8 +400,9 @@ fn is_protected_material_stem(name: &str) -> bool {
 #[cfg(test)]
 mod skills_loader_tests {
     use super::{
-        MAX_SKILL_FILES, SkillCatalogLoad, collect_bounded_paths,
-        load_workspace_skills,
+        MAX_SKILL_FILES, SkillCatalogLoad, SkillDefinitionLoad,
+        SkillNameCatalogLoad, collect_bounded_paths, load_workspace_skill,
+        load_workspace_skill_names, load_workspace_skills,
     };
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -397,6 +499,59 @@ mod skills_loader_tests {
         )
         .expect("skill");
         assert_eq!(catalog.skills()[0].digest(), direct.digest());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn names_only_load_lists_stems_without_reading_bodies() {
+        let root = workspace();
+        let dir = skills_dir(&root);
+        std::fs::write(dir.join("alpha.md"), "alpha guidance").expect("write");
+        std::fs::write(
+            dir.join("big.md"),
+            "x".repeat(siralos_core::skills::MAX_SKILL_CONTENT_BYTES + 1),
+        )
+        .expect("write");
+        assert_eq!(
+            load_workspace_skill_names(&root).expect("names"),
+            SkillNameCatalogLoad::Names(vec![
+                "alpha".to_owned(),
+                "big".to_owned(),
+            ])
+        );
+        // The full catalog must read the body and refuse the oversized file;
+        // the names-only path never opened it.
+        assert!(load_workspace_skills(&root).is_err());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn single_skill_load_reads_only_the_named_body() {
+        let root = workspace();
+        let dir = skills_dir(&root);
+        let alpha_body = "alpha guidance body";
+        std::fs::write(dir.join("alpha.md"), alpha_body).expect("write");
+        std::fs::write(
+            dir.join("big.md"),
+            "x".repeat(siralos_core::skills::MAX_SKILL_CONTENT_BYTES + 1),
+        )
+        .expect("write");
+        let SkillDefinitionLoad::Found(alpha) =
+            load_workspace_skill(&root, "alpha").expect("load alpha")
+        else {
+            panic!("alpha must be declared");
+        };
+        let direct =
+            siralos_core::skills::SkillDefinition::new("alpha", alpha_body)
+                .expect("skill");
+        assert_eq!(alpha.content(), alpha_body);
+        assert_eq!(alpha.digest(), direct.digest());
+        assert_eq!(
+            load_workspace_skill(&root, "missing").expect("missing"),
+            SkillDefinitionLoad::Absent
+        );
+        // Reading the oversized file is the only path that refuses it.
+        assert!(load_workspace_skill(&root, "big").is_err());
         let _ = std::fs::remove_dir_all(root);
     }
 

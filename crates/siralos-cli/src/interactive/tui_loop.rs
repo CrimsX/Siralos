@@ -585,6 +585,21 @@ pub(super) fn dispatch_tui_command(
             // the `TerminalGuard` re-pair held by the loop), so this
             // sink-only arm is unreachable — kept for exhaustiveness.
         }
+        SlashCommand::Skill { name, task } => {
+            let _ = ask_worker_effects(
+                worker,
+                sink,
+                state,
+                pane,
+                progress,
+                reasoning,
+                WorkerCommand::Skill {
+                    name: (*name).to_owned(),
+                    task: (*task).to_owned(),
+                },
+                Until::TurnFinished,
+            )?;
+        }
         SlashCommand::Prompt(prompt) => {
             // The turn runs where the session is. The relay renders the whole
             // turn -- deltas through the sanitizer, the thinking to its sink,

@@ -29,9 +29,6 @@ use siralos_adapters::provider::{
 use siralos_adapters::replay_store::{
     ReplayStoreLoadError, load_replay_store, write_replay_store,
 };
-use siralos_adapters::skills_loader::{
-    SkillCatalogLoad, load_workspace_skills,
-};
 use siralos_adapters::tool::{
     BashTool, EditTool, ReadTool, WorkspaceListTool, WorkspaceSearchTool,
     WriteTool,
@@ -47,9 +44,9 @@ use siralos_core::composition::lock::{
 };
 use siralos_core::composition::{
     DeclaredProfile, EffectiveRunPolicy, LockVerificationDecision,
-    SkillCatalogState, StoredLockDigest, compose_effective_policy,
-    compose_skill_consumption, create_effective_policy_evidence,
-    decide_context_control, decide_lock_verification, declare_profile,
+    StoredLockDigest, compose_effective_policy,
+    create_effective_policy_evidence, decide_context_control,
+    decide_lock_verification, declare_profile,
 };
 use siralos_core::context::ContextPolicy;
 use siralos_core::determinism::RetainingReplayRecorder;
@@ -120,6 +117,7 @@ pub use approval::shared_evaluate_approval;
 pub(crate) use approval::{ApprovalExchange, exchange_resolver};
 use commands::SlashCommand;
 pub use commands::is_unknown_slash_command;
+pub(crate) use commands::parse_skill_invocation;
 use commands::parse_slash_command;
 use commands::render_evolve_lines;
 pub use commands::slash_command_catalog;
@@ -137,7 +135,6 @@ use config::reload_report;
 use config::reload_report_from_load;
 use config::session_host_rules;
 use display::ModelListingGate;
-use display::compose_skills_segment;
 use display::display_endpoint_redacted;
 use display::display_field_redacted;
 use display::model_listing_diagnostic;
@@ -156,6 +153,9 @@ pub(crate) use display::safe_alias_for_display;
 use display::safe_profile_diagnostic;
 use display::safe_report_text;
 use display::transient_status;
+use display::{
+    ComposedSkills, compose_skill_turn_segment, compose_skills_segment,
+};
 pub use model::InteractiveError;
 pub use model::InteractiveOptions;
 use model::SCOPED_SYSTEM_INSTRUCTIONS;
