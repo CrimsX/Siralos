@@ -313,8 +313,10 @@ pub struct ProfileRecord {
     /// Activation B3b (decision 99): the additive `[profile.context_system]`
     /// opt-in, default-off. Distinct from the decision 54 `[profile.context]`
     /// CONTROLS key; both may coexist. When true on an applied profile, the
-    /// session wires the read-only context subsystem (WorkspaceContext build,
-    /// the three context tools over the derived snapshot, and the demand loop).
+    /// TUI shows its optional context pane; the pane renders the same
+    /// `LastProjection` inspector view `/context` and the footer use. The
+    /// opt-in no longer scans the workspace or registers hidden context
+    /// tools (the retired graph family lives in the developer harness).
     /// Absent table defaults to false (byte-transparent).
     pub context_system_enabled: bool,
     /// Protocol for the provider — additive, absent-transparent (default openai-completions).

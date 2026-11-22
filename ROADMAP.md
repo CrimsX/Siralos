@@ -1822,9 +1822,30 @@ percentage. The only product-facing snapshot change is the candidate-authored
 like `/context`); its expectation record was refreshed and the frozen oracle
 was not touched.
 
+Closed the optional context display and physically retired the graph family.
+The pane follows the same Live/Pinned/Frozen decision `/context` applies to
+the complete claim: a stale frozen profile shows only its refusal and
+suppresses filenames, counts, and the footer percentage; a stale pinned
+profile stays usable and is labelled `Stale (pinned profile)`. The 38-column
+pane now leads with the estimate and budget, prints `Pressure: hard (not
+sent)` so the blocked fact survives truncation, and prints the dropped count
+as `Dropped: N earlier items`; rendered-cell tests at 80x24 cover live,
+pinned-stale, frozen-refused, blocked, uncomputed, and off. The default
+layout and all Live output are unchanged. The retired family (core
+`context_graph`, `context_metrics`, `context_representation`, and the
+`context_scheduler` directory; adapters `context_scan`, `context_session`,
+`tool::context`, and `tool::context_events`) now lives in
+`harness/src/harness/legacy_context/mod.rs`, with the harness supplying the
+historical pane lines and the legacy footer mapping; the product keeps the
+live projector, profile controls, explicit workspace tools, and shared
+filesystem checks, and the harness retains the pinned graph subjects and
+benchmark unchanged. `format_context_audit` and the legacy pane helpers were
+deleted with their own tests. ARCHITECTURE.md and the profile
+`context_system` comments now describe the pane-only opt-in.
+
 _Verification._ `npm run check` passes end to end on this tree (siralos-adapters
-600 with 1 ignored, domain-conformance 28, siralos-cli 517, siralos-core 676,
-siralos-harness 97 with 2 ignored — 1,918 passed, 3 ignored, 0 failed), and
+521 with 1 ignored, domain-conformance 28, siralos-cli 511, siralos-core 608,
+siralos-harness 244 with 2 ignored — 1,912 passed, 3 ignored, 0 failed), and
 `npm run check:differential` holds **351/351 applicable required** v92 parity
 with four explicit platform skips and one accepted informational deviation.
 

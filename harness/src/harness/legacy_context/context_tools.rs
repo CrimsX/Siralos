@@ -6,15 +6,15 @@
 //! events are host-observed. Results carry digests for provenance and
 //! never echo absolute paths.
 
-use serde_json::{Value, json};
-use siralos_core::context_graph::{
+use crate::harness::legacy_context::context_graph::{
     ContextGraph, ContextNodeKind, stale_context_nodes,
 };
-use siralos_core::context_representation::{
+use crate::harness::legacy_context::context_representation::{
     ContextRepresentationStore, RepresentationLevel, available_levels,
     resolve_representation,
 };
-use siralos_core::context_scheduler::WorkingSetState;
+use crate::harness::legacy_context::context_scheduler::WorkingSetState;
+use serde_json::{Value, json};
 
 fn node_kind_str(kind: ContextNodeKind) -> &'static str {
     match kind {
@@ -104,19 +104,23 @@ fn score_node(
 }
 
 fn tier_bonus_for(
-    entry: Option<&siralos_core::context_scheduler::SchedulerEntry>,
+    entry: Option<
+        &crate::harness::legacy_context::context_scheduler::SchedulerEntry,
+    >,
 ) -> i32 {
     match entry.map(|e| e.tier) {
-        Some(siralos_core::context_scheduler::WorkingSetTier::Hot) => 8,
-        Some(siralos_core::context_scheduler::WorkingSetTier::Warm) => 4,
+        Some(crate::harness::legacy_context::context_scheduler::WorkingSetTier::Hot) => 8,
+        Some(crate::harness::legacy_context::context_scheduler::WorkingSetTier::Warm) => 4,
         _ => 0,
     }
 }
 
-fn kind_bonus_for(kind: siralos_core::context_graph::ContextNodeKind) -> i32 {
+fn kind_bonus_for(
+    kind: crate::harness::legacy_context::context_graph::ContextNodeKind,
+) -> i32 {
     match kind {
-        siralos_core::context_graph::ContextNodeKind::Knowledge => 3,
-        siralos_core::context_graph::ContextNodeKind::Source => 1,
+        crate::harness::legacy_context::context_graph::ContextNodeKind::Knowledge => 3,
+        crate::harness::legacy_context::context_graph::ContextNodeKind::Source => 1,
         _ => 0,
     }
 }
@@ -669,15 +673,15 @@ fn parse_level(value: &str) -> Option<RepresentationLevel> {
 
 #[cfg(test)]
 mod tests {
-    use siralos_core::context_graph::{
+    use crate::harness::legacy_context::context_graph::{
         ContextEdge, ContextEdgeKind, ContextGraph, ContextNode,
         ContextNodeKind, estimate_tokens,
     };
-    use siralos_core::context_representation::{
+    use crate::harness::legacy_context::context_representation::{
         ContextRepresentationStore, NodeRepresentation, NodeRepresentationSet,
         RepresentationLevel, RepresentationOrigin, content_digest_of,
     };
-    use siralos_core::context_scheduler::{
+    use crate::harness::legacy_context::context_scheduler::{
         SchedulerEntry, WorkingSetState, WorkingSetTier,
     };
     use siralos_core::provider::{CancellationToken, ToolExecutionResult};
@@ -915,7 +919,9 @@ mod tests {
     fn search_max_results_cap() {
         let mut snapshot = build_fixture();
         // Expand fixture with many nodes to test cap.
-        use siralos_core::context_graph::{ContextNode, ContextNodeKind};
+        use crate::harness::legacy_context::context_graph::{
+            ContextNode, ContextNodeKind,
+        };
         use siralos_core::identity::sha256_hex;
         let mut nodes: Vec<ContextNode> = snapshot.graph.nodes().to_vec();
         for i in 0..20 {
@@ -934,9 +940,9 @@ mod tests {
         // Need to also add entries for new nodes to keep state coherent.
         let mut entries = snapshot.state.entries().to_vec();
         for i in 0..20 {
-            entries.push(siralos_core::context_scheduler::SchedulerEntry {
+            entries.push(crate::harness::legacy_context::context_scheduler::SchedulerEntry {
                 node_id: format!("extra-{i:02}"),
-                tier: siralos_core::context_scheduler::WorkingSetTier::Cold,
+                tier: crate::harness::legacy_context::context_scheduler::WorkingSetTier::Cold,
                 pinned: false,
                 relevance: 1,
                 last_access_tick: 0,

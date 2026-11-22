@@ -192,9 +192,6 @@ fn settle_reveal(state: &Rc<RefCell<TuiState>>) {
 fn scripted_pane() -> crate::tui::ContextPaneData {
     crate::tui::ContextPaneData {
         lines: vec!["Context projection (mode generic)".to_owned()],
-        counters: Vec::new(),
-        ring: Vec::new(),
-        activity: Vec::new(),
     }
 }
 

@@ -10,8 +10,6 @@
 //! is decided by the Host application executor, never here.
 
 pub mod bash_tool;
-pub mod context;
-pub mod context_events;
 pub mod mutation_tools;
 pub mod workspace_tools;
 
@@ -20,9 +18,6 @@ pub mod workspace_tools;
 pub(crate) mod outside_read;
 
 pub use bash_tool::BashTool;
-pub use context::{
-    ContextExpandTool, ContextInspectTool, ContextSearchTool, ContextToolState,
-};
 pub use mutation_tools::{EditTool, WriteTool};
 #[cfg(windows)]
 pub use outside_read::{

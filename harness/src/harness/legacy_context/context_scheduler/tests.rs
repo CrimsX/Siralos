@@ -741,18 +741,18 @@ fn determinism_byte_equal() {
 // --- Decision 90 B1/B2 assembly ---
 fn assembly_fixture() -> (
     WorkingSetState,
-    crate::context_graph::ContextGraph,
-    crate::context_representation::ContextRepresentationStore,
-) {
-    use crate::context_graph::{
+    crate::harness::legacy_context::context_graph::ContextGraph,
+    crate::harness::legacy_context::context_representation::ContextRepresentationStore,
+){
+    use crate::harness::legacy_context::context_graph::{
         ContextEdge, ContextEdgeKind, ContextGraph, ContextNode,
         ContextNodeKind, estimate_tokens,
     };
-    use crate::context_representation::{
+    use crate::harness::legacy_context::context_representation::{
         ContextRepresentationStore, NodeRepresentation, NodeRepresentationSet,
         RepresentationLevel, RepresentationOrigin, content_digest_of,
     };
-    use crate::identity::sha256_hex;
+    use siralos_core::identity::sha256_hex;
     let a_digest = sha256_hex("body-a".as_bytes());
     let b_digest = sha256_hex("body-b".as_bytes());
     let nodes = vec![
@@ -868,7 +868,9 @@ fn l1_default_assembly_hot_contributes_summary_only() {
     assert_eq!(a_entry.summary, "summary-a");
     assert_eq!(
         a_entry.token_estimate,
-        crate::context_graph::estimate_tokens("summary-a")
+        crate::harness::legacy_context::context_graph::estimate_tokens(
+            "summary-a"
+        )
     );
     assert!(!a_entry.summary.contains("structured"));
     for e in &ctx.entries {
@@ -881,10 +883,10 @@ fn l1_default_assembly_hot_contributes_summary_only() {
 
 #[test]
 fn budget_counts_assembled_summaries_unique_digest() {
-    use crate::context_graph::{
+    use crate::harness::legacy_context::context_graph::{
         ContextGraph, ContextNode, ContextNodeKind, estimate_tokens,
     };
-    use crate::context_representation::{
+    use crate::harness::legacy_context::context_representation::{
         ContextRepresentationStore, NodeRepresentation, NodeRepresentationSet,
         RepresentationLevel, RepresentationOrigin, content_digest_of,
     };
@@ -1020,15 +1022,15 @@ fn no_auto_escalation_demanded_node_still_summary_only() {
 
 #[test]
 fn neighbor_stubs_bounded_and_ordered_and_no_content_leak() {
-    use crate::context_graph::{
+    use crate::harness::legacy_context::context_graph::{
         ContextEdge, ContextEdgeKind, ContextGraph, ContextNode,
         ContextNodeKind, estimate_tokens,
     };
-    use crate::context_representation::{
+    use crate::harness::legacy_context::context_representation::{
         ContextRepresentationStore, NodeRepresentation, NodeRepresentationSet,
         RepresentationLevel, RepresentationOrigin, content_digest_of,
     };
-    use crate::identity::sha256_hex;
+    use siralos_core::identity::sha256_hex;
     let mut nodes = vec![ContextNode {
         id: "a".to_owned(),
         kind: ContextNodeKind::Source,
@@ -1103,15 +1105,15 @@ fn neighbor_stubs_bounded_and_ordered_and_no_content_leak() {
 
 #[test]
 fn stub_bytes_counted_in_budget_demotion() {
-    use crate::context_graph::{
+    use crate::harness::legacy_context::context_graph::{
         ContextEdge, ContextEdgeKind, ContextGraph, ContextNode,
         ContextNodeKind, estimate_tokens,
     };
-    use crate::context_representation::{
+    use crate::harness::legacy_context::context_representation::{
         ContextRepresentationStore, NodeRepresentation, NodeRepresentationSet,
         RepresentationLevel, RepresentationOrigin, content_digest_of,
     };
-    use crate::identity::sha256_hex;
+    use siralos_core::identity::sha256_hex;
     // 9 HOT nodes each 512 tokens (max summary) => 4608 >4096 triggers demotion; stubs add further
     let big_summary_base = "s".repeat(2047);
     let mut nodes = Vec::new();
@@ -1202,10 +1204,10 @@ fn benchmark_byte_identity_guard() {
 fn scores_absent_demoted_order_unchanged_byte_equal() {
     // Two states with identical HOT entries and tight budget: without scores, demotion order is scheduler score asc, node_id asc.
     // Verifies scores absent => byte-equal state vs pre-93 baseline.
-    use crate::context_graph::{
+    use crate::harness::legacy_context::context_graph::{
         ContextGraph, ContextNode, ContextNodeKind, estimate_tokens,
     };
-    use crate::context_representation::{
+    use crate::harness::legacy_context::context_representation::{
         ContextRepresentationStore, NodeRepresentation, NodeRepresentationSet,
         RepresentationLevel, RepresentationOrigin, content_digest_of,
     };
@@ -1302,10 +1304,10 @@ fn scores_absent_demoted_order_unchanged_byte_equal() {
 #[test]
 fn scores_present_retention_order_lower_demoted_first_absent_zero() {
     use super::SearchScore;
-    use crate::context_graph::{
+    use crate::harness::legacy_context::context_graph::{
         ContextGraph, ContextNode, ContextNodeKind, estimate_tokens,
     };
-    use crate::context_representation::{
+    use crate::harness::legacy_context::context_representation::{
         ContextRepresentationStore, NodeRepresentation, NodeRepresentationSet,
         RepresentationLevel, RepresentationOrigin, content_digest_of,
     };
@@ -1416,10 +1418,10 @@ fn scores_present_retention_order_lower_demoted_first_absent_zero() {
 #[test]
 fn quota_demoted_order_unchanged_by_scores() {
     use super::SearchScore;
-    use crate::context_graph::{
+    use crate::harness::legacy_context::context_graph::{
         ContextGraph, ContextNode, ContextNodeKind, estimate_tokens,
     };
-    use crate::context_representation::{
+    use crate::harness::legacy_context::context_representation::{
         ContextRepresentationStore, NodeRepresentation, NodeRepresentationSet,
         RepresentationLevel, RepresentationOrigin, content_digest_of,
     };
@@ -1615,10 +1617,10 @@ fn determinism_byte_equal_with_scores() {
         let (_, _g, _st) = assembly_fixture();
         // Use custom graph/store for determinism: use assembly_fixture's graph but we need matching ids
         // Instead use simple fixture with a,b,c
-        use crate::context_graph::{
+        use crate::harness::legacy_context::context_graph::{
             ContextGraph, ContextNode, ContextNodeKind, estimate_tokens,
         };
-        use crate::context_representation::{
+        use crate::harness::legacy_context::context_representation::{
             ContextRepresentationStore, NodeRepresentation,
             NodeRepresentationSet, RepresentationLevel, RepresentationOrigin,
             content_digest_of,
@@ -1690,10 +1692,10 @@ fn determinism_byte_equal_with_scores() {
     };
     let (mut s2, graph2, store2) = {
         let s = build();
-        use crate::context_graph::{
+        use crate::harness::legacy_context::context_graph::{
             ContextGraph, ContextNode, ContextNodeKind, estimate_tokens,
         };
-        use crate::context_representation::{
+        use crate::harness::legacy_context::context_representation::{
             ContextRepresentationStore, NodeRepresentation,
             NodeRepresentationSet, RepresentationLevel, RepresentationOrigin,
             content_digest_of,
@@ -1771,9 +1773,11 @@ fn determinism_byte_equal_with_scores() {
         SearchScore::new("a", 5),
         SearchScore::new("b", 10),
     ]);
-    let cfg = SchedulerConfig::new(crate::context_graph::estimate_tokens(
-        "summary-a",
-    ))
+    let cfg = SchedulerConfig::new(
+        crate::harness::legacy_context::context_graph::estimate_tokens(
+            "summary-a",
+        ),
+    )
     .expect("cfg");
     let c1 = s1.assemble(&graph, &store, &cfg);
     let c2 = s2.assemble(&graph2, &store2, &cfg);

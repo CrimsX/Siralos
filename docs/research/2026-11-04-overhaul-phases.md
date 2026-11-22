@@ -110,8 +110,8 @@ Source anchors for that comparison:
 - [Lock fields](../../crates/siralos-core/src/composition/lock.rs#L80),
   [production verification semantics](../../crates/siralos-cli/src/interactive/profile.rs#L65),
   [lock writer status](../../crates/siralos-adapters/src/lockfile.rs#L1).
-- [Empty-edge startup graph](../../crates/siralos-adapters/src/context_scan.rs#L576),
-  [immutable tool snapshots and metrics assembly](../../crates/siralos-adapters/src/context_session.rs#L197),
+- [Empty-edge startup graph](../../harness/src/harness/legacy_context/context_scan.rs),
+  [immutable tool snapshots and metrics assembly](../../harness/src/harness/legacy_context/context_session.rs),
   [Skill body projection](../../crates/siralos-cli/src/interactive/display.rs#L454).
 
 There are two important qualifications to the context finding. The ordinary

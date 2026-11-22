@@ -53,7 +53,7 @@ pub struct AssembledContext {
 pub(crate) fn stub_token_estimate(stub: &NeighborStub) -> usize {
     // Honest byte estimate via the same estimator, no tool-call overhead.
     // Concatenate node_id + digest with a separator.
-    crate::context_graph::estimate_tokens(&format!(
+    crate::harness::legacy_context::context_graph::estimate_tokens(&format!(
         "{}:{}",
         stub.node_id, stub.content_digest
     ))
@@ -125,8 +125,8 @@ fn pinned_assembled_unique_total(
 
 fn build_assembled_entries(
     state: &WorkingSetState,
-    graph: &crate::context_graph::ContextGraph,
-    store: &crate::context_representation::ContextRepresentationStore,
+    graph: &crate::harness::legacy_context::context_graph::ContextGraph,
+    store: &crate::harness::legacy_context::context_representation::ContextRepresentationStore,
 ) -> Vec<AssembledEntry> {
     let mut hot_ids: Vec<String> = state
         .entries()
@@ -140,28 +140,31 @@ fn build_assembled_entries(
         // L1 summary resolution: store Summary if present, else graph summary
         let (summary, summary_digest) = if let Some(set) = store.set(&node_id)
         {
-            if let Some(rep) = crate::context_representation::resolve_representation(
+            if let Some(rep) = crate::harness::legacy_context::context_representation::resolve_representation(
                 set,
-                crate::context_representation::RepresentationLevel::Summary,
+                crate::harness::legacy_context::context_representation::RepresentationLevel::Summary,
             ) {
                 // Use the stored summary's content and its digest (already validated)
                 (rep.content.clone(), rep.content_digest.clone())
             } else if let Some(node) = graph.node(&node_id) {
                 // Fallback to graph summary (if any)
                 let s = node.summary.clone();
-                let d = crate::context_representation::content_digest_of(&s);
+                let d = crate::harness::legacy_context::context_representation::content_digest_of(&s);
                 (s, d)
             } else {
                 (String::new(), String::new())
             }
         } else if let Some(node) = graph.node(&node_id) {
             let s = node.summary.clone();
-            let d = crate::context_representation::content_digest_of(&s);
+            let d = crate::harness::legacy_context::context_representation::content_digest_of(&s);
             (s, d)
         } else {
             (String::new(), String::new())
         };
-        let token_estimate = crate::context_graph::estimate_tokens(&summary);
+        let token_estimate =
+            crate::harness::legacy_context::context_graph::estimate_tokens(
+                &summary,
+            );
         // 1-hop neighbor map: both directions, distinct, sorted ascending, first 8
         let mut neighbors: BTreeSet<String> = BTreeSet::new();
         for edge in graph.edges() {
@@ -213,8 +216,8 @@ impl WorkingSetState {
     /// mutated to reflect demotions (never deletes).
     pub fn assemble(
         &mut self,
-        graph: &crate::context_graph::ContextGraph,
-        store: &crate::context_representation::ContextRepresentationStore,
+        graph: &crate::harness::legacy_context::context_graph::ContextGraph,
+        store: &crate::harness::legacy_context::context_representation::ContextRepresentationStore,
         config: &SchedulerConfig,
     ) -> AssembledContext {
         let mut entries = build_assembled_entries(self, graph, store);
@@ -361,8 +364,8 @@ impl WorkingSetState {
     /// Empty or None => unchanged order. Restores previous scores after.
     pub fn assemble_with_search_scores(
         &mut self,
-        graph: &crate::context_graph::ContextGraph,
-        store: &crate::context_representation::ContextRepresentationStore,
+        graph: &crate::harness::legacy_context::context_graph::ContextGraph,
+        store: &crate::harness::legacy_context::context_representation::ContextRepresentationStore,
         config: &SchedulerConfig,
         search_scores: Option<Vec<SearchScore>>,
     ) -> AssembledContext {

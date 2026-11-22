@@ -9,7 +9,7 @@
 
 use std::collections::BTreeSet;
 
-use crate::context_scheduler::{
+use crate::harness::legacy_context::context_scheduler::{
     AssembledContext, TickInput, TickReport, WorkingSetState, WorkingSetTier,
     stub_token_estimate,
 };
@@ -357,9 +357,11 @@ pub fn hot_unique_total_for_state(state: &WorkingSetState) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::context_graph::{ContextGraph, ContextNode, ContextNodeKind};
-    use crate::context_representation::ContextRepresentationStore;
-    use crate::context_scheduler::{
+    use crate::harness::legacy_context::context_graph::{
+        ContextGraph, ContextNode, ContextNodeKind,
+    };
+    use crate::harness::legacy_context::context_representation::ContextRepresentationStore;
+    use crate::harness::legacy_context::context_scheduler::{
         AccessEvent, SchedulerConfig, SchedulerEntry, TickInput,
         WorkingSetState, WorkingSetTier,
     };
@@ -406,12 +408,12 @@ mod tests {
     fn simple_graph_and_store(
         ids: &[&str],
     ) -> (ContextGraph, ContextRepresentationStore) {
-        use crate::context_graph::ContextEdge;
-        use crate::context_representation::{
+        use crate::harness::legacy_context::context_graph::ContextEdge;
+        use crate::harness::legacy_context::context_representation::{
             NodeRepresentation, NodeRepresentationSet, RepresentationLevel,
             RepresentationOrigin, content_digest_of,
         };
-        use crate::identity::sha256_hex;
+        use siralos_core::identity::sha256_hex;
         let nodes: Vec<ContextNode> = ids
             .iter()
             .map(|id| ContextNode {

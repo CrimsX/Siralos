@@ -79,12 +79,6 @@ pub struct SessionMetrics {
     /// The last projected request's context use, `None` until the session
     /// projects a request.
     pub context_use: Option<ContextUse>,
-    /// Legacy fixed-budget assembled total (pinned harness frames only).
-    ///
-    /// The live session never sets it and the footer never reads it; it
-    /// exists so the developer harness's pinned `tui-render` fixtures keep
-    /// their recorded shape until the graph family's later retirement.
-    pub context_assembled: Option<usize>,
 }
 
 impl SessionMetrics {

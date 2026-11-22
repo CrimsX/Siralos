@@ -23,20 +23,22 @@
 //! 3. Digest dedup: maintain a surfaced-digest set across the whole flow; a summary or expansion whose content digest is already surfaced contributes zero additional tokens (the content is not re-surfaced). Summaries surfaced by inspect seed the set.
 //! 4. Deep-expansion priority unchanged from v1 (structured > detailed > summary > identity); a summary-level expansion of an already-inspected node naturally costs zero via rule 3.
 
-use siralos_core::context_graph::{
+use crate::harness::legacy_context::context_graph::{
     ContextEdge, ContextEdgeKind, ContextGraph, ContextNode, ContextNodeKind,
 };
-use siralos_core::context_representation::{
+use crate::harness::legacy_context::context_representation::{
     ContextRepresentationStore, NodeRepresentation, NodeRepresentationSet,
     RepresentationLevel, RepresentationOrigin, available_levels,
     content_digest_of, resolve_representation,
 };
-use siralos_core::context_scheduler::{
+use crate::harness::legacy_context::context_scheduler::{
     SchedulerEntry, WorkingSetState, WorkingSetTier,
 };
 
+use crate::harness::legacy_context::context_tools::{
+    ContextSearchTool, ContextToolState,
+};
 use serde_json::json;
-use siralos_adapters::tool::context::{ContextSearchTool, ContextToolState};
 use siralos_core::provider::CancellationToken;
 use siralos_core::tool::Tool;
 
@@ -4746,14 +4748,14 @@ pub fn gold_set_v3() -> Result<Vec<BenchmarkScenario>, BenchmarkError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use siralos_core::context_graph::{
+    use crate::harness::legacy_context::context_graph::{
         ContextGraph, ContextNode, ContextNodeKind,
     };
-    use siralos_core::context_representation::{
+    use crate::harness::legacy_context::context_representation::{
         ContextRepresentationStore, NodeRepresentationSet,
         RepresentationLevel, RepresentationOrigin, content_digest_of,
     };
-    use siralos_core::context_scheduler::{
+    use crate::harness::legacy_context::context_scheduler::{
         SchedulerEntry, WorkingSetState, WorkingSetTier,
     };
 
@@ -6154,12 +6156,14 @@ mod tests {
     #[test]
     fn d115_neighbor_candidate_decay_cap_tiebreak_and_exclusion() {
         // Synthetic graph with hits and neighbors to validate E1 rules.
-        use siralos_adapters::tool::context::ContextToolState;
-        use siralos_core::context_graph::{ContextEdge, ContextEdgeKind};
-        use siralos_core::context_representation::ContextRepresentationStore;
-        use siralos_core::context_scheduler::{
+        use crate::harness::legacy_context::context_graph::{
+            ContextEdge, ContextEdgeKind,
+        };
+        use crate::harness::legacy_context::context_representation::ContextRepresentationStore;
+        use crate::harness::legacy_context::context_scheduler::{
             SchedulerEntry, WorkingSetState, WorkingSetTier,
         };
+        use crate::harness::legacy_context::context_tools::ContextToolState;
         let nodes = vec![
             ContextNode {
                 id: "h-01".to_owned(),
@@ -6256,7 +6260,7 @@ mod tests {
             )
             .expect("set"),
         ];
-        let graph = siralos_core::context_graph::ContextGraph::build(
+        let graph = crate::harness::legacy_context::context_graph::ContextGraph::build(
             nodes.clone(),
             edges,
         )
@@ -6352,7 +6356,7 @@ mod tests {
                     .expect("set"),
             );
         }
-        let graph_many = siralos_core::context_graph::ContextGraph::build(
+        let graph_many = crate::harness::legacy_context::context_graph::ContextGraph::build(
             many_nodes.clone(),
             many_edges,
         )
@@ -6387,7 +6391,9 @@ mod tests {
     #[test]
     fn d115_candidate_inspects_are_summary_only() {
         // Verify candidates never cause deep expansion: candidate node's Structured content not counted.
-        use siralos_core::context_graph::{ContextEdge, ContextEdgeKind};
+        use crate::harness::legacy_context::context_graph::{
+            ContextEdge, ContextEdgeKind,
+        };
         let summary_hit =
             "alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha";
         let summary_candidate =
@@ -6417,7 +6423,7 @@ mod tests {
             to: "cand-01".to_owned(),
             kind: ContextEdgeKind::References,
         }];
-        let graph = siralos_core::context_graph::ContextGraph::build(
+        let graph = crate::harness::legacy_context::context_graph::ContextGraph::build(
             nodes.clone(),
             edges,
         )

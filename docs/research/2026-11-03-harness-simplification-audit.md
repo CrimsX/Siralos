@@ -289,7 +289,7 @@ explicitly rejects first-class ambient Memory and allows future persistent
 information as a provenance-bearing Context source. Review that intended model
 against the actual
 [conversation history](../../crates/siralos-core/src/tool/session.rs#L1084),
-[context session](../../crates/siralos-adapters/src/context_session.rs#L93), and
+[context session](../../harness/src/harness/legacy_context/context_session.rs), and
 [replay-store adapter](../../crates/siralos-adapters/src/replay_store.rs#L1).
 The target is a small, explicit, inspectable context path; this item does not
 assume a persistent learned-memory subsystem already exists.
@@ -306,7 +306,7 @@ context tool/event modules together span 10,493 source/test lines across 14 file
 This is separate from the ordinary request projection implementation.
 
 There is an immediate composition gap: the tools require `context.read`
-([capability](../../crates/siralos-adapters/src/tool/context.rs#L34)), but
+([capability](../../harness/src/harness/legacy_context/context_tools.rs)), but
 [session_host_rules](../../crates/siralos-cli/src/interactive/config.rs#L485)
 grants only `workspace.read`, `workspace.write`, and `process.execute`.
 [Missing rules deny](../../crates/siralos-core/src/tool/permission.rs#L153),
@@ -320,23 +320,23 @@ no fresh executable reproduction was possible during the audit.
 Even putting that gap aside, the opt-in data path is narrower than its
 abstractions suggest:
 
-- [Startup scan binding](../../crates/siralos-adapters/src/context_scan.rs#L576)
+- [Startup scan binding](../../harness/src/harness/legacy_context/context_scan.rs)
   creates Source/Decision nodes and an empty edge list. Six graph relationship
   kinds exist, but this producer supplies no relationships.
 - The same binding leaves each graph node's summary empty. L1 excerpts are
   written into a separate representation store, while
-  [context search](../../crates/siralos-adapters/src/tool/context.rs#L355)
+  [context search](../../harness/src/harness/legacy_context/context_tools.rs)
   matches the graph node's summary/id. For these startup-produced nodes it
   therefore matches paths/ids, rather than the stored file excerpts.
-- [Workspace context construction](../../crates/siralos-adapters/src/context_scan.rs#L628)
+- [Workspace context construction](../../harness/src/harness/legacy_context/context_scan.rs)
   creates identity and summary levels. The tool schema advertises five levels,
   while this producer populates only two.
-- [Tool registration](../../crates/siralos-adapters/src/context_session.rs#L218)
+- [Tool registration](../../harness/src/harness/legacy_context/context_session.rs)
   clones immutable startup snapshots. Later ticks update the session working
   set and metrics, but do not replace those registered snapshots.
 - [Demand driving](../../crates/siralos-cli/src/interactive/session.rs#L1276)
   observes context tool results after the turn and calls `drive_tick`.
-  [drive_tick](../../crates/siralos-adapters/src/context_session.rs#L242)
+  [drive_tick](../../harness/src/harness/legacy_context/context_session.rs)
   assembles context and records metrics. That assembled result is not inserted
   into the next provider projection on this path. If the tools were deliberately
   authorized, their content would reach the model through explicit tool results,

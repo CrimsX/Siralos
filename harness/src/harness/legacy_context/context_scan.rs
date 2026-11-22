@@ -19,10 +19,10 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use siralos_core::context_graph::{
+use crate::harness::legacy_context::context_graph::{
     ContextGraph, ContextGraphError, ContextNode, ContextNodeKind,
 };
-use siralos_core::context_representation::{
+use crate::harness::legacy_context::context_representation::{
     ContextRepresentationStore, NodeRepresentation, NodeRepresentationSet,
     RepresentationLevel, RepresentationOrigin, content_digest_of,
 };
@@ -252,15 +252,19 @@ impl ScanBudget {
 // ---------------------------------------------------------------------------
 
 fn is_protected(relative: &str) -> bool {
-    crate::workspace::fs::is_model_protected_workspace_path(relative)
+    siralos_adapters::workspace::fs::is_model_protected_workspace_path(
+        relative,
+    )
 }
 
 fn is_real_directory(metadata: &std::fs::Metadata) -> bool {
-    !crate::workspace::fs::is_link_or_reparse(metadata) && metadata.is_dir()
+    !siralos_adapters::workspace::fs::is_link_or_reparse(metadata)
+        && metadata.is_dir()
 }
 
 fn is_real_file(metadata: &std::fs::Metadata) -> bool {
-    !crate::workspace::fs::is_link_or_reparse(metadata) && metadata.is_file()
+    !siralos_adapters::workspace::fs::is_link_or_reparse(metadata)
+        && metadata.is_file()
 }
 
 fn ensure_real_directory(
@@ -397,7 +401,7 @@ fn collect_all_files(
 
             let metadata = std::fs::symlink_metadata(&abs_path)
                 .map_err(|_| scan_error(WORKSPACE_ENTRY_UNAVAILABLE))?;
-            if crate::workspace::fs::is_link_or_reparse(&metadata) {
+            if siralos_adapters::workspace::fs::is_link_or_reparse(&metadata) {
                 continue;
             }
             if metadata.is_dir() {
@@ -494,10 +498,12 @@ pub fn scan_workspace_with_control<'a>(
             truncated = true;
             continue;
         }
-        match crate::workspace::fs::read_complete_file_bounded(
+        match siralos_adapters::workspace::fs::read_complete_file_bounded(
             &abs, read_limit,
         ) {
-            crate::workspace::fs::BoundedFileRead::Complete(bytes) => {
+            siralos_adapters::workspace::fs::BoundedFileRead::Complete(
+                bytes,
+            ) => {
                 control.check()?;
                 budget.charge_read(bytes.len());
                 let digest = siralos_core::identity::sha256_hex(&bytes);
@@ -508,7 +514,7 @@ pub fn scan_workspace_with_control<'a>(
                     byte_len: len,
                 });
             }
-            crate::workspace::fs::BoundedFileRead::TooLarge => {
+            siralos_adapters::workspace::fs::BoundedFileRead::TooLarge => {
                 budget.charge_failed_read();
                 if read_limit < bounds.max_file_bytes {
                     files_not_scanned = files_not_scanned.saturating_add(1);
@@ -517,8 +523,8 @@ pub fn scan_workspace_with_control<'a>(
                 }
                 truncated = true;
             }
-            crate::workspace::fs::BoundedFileRead::NotReadable
-            | crate::workspace::fs::BoundedFileRead::IoError(_) => {
+            siralos_adapters::workspace::fs::BoundedFileRead::NotReadable
+            | siralos_adapters::workspace::fs::BoundedFileRead::IoError(_) => {
                 return Err(scan_error(WORKSPACE_ENTRY_UNAVAILABLE));
             }
         }
@@ -690,16 +696,16 @@ pub fn build_workspace_context_with_control<'a>(
         if usize_as_u64(read_limit) < metadata.len() {
             return Err(scan_error(WORKSPACE_CONTEXT_BUDGET));
         }
-        let bytes = match crate::workspace::fs::read_complete_file_bounded(
+        let bytes = match siralos_adapters::workspace::fs::read_complete_file_bounded(
             &abs, read_limit,
         ) {
-            crate::workspace::fs::BoundedFileRead::Complete(bytes) => bytes,
-            crate::workspace::fs::BoundedFileRead::TooLarge => {
+            siralos_adapters::workspace::fs::BoundedFileRead::Complete(bytes) => bytes,
+            siralos_adapters::workspace::fs::BoundedFileRead::TooLarge => {
                 reread_budget.charge_failed_read();
                 return Err(scan_error(WORKSPACE_CONTEXT_CHANGED));
             }
-            crate::workspace::fs::BoundedFileRead::NotReadable
-            | crate::workspace::fs::BoundedFileRead::IoError(_) => {
+            siralos_adapters::workspace::fs::BoundedFileRead::NotReadable
+            | siralos_adapters::workspace::fs::BoundedFileRead::IoError(_) => {
                 return Err(scan_error(WORKSPACE_CONTEXT_REREAD_FAILED));
             }
         };
@@ -764,7 +770,7 @@ mod tests {
         scan_workspace, scan_workspace_with_bounds,
         scan_workspace_with_control,
     };
-    use siralos_core::context_graph::ContextNodeKind;
+    use crate::harness::legacy_context::context_graph::ContextNodeKind;
     use siralos_core::provider::CancellationToken;
     use std::path::Path;
     use std::time::Instant;
@@ -1143,7 +1149,7 @@ mod tests {
         for node in graph.nodes() {
             assert_eq!(
                 node.kind,
-                siralos_core::context_graph::ContextNodeKind::Source
+                crate::harness::legacy_context::context_graph::ContextNodeKind::Source
             );
             assert_eq!(node.summary, "");
             assert!(node.source_bindings.is_empty());
@@ -1358,7 +1364,7 @@ mod tests {
     }
 
     fn json_store(
-        store: &siralos_core::context_representation::ContextRepresentationStore,
+        store: &crate::harness::legacy_context::context_representation::ContextRepresentationStore,
     ) -> serde_json::Value {
         let sets: Vec<serde_json::Value> = store
             .sets()
@@ -1389,34 +1395,34 @@ mod tests {
         for node in ctx.graph.nodes() {
             let set = ctx.store.set(&node.id).expect("store set per node");
             assert_eq!(
-                siralos_core::context_representation::available_levels(set),
+                crate::harness::legacy_context::context_representation::available_levels(set),
                 vec![
-                    siralos_core::context_representation::RepresentationLevel::Identity,
-                    siralos_core::context_representation::RepresentationLevel::Summary
+                    crate::harness::legacy_context::context_representation::RepresentationLevel::Identity,
+                    crate::harness::legacy_context::context_representation::RepresentationLevel::Summary
                 ]
             );
-            let l0 = siralos_core::context_representation::resolve_representation(
+            let l0 = crate::harness::legacy_context::context_representation::resolve_representation(
                 set,
-                siralos_core::context_representation::RepresentationLevel::Identity,
+                crate::harness::legacy_context::context_representation::RepresentationLevel::Identity,
             )
             .unwrap();
             assert_eq!(l0.content, node.content_digest);
-            let l1 = siralos_core::context_representation::resolve_representation(
+            let l1 = crate::harness::legacy_context::context_representation::resolve_representation(
                 set,
-                siralos_core::context_representation::RepresentationLevel::Summary,
+                crate::harness::legacy_context::context_representation::RepresentationLevel::Summary,
             )
             .unwrap();
             assert!(!l1.content.is_empty());
             assert!(l1.content.contains("advisory structural summary"));
             // Nothing above L1: Structured/Detailed/Source absent
-            assert!(siralos_core::context_representation::resolve_representation(
+            assert!(crate::harness::legacy_context::context_representation::resolve_representation(
                 set,
-                siralos_core::context_representation::RepresentationLevel::Structured
+                crate::harness::legacy_context::context_representation::RepresentationLevel::Structured
             )
             .is_none());
-            assert!(siralos_core::context_representation::resolve_representation(
+            assert!(crate::harness::legacy_context::context_representation::resolve_representation(
                 set,
-                siralos_core::context_representation::RepresentationLevel::Detailed
+                crate::harness::legacy_context::context_representation::RepresentationLevel::Detailed
             )
             .is_none());
         }
@@ -1435,23 +1441,23 @@ mod tests {
         let a = ctx.store.set("a.txt").unwrap();
         let b = ctx.store.set("b.txt").unwrap();
         let c = ctx.store.set("c.txt").unwrap();
-        let a_sum = siralos_core::context_representation::resolve_representation(
+        let a_sum = crate::harness::legacy_context::context_representation::resolve_representation(
             a,
-            siralos_core::context_representation::RepresentationLevel::Summary,
+            crate::harness::legacy_context::context_representation::RepresentationLevel::Summary,
         )
         .unwrap()
         .content
         .clone();
-        let b_sum = siralos_core::context_representation::resolve_representation(
+        let b_sum = crate::harness::legacy_context::context_representation::resolve_representation(
             b,
-            siralos_core::context_representation::RepresentationLevel::Summary,
+            crate::harness::legacy_context::context_representation::RepresentationLevel::Summary,
         )
         .unwrap()
         .content
         .clone();
-        let c_sum = siralos_core::context_representation::resolve_representation(
+        let c_sum = crate::harness::legacy_context::context_representation::resolve_representation(
             c,
-            siralos_core::context_representation::RepresentationLevel::Summary,
+            crate::harness::legacy_context::context_representation::RepresentationLevel::Summary,
         )
         .unwrap()
         .content
@@ -1466,9 +1472,9 @@ mod tests {
         write(&root2, "x.txt", content);
         let ctx2 = super::build_workspace_context(&root2, DEFAULT_SCAN_BOUNDS)
             .unwrap();
-        let x_sum = siralos_core::context_representation::resolve_representation(
+        let x_sum = crate::harness::legacy_context::context_representation::resolve_representation(
             ctx2.store.set("x.txt").unwrap(),
-            siralos_core::context_representation::RepresentationLevel::Summary,
+            crate::harness::legacy_context::context_representation::RepresentationLevel::Summary,
         )
         .unwrap()
         .content
@@ -1553,49 +1559,47 @@ mod tests {
             .unwrap();
         for node in ctx.graph.nodes() {
             let set = ctx.store.set(&node.id).unwrap();
-            let l0 = siralos_core::context_representation::resolve_representation(
+            let l0 = crate::harness::legacy_context::context_representation::resolve_representation(
                 set,
-                siralos_core::context_representation::RepresentationLevel::Identity,
+                crate::harness::legacy_context::context_representation::RepresentationLevel::Identity,
             )
             .unwrap();
             assert_eq!(l0.content, node.content_digest);
             assert_eq!(
                 l0.content_digest,
-                siralos_core::context_representation::content_digest_of(
+                crate::harness::legacy_context::context_representation::content_digest_of(
                     &node.content_digest
                 )
             );
-            let l1 = siralos_core::context_representation::resolve_representation(
+            let l1 = crate::harness::legacy_context::context_representation::resolve_representation(
                 set,
-                siralos_core::context_representation::RepresentationLevel::Summary,
+                crate::harness::legacy_context::context_representation::RepresentationLevel::Summary,
             )
             .unwrap();
             // L1 content digest matches content
             assert_eq!(
                 l1.content_digest,
-                siralos_core::context_representation::content_digest_of(
-                    &l1.content
-                )
+                crate::harness::legacy_context::context_representation::content_digest_of(&l1.content)
             );
             // L1 host-extracted (no derived_from) and content bounded by R5 4096 + footer
             assert_eq!(
                 l1.origin,
-                siralos_core::context_representation::RepresentationOrigin::HostExtracted
+                crate::harness::legacy_context::context_representation::RepresentationOrigin::HostExtracted
             );
             assert!(l1.content.len() <= 8192);
             assert!(l1.content.contains("advisory structural summary"));
         }
         // dedup: a and b same content -> same summary
-        let a_sum = siralos_core::context_representation::resolve_representation(
+        let a_sum = crate::harness::legacy_context::context_representation::resolve_representation(
             ctx.store.set("a.txt").unwrap(),
-            siralos_core::context_representation::RepresentationLevel::Summary,
+            crate::harness::legacy_context::context_representation::RepresentationLevel::Summary,
         )
         .unwrap()
         .content
         .clone();
-        let b_sum = siralos_core::context_representation::resolve_representation(
+        let b_sum = crate::harness::legacy_context::context_representation::resolve_representation(
             ctx.store.set("b.txt").unwrap(),
-            siralos_core::context_representation::RepresentationLevel::Summary,
+            crate::harness::legacy_context::context_representation::RepresentationLevel::Summary,
         )
         .unwrap()
         .content

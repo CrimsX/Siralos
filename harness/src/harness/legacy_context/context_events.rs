@@ -2,11 +2,11 @@
 //! Never inside pure tool functions, never in ContextToolState, never model-supplied.
 //! The helper is deterministic, integer-only, and host-owned.
 
-use serde_json::Value;
-use siralos_core::context_scheduler::{
+use crate::harness::legacy_context::context_scheduler::{
     AccessEvent, SearchScore, TickInput, canonicalize_events,
     canonicalize_search_scores,
 };
+use serde_json::Value;
 use siralos_core::provider::ToolExecutionResult;
 
 /// Host-observed tool observation — the only source of demand events (B3).
@@ -285,7 +285,7 @@ mod tests {
 
     #[test]
     fn b3_composition_tool_round_to_tick_raises_priority() {
-        use siralos_core::context_scheduler::{
+        use crate::harness::legacy_context::context_scheduler::{
             SchedulerConfig, SchedulerEntry, WorkingSetState, WorkingSetTier,
         };
         // Setup: node ctx-a is Cold with low relevance, after demand via tool it should promote

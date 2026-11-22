@@ -10,9 +10,9 @@ pub(in crate::harness) fn context_scan_record(
         // but keep the differential record byte-identical to the B1/B2 shape so the
         // 5 existing scenarios remain unchanged.
         if scenario_id.contains("build-summaries") {
-            let ctx = siralos_adapters::context_scan::build_workspace_context(
+            let ctx = crate::harness::legacy_context::context_scan::build_workspace_context(
                 root,
-                siralos_adapters::context_scan::DEFAULT_SCAN_BOUNDS,
+                crate::harness::legacy_context::context_scan::DEFAULT_SCAN_BOUNDS,
             )
             .map_err(|error| {
                 HarnessError::new(
@@ -44,13 +44,14 @@ pub(in crate::harness) fn context_scan_record(
                 "truncated": scan.truncated
             }));
         }
-        let scan = siralos_adapters::context_scan::scan_workspace(root)
-            .map_err(|error| {
-                HarnessError::new(
-                    HarnessErrorKind::ProbeSpawn,
-                    format!("context-scan failed: {error}"),
-                )
-            })?;
+        let scan =
+            crate::harness::legacy_context::context_scan::scan_workspace(root)
+                .map_err(|error| {
+                    HarnessError::new(
+                        HarnessErrorKind::ProbeSpawn,
+                        format!("context-scan failed: {error}"),
+                    )
+                })?;
         let nodes: Vec<Value> = scan
             .nodes
             .iter()
@@ -133,7 +134,7 @@ pub(in crate::harness) fn context_session_record(
         } else {
             false
         };
-        let build = siralos_adapters::context_session::build_context_system(
+        let build = crate::harness::legacy_context::context_session::build_context_system(
             root, enabled,
         );
         let session = build.session.clone();
@@ -177,14 +178,14 @@ pub(in crate::harness) fn context_session_record(
         if let Ok(round_specs) = scenario_array(input, "rounds") {
             for spec in round_specs {
                 let mut observations: Vec<
-                    siralos_adapters::tool::context_events::ToolObservation,
+                    crate::harness::legacy_context::context_events::ToolObservation,
                 > = Vec::new();
                 if let Ok(calls) = scenario_array(spec, "calls") {
                     for call in calls {
                         let tool = scenario_string(call, "tool")?;
                         let node_id = scenario_string(call, "node_id")?;
                         observations.push(
-                            siralos_adapters::tool::context_events::ToolObservation::new(
+                            crate::harness::legacy_context::context_events::ToolObservation::new(
                                 tool.clone(),
                                 json!({ "node_id": node_id }),
                                 siralos_core::provider::ToolExecutionResult::Success {
@@ -290,6 +291,31 @@ const TUI_RENDER_HEIGHT: u16 = 24;
 
 /// Build one `tui-render` record: scenario echo + the canonical frame.
 ///
+/// The historical decision-100 tick line, retained here for the pinned
+/// `tui-render.context-pane` frame (the product no longer renders it).
+fn format_history_tick_record(
+    rec: &crate::harness::legacy_context::context_metrics::TickRecord,
+) -> String {
+    format!(
+        "    tick {}: now={} canonical_event_count={} events_dropped={} tier_counts hot={} warm={} cold={} archive={} assembled_unique_total={} assembled_summary_total={} stub_total={} demotion_counts stale={} pin_quota={} budget={} promotion_count={}",
+        rec.now,
+        rec.now,
+        rec.canonical_event_count,
+        rec.events_dropped,
+        rec.tier_counts.hot,
+        rec.tier_counts.warm,
+        rec.tier_counts.cold,
+        rec.tier_counts.archive,
+        rec.assembled_unique_total,
+        rec.assembled_summary_total,
+        rec.stub_total,
+        rec.demotion_counts.stale,
+        rec.demotion_counts.pin_quota,
+        rec.demotion_counts.budget,
+        rec.promotion_count,
+    )
+}
+
 /// The record shape is `{ scenario, frame }`: `scenario` echoes the input
 /// fields (`transcript_lines`, `input`, `status`, `scroll_offset`,
 /// `pending_approval` lines or null, `pane` presence, and the optional
@@ -302,14 +328,14 @@ pub(in crate::harness) fn tui_render_record(
     scenario_id: &str,
     input: &Value,
 ) -> Result<Value, HarnessError> {
+    use crate::harness::legacy_context::context_metrics::{
+        DemotionKindCounts, TickRecord, TierCounts,
+    };
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
     use siralos_cli::tui::{
-        ApprovalModal, ContextPaneData, SessionMetrics, ToolActivityEntry,
-        TuiState, draw, draw_with_pane,
-    };
-    use siralos_core::context_metrics::{
-        ContextMetrics, DemotionKindCounts, TickRecord, TierCounts,
+        ApprovalModal, ContextPaneData, SessionMetrics, TuiState, draw,
+        draw_with_pane,
     };
 
     // I4: transcript entries carry fixed fixture timestamps so pinned frames stay deterministic.
@@ -392,6 +418,7 @@ pub(in crate::harness) fn tui_render_record(
             ));
         }
     };
+    let mut context_assembled_echo: Option<u64> = None;
     let metrics: SessionMetrics = match input.get("metrics") {
         Some(Value::Null) | None => SessionMetrics::default(),
         Some(Value::Object(values)) => {
@@ -419,6 +446,15 @@ pub(in crate::harness) fn tui_render_record(
                     }),
                 }
                 };
+            let assembled = match values.get("context_assembled") {
+                None | Some(Value::Null) => None,
+                Some(value) => Some(value.as_u64().ok_or_else(|| {
+                    HarnessError::corpus(
+                        "tui-render metrics.context_assembled must be a non-negative integer",
+                    )
+                })?),
+            };
+            context_assembled_echo = assembled;
             SessionMetrics {
                 input_tokens: read_observed("input_tokens")?,
                 output_tokens: read_observed("output_tokens")?,
@@ -436,28 +472,11 @@ pub(in crate::harness) fn tui_render_record(
                 // at the legacy 4096-token budget so the pinned frames keep
                 // exercising the `ctx` segment; the live session never does
                 // this (it reads `LastProjection`).
-                context_use: match values.get("context_assembled") {
-                    None | Some(Value::Null) => None,
-                    Some(value) => Some(siralos_cli::tui::ContextUse {
-                        estimated_tokens: value.as_u64().ok_or_else(|| {
-                            HarnessError::corpus(
-                                "tui-render metrics.context_assembled must be a non-negative integer",
-                            )
-                        })? as usize,
-                        working_maximum: 4096,
-                        blocked: false,
-                    }),
-                },
-                context_assembled: match values.get("context_assembled") {
-                    None | Some(Value::Null) => None,
-                    Some(value) => Some(
-                        value.as_u64().ok_or_else(|| {
-                            HarnessError::corpus(
-                                "tui-render metrics.context_assembled must be a non-negative integer",
-                            )
-                        })? as usize,
-                    ),
-                },
+                context_use: assembled.map(|total| siralos_cli::tui::ContextUse {
+                    estimated_tokens: total as usize,
+                    working_maximum: 4096,
+                    blocked: false,
+                }),
             }
         }
         _ => {
@@ -534,23 +553,25 @@ pub(in crate::harness) fn tui_render_record(
                         "tui-render pane.ring must be an array",
                     )
                 })?;
-            let activity: Vec<ToolActivityEntry> = pane
+            let activity: Vec<(String, String)> = pane
                 .get("activity")
                 .and_then(Value::as_array)
                 .map(|entries| {
                     entries
                         .iter()
-                        .map(|entry| ToolActivityEntry {
-                            tool_name: entry
-                                .get("tool_name")
-                                .and_then(Value::as_str)
-                                .unwrap_or_default()
-                                .to_owned(),
-                            status: entry
-                                .get("status")
-                                .and_then(Value::as_str)
-                                .unwrap_or_default()
-                                .to_owned(),
+                        .map(|entry| {
+                            (
+                                entry
+                                    .get("tool_name")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or_default()
+                                    .to_owned(),
+                                entry
+                                    .get("status")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or_default()
+                                    .to_owned(),
+                            )
                         })
                         .collect()
                 })
@@ -559,16 +580,22 @@ pub(in crate::harness) fn tui_render_record(
                         "tui-render pane.activity must be an array",
                     )
                 })?;
-            // The pane snapshot needs live metrics for `context_pane_lines`
-            // only through the owned `ContextPaneData` — construct it
-            // directly (same struct the production builder returns).
-            let _ = ContextMetrics::new();
-            Some(ContextPaneData {
-                lines: Vec::new(),
-                counters,
-                ring,
-                activity,
-            })
+            // The product pane carries live inspector lines only; the
+            // historical counter/ring/activity rendering lives here so the
+            // pinned `tui-render.context-pane` frame stays byte-identical.
+            let mut lines = vec!["counters:".to_owned()];
+            for (name, value) in &counters {
+                lines.push(format!("  {name}: {value}"));
+            }
+            lines.push("ring (last 8):".to_owned());
+            for rec in &ring {
+                lines.push(format_history_tick_record(rec));
+            }
+            lines.push("tools (last 8):".to_owned());
+            for (tool_name, status) in &activity {
+                lines.push(format!("  {tool_name} {status}"));
+            }
+            Some(ContextPaneData { lines })
         }
         _ => {
             return Err(HarnessError::corpus(
@@ -668,7 +695,7 @@ pub(in crate::harness) fn tui_render_record(
                 "output_tokens": metrics.output_tokens.unwrap_or(0),
                 "cached_tokens": metrics.cached_tokens,
                 "provider_millis": metrics.provider_millis,
-                "context_assembled": metrics.context_assembled,
+                "context_assembled": context_assembled_echo,
             },
         },
         "viewport": { "width": TUI_RENDER_WIDTH, "height": TUI_RENDER_HEIGHT },
@@ -682,7 +709,7 @@ pub(in crate::harness) fn tui_render_record(
 pub(in crate::harness) fn context_graph_record(
     _input: &Value,
 ) -> Result<Value, HarnessError> {
-    use siralos_core::context_graph::{
+    use crate::harness::legacy_context::context_graph::{
         ContextEdge, ContextEdgeKind, ContextGraph, ContextNode,
         ContextNodeKind, compute_context_graph_digest, estimate_tokens,
         stale_context_nodes,
@@ -802,7 +829,7 @@ pub(in crate::harness) fn context_graph_record(
 pub(in crate::harness) fn context_representation_record(
     _input: &Value,
 ) -> Result<Value, HarnessError> {
-    use siralos_core::context_representation::{
+    use crate::harness::legacy_context::context_representation::{
         ContextRepresentationStore, NodeRepresentation, NodeRepresentationSet,
         RepresentationLevel, RepresentationOrigin, content_digest_of,
         representation_store_digest, resolve_representation,
@@ -887,7 +914,7 @@ pub(in crate::harness) fn context_representation_record(
         ) {
             Ok(_) => "unexpected-ok".to_owned(),
             Err(e) => match e {
-                siralos_core::context_representation::RepresentationError::ModelDerivedStructured { .. } => {
+                crate::harness::legacy_context::context_representation::RepresentationError::ModelDerivedStructured { .. } => {
                     "ModelDerivedStructured".to_owned()
                 }
                 _ => format!("{e}"),
@@ -909,7 +936,7 @@ pub(in crate::harness) fn context_representation_record(
         ) {
             Ok(_) => "unexpected-ok".to_owned(),
             Err(e) => match e {
-                siralos_core::context_representation::RepresentationError::UnprovenancedDerived { .. } => {
+                crate::harness::legacy_context::context_representation::RepresentationError::UnprovenancedDerived { .. } => {
                     "UnprovenancedDerived".to_owned()
                 }
                 _ => format!("{e}"),
@@ -933,7 +960,7 @@ pub(in crate::harness) fn context_representation_record(
 pub(in crate::harness) fn context_scheduler_record(
     input: &Value,
 ) -> Result<Value, HarnessError> {
-    use siralos_core::context_scheduler::{
+    use crate::harness::legacy_context::context_scheduler::{
         SchedulerConfig, SchedulerEntry, SchedulerEvent, SchedulerTick,
         SearchScore, WorkingSetState, WorkingSetTier,
     };
@@ -944,10 +971,10 @@ pub(in crate::harness) fn context_scheduler_record(
             || input.get("case").and_then(|v| v.as_str())
                 == Some("search-score-retention");
     if is_retention {
-        use siralos_core::context_graph::{
+        use crate::harness::legacy_context::context_graph::{
             ContextGraph, ContextNode, ContextNodeKind, estimate_tokens,
         };
-        use siralos_core::context_representation::{
+        use crate::harness::legacy_context::context_representation::{
             ContextRepresentationStore, NodeRepresentation,
             NodeRepresentationSet, RepresentationLevel, RepresentationOrigin,
             content_digest_of,
@@ -1397,11 +1424,11 @@ pub(in crate::harness) fn context_scheduler_record(
 
     // Assembly B1/B2 (decision 90): HOT L1 summaries + bounded neighbor stubs, counted in budget
     let assembly_ctx = {
-        use siralos_core::context_graph::{
+        use crate::harness::legacy_context::context_graph::{
             ContextEdge, ContextEdgeKind, ContextGraph, ContextNode,
             ContextNodeKind, estimate_tokens,
         };
-        use siralos_core::context_representation::{
+        use crate::harness::legacy_context::context_representation::{
             ContextRepresentationStore, NodeRepresentation,
             NodeRepresentationSet, RepresentationLevel, RepresentationOrigin,
             content_digest_of,
@@ -1540,20 +1567,20 @@ pub(in crate::harness) fn context_scheduler_record(
 pub(in crate::harness) fn context_tool_record(
     _input: &Value,
 ) -> Result<Value, HarnessError> {
-    use siralos_adapters::tool::{
-        ContextExpandTool, ContextInspectTool, ContextSearchTool,
-        ContextToolState,
-    };
-    use siralos_core::context_graph::{
+    use crate::harness::legacy_context::context_graph::{
         ContextEdge, ContextEdgeKind, ContextGraph, ContextNode,
         ContextNodeKind, estimate_tokens,
     };
-    use siralos_core::context_representation::{
+    use crate::harness::legacy_context::context_representation::{
         ContextRepresentationStore, NodeRepresentation, NodeRepresentationSet,
         RepresentationLevel, RepresentationOrigin, content_digest_of,
     };
-    use siralos_core::context_scheduler::{
+    use crate::harness::legacy_context::context_scheduler::{
         SchedulerEntry, WorkingSetState, WorkingSetTier,
+    };
+    use crate::harness::legacy_context::context_tools::{
+        ContextExpandTool, ContextInspectTool, ContextSearchTool,
+        ContextToolState,
     };
     use siralos_core::identity::sha256_hex;
     use siralos_core::provider::CancellationToken;

@@ -11,8 +11,6 @@
 
 pub mod atomic;
 pub mod config;
-pub mod context_scan;
-pub mod context_session;
 pub mod language;
 pub mod lockfile;
 pub mod module;

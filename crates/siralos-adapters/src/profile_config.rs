@@ -847,7 +847,9 @@ pub fn parse_profile_value(
     // session); a present table without a valid boolean `enabled` leaves the
     // whole profile unapplied (the established malformed-leaves-unapplied
     // pattern, decision 48 C3). Distinct from the decision 54
-    // `[profile.context]` CONTROLS key; both may coexist.
+    // `[profile.context]` CONTROLS key; both may coexist. The flag now only
+    // reveals the TUI's optional context pane; the retired graph family is
+    // harness-only.
     if let Some(value) = profile.get("context_system") {
         let Some(table) = value.as_table() else {
             return Err(error(

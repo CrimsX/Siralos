@@ -7,7 +7,7 @@
 //! exclusively from host-observed `ToolObservation`s through the existing
 //! helpers in `tool::context_events` (`compose_tick_input`), and the
 //! scheduler semantics (quota, stale-never-promote, ring cap, coalescing)
-//! are inherited unchanged from `siralos_core::context_scheduler`
+//! are inherited unchanged from `crate::harness::legacy_context::context_scheduler`
 //! (decisions 89-93).
 //!
 //! The opt-in is narrowing-only: it authorizes read-only context machinery
@@ -20,25 +20,27 @@
 
 use std::path::Path;
 
-use siralos_core::context_graph::ContextGraph;
-use siralos_core::context_representation::{
+use crate::harness::legacy_context::context_graph::ContextGraph;
+use crate::harness::legacy_context::context_representation::{
     ContextRepresentationStore, RepresentationLevel,
 };
-use siralos_core::context_scheduler::{
+use crate::harness::legacy_context::context_scheduler::{
     SchedulerConfig, SchedulerEntry, TickReport, WorkingSetState,
     WorkingSetTier,
 };
 use siralos_core::tool::Tool;
 
-use siralos_core::context_metrics::ContextMetrics;
+use crate::harness::legacy_context::context_metrics::ContextMetrics;
 
-use crate::context_scan::{
+use crate::harness::legacy_context::context_events::{
+    ToolObservation, compose_tick_input,
+};
+use crate::harness::legacy_context::context_scan::{
     ScanError, WorkspaceContext, build_workspace_context,
 };
-use crate::tool::context::{
+use crate::harness::legacy_context::context_tools::{
     ContextExpandTool, ContextInspectTool, ContextSearchTool, ContextToolState,
 };
-use crate::tool::context_events::{ToolObservation, compose_tick_input};
 
 /// The deterministic clock port that supplies tick `now` values (decision
 /// 89 A1). The session owns the clock; it is an input, never a model
@@ -118,7 +120,7 @@ fn build_working_set(
         let summary_text = store
             .set(&node.id)
             .and_then(|set| {
-                siralos_core::context_representation::resolve_representation(
+                crate::harness::legacy_context::context_representation::resolve_representation(
                     set,
                     RepresentationLevel::Summary,
                 )
@@ -126,7 +128,9 @@ fn build_working_set(
             .map(|rep| rep.content.clone())
             .unwrap_or_else(|| node.summary.clone());
         let token_estimate =
-            siralos_core::context_graph::estimate_tokens(&summary_text);
+            crate::harness::legacy_context::context_graph::estimate_tokens(
+                &summary_text,
+            );
         entries.push(SchedulerEntry {
             node_id: node.id.clone(),
             tier: WorkingSetTier::Cold,
@@ -159,7 +163,7 @@ pub fn build_context_system(root: &Path, enabled: bool) -> ContextSystemBuild {
     }
     match build_workspace_context(
         root,
-        crate::context_scan::DEFAULT_SCAN_BOUNDS,
+        crate::harness::legacy_context::context_scan::DEFAULT_SCAN_BOUNDS,
     ) {
         Ok(workspace) => {
             let working_set =
@@ -293,7 +297,7 @@ impl ContextSystemSession {
 #[cfg(test)]
 mod tests {
     use super::{SessionClock, build_context_system};
-    use siralos_core::context_scheduler::WorkingSetTier;
+    use crate::harness::legacy_context::context_scheduler::WorkingSetTier;
     use std::path::Path;
 
     fn tmp_root(label: &str) -> std::path::PathBuf {
@@ -371,7 +375,7 @@ mod tests {
             WorkingSetTier::Cold
         );
         // Host observes a `context.inspect` call for a.txt succeeding.
-        let obs = crate::tool::context_events::ToolObservation::new(
+        let obs = crate::harness::legacy_context::context_events::ToolObservation::new(
             "context.inspect",
             serde_json::json!({ "node_id": "a.txt" }),
             siralos_core::provider::ToolExecutionResult::Success {
@@ -466,7 +470,7 @@ mod tests {
         // yields byte-equal working sets.
         let mut s1 = first.session.expect("s1").clone();
         let mut s2 = second.session.expect("s2").clone();
-        let obs = crate::tool::context_events::ToolObservation::new(
+        let obs = crate::harness::legacy_context::context_events::ToolObservation::new(
             "context.inspect",
             serde_json::json!({ "node_id": "a.txt" }),
             siralos_core::provider::ToolExecutionResult::Success {

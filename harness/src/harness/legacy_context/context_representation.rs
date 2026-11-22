@@ -218,7 +218,7 @@ fn is_hex_digest(value: &str) -> bool {
 /// Mirrors `siralos_core::identity::sha256_hex`.
 #[must_use]
 pub fn content_digest_of(text: &str) -> String {
-    crate::identity::sha256_hex(text.as_bytes())
+    siralos_core::identity::sha256_hex(text.as_bytes())
 }
 
 impl NodeRepresentationSet {
@@ -376,7 +376,7 @@ pub fn representation_store_digest(
         })
         .collect();
     let payload = json!({ "sets": sets });
-    crate::determinism::helpers::digest_artifact_payload(
+    crate::harness::legacy_context::digest::digest_artifact_payload(
         "ContextRepresentationStore",
         1,
         &payload,

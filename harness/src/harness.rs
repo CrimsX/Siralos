@@ -398,6 +398,7 @@ use siralos_core::module::package::{
 use std::path::PathBuf;
 
 mod dispatch;
+pub(crate) mod legacy_context;
 mod loader;
 mod subjects;
 

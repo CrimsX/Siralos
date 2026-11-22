@@ -1924,9 +1924,6 @@ mod loop_tests {
             apply_worker_event(
                 WorkerEvent::Pane(crate::tui::ContextPaneData {
                     lines: vec!["ctx 7%".to_owned()],
-                    counters: Vec::new(),
-                    ring: Vec::new(),
-                    activity: Vec::new(),
                 }),
                 &mut sanitizer,
                 &mut out,
@@ -2528,12 +2525,8 @@ mod loop_tests {
         // because the metrics and the history live here. It arrives with the
         // header, after every event, and once more after the turn settled (the
         // demand tick has run by then).
-        let pane = crate::tui::ContextPaneData {
-            lines: vec!["ctx 3%".to_owned()],
-            counters: Vec::new(),
-            ring: Vec::new(),
-            activity: Vec::new(),
-        };
+        let pane =
+            crate::tui::ContextPaneData { lines: vec!["ctx 3%".to_owned()] };
         let mut session = FakeSession {
             pane: Some(pane.clone()),
             events: vec![ToolLoopEvent::ResponseStarted].into(),
@@ -2580,7 +2573,6 @@ mod loop_tests {
                 cached_tokens: Some(40),
                 provider_millis: 500,
                 context_use: None,
-                context_assembled: None,
             }),
             ..FakeSession::default()
         };

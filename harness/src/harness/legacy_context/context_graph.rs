@@ -355,7 +355,7 @@ pub fn compute_context_graph_digest(graph: &ContextGraph) -> String {
         "nodes": nodes,
         "edges": edges,
     });
-    crate::determinism::helpers::digest_artifact_payload(
+    crate::harness::legacy_context::digest::digest_artifact_payload(
         "ContextGraph",
         1,
         &payload,
@@ -378,7 +378,7 @@ pub struct StaleContextNode {
 /// current digest differing from the bound digest. A binding whose
 /// dependency is absent from `current` is **not** stale — absent
 /// evidence never fabricates staleness. This mirrors the semantics of
-/// `crate::identity::derive_identity_staleness` and the harness replay-only
+/// `siralos_core::identity::derive_identity_staleness` and the harness replay-only
 /// `context::staleness::derive_artifact_staleness` (targeted,
 /// content-addressed), but is implemented locally because that helper treats
 /// missing inputs as stale (`no longer observable`), while this graph treats

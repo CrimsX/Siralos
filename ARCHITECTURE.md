@@ -70,7 +70,7 @@ through the host boundary
 
 **`siralos-core`** — domain-neutral host semantics, with no I/O. Its modules
 are the host's own vocabulary: `composition` (profiles, lock, skills, context
-controls), `context` (the interpretable context architecture), `determinism`
+controls), `context` (context control policies), `determinism`
 (the explicit clock, random and ordering ports), `module` (the host boundary
 and its capability vocabulary), `identity` (canonical artifact digests),
 `language` (language-neutral structural documents and diagnostics),
@@ -85,6 +85,12 @@ sandbox-enforcement boundary.
 
 **`siralos-cli`** — the `siralos` binary and its frontends. It composes the
 coordination seams; it does not own host semantics.
+
+The developer harness (`harness/`, not a workspace member) owns the retired
+context graph family — graph, representation store, scheduler, workspace
+scan, context session, and context tools. Its pinned differential subjects
+and benchmark exercise those implementations directly; no product crate
+depends on them, and the live session reads `LastProjection` instead.
 
 ## The model-facing surfaces
 
@@ -108,9 +114,9 @@ per-action approval, and no delete tool exists (D5). `bash` executes only under
 the pinned Sandbox Runtime where its live canary passes and reports typed
 `sandbox_unavailable` everywhere enforcement is unproven, including all of
 Windows by construction. Undo is a user command (`/undo`, `/undo <id>`,
-`/undo --last`), never a model tool. Further read-only context tools join the
-registry only when the default-off context subsystem is opted in. Permission
-evaluation is allow / ask / deny
+`/undo --last`), never a model tool. The approved-profile context opt-in
+reveals only the TUI's optional context pane; it registers no additional
+model-facing tools. Permission evaluation is allow / ask / deny
 ([ADR 0002](docs/adr/0002-provider-neutral-tool-loop.md),
 [ADR 0004](docs/adr/0004-sandbox-and-permission-boundary.md)).
 

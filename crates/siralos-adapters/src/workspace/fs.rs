@@ -90,7 +90,8 @@ pub(crate) fn capture_file_identity(
 /// Return whether a directory entry is a link-like path that must not be
 /// followed by authority-bearing workspace traversal. Windows junction and
 /// mount-point entries are reparse points even when `is_symlink()` is false.
-pub(crate) fn is_link_or_reparse(metadata: &std::fs::Metadata) -> bool {
+/// Whether this metadata describes a link or reparse point.
+pub fn is_link_or_reparse(metadata: &std::fs::Metadata) -> bool {
     if metadata.file_type().is_symlink() {
         return true;
     }

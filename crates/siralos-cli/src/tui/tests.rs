@@ -476,63 +476,6 @@ mod t4_frame_snapshot_tests {
         rows
     }
 
-    fn pane_fixture() -> ContextPaneData {
-        ContextPaneData {
-            lines: Vec::new(),
-            counters: vec![
-                ("ticks_total".to_owned(), 3),
-                ("coalesced_noop_ticks_total".to_owned(), 0),
-                ("events_total".to_owned(), 3),
-                ("events_dropped_total".to_owned(), 0),
-                ("demand_updates_total".to_owned(), 2),
-                ("promotions_total".to_owned(), 1),
-                ("demotions_total".to_owned(), 0),
-                ("stale_demotions_total".to_owned(), 0),
-                ("pin_quota_demotions_total".to_owned(), 0),
-                ("budget_demotions_total".to_owned(), 0),
-                ("assembled_summary_tokens_total".to_owned(), 300),
-                ("neighbor_stub_tokens_total".to_owned(), 24),
-            ],
-            ring: (1..=3u64)
-                .map(|now| siralos_core::context_metrics::TickRecord {
-                    now,
-                    canonical_event_count: 1,
-                    events_dropped: 0,
-                    tier_counts: siralos_core::context_metrics::TierCounts {
-                        hot: 0,
-                        warm: 0,
-                        cold: 0,
-                        archive: 0,
-                    },
-                    assembled_unique_total: 0,
-                    assembled_summary_total: 0,
-                    stub_total: 0,
-                    demotion_counts:
-                        siralos_core::context_metrics::DemotionKindCounts {
-                            stale: 0,
-                            pin_quota: 0,
-                            budget: 0,
-                        },
-                    promotion_count: 0,
-                })
-                .collect(),
-            activity: vec![
-                ToolActivityEntry {
-                    tool_name: "context.inspect".to_owned(),
-                    status: "success".to_owned(),
-                },
-                ToolActivityEntry {
-                    tool_name: "context.search".to_owned(),
-                    status: "success".to_owned(),
-                },
-                ToolActivityEntry {
-                    tool_name: "workspace.read".to_owned(),
-                    status: "success".to_owned(),
-                },
-            ],
-        }
-    }
-
     #[test]
     fn t4_frame_shell_basic_matches_harness_record() {
         // Mirrors `tui-render.shell-basic`: transcript + input + bottom row,
@@ -742,35 +685,6 @@ mod t4_frame_snapshot_tests {
         assert_eq!(
             frame, buffer_rows,
             "live and headless approval renderers must agree"
-        );
-    }
-
-    #[test]
-    fn t4_frame_context_pane_matches_harness_record() {
-        // Mirrors `tui-render.context-pane`: pane with the metrics
-        // snapshot (counters, 3 ring lines, 3 tool-activity lines).
-        let mut state = TuiState::new();
-        state.transcript_lines = vec![
-            "Siralos received: inspect the workspace".to_owned(),
-            "Tool call: context.inspect a.txt".to_owned(),
-            "Context projection (mode generic)".to_owned(),
-        ];
-        state.input = "what changed".to_owned();
-        state.status = "ready".to_owned();
-        let pane = pane_fixture();
-        let frame = canonical_frame(&state, Some(&pane), 80, 24);
-        assert_eq!(frame.len(), 24);
-        let joined = frame.join("\n");
-        assert!(joined.contains("counters:"));
-        assert!(joined.contains("ticks_total: 3"));
-        assert!(joined.contains("ring (last 8):"));
-        assert!(joined.contains("tools (last 8):"));
-        assert!(joined.contains("context.inspect success"));
-        assert_eq!(frame, canonical_frame(&state, Some(&pane), 80, 24));
-        // OFF (no pane) is byte-identical to the no-pane render.
-        assert_eq!(
-            canonical_frame(&state, None, 80, 24),
-            canonical_frame(&state, None, 80, 24)
         );
     }
 }
@@ -1020,9 +934,6 @@ mod context_pane_tests {
         assert!(joined.contains("Context: not computed"), "{joined}");
         assert!(!joined.contains("Sources:"), "{joined}");
         assert!(!joined.contains("Dropped:"), "{joined}");
-        assert!(pane.counters.is_empty());
-        assert!(pane.ring.is_empty());
-        assert!(pane.activity.is_empty());
     }
 
     #[test]
@@ -2015,15 +1926,8 @@ fn rounded_borders_on_pane_and_palette() {
         "palette should use rounded borders, got: {content:?}"
     );
     // Pane also rounded
-    let pane = ContextPaneData {
-        lines: Vec::new(),
-        counters: CONTEXT_COUNTER_ORDER
-            .iter()
-            .map(|name| (name.to_string(), 0))
-            .collect(),
-        ring: vec![],
-        activity: vec![],
-    };
+    let pane =
+        ContextPaneData { lines: vec!["Context 0/32768 tok (0%)".to_owned()] };
     let buf2 = render_to_buffer_with_pane(&state, Some(&pane), 80, 24);
     let content2: String = buf2.content().iter().map(|c| c.symbol()).collect();
     assert!(content2.contains(" Context "));
@@ -2148,7 +2052,6 @@ fn usage_metrics_format_real_values_and_drop_order() {
             working_maximum: 32_768,
             blocked: false,
         }),
-        context_assembled: None,
     };
     // Owner 2026-10-18: provider/model is the LEFT group, metrics flush
     // right. Wide frame: every segment fits, none drops.
@@ -3300,12 +3203,8 @@ fn off_render_at_80x24_has_no_empty_right_edge_strip() {
     assert_eq!(first_line.len(), 80);
     assert!(first_line.starts_with(&long[..20]));
     // On variant with pane should still fill full width (transcript 40 + pane 40)
-    let pane = crate::tui::ContextPaneData {
-        lines: vec!["ctx 0%".to_owned()],
-        counters: vec![],
-        ring: vec![],
-        activity: vec![],
-    };
+    let pane =
+        crate::tui::ContextPaneData { lines: vec!["ctx 0%".to_owned()] };
     let buf_on =
         crate::tui::render_to_buffer_with_pane(&state, Some(&pane), 80, 24);
     let content_on: String =
