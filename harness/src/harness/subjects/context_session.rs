@@ -476,6 +476,7 @@ pub(in crate::harness) fn tui_render_record(
                     estimated_tokens: total as usize,
                     working_maximum: 4096,
                     blocked: false,
+                    stale: false,
                 }),
             }
         }

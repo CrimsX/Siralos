@@ -193,7 +193,9 @@ pub(super) fn pump_worker(
         stop = false;
         match event {
             // Frontend state, never transcript. `Ready` is ignored by the
-            // shared bridge on purpose, so it is applied here.
+            // shared bridge on purpose, so it is applied here. A turn also
+            // receives project-timing snapshots mid-turn; they update the
+            // footer's context use without ending the relay.
             WorkerEvent::Ready(status) => {
                 apply_status(state, &status);
                 if until == Until::Applied {

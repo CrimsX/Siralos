@@ -456,6 +456,10 @@ impl crate::session_worker::WorkerSession for SessionComposition<'_> {
         self.application.is_responding()
     }
 
+    fn context_use(&self) -> Option<crate::tui::ContextUse> {
+        self.current_context_use()
+    }
+
     fn pane(&self) -> Option<crate::tui::ContextPaneData> {
         let control = match self.context_claim_decision() {
             ContextClaimDecision::Fresh => crate::tui::PaneControl::Live,
@@ -723,19 +727,11 @@ impl crate::session_worker::WorkerSession for SessionComposition<'_> {
         // provider round time accumulate as the session observes rounds,
         // and context use comes from the same `LastProjection` the
         // `/context` inspector and the optional pane render (single source).
-        // A refused Frozen claim suppresses the footer percentage as well:
-        // the data it would describe is not usable.
+        // A refused Frozen claim suppresses the footer percentage; a stale
+        // Pinned claim keeps the percentage and labels it stale even when the
+        // pane is closed.
         let mut metrics = self.session_metrics.clone();
-        metrics.context_use = match self.context_claim_decision() {
-            ContextClaimDecision::Refused { .. } => None,
-            _ => self.application.last_projection().map(|last| {
-                crate::tui::ContextUse {
-                    estimated_tokens: last.request.estimated_tokens,
-                    working_maximum: last.request.pressure.working_maximum,
-                    blocked: last.request.blocked.is_some(),
-                }
-            }),
-        };
+        metrics.context_use = self.current_context_use();
         crate::session_worker::SessionStatus {
             status: "ready".to_owned(),
             provider,
@@ -935,6 +931,24 @@ impl SessionComposition<'_> {
             self.application.last_projection(),
             self.context_control.as_ref(),
         )
+    }
+
+    /// The footer's context use for the CURRENT projection.
+    ///
+    /// The worker compares this between session events and republishes the
+    /// footer only when it changes, so the pane and footer always describe
+    /// the same projection (including mid-turn and held responses).
+    fn current_context_use(&self) -> Option<crate::tui::ContextUse> {
+        let claim = self.context_claim_decision();
+        if matches!(&claim, ContextClaimDecision::Refused { .. }) {
+            return None;
+        }
+        self.application.last_projection().map(|last| crate::tui::ContextUse {
+            estimated_tokens: last.request.estimated_tokens,
+            working_maximum: last.request.pressure.working_maximum,
+            blocked: last.request.blocked.is_some(),
+            stale: matches!(&claim, ContextClaimDecision::Stale { .. }),
+        })
     }
 
     /// Install the trusted-UI prompt used by the opt-in outside request.

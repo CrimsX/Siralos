@@ -392,6 +392,15 @@ pub trait WorkerSession {
     }
     /// The next session event, or `None` when the turn is over.
     fn poll_event(&mut self) -> Option<ToolLoopEvent>;
+    /// The current projection's context use, if any.
+    ///
+    /// The worker publishes the footer snapshot whenever this changes, so the
+    /// pane and footer always describe the same projection. A session that
+    /// does not track projections cheaply can keep the default (which reads
+    /// the full status).
+    fn context_use(&self) -> Option<crate::tui::ContextUse> {
+        self.status().metrics.context_use
+    }
     /// Whether a turn is currently running.
     fn is_responding(&self) -> bool;
     /// A detached pane snapshot for the frontend (decision 167 D1).
@@ -677,6 +686,11 @@ fn run_started_turn<S: WorkerSession>(
     events: &StopAwareEvents<'_>,
     cancel: &CancelFlag,
 ) {
+    // The footer follows the SAME projection the pane renders: publish a
+    // status snapshot only when the projection's context use changes. This is
+    // event-driven (no polling) and keeps a held provider response from
+    // leaving the two surfaces on different projections.
+    let mut published = session.context_use();
     while let Some(event) = session.poll_event() {
         if events.send(WorkerEvent::Session(event)).is_err() {
             break;
@@ -686,6 +700,12 @@ fn run_started_turn<S: WorkerSession>(
         }
         if let Some(pane) = session.pane() {
             let _ = events.send(WorkerEvent::Pane(pane));
+        }
+        let current = session.context_use();
+        if current != published {
+            published = current;
+            let _ =
+                events.send(WorkerEvent::Ready(Box::new(session.status())));
         }
     }
     // If the event relay was stopped, the response may still be active.
@@ -2047,9 +2067,9 @@ mod loop_tests {
 
     use super::{
         ApprovalExchange, CancelFlag, FlushError, FlushOutcome, SessionStatus,
-        WorkerCommand, WorkerEvent, WorkerHandle, WorkerSession,
-        WorkerStopOutcome, run_worker_loop, run_worker_loop_typed,
-        run_worker_loop_with_stop,
+        StopAwareEvents, WorkerCommand, WorkerEvent, WorkerHandle,
+        WorkerSession, WorkerStopOutcome, run_started_turn, run_worker_loop,
+        run_worker_loop_typed, run_worker_loop_with_stop,
     };
     use siralos_core::tool::ToolLoopEvent;
 
@@ -2075,6 +2095,16 @@ mod loop_tests {
         /// that observed provider facts mid-session.
         metrics_after_first_status: Option<crate::tui::SessionMetrics>,
         status_calls: std::cell::Cell<usize>,
+        /// A fixed snapshot returned by every `status()` call (projection
+        /// points in the mid-turn footer test).
+        status_snapshot: Option<SessionStatus>,
+        /// The projection's context use, revealed after this many polls.
+        context_use_snapshot: Option<crate::tui::ContextUse>,
+        context_use_reveal_after_poll: usize,
+        /// Hold the turn before this poll number (1-based), then release when
+        /// the test signals: models a provider holding a response open.
+        block_before_poll: Option<(usize, std::sync::mpsc::Receiver<()>)>,
+        polls: usize,
     }
 
     impl WorkerSession for FakeSession {
@@ -2099,6 +2129,14 @@ mod loop_tests {
             Ok(())
         }
         fn poll_event(&mut self) -> Option<ToolLoopEvent> {
+            self.polls += 1;
+            if let Some((at, _)) = &self.block_before_poll {
+                if self.polls == *at {
+                    if let Some((_, gate)) = self.block_before_poll.take() {
+                        let _ = gate.recv();
+                    }
+                }
+            }
             let next = self.events.pop_front();
             if next.is_none() && !self.stays_responding_after_cancel {
                 self.responding = false;
@@ -2107,6 +2145,13 @@ mod loop_tests {
         }
         fn is_responding(&self) -> bool {
             self.responding
+        }
+        fn context_use(&self) -> Option<crate::tui::ContextUse> {
+            if self.polls < self.context_use_reveal_after_poll {
+                None
+            } else {
+                self.context_use_snapshot
+            }
         }
         fn pane(&self) -> Option<crate::tui::ContextPaneData> {
             self.pane.clone()
@@ -2167,6 +2212,9 @@ mod loop_tests {
             Ok("rebuilt".to_owned())
         }
         fn status(&self) -> SessionStatus {
+            if let Some(snapshot) = &self.status_snapshot {
+                return snapshot.clone();
+            }
             let call = self.status_calls.get() + 1;
             self.status_calls.set(call);
             let metrics = if call > 1 {
@@ -3118,5 +3166,105 @@ mod loop_tests {
 
         command_tx.send(WorkerCommand::Shutdown).expect("shutdown");
         worker.join().expect("worker thread");
+    }
+
+    #[test]
+    fn a_mid_turn_projection_publishes_the_footer_before_the_response() {
+        // The local-provider shape: the projection for request two is built
+        // and published while the provider still holds the response open.
+        // Drive the REAL turn emitter with a session whose second poll blocks
+        // on the test's gate; nothing here polls or sleeps.
+        let (release_tx, gate) = std::sync::mpsc::channel();
+        let (event_tx, event_rx) = std::sync::mpsc::sync_channel(64);
+        let status = SessionStatus {
+            status: "fake status".to_owned(),
+            provider: Some("fake".to_owned()),
+            model: Some("fake-model".to_owned()),
+            endpoint: None,
+            protocol: "openai-completions".to_owned(),
+            credential_display: None,
+            credential_resolved: false,
+            live_model_switchable: true,
+            metrics: crate::tui::SessionMetrics {
+                context_use: Some(crate::tui::ContextUse {
+                    estimated_tokens: 25_900,
+                    working_maximum: 32_768,
+                    blocked: false,
+                    stale: true,
+                }),
+                ..crate::tui::SessionMetrics::default()
+            },
+            startup_notices: Vec::new(),
+        };
+        let mut session = FakeSession {
+            events: vec![
+                ToolLoopEvent::ContextPressure {
+                    state: "warn".to_owned(),
+                    estimated_tokens: 25_900,
+                    working_maximum: 32_768,
+                },
+                ToolLoopEvent::ResponseStarted,
+            ]
+            .into(),
+            pane: Some(crate::tui::ContextPaneData {
+                lines: vec!["Context 25900/32768 tok (79%)".to_owned()],
+            }),
+            status_snapshot: Some(status),
+            context_use_snapshot: Some(crate::tui::ContextUse {
+                estimated_tokens: 25_900,
+                working_maximum: 32_768,
+                blocked: false,
+                stale: true,
+            }),
+            context_use_reveal_after_poll: 1,
+            block_before_poll: Some((2, gate)),
+            ..FakeSession::default()
+        };
+        let cancel = CancelFlag::new();
+        let handle = std::thread::spawn(move || {
+            let stop = std::sync::atomic::AtomicBool::new(false);
+            let events = StopAwareEvents { inner: &event_tx, stop: &stop };
+            run_started_turn(&mut session, &events, &cancel);
+        });
+
+        let mut pane_seen = false;
+        let mut ready = None;
+        while let Ok(event) =
+            event_rx.recv_timeout(std::time::Duration::from_secs(2))
+        {
+            match event {
+                WorkerEvent::Pane(_) => pane_seen = true,
+                WorkerEvent::Ready(status) => {
+                    ready = Some(*status);
+                    break;
+                }
+                _ => {}
+            }
+        }
+        assert!(pane_seen, "the pane is published at the projection point");
+        let status = ready.expect(
+            "the footer snapshot must arrive before the provider response",
+        );
+        // Render the footer from exactly the snapshot the frontend applies.
+        let row = crate::tui::compose_bottom_row(
+            80,
+            Some("fake"),
+            Some("fake-model"),
+            &status.metrics,
+        );
+        let footer: String =
+            row.spans.iter().map(|span| span.content.as_ref()).collect();
+        assert!(
+            footer.contains("ctx 79% (stale)"),
+            "the footer must label the stale Pinned claim with the pane closed: {footer}"
+        );
+        assert!(
+            footer.ends_with("ctx 79% (stale)"),
+            "the context segment is last: {footer}"
+        );
+
+        // The response is still held here; release it and let the turn end.
+        release_tx.send(()).expect("release");
+        handle.join().expect("worker thread");
     }
 }

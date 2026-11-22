@@ -2002,6 +2002,7 @@ fn status_usage_readout_present_and_absent() {
             estimated_tokens: 0,
             working_maximum: 32_768,
             blocked: false,
+            stale: false,
         }),
         ..SessionMetrics::default()
     };
@@ -2017,6 +2018,7 @@ fn status_usage_readout_present_and_absent() {
             estimated_tokens: 25_900,
             working_maximum: 32_768,
             blocked: false,
+            stale: false,
         }),
         ..SessionMetrics::default()
     };
@@ -2029,6 +2031,7 @@ fn status_usage_readout_present_and_absent() {
             estimated_tokens: 35_000,
             working_maximum: 32_768,
             blocked: true,
+            stale: false,
         }),
         ..SessionMetrics::default()
     };
@@ -2038,6 +2041,20 @@ fn status_usage_readout_present_and_absent() {
         blocked_text.contains("ctx 107% (not sent)"),
         "got {blocked_text}"
     );
+    // A stale Pinned claim keeps the percentage and labels it, even when the
+    // optional pane is closed (the footer is the only surface left).
+    let stale = SessionMetrics {
+        context_use: Some(ContextUse {
+            estimated_tokens: 25_900,
+            working_maximum: 32_768,
+            blocked: false,
+            stale: true,
+        }),
+        ..SessionMetrics::default()
+    };
+    let stale_text =
+        bottom_text(&compose_bottom_row(80, Some("p"), Some("m"), &stale));
+    assert!(stale_text.contains("ctx 79% (stale)"), "got {stale_text}");
 }
 
 #[test]
@@ -2051,6 +2068,7 @@ fn usage_metrics_format_real_values_and_drop_order() {
             estimated_tokens: 11_796,
             working_maximum: 32_768,
             blocked: false,
+            stale: false,
         }),
     };
     // Owner 2026-10-18: provider/model is the LEFT group, metrics flush
@@ -2094,6 +2112,7 @@ fn usage_metrics_format_real_values_and_drop_order() {
             estimated_tokens: 16_384,
             working_maximum: 32_768,
             blocked: false,
+            stale: false,
         }),
         ..SessionMetrics::default()
     };

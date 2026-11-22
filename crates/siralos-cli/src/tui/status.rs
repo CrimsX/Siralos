@@ -44,7 +44,7 @@ fn civil_from_days(z: i64) -> (i32, u32, u32) {
 }
 
 /// The last projected request's estimated input against its working budget,
-/// plus whether that request was blocked (never sent).
+/// plus whether that request was blocked (never sent) or its control is stale.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ContextUse {
     /// Estimated provider-visible tokens of the last projected request.
@@ -53,6 +53,8 @@ pub struct ContextUse {
     pub working_maximum: i64,
     /// Whether the projection blocked the provider call.
     pub blocked: bool,
+    /// Whether the applied Pinned control reports the claim as stale.
+    pub stale: bool,
 }
 
 /// Session usage observation for the bottom row (display only).
@@ -136,6 +138,12 @@ impl SessionMetrics {
     #[must_use]
     pub fn context_blocked(&self) -> bool {
         self.context_use.is_some_and(|usage| usage.blocked)
+    }
+
+    /// Whether the applied Pinned control marks the last claim stale.
+    #[must_use]
+    pub fn context_stale(&self) -> bool {
+        self.context_use.is_some_and(|usage| usage.stale)
     }
 
     /// Add one observed provider round to the session totals.
@@ -252,6 +260,10 @@ pub fn compose_bottom_row(
     let ctx = metrics.context_percent().map(|pct| {
         if metrics.context_blocked() {
             format!("ctx {pct}% (not sent)")
+        } else if metrics.context_stale() {
+            // The pane may be closed: the footer alone must label a stale
+            // Pinned claim.
+            format!("ctx {pct}% (stale)")
         } else {
             format!("ctx {pct}%")
         }
