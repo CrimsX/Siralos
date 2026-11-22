@@ -331,7 +331,7 @@ pub(super) fn dispatch_tui_command(
             // terminal and the worker replacement. A direct dispatch has no
             // picker and must not pretend to change anything.
             let rendered = sanitize_for_display(
-                "permissions can only be changed between turns in the interactive Windows --permissions session\n",
+                "permissions can be changed with /permissions between turns in the Windows interactive session\n",
             );
             let _ = sink.write_all(rendered.as_bytes());
         }
@@ -726,7 +726,33 @@ fn reopen_session_permissions(
     pane: &Rc<RefCell<Option<crate::tui::ContextPaneData>>>,
     sink: &mut crate::tui::TuiSink,
     pending_submits: &mut VecDeque<String>,
+    progress: &mut dyn FnMut() -> bool,
+    reasoning: &mut dyn FnMut(&str),
 ) -> Result<(), InteractiveError> {
+    // A scoped composition refuses an approved replay profile before it
+    // starts. Detect that HERE, before the picker and before any queued
+    // prompt is cancelled or the current worker is stopped, so the replay
+    // session stays alive (and still answers /context).
+    if scope.is_none() {
+        let answer = ask_worker(
+            worker.source(),
+            sink,
+            state,
+            pane,
+            progress,
+            reasoning,
+            WorkerCommand::ScopedPermissionsCheck,
+            Until::Answer,
+        )?;
+        if let Some(WorkerEvent::Report(message)) = answer {
+            if !message.is_empty() {
+                let rendered = sanitize_for_display(&format!("{message}\n"));
+                sink.write_all(rendered.as_bytes())
+                    .map_err(InteractiveError::Io)?;
+                return Ok(());
+            }
+        }
+    }
     let selected = {
         let mut terminal = terminal.borrow_mut();
         match scope.as_ref() {
@@ -827,10 +853,12 @@ fn reopen_session_permissions(
     _pane: &Rc<RefCell<Option<crate::tui::ContextPaneData>>>,
     sink: &mut crate::tui::TuiSink,
     _pending_submits: &mut VecDeque<String>,
+    _progress: &mut dyn FnMut() -> bool,
+    _reasoning: &mut dyn FnMut(&str),
 ) -> Result<(), InteractiveError> {
     let _ = sink.write_all(
         sanitize_for_display(
-            "permissions: available only in the interactive Windows --permissions session\n",
+            "permissions: the Read picker is available only in the Windows interactive session\n",
         )
         .as_bytes(),
     );
@@ -1628,6 +1656,8 @@ fn run_interactive_tui_inner(
                         &pane_cache,
                         &mut sink,
                         &mut pending_submits,
+                        &mut progress,
+                        &mut reasoning_sink,
                     )?;
                     draw_now();
                     continue;

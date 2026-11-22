@@ -94,6 +94,10 @@ pub enum WorkerCommand {
     UiPreview(String),
     /// Resolve and project the current UI panel snapshot.
     PanelsReport,
+    /// Report why this session cannot be replaced by a Read-only scoped
+    /// worker, or an empty report when it can. The check must run before the
+    /// frontend cancels queued prompts or stops the current worker.
+    ScopedPermissionsCheck,
     /// Stop: flush the recordings exactly once and exit the loop.
     Shutdown,
 }
@@ -405,6 +409,14 @@ pub trait WorkerSession {
     fn is_responding(&self) -> bool;
     /// A detached pane snapshot for the frontend (decision 167 D1).
     fn pane(&self) -> Option<crate::tui::ContextPaneData>;
+    /// Why a Read-only scoped replacement is unavailable for this session.
+    ///
+    /// `/permissions` checks this BEFORE cancelling queued prompts or
+    /// stopping the current worker. `None` means a scoped replacement is
+    /// allowed.
+    fn scoped_replacement_refusal(&self) -> Option<String> {
+        None
+    }
     /// The projection report behind `/context`.
     fn context_report(&self) -> String;
     /// The tool projection report behind `/tools`.
@@ -826,6 +838,13 @@ fn run_worker_loop_with_stop<S: WorkerSession>(
                 let panels = session.panels_report();
                 let _ = events.send(WorkerEvent::Panels(Box::new(panels)));
             }
+            WorkerCommand::ScopedPermissionsCheck => {
+                // Empty = allowed; the explanation itself when refused, so
+                // the frontend can show it locally without guessing.
+                let report =
+                    session.scoped_replacement_refusal().unwrap_or_default();
+                let _ = events.send(WorkerEvent::Report(report));
+            }
             WorkerCommand::SetModel(model) => {
                 match session.set_model(&model) {
                     // No report of its own: the frontend owns the profile
@@ -944,6 +963,7 @@ impl WorkerHandle {
             | WorkerCommand::ContextReport
             | WorkerCommand::ToolsReport
             | WorkerCommand::PanelsReport
+            | WorkerCommand::ScopedPermissionsCheck
             | WorkerCommand::Rebuild
             | WorkerCommand::Reload
             | WorkerCommand::ModelsFetch
@@ -2104,6 +2124,9 @@ mod loop_tests {
         /// Hold the turn before this poll number (1-based), then release when
         /// the test signals: models a provider holding a response open.
         block_before_poll: Option<(usize, std::sync::mpsc::Receiver<()>)>,
+        /// Why a scoped replacement is refused, when the scripted session
+        /// models an approved replay profile.
+        scoped_refusal: Option<String>,
         polls: usize,
     }
 
@@ -2155,6 +2178,9 @@ mod loop_tests {
         }
         fn pane(&self) -> Option<crate::tui::ContextPaneData> {
             self.pane.clone()
+        }
+        fn scoped_replacement_refusal(&self) -> Option<String> {
+            self.scoped_refusal.clone()
         }
         fn context_report(&self) -> String {
             "context".to_owned()
@@ -2950,6 +2976,31 @@ mod loop_tests {
         );
         assert!(events.contains(&WorkerEvent::Report("context".to_owned())));
         assert!(events.contains(&WorkerEvent::Report("tools".to_owned())));
+    }
+
+    #[test]
+    fn a_scoped_permissions_check_reports_locally_and_context_survives() {
+        let mut session = FakeSession {
+            scoped_refusal: Some(
+                "permissions: not applied: replay is unavailable".to_owned(),
+            ),
+            ..FakeSession::default()
+        };
+        let events = run(
+            vec![
+                WorkerCommand::ScopedPermissionsCheck,
+                WorkerCommand::ContextReport,
+            ],
+            &mut session,
+            &CancelFlag::new(),
+        );
+        assert!(events.contains(&WorkerEvent::Report(
+            "permissions: not applied: replay is unavailable".to_owned()
+        )));
+        assert!(
+            events.contains(&WorkerEvent::Report("context".to_owned())),
+            "the same session still answers /context: {events:?}"
+        );
     }
 
     #[test]

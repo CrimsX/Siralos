@@ -190,7 +190,7 @@ fn print_usage() -> ExitCode {
          \x20   -V, --version   Print the version\n\
          \x20       --stdio     Force the stdio frontend even when stdout is a TTY (default is TUI on TTY, stdio silently otherwise; blocking provider rounds freeze the redraw — documented T1 limitation)\n\
          \x20       --permissions\n\
-         \x20                   On Windows, open the Workspace Read permissions picker and start a scoped one-run session\n\
+         \x20                   On Windows, open the Workspace Read permissions picker and start a scoped one-run session (also /permissions in the TUI)\n\
          \x20   -p, --print <prompt>\n\
          \x20                   Send one prompt, print the answer, and exit without an interactive frontend\n\
          \x20       --json      With --print, emit one structured record instead of the answer text\n\

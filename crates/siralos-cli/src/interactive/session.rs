@@ -456,6 +456,19 @@ impl crate::session_worker::WorkerSession for SessionComposition<'_> {
         self.application.is_responding()
     }
 
+    fn scoped_replacement_refusal(&self) -> Option<String> {
+        // A scoped composition refuses replay before it starts (the provider
+        // would otherwise have no live route). Detect the same condition here
+        // so `/permissions` leaves this session intact instead of stopping it.
+        if matches!(self.live_provider, SessionProvider::Replay(_)) {
+            return Some(
+                "permissions: not applied: this approved replay profile cannot start a Read-only scoped session; the current session is unchanged and /context still answers"
+                    .to_owned(),
+            );
+        }
+        None
+    }
+
     fn context_use(&self) -> Option<crate::tui::ContextUse> {
         self.current_context_use()
     }

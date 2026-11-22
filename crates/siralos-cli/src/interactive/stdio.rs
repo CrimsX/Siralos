@@ -789,7 +789,7 @@ where
             writer
                 .borrow_mut()
                 .write_all(
-                    b"permissions: available only in the interactive Windows --permissions session\n",
+                    b"permissions: the Read picker is available only in the Windows interactive session\n",
                 )
                 .map_err(InteractiveError::Io)?;
         }

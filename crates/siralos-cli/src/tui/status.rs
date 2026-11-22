@@ -258,14 +258,19 @@ pub fn compose_bottom_row(
         droppable.push(format!("cache {cache}%"));
     }
     let ctx = metrics.context_percent().map(|pct| {
+        let mut notes = Vec::new();
         if metrics.context_blocked() {
-            format!("ctx {pct}% (not sent)")
-        } else if metrics.context_stale() {
+            notes.push("not sent");
+        }
+        if metrics.context_stale() {
             // The pane may be closed: the footer alone must label a stale
             // Pinned claim.
-            format!("ctx {pct}% (stale)")
-        } else {
+            notes.push("stale");
+        }
+        if notes.is_empty() {
             format!("ctx {pct}%")
+        } else {
+            format!("ctx {pct}% ({})", notes.join(", "))
         }
     });
     let mut mid = loop {

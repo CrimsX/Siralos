@@ -1936,7 +1936,7 @@ fn rounded_borders_on_pane_and_palette() {
 }
 
 #[test]
-fn permissions_palette_entry_shows_the_windows_qualifier() {
+fn permissions_palette_entry_points_at_the_command() {
     let mut state = TuiState::new();
     state.input = "/per".to_owned();
     state.update_palette();
@@ -1944,8 +1944,8 @@ fn permissions_palette_entry_shows_the_windows_qualifier() {
     let content: String =
         buf.content().iter().map(|cell| cell.symbol()).collect();
     assert!(
-        content.contains("Windows --permissions"),
-        "the palette must show the qualified entry: {content}"
+        content.contains("Change workspace Read rules"),
+        "the palette must describe the ordinary-session command: {content}"
     );
 }
 
@@ -2055,6 +2055,23 @@ fn status_usage_readout_present_and_absent() {
     let stale_text =
         bottom_text(&compose_bottom_row(80, Some("p"), Some("m"), &stale));
     assert!(stale_text.contains("ctx 79% (stale)"), "got {stale_text}");
+    // Both notes apply when a refused/blocked projection is also a stale
+    // Pinned claim: neither label may hide the other.
+    let both = SessionMetrics {
+        context_use: Some(ContextUse {
+            estimated_tokens: 35_000,
+            working_maximum: 32_768,
+            blocked: true,
+            stale: true,
+        }),
+        ..SessionMetrics::default()
+    };
+    let both_text =
+        bottom_text(&compose_bottom_row(80, Some("p"), Some("m"), &both));
+    assert!(
+        both_text.contains("ctx 107% (not sent, stale)"),
+        "got {both_text}"
+    );
 }
 
 #[test]

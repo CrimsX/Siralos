@@ -165,9 +165,10 @@ an already-authorized handle instead of a reconstructed pathname. The workspace
 lint stays `forbid`, the exception is one file at `deny`, and the architecture
 check enforces the crate, the value, the path, the Windows gate, and a `SAFETY:`
 note per unsafe block. The handle-bound read, listing, and search adapters are
-the Windows production surface for the one-run `siralos --permissions` scoped
-session; ordinary launches keep the name-based read routes and the limits
-described above.
+the Windows production surface for the one-run scoped session started by
+`siralos --permissions` or by `/permissions` inside the interactive TUI;
+ordinary launches keep the name-based read routes and the limits described
+above.
 
 ## Instructions, knowledge, and security authority (ADR 0017)
 

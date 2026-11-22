@@ -522,11 +522,16 @@ fn picker_layout(area: Rect, picker: &PermissionsPicker) -> PickerLayout {
     let inner = picker_block().inner(area);
     let inner_width = usize::from(inner.width);
     let mut header_rows: Vec<String> = Vec::new();
+    let consequence = if picker.session_reopen() {
+        "Enter applies changes in a fresh Read-only conversation; unchanged keeps this conversation."
+    } else {
+        "Applying starts a fresh Read-only conversation."
+    };
     for text in [
         "Check to allow Read; unchecked denies this run.",
         "Folders cover their contents.",
         "Only immediate entries; Edit and commands are off.",
-        "Applying starts a fresh Read-only conversation.",
+        consequence,
     ] {
         header_rows.extend(wrap_line_to_width(text, inner_width));
     }
@@ -1203,7 +1208,7 @@ mod tests {
     }
 
     #[test]
-    fn session_picker_warns_only_after_a_change() {
+    fn session_picker_explains_unchanged_and_changed_apply() {
         let root = fixture();
         let current = ReadPolicy::allow_all();
         let mut picker =
@@ -1218,8 +1223,10 @@ mod tests {
             .expect("draw");
         let before = normalized_content(&frame_rows(&terminal));
         assert!(
-            before.contains("Applying starts a fresh Read-only conversation."),
-            "the consequence must be explained before Apply: {before}"
+            before.contains(
+                "Enter applies changes in a fresh Read-only conversation; unchanged keeps this conversation."
+            ),
+            "an unchanged Apply keeps this conversation: {before}"
         );
         assert!(before.contains("Enter apply"));
         assert!(before.contains("Esc return"));
@@ -1232,7 +1239,9 @@ mod tests {
             .expect("draw");
         let after = normalized_content(&frame_rows(&terminal));
         assert!(
-            after.contains("Applying starts a fresh Read-only conversation."),
+            after.contains(
+                "Enter applies changes in a fresh Read-only conversation; unchanged keeps this conversation."
+            ),
             "{after}"
         );
         picker.truncated = true;
@@ -1771,8 +1780,9 @@ mod tests {
             "the selected nested checkbox must stay visible: {rows:?}"
         );
         assert!(
-            content
-                .contains("Applying starts a fresh Read-only conversation."),
+            content.contains(
+                "Enter applies changes in a fresh Read-only conversation; unchanged keeps this conversation."
+            ),
             "the explanation must stay visible: {content:?}"
         );
         assert!(
@@ -2105,8 +2115,9 @@ mod tests {
             "the changed checkbox must stay visible: {rows:?}"
         );
         assert!(
-            content
-                .contains("Applying starts a fresh Read-only conversation."),
+            content.contains(
+                "Enter applies changes in a fresh Read-only conversation; unchanged keeps this conversation."
+            ),
             "the explanation must stay visible: {content:?}"
         );
         assert!(

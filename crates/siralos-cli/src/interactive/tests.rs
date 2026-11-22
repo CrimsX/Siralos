@@ -3347,6 +3347,76 @@ fn a_replayed_round_populates_the_footer_metrics_without_inventing_time() {
     let _ = remove_dir_all(root);
 }
 #[test]
+fn an_approved_replay_session_refuses_scoped_permissions_but_keeps_context() {
+    // The frontend asks this BEFORE it cancels queued prompts or stops the
+    // worker. A replay session must report the incompatibility locally and
+    // remain intact: its conversation and /context still answer.
+    use crate::session_worker::WorkerSession;
+    use siralos_adapters::replay_store::write_replay_store;
+    use siralos_core::determinism::{
+        ProviderResponseIdentity, ReplayRecording,
+    };
+
+    let root = temporary_directory("scoped-replay-refusal-live");
+    write(
+        root.join("siralos.toml"),
+        "[profile]\nname = \"default\"\nprovider = \"example-vendor\"\nmodel = \"example/model-a\"\nprotocol = \"openai-completions\"\nreplay = true\n",
+    )
+    .expect("profile");
+    let config = write_test_profile_approval(&root);
+    let body = r#"{"choices":[{"message":{"content":"hello back"}}]}"#;
+    let recs = vec![ReplayRecording {
+        identity: ProviderResponseIdentity {
+            provider_id: "example-vendor".to_owned(),
+            model: "example/model-a".to_owned(),
+            status: Some(200),
+            body_sha256: siralos_core::identity::sha256_hex(body.as_bytes()),
+            body_bytes: body.len() as u64,
+            observed_at_ms: Some(1000),
+            input_tokens: None,
+            output_tokens: None,
+            cached_tokens: None,
+        },
+        body: body.to_owned(),
+        request_sha256: None,
+    }];
+    let store_path = root.join(".siralos").join("replay-store.json");
+    std::fs::create_dir_all(store_path.parent().expect("parent"))
+        .expect("mkdir");
+    write_replay_store(&store_path, &recs).expect("write");
+
+    compose_session(
+        InteractiveOptions {
+            workspace_root: Some(&root),
+            config_path: Some(&config),
+        },
+        |mut session| {
+            session.send_prompt("hello").expect("replay prompt");
+            while session.poll_event().is_some() {}
+
+            let refusal = session
+                .scoped_replacement_refusal()
+                .expect("a replay session must refuse a scoped replacement");
+            assert!(
+                refusal.contains("cannot start a Read-only scoped session"),
+                "{refusal}"
+            );
+            assert!(
+                refusal.contains("current session is unchanged"),
+                "{refusal}"
+            );
+            assert!(refusal.contains("/context still answers"), "{refusal}");
+
+            // The SAME session, after the check, still answers /context.
+            let report = session.context_report();
+            assert!(!report.is_empty(), "the inspector must answer");
+        },
+    )
+    .expect("compose");
+    let _ = remove_dir_all(root);
+}
+
+#[test]
 fn a_multi_round_tool_turn_accumulates_every_round_of_usage() {
     // The multi-round attribution gate (decision 181 §4): two provider
     // rounds completing within one poll would leave the take-once cell
@@ -4867,7 +4937,7 @@ fn stdio_permissions_is_a_local_refusal() {
     let output = run("/permissions\n/exit\n", &root, None);
     assert!(
         output.contains(
-            "available only in the interactive Windows --permissions session"
+            "the Read picker is available only in the Windows interactive session"
         ),
         "{output:?}"
     );
