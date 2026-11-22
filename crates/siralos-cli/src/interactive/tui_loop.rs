@@ -696,13 +696,20 @@ pub(super) fn resume_suspended_turn(
     Ok(())
 }
 
-/// Reopen the workspace Read picker between turns and replace the scoped
-/// worker when the user changes at least one row.
+/// Reopen the workspace Read picker and, on explicit Apply, replace the
+/// scoped worker with a fresh Read-only conversation.
+///
+/// From an ordinary (unscoped) TUI session, `/permissions` now opens the same
+/// picker the `--permissions` entry uses; Apply always enters scoped mode,
+/// even when every entry stays checked, and Esc returns to the existing
+/// conversation. When reopening an already scoped session, unchanged choices
+/// keep the current worker and conversation (the existing behavior).
 ///
 /// The picker borrows the live terminal, so it uses the same input owner and
-/// draw path as the picker that starts the session. A changed policy stops and
-/// joins the old worker first, clears the model-visible conversation, then
-/// composes a fresh scoped worker with the merged policy.
+/// draw path as the picker that starts the session. A replacement stops and
+/// joins the old worker first, clears the model-visible conversation and any
+/// queued submission, then composes a fresh scoped worker with the merged
+/// policy.
 #[cfg(windows)]
 #[allow(clippy::too_many_arguments)]
 fn reopen_session_permissions(
@@ -720,22 +727,19 @@ fn reopen_session_permissions(
     sink: &mut crate::tui::TuiSink,
     pending_submits: &mut VecDeque<String>,
 ) -> Result<(), InteractiveError> {
-    let Some(current) = scope.as_ref() else {
-        let _ = sink.write_all(
-            sanitize_for_display(
-                "permissions: available only in the interactive Windows --permissions session\n",
-            )
-            .as_bytes(),
-        );
-        return Ok(());
-    };
     let selected = {
         let mut terminal = terminal.borrow_mut();
-        crate::interactive::pick_session_permissions(
-            &mut terminal,
-            workspace_root,
-            &current.policy,
-        )
+        match scope.as_ref() {
+            Some(current) => crate::interactive::pick_session_permissions(
+                &mut terminal,
+                workspace_root,
+                &current.policy,
+            ),
+            None => crate::interactive::pick_new_scope_permissions(
+                &mut terminal,
+                workspace_root,
+            ),
+        }
     };
     let selected = match selected {
         Ok(selected) => selected,
@@ -800,7 +804,7 @@ fn reopen_session_permissions(
     *worker = WorkerGuard::new(source);
     *scope = Some(new_scope);
     state.borrow_mut().push_line(format!(
-        "Read permissions updated: {denied_items} item(s) denied; new model conversation"
+        "Read permissions applied: {denied_items} item(s) denied; fresh Read-only conversation (Edit and commands off)"
     ));
     Ok(())
 }

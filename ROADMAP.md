@@ -1843,9 +1843,36 @@ benchmark unchanged. `format_context_audit` and the legacy pane helpers were
 deleted with their own tests. ARCHITECTURE.md and the profile
 `context_system` comments now describe the pane-only opt-in.
 
+Finished the Phase 5 footer fix. The worker now republishes the footer
+snapshot whenever the current projection's context use changes
+(`WorkerSession::context_use`), event-driven and deduplicated, so the pane and
+footer always describe the same `LastProjection` during a turn, including a
+provider response that is still streaming. A stale Pinned claim keeps its
+percentage with a visible `(stale)` label even when the pane is closed; a
+refused Frozen claim suppresses the footer percentage entirely. Observed with
+a local provider holding its second response open: before release the pane
+read `Context 1131/32768 tok (3%)` / `Pressure: normal` and the footer read
+`ctx 3%`; after release `/context` reported 1192 tokens at normal (4%) and the
+footer agreed at `ctx 4%`.
+
+Made `/permissions` work from the ordinary Windows TUI. The command now opens
+the same picker the `--permissions` entry uses, seeded allow-all, with the
+explanation `Applying starts a fresh Read-only conversation.` and `Edit and
+commands are off.` before Apply; Esc returns to the existing conversation,
+and an explicit Apply enters scoped mode even when every entry is checked.
+Reopening `/permissions` inside an already scoped session keeps the existing
+unchanged-Apply behavior (no worker replacement). Observed in a disposable
+folder with plain `siralos`: denying `private.txt` and applying produced the
+fresh-conversation banner and the `read scope active: 1 item(s) denied; Edit
+off` notice; the first post-apply provider request carried only `read
+private.txt` (no earlier `hello old` prompt or answer), the private read was
+denied with `Path is denied by the Host read policy.`, and the public read
+succeeded with `PUBLIC-MARKER` content. `--permissions` still starts directly
+at the picker, and the outside-file Read approval popup is unchanged.
+
 _Verification._ `npm run check` passes end to end on this tree (siralos-adapters
-521 with 1 ignored, domain-conformance 28, siralos-cli 511, siralos-core 608,
-siralos-harness 244 with 2 ignored — 1,912 passed, 3 ignored, 0 failed), and
+521 with 1 ignored, domain-conformance 28, siralos-cli 513, siralos-core 608,
+siralos-harness 244 with 2 ignored — 1,914 passed, 3 ignored, 0 failed), and
 `npm run check:differential` holds **351/351 applicable required** v92 parity
 with four explicit platform skips and one accepted informational deviation.
 

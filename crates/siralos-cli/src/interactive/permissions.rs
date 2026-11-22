@@ -280,12 +280,6 @@ impl PermissionsPicker {
         self.choices.values().any(|choice| choice.read != choice.seeded)
     }
 
-    /// Whether the picker should show the fresh-conversation warning.
-    #[must_use]
-    pub fn warns_fresh_conversation(&self) -> bool {
-        self.session_reopen && self.changed()
-    }
-
     /// Whether this picker is the in-session `/permissions` reopen.
     #[must_use]
     pub fn session_reopen(&self) -> bool {
@@ -531,19 +525,14 @@ fn picker_layout(area: Rect, picker: &PermissionsPicker) -> PickerLayout {
     for text in [
         "Check to allow Read; unchecked denies this run.",
         "Folders cover their contents.",
-        "Only immediate entries; Edit is off.",
+        "Only immediate entries; Edit and commands are off.",
+        "Applying starts a fresh Read-only conversation.",
     ] {
         header_rows.extend(wrap_line_to_width(text, inner_width));
     }
     header_rows.push(directory_header(&picker.directory_label(), inner_width));
     if let Some(notice) = picker.notice {
         header_rows.extend(wrap_line_to_width(notice, inner_width));
-    }
-    if picker.warns_fresh_conversation() {
-        header_rows.extend(wrap_line_to_width(
-            "Applying changes starts a fresh model conversation.",
-            inner_width,
-        ));
     }
     let mut warning_rows: Vec<String> = Vec::new();
     if picker.truncated {
@@ -870,6 +859,28 @@ pub fn pick_session_permissions(
     }
 }
 
+/// Open the picker from an ordinary (unscoped) session.
+///
+/// Explicit Apply always returns the policy, even when every entry stays
+/// checked: entering the fresh Read-only conversation is the user's decision.
+/// Esc returns `None` and the caller keeps the current conversation.
+pub fn pick_new_scope_permissions(
+    terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
+    root: &Path,
+) -> Result<Option<ReadPolicy>, InteractiveError> {
+    let mut picker = PermissionsPicker::from_workspace(root)
+        .map_err(InteractiveError::Permissions)?;
+    match run_picker_loop(terminal, &mut picker)? {
+        PickerAction::Apply => {
+            picker.policy().map(Some).map_err(InteractiveError::Permissions)
+        }
+        PickerAction::Cancel => Ok(None),
+        PickerAction::Continue => {
+            unreachable!("the picker loop only returns apply or cancel")
+        }
+    }
+}
+
 /// Run the interactive picker. `None` means the user cancelled.
 pub fn run_permissions_picker(
     root: &Path,
@@ -1047,7 +1058,6 @@ mod tests {
         assert!(seeded.contains(&("public.txt".to_owned(), true)));
         assert!(seeded.contains(&("private-dir".to_owned(), false)));
         assert!(!picker.changed());
-        assert!(!picker.warns_fresh_conversation());
         assert!(
             picker
                 .policy_from_changes(&current)
@@ -1064,7 +1074,6 @@ mod tests {
             .expect("private row");
         picker.toggle();
         assert!(picker.changed());
-        assert!(picker.warns_fresh_conversation());
         let merged = picker
             .policy_from_changes(&current)
             .expect("merge")
@@ -1208,7 +1217,10 @@ mod tests {
             })
             .expect("draw");
         let before = normalized_content(&frame_rows(&terminal));
-        assert!(!before.contains("fresh model conversation"));
+        assert!(
+            before.contains("Applying starts a fresh Read-only conversation."),
+            "the consequence must be explained before Apply: {before}"
+        );
         assert!(before.contains("Enter apply"));
         assert!(before.contains("Esc return"));
 
@@ -1220,9 +1232,7 @@ mod tests {
             .expect("draw");
         let after = normalized_content(&frame_rows(&terminal));
         assert!(
-            after.contains(
-                "Applying changes starts a fresh model conversation."
-            ),
+            after.contains("Applying starts a fresh Read-only conversation."),
             "{after}"
         );
         picker.truncated = true;
@@ -1449,6 +1459,46 @@ mod tests {
                 .any(|row| row.contains("Folders cover their contents.")),
             "the folder explanation must be visible: {rows:?}"
         );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn ordinary_picker_applies_even_with_every_entry_checked() {
+        // The ordinary TUI's /permissions path seeds from the allow-all
+        // workspace and uses `policy()` on Apply: the explicit Apply enters a
+        // Read-only scoped conversation even when nothing was toggled, unlike
+        // the reopen path's `policy_from_changes` (None = keep the worker).
+        let root = fixture();
+        let picker = PermissionsPicker::from_workspace(&root).expect("picker");
+        assert!(picker.entries().iter().all(|entry| entry.read));
+        assert_eq!(picker.denied_count(), 0);
+        let policy = picker.policy().expect("explicit Apply policy");
+        assert!(matches!(
+            policy.decide(
+                &WorkspaceRelativePath::parse("private.txt").expect("path"),
+                true
+            ),
+            PermissionDecision::Allow
+        ));
+        assert!(
+            picker
+                .policy_from_changes(&policy)
+                .expect("unchanged reopen merge")
+                .is_none(),
+            "an unchanged reopen keeps its worker; explicit first Apply does not"
+        );
+
+        let mut terminal =
+            Terminal::new(TestBackend::new(80, 24)).expect("terminal");
+        draw_picker_test(&mut terminal, &picker);
+        let content = normalized_content(&frame_rows(&terminal));
+        assert!(
+            content
+                .contains("Applying starts a fresh Read-only conversation."),
+            "the consequence must be explained before Apply: {content}"
+        );
+        assert!(content.contains("Edit and commands are off."), "{content}");
+        assert!(content.contains("Enter start Esc cancel"), "{content}");
         let _ = fs::remove_dir_all(&root);
     }
 
@@ -1721,10 +1771,9 @@ mod tests {
             "the selected nested checkbox must stay visible: {rows:?}"
         );
         assert!(
-            content.contains(
-                "Applying changes starts a fresh model conversation."
-            ),
-            "the warning must stay visible: {content:?}"
+            content
+                .contains("Applying starts a fresh Read-only conversation."),
+            "the explanation must stay visible: {content:?}"
         );
         assert!(
             content.contains(
@@ -2056,10 +2105,9 @@ mod tests {
             "the changed checkbox must stay visible: {rows:?}"
         );
         assert!(
-            content.contains(
-                "Applying changes starts a fresh model conversation."
-            ),
-            "the warning must stay visible: {content:?}"
+            content
+                .contains("Applying starts a fresh Read-only conversation."),
+            "the explanation must stay visible: {content:?}"
         );
         assert!(
             content.contains(
@@ -2246,7 +2294,15 @@ mod tests {
         assert!(content.contains("Workspace Read permissions"));
         assert!(content.contains("[x] private.txt"));
         assert!(content.contains("[ ] public.txt"));
-        assert!(content.contains("Only immediate entries; Edit is off."));
+        assert!(
+            content.contains(
+                "Only immediate entries; Edit and commands are off."
+            )
+        );
+        assert!(
+            content
+                .contains("Applying starts a fresh Read-only conversation.")
+        );
         assert!(content.contains("Enter start"));
         let _ = fs::remove_dir_all(&root);
     }

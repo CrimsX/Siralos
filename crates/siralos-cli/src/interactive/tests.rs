@@ -372,6 +372,7 @@ fn the_dispatcher_applies_the_header_pane_and_failure_it_receives() {
                         estimated_tokens: 7,
                         working_maximum: 100,
                         blocked: false,
+                        stale: false,
                     }),
                     ..crate::tui::SessionMetrics::default()
                 },
@@ -401,6 +402,7 @@ fn the_dispatcher_applies_the_header_pane_and_failure_it_receives() {
                 estimated_tokens: 7,
                 working_maximum: 100,
                 blocked: false,
+                stale: false,
             })
         );
     }
@@ -9315,6 +9317,86 @@ mod scoped_read_permissions {
             },
         )
         .expect("scoped composition");
+
+        // The replacement's first provider request contains only the new
+        // prompt: an old conversation or a queued submission cannot carry
+        // into the fresh scoped worker.
+        let provider = super::super::model::ScriptedProvider::new(vec![
+            vec![
+                call("c1", "read", json!({"path": "private.txt"})),
+                call("c2", "read", json!({"path": "public.txt"})),
+                completed(),
+            ],
+            vec![text("done"), completed()],
+        ]);
+        let fresh_requests = provider.requests();
+        let mut picker =
+            super::super::PermissionsPicker::from_workspace(&root)
+                .expect("fresh picker");
+        select_entry(&mut picker, "private.txt");
+        picker.toggle();
+        let fresh_scope = super::super::SessionReadScope {
+            denied_items: picker.denied_count(),
+            policy: picker.policy().expect("fresh policy"),
+        };
+        super::super::session::compose_session_with_scope_for_test(
+            InteractiveOptions {
+                workspace_root: Some(&root),
+                config_path: None,
+            },
+            Some(fresh_scope),
+            provider,
+            |mut session| {
+                assert!(
+                    session.application.history().is_empty(),
+                    "a replacement starts with no earlier conversation"
+                );
+                crate::session_worker::WorkerSession::send_prompt(
+                    &mut session,
+                    "read both",
+                )
+                .expect("fresh prompt");
+                while crate::session_worker::WorkerSession::poll_event(
+                    &mut session,
+                )
+                .is_some()
+                {}
+                let captured = fresh_requests.borrow();
+                assert_eq!(
+                    captured[0].messages,
+                    vec![ConversationItem::UserMessage {
+                        content: "read both".to_owned(),
+                    }],
+                    "no old prompt or reply may reach the new request"
+                );
+                let private = captured_result(&captured, "c1");
+                assert!(
+                    matches!(
+                        &private,
+                        ToolExecutionResult::Denied { message }
+                            if message.contains("Host read policy")
+                    ),
+                    "the denied read is a file-policy denial: {private:?}"
+                );
+                assert!(
+                    !format!("{private:?}").contains(PRIVATE_MARKER),
+                    "the denied read must not carry content"
+                );
+                let public = captured_result(&captured, "c2");
+                let ToolExecutionResult::Success { output, .. } = public
+                else {
+                    panic!("the allowed read must succeed: {public:?}");
+                };
+                assert!(
+                    output["content"]
+                        .as_str()
+                        .expect("content")
+                        .contains(PUBLIC_MARKER),
+                    "the allowed read carries its content"
+                );
+            },
+        )
+        .expect("fresh scoped composition");
         let _ = std::fs::remove_file(&config);
         let _ = remove_dir_all(root);
     }
