@@ -37,9 +37,9 @@ fn unchanged(items: &[ConversationItem], tokens: usize) -> TrimResult {
 /// Trim a conversation to fit `max_tokens` while preserving pair atomicity.
 ///
 /// Contract:
-/// - if `original_tokens <= max_tokens`, return a detached copy with 0 dropped
+/// - if `original_tokens < max_tokens`, return a detached copy with 0 dropped
 ///   without validating the transcript;
-/// - if over budget, validate; an invalid transcript is returned unchanged;
+/// - at or over budget, validate; an invalid transcript is returned unchanged;
 /// - the active turn is everything after the final user message. If that turn
 ///   alone reaches the inclusive hard threshold, return the transcript
 ///   unchanged so the existing hard-limit failure remains authoritative;
@@ -49,12 +49,16 @@ fn unchanged(items: &[ConversationItem], tokens: usize) -> TrimResult {
 ///   oversized turn must not hide a smaller turn that fits;
 /// - emit the kept earlier turns oldest-first, followed by the active turn,
 ///   with every call/result pair in its original order.
+///
+/// The fast path is strict on purpose: `original_tokens == max_tokens` is
+/// exactly the inclusive hard threshold, so older history is still reduced
+/// rather than handed to a request that would refuse.
 pub fn trim_conversation_preserving_pairs(
     items: &[ConversationItem],
     max_tokens: usize,
 ) -> TrimResult {
     let original_tokens = estimate_conversation_tokens(items);
-    if original_tokens <= max_tokens {
+    if original_tokens < max_tokens {
         return unchanged(items, original_tokens);
     }
     if validate_conversation_items(items).is_err() {
@@ -241,6 +245,30 @@ mod tests {
             trim_conversation_preserving_pairs(&items, active_tokens - 1);
         assert_eq!(out.items, items);
         assert_eq!(out.dropped_items, 0);
+    }
+
+    #[test]
+    fn at_the_threshold_the_fast_path_still_drops_older_history() {
+        // The owner's 2 / 28 case at a 30-token cap: the total lands exactly
+        // on the inclusive hard threshold, so the earlier turn must go even
+        // though nothing is "over" budget by the old fast path's measure.
+        let long = "y".repeat(90);
+        let items =
+            vec![user("u1"), assistant("a1"), user("u2"), assistant(&long)];
+        let earlier = estimate_conversation_tokens(&items[..2]);
+        let active = estimate_conversation_tokens(&items[2..]);
+        let max = earlier + active;
+        assert_eq!(
+            estimate_conversation_tokens(&items),
+            max,
+            "fixture: the whole transcript must land exactly on the cap"
+        );
+
+        let out = trim_conversation_preserving_pairs(&items, max);
+        assert_eq!(out.items, items[2..].to_vec());
+        assert_eq!(out.dropped_items, 2);
+        assert_eq!(out.estimated_tokens, active);
+        assert!(out.estimated_tokens < max);
     }
 
     #[test]

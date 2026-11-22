@@ -176,27 +176,26 @@ pub fn format_context_sources(last: Option<&LastProjection>) -> String {
 /// Report how the last projected request treated earlier history.
 ///
 /// `dropped_items` counts the earlier conversation items the reducer removed
-/// from the provider-facing copy; the active turn is never among them.
+/// from the provider-facing copy; the active turn is never among them. When
+/// the request was blocked the line says so with neutral wording: the
+/// projection does not prove which component alone exhausted the budget.
 #[must_use]
 pub fn format_context_reduction(last: Option<&LastProjection>) -> String {
     let Some(last) = last else {
         return "History reduction: none yet (send a prompt first)\n"
             .to_owned();
     };
+    let blocked = last.request.blocked.is_some();
     if last.reduced {
         return format!(
-            "History reduction: {} earlier item{} dropped from the last projected request\n",
+            "History reduction: {} earlier item{} dropped from the last projected request{}\n",
             last.dropped_items,
             if last.dropped_items == 1 { "" } else { "s" },
+            if blocked { " (not sent)" } else { "" },
         );
     }
-    let blocked_hard = last
-        .request
-        .blocked
-        .as_ref()
-        .is_some_and(|reason| reason.kind() == "hard");
-    if blocked_hard {
-        "History reduction: none (the active turn alone exhausted the working maximum)\n"
+    if blocked {
+        "History reduction: none (the last projected request was not sent)\n"
             .to_owned()
     } else {
         "History reduction: none (all history fits)\n".to_owned()
@@ -680,7 +679,14 @@ mod tests {
             Some(BlockedReason::Hard("over budget".to_owned()));
         assert_eq!(
             format_context_reduction(Some(&blocked)),
-            "History reduction: none (the active turn alone exhausted the working maximum)\n"
+            "History reduction: none (the last projected request was not sent)\n"
+        );
+
+        blocked.reduced = true;
+        blocked.dropped_items = 3;
+        assert_eq!(
+            format_context_reduction(Some(&blocked)),
+            "History reduction: 3 earlier items dropped from the last projected request (not sent)\n"
         );
     }
 

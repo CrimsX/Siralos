@@ -337,14 +337,17 @@ pub(super) fn render_context_segment<P>(
 where
     P: siralos_core::provider::ModelProvider,
 {
-    let mut base = render_context_claim(
-        &format_context_status(application.last_projection()),
-        context_control,
-    );
-    // The sources and the reduction counters are one shared inspector view:
-    // ordinary TUI, `--stdio`, and scoped sessions render the same bytes.
-    base.push_str(&format_context_sources(application.last_projection()));
-    base.push_str(&format_context_reduction(application.last_projection()));
+    // The claim is the COMPLETE inspector snapshot: the projection status,
+    // the retained workspace sources, and the reduction counters. A control
+    // digest therefore binds what a reader actually sees, not just the
+    // status block.
+    let claim = context_claim_text(application.last_projection());
+    let (base, usable) = render_context_claim(&claim, context_control);
+    if !usable {
+        // A stale frozen snapshot renders just its refusal: sources and
+        // reduction are part of the claim it refused.
+        return sanitize_for_display(&base);
+    }
     // T3: the shared audit gate (same condition the pane uses).
     let audit = match context_audit_session(
         context_system_enabled,
@@ -408,27 +411,52 @@ pub(super) fn render_answer(
     .map_err(InteractiveError::Io)
 }
 
+/// The complete `/context` inspector snapshot for one last projection.
+///
+/// This is the text a `Pinned`/`Frozen` control digest binds: status,
+/// retained relative sources, and history reduction.
+fn context_claim_text(
+    last: Option<&siralos_core::projection::LastProjection>,
+) -> String {
+    let mut claim = format_context_status(last);
+    claim.push_str(&format_context_sources(last));
+    claim.push_str(&format_context_reduction(last));
+    claim
+}
+
 /// Stage 5.8 (decision 54): evaluate the applied profile's context
 /// control against the rendered `/context` claim. Without a control the
 /// render is byte-for-byte transparent (R7.5 rubric). `Pinned`-stale
 /// keeps the claim usable but appends a truthful label; `Frozen`-stale
 /// refuses the claim use with a typed refusal before anything renders.
-fn render_context_claim(raw: &str, control: Option<&ContextPolicy>) -> String {
+///
+/// Returns the rendered text and whether it is usable. A refusal discards
+/// the claim it refused.
+fn render_context_claim(
+    raw: &str,
+    control: Option<&ContextPolicy>,
+) -> (String, bool) {
     let Some(control) = control else {
-        return raw.to_owned();
+        return (raw.to_owned(), true);
     };
     let observed = siralos_core::identity::sha256_hex(raw.as_bytes());
     let decision = decide_context_control(Some(control), &observed);
     match &decision.reason {
-        None => format!(
-            "{raw}Context control: context claim {} (bound {})\n",
-            decision.outcome.disposition(),
-            &observed[..8],
+        None => (
+            format!(
+                "{raw}Context control: context claim {} (bound {})\n",
+                decision.outcome.disposition(),
+                &observed[..8],
+            ),
+            true,
         ),
-        Some(reason) if decision.outcome.usable() => {
-            format!("{raw}Context control: context claim stale ({reason})\n")
+        Some(reason) if decision.outcome.usable() => (
+            format!("{raw}Context control: context claim stale ({reason})\n"),
+            true,
+        ),
+        Some(reason) => {
+            (format!("Context projection refused: {reason}\n"), false)
         }
-        Some(reason) => format!("Context projection refused: {reason}\n"),
     }
 }
 /// The opening delimiter prefix for a projected untrusted skill guidance block.
@@ -629,4 +657,85 @@ pub(super) fn compose_skill_turn_segment(
 /// the metrics.
 pub(super) fn transient_status(_state: &TuiState, base: &str) -> String {
     base.to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{context_claim_text, render_context_claim};
+    use serde_json::json;
+    use siralos_core::context::ContextPolicy;
+    use siralos_core::projection::{
+        ProjectionInput, ProjectionService, capacity::ContextCapacity,
+        evidence::EvidenceProjectorOptions, visibility::ProjectionMode,
+    };
+    use siralos_core::provider::{ConversationItem, ToolExecutionResult};
+    use siralos_core::tool::PermissionPolicy;
+
+    fn last_with_read(path: &str) -> siralos_core::projection::LastProjection {
+        let messages = vec![
+            ConversationItem::UserMessage { content: "read it".to_owned() },
+            ConversationItem::ToolResult {
+                call_id: "c1".to_owned(),
+                tool_name: "read".to_owned(),
+                result: ToolExecutionResult::Success {
+                    output: json!({ "path": path, "content": "hello" }),
+                    summary: "1 line".to_owned(),
+                },
+            },
+        ];
+        let mut service = ProjectionService::new();
+        service.project(ProjectionInput {
+            mode: ProjectionMode::Generic,
+            messages: &messages,
+            registered_tools: &[],
+            provider_tool_calling: true,
+            capacity: ContextCapacity::default(),
+            pressure_limits: Default::default(),
+            segments: Vec::new(),
+            evidence_options: EvidenceProjectorOptions::default(),
+            allowed_tool_names: None,
+            policy: &PermissionPolicy::default(),
+            task_revision: None,
+        });
+        service.last_projection().expect("projection").clone()
+    }
+
+    #[test]
+    fn the_control_digest_binds_sources_and_reduction() {
+        let first = last_with_read("a.txt");
+        let second = last_with_read("b.txt");
+        let first_claim = context_claim_text(Some(&first));
+        let second_claim = context_claim_text(Some(&second));
+        assert!(
+            first_claim.contains("Workspace content sources"),
+            "{first_claim}"
+        );
+        assert!(first_claim.contains("History reduction:"), "{first_claim}");
+        assert_ne!(
+            first_claim, second_claim,
+            "a source change must move the bound claim"
+        );
+
+        let digest =
+            siralos_core::identity::sha256_hex(first_claim.as_bytes());
+        let (pinned, usable) = render_context_claim(
+            &second_claim,
+            Some(&ContextPolicy::Pinned { digest: digest.clone() }),
+        );
+        assert!(usable);
+        assert!(pinned.contains("context claim stale"), "{pinned:?}");
+        assert!(pinned.contains("b.txt"), "{pinned:?}");
+
+        let (frozen, usable) = render_context_claim(
+            &second_claim,
+            Some(&ContextPolicy::Frozen { digest }),
+        );
+        assert!(!usable);
+        assert!(
+            frozen.starts_with("Context projection refused:"),
+            "{frozen:?}"
+        );
+        assert!(!frozen.contains("Workspace content sources"), "{frozen:?}");
+        assert!(!frozen.contains("History reduction"), "{frozen:?}");
+    }
 }
