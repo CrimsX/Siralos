@@ -1780,9 +1780,51 @@ following small turn still completes. The credential-resolution adapter tests
 now pick a bounded host environment variable instead of `PATH`, whose length
 on this host exceeds the 4096-byte credential bound under the npm gate.
 
+Removed the duplicated reload decision from the `--stdio` dispatcher. Both
+frontends now call the same session-owned `SessionComposition::reload`, which
+validates the approved profile, applies the live route, refreshes the
+selected-skill catalog, or revokes authority; only input and approval
+ownership stay in the stdio loop. A real `--stdio` run cleared an approved
+test credential mid-session (`applied: credential cleared (live, no restart)`)
+and then matched a fresh session on the same final profile byte-for-byte for
+the ordinary turn, the `/skill alpha` turn, and the ordinary turn after it,
+including tool schemas. `apply_reloaded_config`, `reload_report_from_load`,
+`reload_authority_is_revalidated`, and `non_live_state_digest` no longer
+appear in the stdio module at all (a source guard pins it).
+
+Fixed the two remaining context-correctness issues. The reducer fast path is
+now strict (`original_tokens < max_tokens`), so a transcript exactly at the
+inclusive hard threshold still drops earlier history: at a 30-token cap with
+20 + 10 the earlier turn goes and the active turn stays; an active turn at or
+over the cap still refuses. The inspector's blocked reduction line uses
+neutral "not sent" wording instead of asserting which component exhausted the
+budget, and the `Pinned`/`Frozen` control digest now binds the complete claim
+(status, sources, and reduction), with a stale frozen snapshot rendering just
+its refusal.
+
+Retired the graph-backed diagnostics from live product sessions. The optional
+pane, `/context`, and the footer all read `LastProjection`: the pane shows the
+shared inspector text (estimated input against the working budget, retained
+relative sources, dropped history items, blocked means not sent, and the
+honest uncomputed state), and the footer `ctx N%` is the same rounded
+estimate/working ratio the inspector prints. Composition no longer scans the
+workspace graph, registers hidden context tools, or drives a per-turn demand
+tick; the approved-profile opt-in now only reveals the pane and the default
+layout is untouched. The pinned graph subjects and benchmark remain in the
+developer harness, with legacy counter/ring/activity fields kept solely for
+those pinned frames. A real `--stdio` pair with the opt-in off and on
+produced identical provider messages and tool schemas (the pane is the only
+visible difference), and a fresh Windows capture of the four 47,000-byte
+reads again kept `read-3`/`read-4`, named the same two files with eight
+dropped earlier items at 24,771 tokens, and agreed with the footer's pressure
+percentage. The only product-facing snapshot change is the candidate-authored
+`tui-render.shell-basic` footer round (`ctx 37%` -> `ctx 38%`, now rounded
+like `/context`); its expectation record was refreshed and the frozen oracle
+was not touched.
+
 _Verification._ `npm run check` passes end to end on this tree (siralos-adapters
-600 with 1 ignored, domain-conformance 28, siralos-cli 515, siralos-core 675,
-siralos-harness 97 with 2 ignored — 1,915 passed, 3 ignored, 0 failed), and
+600 with 1 ignored, domain-conformance 28, siralos-cli 517, siralos-core 676,
+siralos-harness 97 with 2 ignored — 1,918 passed, 3 ignored, 0 failed), and
 `npm run check:differential` holds **351/351 applicable required** v92 parity
 with four explicit platform skips and one accepted informational deviation.
 

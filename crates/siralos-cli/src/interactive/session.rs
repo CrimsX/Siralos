@@ -5,7 +5,7 @@
 use super::apply_declared_modules;
 use super::{
     ApplicationProjectionConfig, BTreeMap, BashTool, ComposedSkills,
-    ConfigurationError, ContextCapacity, ContextPolicy, ConversationItem,
+    ConfigurationError, ContextCapacity, ContextPolicy,
     DEFAULT_REVIEW_PROVIDER_ID, EditTool, EffectiveRunPolicy, FlushError,
     FlushOutcome, HostCredential, HostProvider, InteractiveError,
     InteractiveOptions, ModuleHost, ModuleLifecycle, ModuleManifest,
@@ -291,13 +291,12 @@ pub(crate) struct SessionComposition<'a> {
     pub(super) effective_policy: EffectiveRunPolicy,
     /// Applied profile's context control, if any.
     pub(super) context_control: Option<ContextPolicy>,
-    /// Whether the context subsystem is enabled for this session.
+    /// Whether the approved profile opted into the detailed context pane.
+    ///
+    /// This is a display opt-in only: the pane renders the shared
+    /// `LastProjection` inspector view, so enabling it performs no workspace
+    /// scan and registers no tools.
     pub(super) context_system_enabled: bool,
-    /// Live context session holder, if the subsystem built.
-    pub(super) context_session_holder:
-        Option<siralos_adapters::context_session::ContextSystemSession>,
-    /// Conversation items already observed by the demand loop.
-    pub(super) context_history_len: usize,
     /// Host-observed provider facts for the bottom row: token totals and
     /// accumulated provider round time, exactly as the session observed
     /// them. Display-only; never recorded, digested, or replayed.
@@ -442,16 +441,6 @@ impl crate::session_worker::WorkerSession for SessionComposition<'_> {
         // Restore the ordinary names-only skill projection before the
         // demand loop snapshots the settled turn.
         let _ = self.skills.settle(&mut self.application);
-        // C2: the demand loop reads the session's OWN history, so it runs with
-        // the session -- after the turn's events, exactly where the frontends
-        // call it today (`send_prompt` -> drain -> demand).
-        if let Some(session) = self.context_session_holder.as_mut() {
-            drive_context_demand(
-                &mut self.application,
-                session,
-                &mut self.context_history_len,
-            );
-        }
         #[cfg(windows)]
         if let Some(host) = &self.outside_host {
             // A prepared request that the model did not spend in this turn is
@@ -470,23 +459,20 @@ impl crate::session_worker::WorkerSession for SessionComposition<'_> {
     fn pane(&self) -> Option<crate::tui::ContextPaneData> {
         crate::tui::build_context_pane(
             self.context_system_enabled,
-            self.context_session_holder.as_ref().map(|s| &s.metrics),
-            self.application.history(),
+            self.application.last_projection(),
         )
     }
 
     fn context_report(&self) -> String {
         // The SAME renderer the stdio dispatcher writes: the projection claim,
         // the shared workspace-source and history-reduction inspector view,
-        // the applied profile's context control, and the audit segment. All
-        // inputs live here (decision 168 R4: a report belongs where the
-        // control is applied). Ordinary TUI, `--stdio`, and scoped sessions
-        // render the same inspector bytes.
+        // and the applied profile's context control. All inputs live here
+        // (decision 168 R4: a report belongs where the control is applied).
+        // Ordinary TUI, `--stdio`, and scoped sessions render the same
+        // inspector bytes.
         render_context_segment(
             &self.application,
             self.context_control.as_ref(),
-            self.context_system_enabled,
-            &self.context_session_holder,
         )
     }
 
@@ -725,13 +711,16 @@ impl crate::session_worker::WorkerSession for SessionComposition<'_> {
             self.live_provider.effective_protocol().as_str().to_owned();
         // Host-observed usage metrics for the bottom row: token counts and
         // provider round time accumulate as the session observes rounds,
-        // and context assembled comes from the same `ContextMetrics` the
-        // pane uses (P5 — single source).
+        // and context use comes from the same `LastProjection` the
+        // `/context` inspector and the optional pane render (single source).
         let mut metrics = self.session_metrics.clone();
-        metrics.context_assembled = self
-            .context_session_holder
-            .as_ref()
-            .map(|s| crate::tui::context_assembled_total(&s.metrics));
+        metrics.context_use = self.application.last_projection().map(|last| {
+            crate::tui::ContextUse {
+                estimated_tokens: last.request.estimated_tokens,
+                working_maximum: last.request.pressure.working_maximum,
+                blocked: last.request.blocked.is_some(),
+            }
+        });
         crate::session_worker::SessionStatus {
             status: "ready".to_owned(),
             provider,
@@ -1521,16 +1510,13 @@ fn compose_session_with_scope_inner<R>(
     } else {
         None
     };
-    // Activation B3b (decision 99): the session wires the read-only context
-    // subsystem behind the additive `[profile.context_system]` opt-in. Only
-    // an actually-applied profile contributes the opt-in (absent key or
-    // enabled=false is byte-transparent), and a widening interpretation is
-    // impossible by construction: the key only registers read-only context
-    // tools over an immutable snapshot and updates an in-memory working set.
-    // A build failure is a host-side diagnostic and the subsystem stays off
-    // (never fatal, never partial — no tools are registered if the build
-    // failed). Nothing persists; no rendering changes (B4 owns the audit
-    // surface).
+    // Activation B3b (decision 99, retired in the live CLI): the approved
+    // profile's `[profile.context_system]` opt-in now only reveals the
+    // detailed context pane. The pane renders the same `LastProjection`
+    // inspector view `/context` and the footer use, so composition performs
+    // no workspace graph scan, registers no hidden context tools, and runs no
+    // per-turn scheduler work. The graph family remains in the developer
+    // harness and its pinned subjects.
     let context_system_enabled: bool = if scoped {
         false
     } else if effective.applied_profile.is_some() {
@@ -1543,30 +1529,6 @@ fn compose_session_with_scope_inner<R>(
     } else {
         false
     };
-    let context_session_holder: Option<
-        siralos_adapters::context_session::ContextSystemSession,
-    > = if scoped {
-        None
-    } else {
-        let context_build =
-            siralos_adapters::context_session::build_context_system(
-                &workspace_root,
-                context_system_enabled,
-            );
-        if let Some(diagnostic) = &context_build.diagnostic {
-            eprintln!("siralos: {diagnostic}");
-        }
-        context_build.session
-    };
-    // The number of conversation items already observed by the demand loop.
-    // The demand edge only derives NEW, host-observed context-tool results
-    // since the last tick, so repeated prompts never double-tick a node.
-    let context_history_len: usize = 0;
-    if !scoped {
-        if let Some(session) = &context_session_holder {
-            tools.extend(session.register_tools());
-        }
-    }
     let registry = ToolRegistry::new(tools)?;
     // Declarative module application: `[modules.<id>]` is the desired set.
     // Resolution and verification happen before any lifecycle mutation;
@@ -1692,8 +1654,6 @@ fn compose_session_with_scope_inner<R>(
         effective_policy: effective.clone(),
         context_control,
         context_system_enabled,
-        context_session_holder,
-        context_history_len,
         session_metrics: crate::tui::SessionMetrics::default(),
         record_recorder,
         replay_store_path,
@@ -1710,93 +1670,4 @@ fn compose_session_with_scope_inner<R>(
         authority_revoked: false,
         startup_notices,
     }))
-}
-
-/// T3 shared audit/pane gate — the SAME function both frontends call.
-///
-/// The decision 100 `/context` audit segment renders only when the applied
-/// profile has `[profile.context_system].enabled = true` AND the subsystem
-/// built successfully; the T3 context pane uses the identical condition.
-/// OFF (`!enabled` or no built session) yields `None`: byte-transparent, no
-/// placeholder. This consolidates the TUI `/context` arm's former
-/// holder-only check with the stdio arm's flag+holder check (T3
-/// consolidation where the pane work touches).
-pub fn context_audit_session(
-    enabled: bool,
-    holder: &Option<siralos_adapters::context_session::ContextSystemSession>,
-) -> Option<&siralos_adapters::context_session::ContextSystemSession> {
-    if enabled { holder.as_ref() } else { None }
-}
-
-/// Activation B3b (decision 99): drive the demand loop from host-observed
-/// context-tool results after a completed prompt.
-///
-/// The only observations that reach the scheduler are paired
-/// `AssistantToolCall` -> `ToolResult` entries from the authoritative
-/// Host-owned conversation history for the three read-only context tools
-/// (`context.search` / `context.inspect` / `context.expand`). The model can
-/// never inject events or scores: the demand helpers (`compose_tick_input`
-/// and friends) accept only host-observed `ToolObservation`s, and this is
-/// the only surface feeding the session working set. New history items since
-/// the last tick are processed exactly once; a prompt with no context-tool
-/// results yields an empty observation set whose tick coalesces naturally
-/// (the decision 89 guard), so no-op rounds change nothing.
-pub(super) fn drive_context_demand<P>(
-    application: &mut SiralosApplication<'_, P>,
-    session: &mut siralos_adapters::context_session::ContextSystemSession,
-    context_history_len: &mut usize,
-) where
-    P: siralos_core::provider::ModelProvider,
-{
-    let history = application.history();
-    let start = (*context_history_len).min(history.len());
-    let new_items: &[ConversationItem] = &history[start..];
-    let mut observations: Vec<
-        siralos_adapters::tool::context_events::ToolObservation,
-    > = Vec::new();
-    // Pair assistant tool calls with their results within the new window.
-    let mut pending_inputs = std::collections::BTreeMap::new();
-    for item in new_items {
-        match item {
-            ConversationItem::AssistantToolCall {
-                call_id,
-                tool_name,
-                input,
-            } => {
-                if input.value().is_some()
-                    && matches!(
-                        tool_name.as_str(),
-                        "context.search"
-                            | "context.inspect"
-                            | "context.expand"
-                    )
-                {
-                    pending_inputs.insert(
-                        call_id.clone(),
-                        input.value().expect("value present").clone(),
-                    );
-                }
-            }
-            ConversationItem::ToolResult { call_id, tool_name, result } => {
-                if !matches!(
-                    tool_name.as_str(),
-                    "context.search" | "context.inspect" | "context.expand"
-                ) {
-                    continue;
-                }
-                if let Some(input) = pending_inputs.remove(call_id) {
-                    observations.push(
-                        siralos_adapters::tool::context_events::ToolObservation::new(
-                            tool_name.clone(),
-                            input,
-                            result.clone(),
-                        ),
-                    );
-                }
-            }
-            _ => {}
-        }
-    }
-    *context_history_len = history.len();
-    let _ = session.drive_tick(&observations);
 }

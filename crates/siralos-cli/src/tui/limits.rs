@@ -20,9 +20,6 @@ pub const STATUS_STRIP_REFRESH: Duration = Duration::from_secs(60);
 /// marker instead of pretending liveness.
 pub const STATUS_STRIP_STALE: Duration = Duration::from_secs(75);
 
-/// Context budget for the status usage readout (P5).
-pub const CONTEXT_BUDGET_TOKENS: usize = 4096;
-
 /// Maximum number of transcript lines retained (bounded ring).
 pub const MAX_TRANSCRIPT_LINES: usize = 1000;
 /// Maximum bytes retained in one transcript line (the ring is also bounded).

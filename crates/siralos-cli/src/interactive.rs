@@ -61,7 +61,6 @@ use siralos_core::projection::{
     capacity::ContextCapacity,
     segments::{SegmentInput, Stability},
 };
-use siralos_core::provider::ConversationItem;
 use siralos_core::tool::session::ApplicationProjectionConfig;
 use siralos_core::tool::{
     PermissionPolicy, PermissionRule, PolicyRule, SiralosApplication,
@@ -74,8 +73,8 @@ use crate::configuration::{
     load_user_configuration,
 };
 use crate::output::{
-    format_context_audit, format_context_status, format_modules,
-    format_tool_projection, format_tools,
+    format_context_status, format_modules, format_tool_projection,
+    format_tools,
 };
 use crate::tui::TuiState;
 // `EventSource` is imported for its `cancel`: the relay cancels through the
@@ -185,8 +184,6 @@ pub use profile::write_profile_config;
 pub use profile::write_profile_config_at;
 pub(crate) use session::compose_session;
 pub(crate) use session::compose_session_with_scope;
-pub use session::context_audit_session;
-use session::drive_context_demand;
 pub use stdio::run_interactive_session;
 pub use stdio::run_interactive_session_with_options;
 pub use stdio::run_interactive_stdio;

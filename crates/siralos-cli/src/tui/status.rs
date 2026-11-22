@@ -1,8 +1,8 @@
 //! Bottom-row composition, session usage metrics, and timestamps.
 
 use super::{
-    CONTEXT_BUDGET_TOKENS, Color, Duration, Line, Span, Style, display_width,
-    safe_display_label, truncate_to_width,
+    Color, Duration, Line, Span, Style, display_width, safe_display_label,
+    truncate_to_width,
 };
 
 /// Timestamp helpers (H4 — local timezone via `time` crate).
@@ -43,12 +43,24 @@ fn civil_from_days(z: i64) -> (i32, u32, u32) {
     (y as i32, m as u32, d as u32)
 }
 
+/// The last projected request's estimated input against its working budget,
+/// plus whether that request was blocked (never sent).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ContextUse {
+    /// Estimated provider-visible tokens of the last projected request.
+    pub estimated_tokens: usize,
+    /// The working maximum that estimate was classified against.
+    pub working_maximum: i64,
+    /// Whether the projection blocked the provider call.
+    pub blocked: bool,
+}
+
 /// Session usage observation for the bottom row (display only).
 ///
 /// Every field is host-observed: tokens and cached-token counts as the
 /// provider reported them, `provider_millis` as the accumulated wall time of
-/// provider rounds, `context_assembled` from the same `ContextMetrics` the
-/// pane and `/context` audit use. `None` means "not observed yet": token
+/// provider rounds, `context_use` from the same `LastProjection` the
+/// `/context` inspector renders. `None` means "not observed yet": token
 /// counts stay `None` until a round reports one, and the row renders nothing
 /// for an absent value rather than a fabricated zero (decision 102 P2's
 /// rule).
@@ -64,8 +76,14 @@ pub struct SessionMetrics {
     pub cached_tokens: Option<u64>,
     /// Accumulated provider round time, milliseconds.
     pub provider_millis: u64,
-    /// Assembled unique-digest total from the context metrics, `None` when
-    /// the context subsystem is off.
+    /// The last projected request's context use, `None` until the session
+    /// projects a request.
+    pub context_use: Option<ContextUse>,
+    /// Legacy fixed-budget assembled total (pinned harness frames only).
+    ///
+    /// The live session never sets it and the footer never reads it; it
+    /// exists so the developer harness's pinned `tui-render` fixtures keep
+    /// their recorded shape until the graph family's later retirement.
     pub context_assembled: Option<usize>,
 }
 
@@ -109,13 +127,28 @@ impl SessionMetrics {
         Some((cached.saturating_mul(100) / input).min(100))
     }
 
-    /// Integer context-usage percentage of the fixed budget. `None` when
-    /// the context subsystem is off.
+    /// Integer context-usage percentage of the projection's working maximum.
+    ///
+    /// Matches the `/context` inspector exactly: the same estimate over the
+    /// same working maximum, rounded the same way. `None` until the session
+    /// has projected a request.
     #[must_use]
-    pub fn context_percent(&self) -> Option<u64> {
-        let assembled = self.context_assembled?;
-        Some((assembled.saturating_mul(100) / CONTEXT_BUDGET_TOKENS).min(100)
-            as u64)
+    pub fn context_percent(&self) -> Option<i64> {
+        let usage = self.context_use?;
+        if usage.working_maximum <= 0 {
+            return Some(100);
+        }
+        Some(
+            ((usage.estimated_tokens as f64 / usage.working_maximum as f64)
+                * 100.0)
+                .round() as i64,
+        )
+    }
+
+    /// Whether the last projected request was blocked (never sent).
+    #[must_use]
+    pub fn context_blocked(&self) -> bool {
+        self.context_use.is_some_and(|usage| usage.blocked)
     }
 
     /// Add one observed provider round to the session totals.
@@ -219,7 +252,13 @@ pub fn compose_bottom_row(
     if let Some(cache) = metrics.cache_percent() {
         droppable.push(format!("cache {cache}%"));
     }
-    let ctx = metrics.context_percent().map(|pct| format!("ctx {pct}%"));
+    let ctx = metrics.context_percent().map(|pct| {
+        if metrics.context_blocked() {
+            format!("ctx {pct}% (not sent)")
+        } else {
+            format!("ctx {pct}%")
+        }
+    });
     let mut mid = loop {
         let mut segments = droppable.clone();
         if let Some(ctx) = &ctx {
@@ -266,14 +305,6 @@ pub fn working_line(elapsed: Duration) -> String {
     let phase = (elapsed.as_millis() / WORKING_PULSE.as_millis().max(1)) % 3;
     let dots = ".".repeat(1 + phase as usize);
     format!("working{dots}")
-}
-
-/// Assembled unique-digest total from the same `ContextMetrics` the pane uses (P5 — single source).
-#[must_use]
-pub fn context_assembled_total(
-    metrics: &siralos_core::context_metrics::ContextMetrics,
-) -> usize {
-    metrics.records().last().map(|r| r.assembled_unique_total).unwrap_or(0)
 }
 
 /// Returns true when the base status indicates a working/loading state (H5).

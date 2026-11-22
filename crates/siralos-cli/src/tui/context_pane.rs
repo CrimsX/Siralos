@@ -1,23 +1,25 @@
-//! The context pane: decision 100 counters, the tick ring, host tool
-//! activity, and the right-hand pane row composition (T3).
+//! The optional context pane.
+//!
+//! The live session renders the SAME inspector view `/context` renders, from
+//! the last projected request. The decision-100 counter/ring/activity blocks
+//! remain only for the pinned harness frame (`tui-render.context-pane`); a
+//! live session never fills them.
 
-use super::truncate_to_width;
+use siralos_core::projection::LastProjection;
 
 /// Fixed width of the T3 context pane in columns (right-hand pane).
 pub const CONTEXT_PANE_WIDTH: u16 = 40;
 
-/// Maximum tick records shown in the context pane ring block (same bound as
-/// the decision 100 audit segment: the LAST 8, oldest-first).
+/// Maximum tick records shown in the legacy harness ring block (decision 100
+/// audit bound: the LAST 8, oldest-first).
 pub const CONTEXT_PANE_RING_LIMIT: usize = 8;
 
-/// Maximum tool rounds shown in the context pane activity block (the LAST 8,
-/// oldest-first).
+/// Maximum tool rounds shown in the legacy harness activity block (the LAST
+/// 8, oldest-first).
 pub const CONTEXT_PANE_ACTIVITY_LIMIT: usize = 8;
 
-/// Pinned counter order for the context pane — the SAME 12 counters in the
-/// SAME declaration order as the decision 100 audit segment (`output.rs`
-/// `format_context_audit`, decision 100 R1a). The pane reads the same
-/// `ContextMetrics` state; the order is pinned here, not re-derived.
+/// Pinned counter order for the legacy harness pane — the SAME 12 counters in
+/// the SAME declaration order as the decision 100 audit segment.
 pub const CONTEXT_COUNTER_ORDER: [&str; 12] = [
     "ticks_total",
     "coalesced_noop_ticks_total",
@@ -33,8 +35,7 @@ pub const CONTEXT_COUNTER_ORDER: [&str; 12] = [
     "neighbor_stub_tokens_total",
 ];
 
-/// One host-observed tool round for the pane activity block: the tool name
-/// plus the typed result status (the `status_str` vocabulary).
+/// One host-observed tool round for the legacy harness activity block.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ToolActivityEntry {
     /// Tool name from host-observed history (sanitized at extraction).
@@ -43,27 +44,26 @@ pub struct ToolActivityEntry {
     pub status: String,
 }
 
-/// Read-only snapshot behind the T3 context pane, derived from the SAME
-/// host-side sources the `/context` audit segment uses: the live
-/// `ContextMetrics` (counters + tick ring) and the host-observed
-/// conversation history (tool activity). No persistence, no mutation.
+/// Read-only snapshot behind the T3 context pane.
+///
+/// `lines` is the live inspector view: estimated input against the working
+/// budget, retained relative sources, and dropped history items, exactly as
+/// `/context` renders them. The legacy counter/ring/activity fields are only
+/// populated by the pinned harness frame; the live composition leaves them
+/// empty.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ContextPaneData {
-    /// The 12 counters in [`CONTEXT_COUNTER_ORDER`] pinned order.
+    /// Live inspector lines, top to bottom.
+    pub lines: Vec<String>,
+    /// Legacy decision-100 counters (pinned harness frames only).
     pub counters: Vec<(String, u64)>,
-    /// The LAST 8 tick records, oldest-first (same records the audit
-    /// segment renders).
+    /// Legacy decision-100 tick ring (pinned harness frames only).
     pub ring: Vec<siralos_core::context_metrics::TickRecord>,
-    /// The LAST 8 host-observed tool rounds, oldest-first.
+    /// Legacy host-observed tool rounds (pinned harness frames only).
     pub activity: Vec<ToolActivityEntry>,
 }
 
-/// Read the 12 counters from `metrics` in pinned order.
-///
-/// Single source (P3): this reads the SAME `ContextMetrics` the
-/// `format_context_audit` segment reads — no parallel extraction, no
-/// re-derived field logic. Values are host-side numbers (sanitizer-clean
-/// by construction).
+/// Read the 12 counters from `metrics` in pinned order (legacy harness).
 #[must_use]
 pub fn context_counters(
     metrics: &siralos_core::context_metrics::ContextMetrics,
@@ -89,8 +89,7 @@ pub fn context_counters(
         .collect()
 }
 
-/// Slice the LAST 8 tick records oldest-first — the same window the decision
-/// 100 audit segment renders (`records.len().saturating_sub(8)`).
+/// Slice the LAST 8 tick records oldest-first (legacy harness).
 #[must_use]
 pub fn context_ring_tail(
     metrics: &siralos_core::context_metrics::ContextMetrics,
@@ -100,10 +99,7 @@ pub fn context_ring_tail(
     records[start..].to_vec()
 }
 
-/// Format one tick record with the SAME field names as the decision 100
-/// audit segment (decision 100 R1b). The pane truncates this line to the
-/// pane width at render; the full form here is what the single-source test
-/// compares against the `/context` segment.
+/// Format one tick record for the legacy harness pane.
 #[must_use]
 pub fn format_tick_record_line(
     rec: &siralos_core::context_metrics::TickRecord,
@@ -128,14 +124,7 @@ pub fn format_tick_record_line(
     )
 }
 
-/// Extract the LAST 8 host-observed tool rounds (oldest-first) from the
-/// authoritative conversation history: every `ToolResult` in order with its
-/// tool name and typed result status.
-///
-/// Sanitizer discipline (P4): the tool name passes through the same
-/// `sanitize_for_display` boundary the `/context` segment applies; the
-/// status is the static typed vocabulary (`status_str`). The pane
-/// introduces no new unsanitized source.
+/// Extract the LAST 8 host-observed tool rounds for the legacy harness pane.
 #[must_use]
 pub fn tool_activity_from_history(
     history: &[siralos_core::provider::ConversationItem],
@@ -154,58 +143,69 @@ pub fn tool_activity_from_history(
     entries[start..].to_vec()
 }
 
-/// Build the pane snapshot when the subsystem is opted in AND built — the
-/// SAME gating as the decision 100 `/context` segment
-/// (`context_system_enabled && session.is_some()`).
+/// Build the live pane snapshot when the approved profile opted in.
 ///
-/// OFF (`!enabled` or `metrics` absent) returns `None`: the frame renders
-/// byte-identical to T2's (no pane, no placeholder). Read-only over
-/// in-memory state (P7): counters, ring, and history are borrowed, never
-/// drained or cleared.
+/// The opt-in is the only gate: the pane is display-only, so it needs no
+/// built subsystem. OFF (`!enabled`) returns `None`, which is what keeps the
+/// default layout byte-identical. An uncomputed projection still renders the
+/// honest "not yet computed" state from the shared renderers.
 #[must_use]
 pub fn build_context_pane(
     enabled: bool,
-    metrics: Option<&siralos_core::context_metrics::ContextMetrics>,
-    history: &[siralos_core::provider::ConversationItem],
+    last: Option<&LastProjection>,
 ) -> Option<ContextPaneData> {
     if !enabled {
         return None;
     }
-    let metrics = metrics?;
+    let mut text = crate::output::format_context_status(last);
+    text.push_str(&crate::output::format_context_sources(last));
+    text.push_str(&crate::output::format_context_reduction(last));
+    let mut lines: Vec<String> = text.lines().map(str::to_owned).collect();
+    while lines.last().is_some_and(String::is_empty) {
+        lines.pop();
+    }
     Some(ContextPaneData {
-        counters: context_counters(metrics),
-        ring: context_ring_tail(metrics),
-        activity: tool_activity_from_history(history),
+        lines,
+        counters: Vec::new(),
+        ring: Vec::new(),
+        activity: Vec::new(),
     })
 }
 
-/// Render the full pane line list: counters block, ring block, tool
-/// activity block, top to bottom. Empty ring/activity renders the block
-/// header with no lines. Every line is bounded to `inner_width`
-/// (deterministic truncation).
+/// Render the pane lines bounded to `inner_width`.
+///
+/// The live inspector lines win; the legacy counter/ring/activity blocks are
+/// the pinned harness frame's fallback and stay byte-identical for it.
 #[must_use]
 pub fn context_pane_lines(
     pane: &ContextPaneData,
     inner_width: usize,
 ) -> Vec<String> {
+    if !pane.lines.is_empty() {
+        return pane
+            .lines
+            .iter()
+            .map(|line| super::truncate_to_width(line, inner_width))
+            .collect();
+    }
     let mut lines = Vec::new();
-    lines.push(truncate_to_width("counters:", inner_width));
+    lines.push(super::truncate_to_width("counters:", inner_width));
     for (name, value) in &pane.counters {
-        lines.push(truncate_to_width(
+        lines.push(super::truncate_to_width(
             &format!("  {name}: {value}"),
             inner_width,
         ));
     }
-    lines.push(truncate_to_width("ring (last 8):", inner_width));
+    lines.push(super::truncate_to_width("ring (last 8):", inner_width));
     for rec in &pane.ring {
-        lines.push(truncate_to_width(
+        lines.push(super::truncate_to_width(
             &format_tick_record_line(rec),
             inner_width,
         ));
     }
-    lines.push(truncate_to_width("tools (last 8):", inner_width));
+    lines.push(super::truncate_to_width("tools (last 8):", inner_width));
     for entry in &pane.activity {
-        lines.push(truncate_to_width(
+        lines.push(super::truncate_to_width(
             &format!("  {} {}", entry.tool_name, entry.status),
             inner_width,
         ));

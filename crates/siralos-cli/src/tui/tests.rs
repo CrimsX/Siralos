@@ -478,6 +478,7 @@ mod t4_frame_snapshot_tests {
 
     fn pane_fixture() -> ContextPaneData {
         ContextPaneData {
+            lines: Vec::new(),
             counters: vec![
                 ("ticks_total".to_owned(), 3),
                 ("coalesced_noop_ticks_total".to_owned(), 0),
@@ -780,6 +781,14 @@ mod context_pane_tests {
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
     use ratatui::buffer::Buffer;
+    use serde_json::json;
+    use siralos_core::projection::{
+        LastProjection, ProjectionInput, ProjectionService,
+        capacity::ContextCapacity, evidence::EvidenceProjectorOptions,
+        visibility::ProjectionMode,
+    };
+    use siralos_core::provider::{ConversationItem, ToolExecutionResult};
+    use siralos_core::tool::PermissionPolicy;
 
     fn render_pane(
         state: &TuiState,
@@ -802,102 +811,78 @@ mod context_pane_tests {
         terminal.backend().buffer().clone()
     }
 
-    fn temp_root(label: &str) -> std::path::PathBuf {
-        let nonce = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .expect("clock")
-            .as_nanos();
-        let root = std::env::temp_dir().join(format!(
-            "siralos-tui-pane-{label}-{}-{nonce}",
-            std::process::id()
-        ));
-        std::fs::create_dir_all(&root).expect("temp dir");
-        root
-    }
-
-    fn build_session(
-        label: &str,
-        files: &[(&str, &str)],
-    ) -> (
-        std::path::PathBuf,
-        siralos_adapters::context_session::ContextSystemSession,
-    ) {
-        let root = temp_root(label);
-        for (name, body) in files {
-            std::fs::write(root.join(name), body.as_bytes()).expect("write");
+    fn read_call(call_id: &str, path: &str) -> ConversationItem {
+        ConversationItem::AssistantToolCall {
+            call_id: call_id.to_owned(),
+            tool_name: "read".to_owned(),
+            input: siralos_core::provider::AssistantToolCallInput::Present(
+                json!({ "path": path }),
+            ),
         }
-        let build = siralos_adapters::context_session::build_context_system(
-            &root, true,
-        );
-        let session = build.session.expect("session built");
-        (root, session)
     }
 
-    fn inspect_obs(
-        node: &str,
-    ) -> siralos_adapters::tool::context_events::ToolObservation {
-        siralos_adapters::tool::context_events::ToolObservation::new(
-            "context.inspect",
-            serde_json::json!({ "node_id": node }),
-            siralos_core::provider::ToolExecutionResult::Success {
-                output: serde_json::json!({ "id": node }),
-                summary: format!("inspect {node}"),
+    fn read_result(
+        call_id: &str,
+        path: &str,
+        content: &str,
+    ) -> ConversationItem {
+        ConversationItem::ToolResult {
+            call_id: call_id.to_owned(),
+            tool_name: "read".to_owned(),
+            result: ToolExecutionResult::Success {
+                output: json!({ "path": path, "content": content }),
+                summary: "1 line".to_owned(),
             },
-        )
+        }
     }
 
-    fn tool_history(
-        count: usize,
-    ) -> Vec<siralos_core::provider::ConversationItem> {
-        use siralos_core::provider::{
-            AssistantToolCallInput, ConversationItem, ToolExecutionResult,
-        };
-        let mut history = Vec::new();
-        for i in 0..count {
-            let call_id = format!("call-{i:03}");
-            let tool_name = format!("tool-{i:03}");
-            history.push(ConversationItem::AssistantToolCall {
-                call_id: call_id.clone(),
-                tool_name: tool_name.clone(),
-                input: AssistantToolCallInput::Present(
-                    serde_json::json!({ "path": "a.txt" }),
-                ),
+    fn project(
+        messages: &[ConversationItem],
+        working_maximum: i64,
+    ) -> LastProjection {
+        let mut service = ProjectionService::new();
+        service.project(ProjectionInput {
+            mode: ProjectionMode::Generic,
+            messages,
+            registered_tools: &[],
+            provider_tool_calling: true,
+            capacity: ContextCapacity::with_working_maximum(working_maximum),
+            pressure_limits: Default::default(),
+            segments: Vec::new(),
+            evidence_options: EvidenceProjectorOptions::default(),
+            allowed_tool_names: None,
+            policy: &PermissionPolicy::default(),
+            task_revision: None,
+        });
+        service.last_projection().expect("projection").clone()
+    }
+
+    /// Ordinary turns, each one complete read pair of a distinct path.
+    fn turns(count: usize) -> Vec<ConversationItem> {
+        let mut items = Vec::new();
+        for index in 0..count {
+            let call_id = format!("c{index}");
+            let path = format!("src/file{index}.txt");
+            items.push(ConversationItem::UserMessage {
+                content: format!("read {index}"),
             });
-            let result = match i % 3 {
-                0 => ToolExecutionResult::Success {
-                    output: serde_json::json!({}),
-                    summary: "ok".to_owned(),
-                },
-                1 => {
-                    ToolExecutionResult::Failed { message: "boom".to_owned() }
-                }
-                _ => ToolExecutionResult::Cancelled {
-                    message: "stop".to_owned(),
-                },
-            };
-            history.push(ConversationItem::ToolResult {
-                call_id,
-                tool_name,
-                result,
-            });
+            items.push(read_call(&call_id, &path));
+            items.push(read_result(&call_id, &path, &"x".repeat(400)));
         }
-        history
+        items
     }
 
     #[test]
-    fn off_byte_identical_frame_no_pane_no_placeholder() {
-        // P1 gating: OFF (not opted in or not built) -> no pane.
-        let (root, session) =
-            build_session("off", &[("a.txt", "alpha"), ("b.txt", "beta")]);
-        let history = tool_history(3);
+    fn off_is_byte_identical_and_the_pane_needs_no_graph() {
+        // The opt-in is the only gate; the default layout stays byte-equal.
+        assert!(build_context_pane(false, None).is_none());
+        let projected = project(&turns(2), 32_768);
         assert!(
-            build_context_pane(false, Some(&session.metrics), &history)
-                .is_none()
+            build_context_pane(false, Some(&projected)).is_none(),
+            "default layout: no pane"
         );
-        assert!(build_context_pane(true, None, &history).is_none());
-        assert!(build_context_pane(false, None, &history).is_none());
+        assert!(build_context_pane(true, Some(&projected)).is_some());
 
-        // OFF frame is byte-identical to T2's render: draw == draw(None).
         let mut state = TuiState::new();
         state.transcript_lines = vec![
             "line one".to_owned(),
@@ -907,232 +892,111 @@ mod context_pane_tests {
         state.input = "hello".to_owned();
         state.status = "ready".to_owned();
         for (width, height) in [(80, 24), (40, 10), (120, 30)] {
-            let t2 = render_off(&state, width, height);
             let off = render_pane(&state, None, width, height);
-            assert_eq!(off, t2, "OFF must equal T2 at {width}x{height}");
-            // No pane chrome anywhere in the OFF frame.
+            let t2 = render_off(&state, width, height);
+            assert_eq!(off, t2, "OFF must equal the no-pane render");
             let content: String =
                 off.content().iter().map(|c| c.symbol()).collect();
             assert!(!content.contains("counters:"));
-            assert!(!content.contains("ring (last 8):"));
-            assert!(!content.contains("tools (last 8):"));
-            assert!(!content.contains(" Context "));
-            // Buffer helper agrees too.
-            assert_eq!(
-                render_to_buffer(&state, width, height),
-                render_to_buffer_with_pane(&state, None, width, height)
-            );
+            assert!(!content.contains("Context projection ("));
         }
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
-    fn pane_counters_match_audit_segment_in_pinned_order() {
-        // P3 single source: pane counters equal the /context segment
-        // counters for the same state, in the pinned order.
-        let (root, mut session) =
-            build_session("counters", &[("a.txt", "alpha")]);
-        // Empty ring/activity first: headers with no lines.
-        let empty = build_context_pane(true, Some(&session.metrics), &[])
-            .expect("pane on");
-        let lines = context_pane_lines(&empty, 38);
-        assert!(lines.contains(&"counters:".to_owned()));
-        assert!(lines.contains(&"ring (last 8):".to_owned()));
-        assert!(lines.contains(&"tools (last 8):".to_owned()));
-        assert!(!lines.iter().any(|l| l.trim_start().starts_with("tick ")));
-        assert_eq!(empty.ring.len(), 0);
-        assert_eq!(empty.activity.len(), 0);
-
-        let obs = inspect_obs("a.txt");
-        let _ = session.drive_tick(std::slice::from_ref(&obs));
-        let pane = build_context_pane(true, Some(&session.metrics), &[])
-            .expect("pane on");
-        // Pinned order of names.
-        let names: Vec<&str> =
-            pane.counters.iter().map(|(name, _)| name.as_str()).collect();
-        assert_eq!(
-            names, CONTEXT_COUNTER_ORDER,
-            "pane counters must follow the pinned order"
+    fn pane_reports_budget_sources_and_dropped_history() {
+        // The active turn fits; the earlier turns would reach the inclusive
+        // threshold, so they are dropped and the pane says how many.
+        let projected = project(&turns(3), 200);
+        assert!(
+            projected.reduced,
+            "fixture must reduce: est={} pressure={:?} dropped={}",
+            projected.request.estimated_tokens,
+            projected.request.pressure.state,
+            projected.dropped_items
         );
-        // Values equal the /context audit segment for the same state.
-        let audit = crate::output::format_context_audit(Some(&session));
-        for (name, value) in &pane.counters {
-            let needle = format!("    {name}: {value}");
-            assert!(
-                audit.contains(&needle),
-                "audit segment must contain pane counter `{needle}`"
-            );
-        }
-        // Every audit counter appears exactly once in the pane.
-        assert_eq!(pane.counters.len(), 12);
-        let _ = std::fs::remove_dir_all(&root);
-    }
-
-    #[test]
-    fn pane_ring_renders_last_8_oldest_first_after_10_ticks() {
-        // Same window rule as decision 100: last 8, oldest-first.
-        let (root, mut session) =
-            build_session("ring", &[("a.txt", "body a"), ("b.txt", "body b")]);
-        for i in 0..10 {
-            let node = if i % 2 == 0 { "a.txt" } else { "b.txt" };
-            let obs = inspect_obs(node);
-            let _ = session.drive_tick(std::slice::from_ref(&obs));
-        }
-        let pane = build_context_pane(true, Some(&session.metrics), &[])
-            .expect("pane on");
-        assert_eq!(pane.ring.len(), 8);
-        assert_eq!(pane.ring[0].now, 3, "oldest of last 8");
-        assert_eq!(pane.ring[7].now, 10, "newest");
-        // Same field names as decision 100 (full lines match the audit
-        // segment's ring lines exactly).
-        let audit = crate::output::format_context_audit(Some(&session));
-        let audit_ring: Vec<&str> = audit
-            .lines()
-            .filter(|l| l.trim_start().starts_with("tick "))
-            .collect();
-        assert_eq!(audit_ring.len(), 8);
-        for (rec, audit_line) in pane.ring.iter().zip(audit_ring.iter()) {
-            assert_eq!(&format_tick_record_line(rec), audit_line);
-        }
-        // Rendered pane shows the ring block bounded to the pane width.
-        let lines = context_pane_lines(&pane, 38);
-        assert!(lines.contains(&"ring (last 8):".to_owned()));
-        for line in
-            lines.iter().filter(|l| l.trim_start().starts_with("tick "))
-        {
-            assert!(line.chars().count() <= 38);
-        }
-        let _ = std::fs::remove_dir_all(&root);
-    }
-
-    #[test]
-    fn tool_activity_bounded_to_last_8_oldest_first() {
-        let history = tool_history(10);
-        let entries = tool_activity_from_history(&history);
-        assert_eq!(entries.len(), 8, "bounded to last 8");
-        assert_eq!(entries[0].tool_name, "tool-002");
-        assert_eq!(entries[7].tool_name, "tool-009");
-        // Statuses follow the typed vocabulary in round order.
-        let statuses: Vec<&str> =
-            entries.iter().map(|e| e.status.as_str()).collect();
-        assert_eq!(
-            statuses,
-            vec![
-                "cancelled",
-                "success",
-                "failed",
-                "cancelled",
-                "success",
-                "failed",
-                "cancelled",
-                "success"
-            ]
+        let pane =
+            build_context_pane(true, Some(&projected)).expect("pane on");
+        let joined = pane.lines.join("\n");
+        assert!(joined.contains("Estimated: "), "{joined}");
+        assert!(joined.contains("/ 200 working"), "{joined}");
+        assert!(joined.contains("src/file2.txt"), "{joined}");
+        assert!(!joined.contains("src/file0.txt"), "{joined}");
+        assert!(
+            joined.contains("History reduction: 6 earlier items dropped"),
+            "{joined}"
         );
-        // Fewer than 8 rounds render all of them, oldest-first.
-        let short = tool_activity_from_history(&history[..4]);
-        assert_eq!(short.len(), 2);
-        assert_eq!(short[0].tool_name, "tool-000");
-        assert_eq!(short[1].tool_name, "tool-001");
-        // Empty history -> empty activity (header only at render).
-        assert!(tool_activity_from_history(&[]).is_empty());
-        // Rendered lines are `tool name + result status`, bounded.
-        let (root, session) = build_session("activity", &[("a.txt", "alpha")]);
-        let pane = build_context_pane(true, Some(&session.metrics), &history)
-            .expect("pane on");
+
+        let state = TuiState::new();
+        let frame = render_pane(&state, Some(&pane), 80, 24);
+        let content: String =
+            frame.content().iter().map(|c| c.symbol()).collect();
+        assert!(content.contains("Context projection (mode generic)"));
+        assert!(content.contains("src/file2.txt"));
+    }
+
+    #[test]
+    fn pane_marks_a_blocked_projection_not_sent() {
+        let messages = vec![
+            ConversationItem::UserMessage {
+                content: "read the big file".to_owned(),
+            },
+            read_call("c0", "big.txt"),
+            read_result("c0", "big.txt", &"x".repeat(200_000)),
+        ];
+        let projected = project(&messages, 100);
+        assert!(projected.request.blocked.is_some(), "fixture must block");
+        let pane =
+            build_context_pane(true, Some(&projected)).expect("pane on");
+        let joined = pane.lines.join("\n");
+        assert!(
+            joined.contains("projection blocked: hard; not sent"),
+            "{joined}"
+        );
+        assert!(
+            joined.contains(
+                "History reduction: none (the last projected request was not sent)"
+            ),
+            "{joined}"
+        );
+    }
+
+    #[test]
+    fn pane_handles_the_uncomputed_state() {
+        let pane = build_context_pane(true, None).expect("pane on");
+        let joined = pane.lines.join("\n");
+        assert!(
+            joined.contains("Context projection: not yet computed"),
+            "{joined}"
+        );
+        assert!(
+            joined.contains("Workspace content sources: none yet"),
+            "{joined}"
+        );
+        assert!(joined.contains("History reduction: none yet"), "{joined}");
+        assert!(pane.counters.is_empty());
+        assert!(pane.ring.is_empty());
+        assert!(pane.activity.is_empty());
+    }
+
+    #[test]
+    fn pane_is_bounded_and_deterministic() {
+        let projected = project(&turns(3), 32_768);
+        let pane =
+            build_context_pane(true, Some(&projected)).expect("pane on");
         let lines = context_pane_lines(&pane, 38);
-        assert!(lines.contains(&"tools (last 8):".to_owned()));
-        assert!(lines.contains(&"  tool-002 cancelled".to_owned()));
-        assert!(!lines.iter().any(|l| l.contains("tool-000")));
+        assert!(lines.len() > 3);
         for line in &lines {
-            assert!(line.chars().count() <= 38);
+            assert!(line.chars().count() <= 38, "{line:?}");
         }
-        let _ = std::fs::remove_dir_all(&root);
-    }
-
-    #[test]
-    fn pane_determinism_byte_equal() {
-        // P5: same state + viewport -> byte-identical frame.
-        let (root, mut session) =
-            build_session("determ", &[("a.txt", "alpha")]);
-        let obs = inspect_obs("a.txt");
-        let _ = session.drive_tick(std::slice::from_ref(&obs));
-        let history = tool_history(4);
-        let pane = build_context_pane(true, Some(&session.metrics), &history)
-            .expect("pane on");
         let mut state = TuiState::new();
-        state.transcript_lines =
-            vec!["hello".to_owned(), "world".to_owned(), "third".to_owned()];
-        state.input = "test".to_owned();
+        state.transcript_lines = vec!["hello".to_owned()];
         state.status = "ready".to_owned();
         let a = render_pane(&state, Some(&pane), 80, 24);
         let b = render_pane(&state, Some(&pane), 80, 24);
-        assert_eq!(a, b);
-        // And an active pane frame differs from the OFF frame.
-        let off = render_off(&state, 80, 24);
-        assert_ne!(a, off);
+        assert_eq!(a, b, "same projection renders byte-identically");
+        assert_ne!(a, render_off(&state, 80, 24));
         let content: String = a.content().iter().map(|c| c.symbol()).collect();
-        assert!(content.contains("counters:"));
-        assert!(content.contains("ticks_total: 1"));
-        let _ = std::fs::remove_dir_all(&root);
-    }
-
-    #[test]
-    fn pane_updates_reflect_tick() {
-        // A tick changes the rendered counters/ring.
-        let (root, mut session) =
-            build_session("update", &[("a.txt", "alpha")]);
-        let history = tool_history(2);
-        let before =
-            build_context_pane(true, Some(&session.metrics), &history)
-                .expect("pane on");
-        assert_eq!(before.counters[0], ("ticks_total".to_owned(), 0));
-        assert!(before.ring.is_empty());
-        let obs = inspect_obs("a.txt");
-        let _ = session.drive_tick(std::slice::from_ref(&obs));
-        let after = build_context_pane(true, Some(&session.metrics), &history)
-            .expect("pane on");
-        assert_eq!(after.counters[0], ("ticks_total".to_owned(), 1));
-        assert_eq!(after.ring.len(), 1);
-        assert_ne!(before, after);
-        // The frames differ too.
-        let state = TuiState::new();
-        let frame_before = render_pane(&state, Some(&before), 80, 24);
-        let frame_after = render_pane(&state, Some(&after), 80, 24);
-        assert_ne!(frame_before, frame_after);
-        let content: String =
-            frame_after.content().iter().map(|c| c.symbol()).collect();
-        assert!(content.contains("ticks_total: 1"));
-        let _ = std::fs::remove_dir_all(&root);
-    }
-
-    #[test]
-    fn pane_gating_matches_audit_gating_consolidation_proof() {
-        // P1/P6: the pane gate and the shared `/context` audit gate agree
-        // on all four (enabled x present) combinations — one gating
-        // definition, two call sites, zero copies.
-        let (root, session) = build_session("gate", &[("a.txt", "alpha")]);
-        let history: Vec<siralos_core::provider::ConversationItem> =
-            Vec::new();
-        for enabled in [false, true] {
-            for present in [false, true] {
-                let metrics =
-                    if present { Some(&session.metrics) } else { None };
-                let holder =
-                    if present { Some(session.clone()) } else { None };
-                let pane_on =
-                    build_context_pane(enabled, metrics, &history).is_some();
-                let audit_on = crate::interactive::context_audit_session(
-                    enabled, &holder,
-                )
-                .is_some();
-                assert_eq!(
-                    pane_on, audit_on,
-                    "pane and audit gates must agree (enabled={enabled}, present={present})"
-                );
-                assert_eq!(pane_on, enabled && present);
-            }
-        }
-        let _ = std::fs::remove_dir_all(&root);
+        assert!(content.contains("Context projection"));
     }
 
     #[test]
@@ -2104,6 +1968,7 @@ fn rounded_borders_on_pane_and_palette() {
     );
     // Pane also rounded
     let pane = ContextPaneData {
+        lines: Vec::new(),
         counters: CONTEXT_COUNTER_ORDER
             .iter()
             .map(|name| (name.to_string(), 0))
@@ -2179,9 +2044,13 @@ fn status_usage_readout_present_and_absent() {
     assert!(!without_text.contains("tok"));
     assert!(!without_text.contains("tps"));
     assert!(!without_text.contains('|'));
-    // Present with empty context metrics → `ctx 0%` flushed right.
+    // Present with an observed zero estimate → `ctx 0%` flushed right.
     let empty = SessionMetrics {
-        context_assembled: Some(0),
+        context_use: Some(ContextUse {
+            estimated_tokens: 0,
+            working_maximum: 32_768,
+            blocked: false,
+        }),
         ..SessionMetrics::default()
     };
     let with = compose_bottom_row(80, Some("p"), Some("m"), &empty);
@@ -2189,70 +2058,34 @@ fn status_usage_readout_present_and_absent() {
     assert!(with_text.contains("ctx 0%"));
     assert!(with_text.starts_with("p / m"), "got {with_text:?}");
     assert!(with_text.ends_with("ctx 0%"), "got {with_text:?}");
-    // Non-empty assembled total via a real tick → the real percentage.
-    let mut metrics2 = siralos_core::context_metrics::ContextMetrics::new();
-    {
-        use siralos_core::context_graph::{
-            ContextGraph, ContextNode, ContextNodeKind,
-        };
-        use siralos_core::context_representation::{
-            ContextRepresentationStore, NodeRepresentation,
-            NodeRepresentationSet, RepresentationLevel, RepresentationOrigin,
-            content_digest_of,
-        };
-        use siralos_core::context_scheduler::{
-            SchedulerConfig, SchedulerEntry, TickInput, WorkingSetState,
-            WorkingSetTier,
-        };
-        let node = ContextNode {
-            id: "a.txt".to_owned(),
-            kind: ContextNodeKind::Source,
-            content_digest: "a".repeat(64),
-            summary: "summary a".to_owned(),
-            source_bindings: vec![],
-            token_estimate: 100,
-        };
-        let graph = ContextGraph::build(vec![node], vec![]).unwrap();
-        let content = "summary a".to_owned();
-        let set = NodeRepresentationSet::build(
-            "a.txt".to_owned(),
-            vec![NodeRepresentation {
-                level: RepresentationLevel::Summary,
-                origin: RepresentationOrigin::HostExtracted,
-                content_digest: content_digest_of(&content),
-                derived_from: vec![],
-                content,
-            }],
-        )
-        .unwrap();
-        let store = ContextRepresentationStore::build(vec![set]).unwrap();
-        let mut ws = WorkingSetState::build(vec![SchedulerEntry {
-            node_id: "a.txt".to_owned(),
-            tier: WorkingSetTier::Hot,
-            pinned: false,
-            relevance: 90,
-            last_access_tick: 0,
-            token_estimate: 10,
-            content_digest: "a".repeat(64),
-        }])
-        .unwrap();
-        let cfg = SchedulerConfig::default();
-        let input =
-            TickInput::new(1, vec![], "rev1".to_owned(), vec![], vec![]);
-        let before = ws.clone();
-        let report = ws.process_tick(input.clone(), &cfg);
-        let assembled = ws.assemble(&graph, &store, &cfg);
-        metrics2.record_tick(&input, &before, &ws, &report, Some(&assembled));
-        let total = context_assembled_total(&metrics2);
-        let metrics = SessionMetrics {
-            context_assembled: Some(total),
-            ..SessionMetrics::default()
-        };
-        let with2 = compose_bottom_row(80, Some("p"), Some("m"), &metrics);
-        let text = bottom_text(&with2);
-        let expected_pct = (total * 100 / CONTEXT_BUDGET_TOKENS).min(100);
-        assert!(text.contains(&format!("ctx {expected_pct}%")));
-    }
+    // The percentage is the inspector's: estimated input over the same
+    // working maximum, rounded the same way /context rounds its pressure.
+    let projected = SessionMetrics {
+        context_use: Some(ContextUse {
+            estimated_tokens: 25_900,
+            working_maximum: 32_768,
+            blocked: false,
+        }),
+        ..SessionMetrics::default()
+    };
+    let with2 = compose_bottom_row(80, Some("p"), Some("m"), &projected);
+    let text = bottom_text(&with2);
+    assert!(text.contains("ctx 79%"), "got {text}");
+    // A blocked projection is identified as not sent.
+    let blocked = SessionMetrics {
+        context_use: Some(ContextUse {
+            estimated_tokens: 35_000,
+            working_maximum: 32_768,
+            blocked: true,
+        }),
+        ..SessionMetrics::default()
+    };
+    let blocked_text =
+        bottom_text(&compose_bottom_row(80, Some("p"), Some("m"), &blocked));
+    assert!(
+        blocked_text.contains("ctx 107% (not sent)"),
+        "got {blocked_text}"
+    );
 }
 
 #[test]
@@ -2262,7 +2095,12 @@ fn usage_metrics_format_real_values_and_drop_order() {
         output_tokens: Some(4_100),
         cached_tokens: Some(8_400),
         provider_millis: 100_000,
-        context_assembled: Some(1_500),
+        context_use: Some(ContextUse {
+            estimated_tokens: 11_796,
+            working_maximum: 32_768,
+            blocked: false,
+        }),
+        context_assembled: None,
     };
     // Owner 2026-10-18: provider/model is the LEFT group, metrics flush
     // right. Wide frame: every segment fits, none drops.
@@ -2301,7 +2139,11 @@ fn usage_metrics_format_real_values_and_drop_order() {
     assert_eq!(absurd, "no provider configure", "got {absurd:?}");
     // Unobserved values render nothing rather than a fabricated number.
     let observed = SessionMetrics {
-        context_assembled: Some(2_048),
+        context_use: Some(ContextUse {
+            estimated_tokens: 16_384,
+            working_maximum: 32_768,
+            blocked: false,
+        }),
         ..SessionMetrics::default()
     };
     let unobserved =
@@ -3411,6 +3253,7 @@ fn off_render_at_80x24_has_no_empty_right_edge_strip() {
     assert!(first_line.starts_with(&long[..20]));
     // On variant with pane should still fill full width (transcript 40 + pane 40)
     let pane = crate::tui::ContextPaneData {
+        lines: vec!["ctx 0%".to_owned()],
         counters: vec![],
         ring: vec![],
         activity: vec![],

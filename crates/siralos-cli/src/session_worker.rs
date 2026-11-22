@@ -1923,7 +1923,8 @@ mod loop_tests {
             .expect("write");
             apply_worker_event(
                 WorkerEvent::Pane(crate::tui::ContextPaneData {
-                    counters: vec![("assembled".to_owned(), 7)],
+                    lines: vec!["ctx 7%".to_owned()],
+                    counters: Vec::new(),
                     ring: Vec::new(),
                     activity: Vec::new(),
                 }),
@@ -1941,7 +1942,7 @@ mod loop_tests {
             text.contains("Response failed: provider exploded"),
             "the failure wording is preserved"
         );
-        assert_eq!(pane.expect("pane").counters.len(), 1);
+        assert_eq!(pane.expect("pane").lines, vec!["ctx 7%".to_owned()]);
     }
 
     #[test]
@@ -2528,7 +2529,8 @@ mod loop_tests {
         // header, after every event, and once more after the turn settled (the
         // demand tick has run by then).
         let pane = crate::tui::ContextPaneData {
-            counters: vec![("ticks_total".to_owned(), 3)],
+            lines: vec!["ctx 3%".to_owned()],
+            counters: Vec::new(),
             ring: Vec::new(),
             activity: Vec::new(),
         };
@@ -2577,6 +2579,7 @@ mod loop_tests {
                 output_tokens: Some(30),
                 cached_tokens: Some(40),
                 provider_millis: 500,
+                context_use: None,
                 context_assembled: None,
             }),
             ..FakeSession::default()

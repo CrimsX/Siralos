@@ -5,9 +5,8 @@ use super::{
     ContextPolicy, EffectiveRunPolicy, HostCredential, InteractiveError, Path,
     PermissionPolicy, SegmentInput, SiralosApplication, Stability,
     TerminalSanitizer, TuiState, WorkerEvent, WorkspaceProfileLoad,
-    context_audit_session, decide_context_control, format_context_audit,
-    format_context_status, format_tool_projection, format_tools,
-    sanitize_for_display,
+    decide_context_control, format_context_status, format_tool_projection,
+    format_tools, sanitize_for_display,
 };
 use crate::output::{format_context_reduction, format_context_sources};
 
@@ -321,18 +320,16 @@ pub(super) fn display_endpoint_redacted(
     display_endpoint(Some(value))
 }
 
-/// Render the `/context` claim with the shared audit gate — the SINGLE
-/// function both loops call (T4 consolidation).
+/// Render the `/context` claim — the SINGLE function both loops call
+/// (T4 consolidation).
 ///
-/// Returns the sanitized combined segment (base claim + trailing audit when
-/// the gate passes), ready to write to either sink.
+/// Returns the sanitized inspector text (status, sources, reduction, and the
+/// control decision), ready to write to either sink. The graph audit segment
+/// is no longer part of the live CLI claim; the pinned graph subjects and the
+/// developer benchmark remain in the harness.
 pub(super) fn render_context_segment<P>(
     application: &SiralosApplication<'_, P>,
     context_control: Option<&ContextPolicy>,
-    context_system_enabled: bool,
-    context_session_holder: &Option<
-        siralos_adapters::context_session::ContextSystemSession,
-    >,
 ) -> String
 where
     P: siralos_core::provider::ModelProvider,
@@ -342,27 +339,11 @@ where
     // digest therefore binds what a reader actually sees, not just the
     // status block.
     let claim = context_claim_text(application.last_projection());
-    let (base, usable) = render_context_claim(&claim, context_control);
-    if !usable {
-        // A stale frozen snapshot renders just its refusal: sources and
-        // reduction are part of the claim it refused.
-        return sanitize_for_display(&base);
-    }
-    // T3: the shared audit gate (same condition the pane uses).
-    let audit = match context_audit_session(
-        context_system_enabled,
-        context_session_holder,
-    ) {
-        Some(session) => format_context_audit(Some(session)),
-        None => String::new(),
-    };
-    let combined =
-        if audit.is_empty() { base } else { format!("{base}{audit}") };
-    // R4: the audit segment flows through the existing terminal
-    // sanitizer path like every other rendered line (single output
-    // boundary — no raw bypass). Host vocab passes unchanged, so
-    // OFF remains byte-transparent.
-    sanitize_for_display(&combined)
+    let (base, _usable) = render_context_claim(&claim, context_control);
+    // A stale frozen snapshot renders just its refusal: sources and
+    // reduction are part of the claim it refused. Everything flows through
+    // the terminal sanitizer (single output boundary).
+    sanitize_for_display(&base)
 }
 
 /// Render the `/tools` segment — the SINGLE function both loops call

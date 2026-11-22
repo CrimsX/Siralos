@@ -191,7 +191,8 @@ fn settle_reveal(state: &Rc<RefCell<TuiState>>) {
 
 fn scripted_pane() -> crate::tui::ContextPaneData {
     crate::tui::ContextPaneData {
-        counters: vec![("ticks_total".to_owned(), 3)],
+        lines: vec!["Context projection (mode generic)".to_owned()],
+        counters: Vec::new(),
         ring: Vec::new(),
         activity: Vec::new(),
     }
@@ -370,7 +371,11 @@ fn the_dispatcher_applies_the_header_pane_and_failure_it_receives() {
                 credential_resolved: true,
                 live_model_switchable: true,
                 metrics: crate::tui::SessionMetrics {
-                    context_assembled: Some(7),
+                    context_use: Some(crate::tui::ContextUse {
+                        estimated_tokens: 7,
+                        working_maximum: 100,
+                        blocked: false,
+                    }),
                     ..crate::tui::SessionMetrics::default()
                 },
                 startup_notices: Vec::new(),
@@ -393,7 +398,14 @@ fn the_dispatcher_applies_the_header_pane_and_failure_it_receives() {
         assert_eq!(state.protocol, "openai-completions");
         assert_eq!(state.credential_display.as_deref(), Some("key:***"));
         assert!(state.credential_resolved);
-        assert_eq!(state.metrics.context_assembled, Some(7));
+        assert_eq!(
+            state.metrics.context_use,
+            Some(crate::tui::ContextUse {
+                estimated_tokens: 7,
+                working_maximum: 100,
+                blocked: false,
+            })
+        );
     }
     assert!(
         tui.pane.borrow().is_some(),
@@ -1665,16 +1677,11 @@ fn the_idle_poll_keeps_the_character_cadence_while_text_is_owed() {
 }
 
 #[test]
-fn the_demand_loop_runs_where_the_history_lives() {
-    // Decision 167 and the C2 inventory: the demand loop reads the
-    // session's OWN history, so it runs where the history lives. Since C2
-    // step 3 that is exactly TWO owners -- the stdio arm (in-thread) and the
-    // worker's settled-turn hook (the TUI's session) -- and the TUI frontend
-    // must NOT drive it any more, because it holds no history to read.
-    // The property is "this call is here, and not there", which is what a
-    // source check can settle.
-    // The frontend split across `interactive.rs` + `interactive/` keeps the
-    // same owners; scan the whole module tree, tests excluded.
+fn the_live_cli_no_longer_wires_the_context_graph() {
+    // The live product display consumers moved to `LastProjection`. The
+    // startup workspace graph scan, the hidden context-tool registration,
+    // and the per-turn demand loop must be gone from this module tree; the
+    // graph itself stays in the developer harness with its pinned subjects.
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("src/interactive");
     let mut src = std::fs::read_to_string(
@@ -1696,30 +1703,21 @@ fn the_demand_loop_runs_where_the_history_lives() {
     for path in modules {
         src.push_str(&std::fs::read_to_string(&path).expect("read module"));
     }
-    // Count call SITES, not the test's own source text: the assertion
-    // strings below contain the needle too.
-    let calls = src
-        .lines()
-        .filter(|line| line.contains("drive_context_demand("))
-        .filter(|line| !line.trim_start().starts_with("//"))
-        // The assertion strings below contain the needle too: a line that
-        // SEARCHES for the call is not a call.
-        .filter(|line| !line.contains("contains("))
-        .count();
-    assert_eq!(
-        calls, 2,
-        "the stdio arm and the worker hook drive the demand loop; the TUI frontend does not, found {calls}"
-    );
-    let hook = src.find("fn turn_settled").expect("the adapter settles turns");
-    let after = &src[hook..];
-    let body = match after.find("\n    }\n") {
-        Some(end) => &after[..end],
-        None => after,
-    };
-    assert!(
-        body.contains("drive_context_demand("),
-        "the settled-turn hook is where the demand loop moved to"
-    );
+    for retired in [
+        "build_context_system(",
+        "register_tools(",
+        "drive_context_demand(",
+        "format_context_audit(",
+        "ContextSystemSession",
+    ] {
+        assert!(
+            !src.contains(retired),
+            "the live CLI must not call {retired}; the graph belongs to the harness"
+        );
+    }
+    // The display consumers read the projection instead.
+    assert!(src.contains("build_context_pane("));
+    assert!(src.contains("last_projection()"));
 }
 
 #[test]
@@ -2726,6 +2724,130 @@ mod on_demand_skills {
         .expect("ordinary session composition");
         let _ = remove_dir_all(root);
     }
+
+    #[test]
+    fn the_footer_percentage_matches_the_context_inspector() {
+        // Both surfaces read the same LastProjection: the footer's `ctx N%`
+        // and `/context`'s pressure percentage must be the same number.
+        let root = temporary_directory("footer-inspector-percent");
+        write(root.join("README.md"), "# Siralos\n").expect("readme");
+        let provider = super::super::model::ScriptedProvider::new(vec![
+            vec![
+                call("c1", "read", json!({"path": "README.md"})),
+                completed(),
+            ],
+            vec![text("read done"), completed()],
+        ]);
+        super::super::session::compose_session_with_provider_for_test(
+            InteractiveOptions {
+                workspace_root: Some(&root),
+                config_path: None,
+            },
+            provider,
+            |mut session| {
+                crate::session_worker::WorkerSession::send_prompt(
+                    &mut session,
+                    "read it",
+                )
+                .expect("prompt");
+                drain(&mut session);
+                let status =
+                    crate::session_worker::WorkerSession::status(&session);
+                let footer = status.metrics.context_percent().expect("ctx %");
+                let report =
+                    crate::session_worker::WorkerSession::context_report(
+                        &session,
+                    );
+                let pressure_line = report
+                    .lines()
+                    .find(|line| line.trim_start().starts_with("Pressure:"))
+                    .expect("pressure line");
+                let open = pressure_line.find('(').expect("open paren");
+                let close = pressure_line.find("%)").expect("percent");
+                let inspector: i64 = pressure_line[open + 1..close]
+                    .trim()
+                    .parse()
+                    .expect("pct");
+                assert_eq!(footer, inspector, "{report}");
+                assert!(
+                    !status.metrics.context_blocked(),
+                    "a normal request is sent"
+                );
+            },
+        )
+        .expect("composition");
+        let _ = remove_dir_all(root);
+    }
+
+    #[test]
+    fn the_context_optin_changes_only_the_pane() {
+        // Two sessions over identical workspaces, identical prompts and
+        // identical provider scripts. The approved-profile opt-in must be the
+        // only difference: same tool definitions, same first request.
+        let off_root = temporary_directory("context-optin-off");
+        let on_root = temporary_directory("context-optin-on");
+        for root in [&off_root, &on_root] {
+            write(root.join("note.txt"), "hello note\n").expect("note");
+        }
+        write(off_root.join("siralos.toml"), "\n[profile]\nname = \"dev\"\n")
+            .expect("off profile");
+        write(
+            on_root.join("siralos.toml"),
+            "\n[profile]\nname = \"dev\"\n\n[profile.context_system]\nenabled = true\n",
+        )
+        .expect("on profile");
+        let off_config = write_test_profile_digest_approval(&off_root);
+        let on_config = write_test_profile_digest_approval(&on_root);
+
+        let run_one = |root: &std::path::Path, config: &std::path::Path| {
+            let provider = super::super::model::ScriptedProvider::new(vec![
+                vec![text("hello"), completed()],
+            ]);
+            let requests = provider.requests();
+            super::super::session::compose_session_with_provider_for_test(
+                InteractiveOptions {
+                    workspace_root: Some(root),
+                    config_path: Some(config),
+                },
+                provider,
+                |mut session| {
+                    crate::session_worker::WorkerSession::send_prompt(
+                        &mut session,
+                        "hello",
+                    )
+                    .expect("prompt");
+                    drain(&mut session);
+                    let first = requests.borrow()[0].clone();
+                    (
+                        session.context_system_enabled,
+                        crate::session_worker::WorkerSession::pane(&session),
+                        session.tool_definitions.clone(),
+                        first,
+                    )
+                },
+            )
+            .expect("composition")
+        };
+
+        let (off_flag, off_pane, off_tools, off_request) =
+            run_one(&off_root, &off_config);
+        let (on_flag, on_pane, on_tools, on_request) =
+            run_one(&on_root, &on_config);
+
+        assert!(!off_flag, "the default profile keeps the pane off");
+        assert!(off_pane.is_none(), "no pane by default");
+        assert!(on_flag, "the approved opt-in turns the pane on");
+        assert!(on_pane.is_some(), "the pane is the visible difference");
+        assert_eq!(off_tools, on_tools, "tool definitions must not change");
+        assert_eq!(
+            off_request.messages, on_request.messages,
+            "provider messages must not change"
+        );
+        assert_eq!(off_request.system, on_request.system);
+        assert_eq!(off_request.tools, on_request.tools);
+        let _ = remove_dir_all(off_root);
+        let _ = remove_dir_all(on_root);
+    }
 }
 
 #[test]
@@ -2989,9 +3111,12 @@ fn t4_compose_session_is_the_single_shared_definition() {
     // must not grow an undo entry (exact list above already pins
     // the six; this names the rule).
     assert!(!names.contains(&"undo"));
-    // OFF: no context session, flag off.
+    // OFF: the pane stays hidden and the project has no graph session.
     assert!(!session.context_system_enabled);
-    assert!(session.context_session_holder.is_none());
+    assert!(
+        crate::session_worker::WorkerSession::pane(&session).is_none(),
+        "the default layout has no pane"
+    );
     // The same bundle the stdio loop consumes renders `/tools`
     // byte-equal to a direct stdio dispatch: run the session and
     // require the deterministic tool list.
@@ -3387,24 +3512,52 @@ fn context_system_off_tools_are_byte_transparent() {
 }
 
 #[test]
-fn context_system_optin_registers_exactly_three_context_tools() {
-    // An applied profile with `[profile.context_system] enabled = true`
-    // registers exactly the three read-only context tools (W2). An
-    // absent or false key leaves the session byte-transparent (W3).
-    let root = temporary_directory("context-system-on");
+fn context_system_optin_shows_the_inspector_pane_without_context_tools() {
+    // The approved profile opt-in now reveals the detailed pane, which is
+    // rendered from the same LastProjection the /context inspector and the
+    // footer read. It registers no hidden tools and scans nothing.
+    let root = temporary_directory("context-system-pane");
     write(
         root.join("siralos.toml"),
         "[profile]\nname = \"dev\"\n\n[profile.context_system]\nenabled = true\n",
     )
     .expect("profile");
+    let config = write_test_profile_digest_approval(&root);
     let output = run("/tools\n/exit\n", &root, None);
-    assert!(output.contains("context.search"));
-    assert!(output.contains("context.inspect"));
-    assert!(output.contains("context.expand"));
-    // The workspace tools remain present; no mutation capability appears.
+    assert!(!output.contains("context.search"));
+    assert!(!output.contains("context.inspect"));
+    assert!(!output.contains("context.expand"));
+    // The explicit workspace tools and permissions are unchanged.
     assert!(output.contains("  read - "));
     assert!(!output.contains("workspace.write"));
-    assert!(!output.contains("context_system"));
+    compose_session(
+        InteractiveOptions {
+            workspace_root: Some(&root),
+            config_path: Some(&config),
+        },
+        |session| {
+            assert!(
+                session.context_system_enabled,
+                "the opt-in still gates the detailed pane"
+            );
+            let pane = crate::session_worker::WorkerSession::pane(&session)
+                .expect("the detailed pane is on");
+            let joined = pane.lines.join("\n");
+            assert!(
+                joined.contains("Context projection: not yet computed"),
+                "the uncomputed state is honest: {joined}"
+            );
+            assert!(
+                joined.contains("Workspace content sources: none yet"),
+                "{joined}"
+            );
+            assert!(
+                joined.contains("History reduction: none yet"),
+                "{joined}"
+            );
+        },
+    )
+    .expect("compose");
     let _ = remove_dir_all(root);
 }
 
@@ -6397,8 +6550,6 @@ fn dispatch_prompt(
     let mut applied_endpoint = None;
     let mut applied_credential = None;
     let mut authority_revoked = false;
-    let mut session_holder = None;
-    let mut history_len = 0usize;
     let effective = siralos_core::composition::compose_effective_policy(
         &[],
         &siralos_core::composition::DeclaredProfile::Absent,
@@ -6418,9 +6569,6 @@ fn dispatch_prompt(
         &mut manifests,
         &effective,
         None,
-        false,
-        &mut session_holder,
-        &mut history_len,
         None,
         live_provider,
         &mut applied_model,
@@ -8901,7 +9049,10 @@ mod scoped_read_permissions {
                 );
                 assert!(!session.context_system_enabled);
                 assert!(session.context_control.is_none());
-                assert!(session.context_session_holder.is_none());
+                assert!(
+                    crate::session_worker::WorkerSession::pane(&session)
+                        .is_none()
+                );
                 assert!(session.hosts.is_empty());
                 assert!(session.hostless.is_empty());
                 assert!(session.manifests.is_empty());

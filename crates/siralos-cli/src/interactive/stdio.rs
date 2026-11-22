@@ -8,7 +8,7 @@ use super::{
     SessionProvider, SiralosApplication, SlashCommand, StdioApprovalPrompter,
     WorkspaceProfileLoad, Write, apply_model_switch,
     apply_provider_remove_confirmation_at, compose_session, drain_events,
-    drive_context_demand, execute_ui_remove, io, is_unknown_slash_command,
+    execute_ui_remove, io, is_unknown_slash_command,
     load_workspace_profile_snapshot, model_listing_diagnostic,
     model_listing_gate, parse_slash_command, read_approval_via_input_queue,
     render_context_segment, render_evolve_lines, render_model_line,
@@ -223,11 +223,6 @@ where
                             let _ = session
                                 .skills
                                 .settle(&mut session.application);
-                            settle_stdio_turn(
-                                &mut session.application,
-                                &mut session.context_session_holder,
-                                &mut session.context_history_len,
-                            );
                         }
                         Err(message) => {
                             let rendered =
@@ -281,9 +276,6 @@ where
                     &mut session.manifests,
                     &session.effective_policy,
                     session.context_control.as_ref(),
-                    session.context_system_enabled,
-                    &mut session.context_session_holder,
-                    &mut session.context_history_len,
                     session.applied_provider.as_deref(),
                     session.live_provider,
                     &mut session.applied_model,
@@ -379,19 +371,6 @@ where
     Ok(())
 }
 
-/// Drive the single post-turn demand pass for the stdio owner.
-fn settle_stdio_turn<P: siralos_core::provider::ModelProvider>(
-    application: &mut SiralosApplication<'_, P>,
-    context_session_holder: &mut Option<
-        siralos_adapters::context_session::ContextSystemSession,
-    >,
-    context_history_len: &mut usize,
-) {
-    if let Some(session) = context_session_holder.as_mut() {
-        drive_context_demand(application, session, context_history_len);
-    }
-}
-
 /// Dispatch one parsed [`SlashCommand`] to the stdio writer — one of the
 /// two thin per-frontend writers over the shared parse + render helpers.
 /// Returns `true` when the loop must exit (`/exit`).
@@ -413,11 +392,6 @@ pub(super) fn dispatch_stdio_command<P, W, R>(
     manifests: &mut BTreeMap<String, ModuleManifest>,
     effective_policy: &super::EffectiveRunPolicy,
     context_control: Option<&ContextPolicy>,
-    context_system_enabled: bool,
-    context_session_holder: &mut Option<
-        siralos_adapters::context_session::ContextSystemSession,
-    >,
-    context_history_len: &mut usize,
     provider: Option<&str>,
     live_provider: &SessionProvider,
     applied_model: &mut Option<String>,
@@ -434,12 +408,8 @@ where
 {
     match command {
         SlashCommand::Context => {
-            let sanitized = render_context_segment(
-                application,
-                context_control,
-                context_system_enabled,
-                context_session_holder,
-            );
+            let sanitized =
+                render_context_segment(application, context_control);
             writer
                 .borrow_mut()
                 .write_all(sanitized.as_bytes())
@@ -853,11 +823,6 @@ where
                 },
             )?;
             drain_events(application, writer, &mut || false, &mut |_| {})?;
-            settle_stdio_turn(
-                application,
-                context_session_holder,
-                context_history_len,
-            );
         }
     }
     Ok(false)

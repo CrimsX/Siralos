@@ -431,6 +431,23 @@ pub(in crate::harness) fn tui_render_record(
                     })?),
                 },
                 provider_millis: read_u64("provider_millis")?,
+                // The pinned frame fixtures carry the legacy graph's
+                // assembled total. Map it into the footer's projection view
+                // at the legacy 4096-token budget so the pinned frames keep
+                // exercising the `ctx` segment; the live session never does
+                // this (it reads `LastProjection`).
+                context_use: match values.get("context_assembled") {
+                    None | Some(Value::Null) => None,
+                    Some(value) => Some(siralos_cli::tui::ContextUse {
+                        estimated_tokens: value.as_u64().ok_or_else(|| {
+                            HarnessError::corpus(
+                                "tui-render metrics.context_assembled must be a non-negative integer",
+                            )
+                        })? as usize,
+                        working_maximum: 4096,
+                        blocked: false,
+                    }),
+                },
                 context_assembled: match values.get("context_assembled") {
                     None | Some(Value::Null) => None,
                     Some(value) => Some(
@@ -546,7 +563,12 @@ pub(in crate::harness) fn tui_render_record(
             // only through the owned `ContextPaneData` — construct it
             // directly (same struct the production builder returns).
             let _ = ContextMetrics::new();
-            Some(ContextPaneData { counters, ring, activity })
+            Some(ContextPaneData {
+                lines: Vec::new(),
+                counters,
+                ring,
+                activity,
+            })
         }
         _ => {
             return Err(HarnessError::corpus(
