@@ -123,7 +123,6 @@ pub use commands::slash_command_catalog;
 pub(crate) use commands::{
     SKILL_USAGE, SkillInvocation, parse_skill_invocation,
 };
-use config::ReloadAuthorityEvidence;
 #[cfg(test)]
 use config::ReloadedConfig;
 use config::apply_reloaded_config;
@@ -184,12 +183,10 @@ use profile::unique_scratch_name;
 use profile::verify_session_lock;
 pub use profile::write_profile_config;
 pub use profile::write_profile_config_at;
-pub(crate) use session::SessionComposition;
 pub(crate) use session::compose_session;
 pub(crate) use session::compose_session_with_scope;
 pub use session::context_audit_session;
 use session::drive_context_demand;
-use session::flush_record_replay;
 pub use stdio::run_interactive_session;
 pub use stdio::run_interactive_session_with_options;
 pub use stdio::run_interactive_stdio;

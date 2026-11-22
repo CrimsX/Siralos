@@ -2122,6 +2122,31 @@ fn context_before_prompt_is_truthful_and_tools_have_no_stale_projection() {
 }
 
 #[test]
+fn stdio_reload_uses_the_session_owned_decision() {
+    // One reload path: the stdio loop must call the same session-owned
+    // `reload` the TUI worker calls. Re-deriving the decision in the
+    // dispatcher is what made the two frontends drift (the stdio copy never
+    // refreshed the selected-skill catalog).
+    let source = include_str!("stdio.rs");
+    assert!(
+        source.contains("WorkerSession::reload("),
+        "the stdio loop must call the session-owned reload"
+    );
+    for duplicate in [
+        "apply_reloaded_config(",
+        "reload_report_from_load(",
+        "reload_authority_is_revalidated(",
+        "non_live_state_digest(",
+        "approve_workspace_profile(",
+    ] {
+        assert!(
+            !source.contains(duplicate),
+            "stdio must not re-derive reload state: {duplicate}"
+        );
+    }
+}
+
+#[test]
 fn prompt_then_context_and_tools_render_the_current_projection() {
     let root = temporary_directory("prompt");
     let output = run("hello\n/context\n/tools\n/exit\n", &root, None);
@@ -6371,9 +6396,7 @@ fn dispatch_prompt(
     let mut applied_credential_raw = None;
     let mut applied_endpoint = None;
     let mut applied_credential = None;
-    let mut applied_protocol_str = String::new();
     let mut authority_revoked = false;
-    let mut applied_non_live_digest = None;
     let mut session_holder = None;
     let mut history_len = 0usize;
     let effective = siralos_core::composition::compose_effective_policy(
@@ -6405,10 +6428,7 @@ fn dispatch_prompt(
         &mut applied_credential_raw,
         &mut applied_endpoint,
         &mut applied_credential,
-        root,
-        &mut applied_protocol_str,
         &mut authority_revoked,
-        &mut applied_non_live_digest,
     )
     .expect("dispatch")
 }

@@ -4,22 +4,18 @@ use super::apply_declared_modules;
 use super::{
     BTreeMap, BufRead, ContextPolicy, HostCredential, InteractiveError,
     InteractiveOptions, ModelListingGate, ModuleHost, ModuleLifecycle,
-    ModuleManifest, Path, PermissionPolicy, Rc, RefCell,
-    ReloadAuthorityEvidence, SKILL_USAGE, SessionComposition, SessionProvider,
-    SiralosApplication, SlashCommand, StdioApprovalPrompter,
+    ModuleManifest, Path, PermissionPolicy, Rc, RefCell, SKILL_USAGE,
+    SessionProvider, SiralosApplication, SlashCommand, StdioApprovalPrompter,
     WorkspaceProfileLoad, Write, apply_model_switch,
-    apply_provider_remove_confirmation_at, apply_reloaded_config,
-    approve_workspace_profile, compose_session, drain_events,
-    drive_context_demand, execute_ui_remove, flush_record_replay, io,
-    is_unknown_slash_command, load_user_configuration,
+    apply_provider_remove_confirmation_at, compose_session, drain_events,
+    drive_context_demand, execute_ui_remove, io, is_unknown_slash_command,
     load_workspace_profile_snapshot, model_listing_diagnostic,
-    model_listing_gate, non_live_state_digest, parse_slash_command,
-    read_approval_via_input_queue, reload_authority_is_revalidated,
-    reload_report_from_load, render_context_segment, render_evolve_lines,
-    render_model_line, render_modules, render_provider_line,
-    render_startup_notices, render_tools_segment, render_ui_list_text,
-    render_ui_preview_text, safe_alias_for_display, sanitize_for_display,
-    slash_command_catalog, verify_session_lock,
+    model_listing_gate, parse_slash_command, read_approval_via_input_queue,
+    render_context_segment, render_evolve_lines, render_model_line,
+    render_modules, render_provider_line, render_startup_notices,
+    render_tools_segment, render_ui_list_text, render_ui_preview_text,
+    safe_alias_for_display, sanitize_for_display, slash_command_catalog,
+    verify_session_lock,
 };
 /// Run the default interactive session over process stdin/stdout.
 pub fn run_interactive_stdio() -> Result<(), InteractiveError> {
@@ -136,47 +132,14 @@ where
             .map_err(|error| {
                 InteractiveError::Io(io::Error::other(error.to_string()))
             })?;
-        let SessionComposition {
-            workspace_root,
-            tool_definitions,
-            policy,
-            scoped,
-            mut skills,
-            read_scope: _,
-            #[cfg(windows)]
-                outside_host: _,
-            mut application,
-            live_provider,
-            mut hosts,
-            mut hostless,
-            mut manifests,
-            effective_policy,
-            context_control,
-            context_system_enabled,
-            mut context_session_holder,
-            mut context_history_len,
-            session_metrics: _,
-            record_recorder,
-            replay_store_path,
-            applied_provider,
-            mut applied_model,
-            mut applied_model_display_name,
-            mut applied_endpoint,
-            credential_present: _,
-            mut applied_credential,
-            mut applied_credential_raw,
-            profile_approval_path,
-            mut applied_protocol_str,
-            mut applied_non_live_digest,
-            mut authority_revoked,
-            startup_notices,
-        } = session;
         // Host-owned startup notices cross the terminal sanitizer to the
         // owned writer before the first prompt (composition owns no
         // writer, so it returns them instead of printing them).
         writer
             .borrow_mut()
-            .write_all(render_startup_notices(&startup_notices).as_bytes())
+            .write_all(
+                render_startup_notices(&session.startup_notices).as_bytes(),
+            )
             .map_err(InteractiveError::Io)?;
 
         // --- Frontend residual (stdio): prompt loop over reader/writer. ---
@@ -233,7 +196,7 @@ where
                 }
                 let command = parse_slash_command(trimmed);
                 if let SlashCommand::Skill { name, task } = &command {
-                    if authority_revoked {
+                    if session.authority_revoked {
                         writer
                             .borrow_mut()
                             .write_all(
@@ -242,27 +205,57 @@ where
                             .map_err(InteractiveError::Io)?;
                         continue;
                     }
-                    match skills.invoke(
-                        &mut application,
-                        &workspace_root,
-                        scoped,
-                        applied_credential.as_ref(),
+                    match session.skills.invoke(
+                        &mut session.application,
+                        &session.workspace_root,
+                        session.scoped,
+                        session.applied_credential.as_ref(),
                         name,
                         task,
                     ) {
                         Ok(()) => {
                             drain_events(
-                                &mut application,
+                                &mut session.application,
                                 &writer,
                                 &mut || false,
                                 &mut |_| {},
                             )?;
-                            let _ = skills.settle(&mut application);
+                            let _ = session
+                                .skills
+                                .settle(&mut session.application);
                             settle_stdio_turn(
-                                &mut application,
-                                &mut context_session_holder,
-                                &mut context_history_len,
+                                &mut session.application,
+                                &mut session.context_session_holder,
+                                &mut session.context_history_len,
                             );
+                        }
+                        Err(message) => {
+                            let rendered =
+                                sanitize_for_display(&format!("{message}\n"));
+                            writer
+                                .borrow_mut()
+                                .write_all(rendered.as_bytes())
+                                .map_err(InteractiveError::Io)?;
+                        }
+                    }
+                    continue;
+                }
+                if matches!(command, SlashCommand::Reload) {
+                    // The reload decision is session-owned: the same
+                    // `SessionComposition::reload` the TUI worker calls
+                    // validates the approved profile, applies the live route
+                    // cells, refreshes the selected-skill catalog, or revokes
+                    // authority. Only input and output ownership stay here.
+                    match crate::session_worker::WorkerSession::reload(
+                        &mut session,
+                    ) {
+                        Ok(report) => {
+                            writer
+                                .borrow_mut()
+                                .write_all(
+                                    sanitize_for_display(&report).as_bytes(),
+                                )
+                                .map_err(InteractiveError::Io)?;
                         }
                         Err(message) => {
                             let rendered =
@@ -277,31 +270,28 @@ where
                 }
                 if dispatch_stdio_command(
                     &command,
-                    &workspace_root,
-                    &tool_definitions,
-                    &policy,
-                    &mut application,
+                    &session.workspace_root,
+                    &session.tool_definitions,
+                    &session.policy,
+                    &mut session.application,
                     &writer,
                     &reader,
-                    &mut hosts,
-                    &mut hostless,
-                    &mut manifests,
-                    &effective_policy,
-                    context_control.as_ref(),
-                    context_system_enabled,
-                    &mut context_session_holder,
-                    &mut context_history_len,
-                    applied_provider.as_deref(),
-                    live_provider,
-                    &mut applied_model,
-                    &mut applied_model_display_name,
-                    &mut applied_credential_raw,
-                    &mut applied_endpoint,
-                    &mut applied_credential,
-                    &profile_approval_path,
-                    &mut applied_protocol_str,
-                    &mut authority_revoked,
-                    &mut applied_non_live_digest,
+                    &mut session.hosts,
+                    &mut session.hostless,
+                    &mut session.manifests,
+                    &session.effective_policy,
+                    session.context_control.as_ref(),
+                    session.context_system_enabled,
+                    &mut session.context_session_holder,
+                    &mut session.context_history_len,
+                    session.applied_provider.as_deref(),
+                    session.live_provider,
+                    &mut session.applied_model,
+                    &mut session.applied_model_display_name,
+                    &mut session.applied_credential_raw,
+                    &mut session.applied_endpoint,
+                    &mut session.applied_credential,
+                    &mut session.authority_revoked,
                 )? {
                     break;
                 }
@@ -310,8 +300,7 @@ where
         })();
         // Decision 78 B2: the shared record-replay flush both loops call. It is
         // attempted even when the frontend closure failed.
-        let flush_result =
-            flush_record_replay(record_recorder, &replay_store_path);
+        let flush_result = session.flush_replay();
         match (loop_result, flush_result) {
             (Err(primary), Err(flush)) => Err(InteractiveError::ReplayFlush(
                 format!("{primary}; {flush}"),
@@ -436,10 +425,7 @@ pub(super) fn dispatch_stdio_command<P, W, R>(
     applied_credential_raw: &mut Option<String>,
     applied_endpoint: &mut Option<String>,
     applied_credential: &mut Option<HostCredential>,
-    profile_approval_path: &Path,
-    applied_protocol_str: &mut String,
     authority_revoked: &mut bool,
-    applied_non_live_digest: &mut Option<String>,
 ) -> Result<bool, InteractiveError>
 where
     P: siralos_core::provider::ModelProvider,
@@ -798,140 +784,13 @@ where
             }
         }
         SlashCommand::Reload => {
-            // SAFE HALF: re-read + recompose + REPORT. Pure — no live
-            // mutation (neither the display holders nor the provider
-            // cell are touched; a later chunk does the swap). Stdio
-            // must work without a TTY (plain writer, no picker). The
-            // live snapshot is what startup composed: applied provider
-            // + LIVE model (honours `/model` switches) + raw
-            // credential + endpoint + the protocol the session's
-            // provider was built with.
-            let live_model = live_provider.live_model();
-            // Re-read the trusted user configuration on every reload. A
-            // changed dangerous profile is accepted only after its new digest
-            // is explicitly present in that trusted file; the startup digest
-            // is never silently reused for edited bytes.
-            if *authority_revoked {
-                writer
-                    .borrow_mut()
-                    .write_all(
-                        b"session authority was revoked; restart required\n",
-                    )
-                    .map_err(InteractiveError::Io)?;
-                return Ok(false);
-            }
-            let (
-                mut report,
-                recomposed_config,
-                fresh_non_live,
-                reload_authorized,
-                authority_evidence,
-            ) =
-                match load_user_configuration(Some(profile_approval_path)) {
-                    Ok(fresh_config) => {
-                        let fresh_snapshot =
-                            load_workspace_profile_snapshot(workspace_root);
-                        let fresh_approved = approve_workspace_profile(
-                            &fresh_snapshot,
-                            fresh_config.config.profile_approval.as_deref(),
-                        );
-                        let authorized = reload_authority_is_revalidated(
-                            workspace_root,
-                            profile_approval_path,
-                            &fresh_snapshot,
-                            &fresh_approved,
-                            &fresh_config,
-                        );
-                        let (report, config) = reload_report_from_load(
-                            &fresh_approved,
-                            provider,
-                            live_model.as_deref().or(applied_model.as_deref()),
-                            applied_credential_raw.as_deref(),
-                            applied_endpoint.as_deref(),
-                            applied_protocol_str.as_str(),
-                        );
-                        (
-                            report,
-                            if authorized { config } else { None },
-                            non_live_state_digest(&fresh_approved),
-                            authorized,
-                            Some(ReloadAuthorityEvidence {
-                                snapshot: fresh_snapshot,
-                                approved: fresh_approved,
-                                config: fresh_config,
-                            }),
-                        )
-                    }
-                    Err(_error) => (
-                        "reload not applied: trusted user configuration could not be reloaded (details hidden)\n"
-                            .to_owned(),
-                        None,
-                        None,
-                        false,
-                        None,
-                    ),
-                };
-            let reload_authorized = reload_authorized
-                && authority_evidence.as_ref().is_some_and(|evidence| {
-                    reload_authority_is_revalidated(
-                        workspace_root,
-                        profile_approval_path,
-                        &evidence.snapshot,
-                        &evidence.approved,
-                        &evidence.config,
-                    )
-                });
-            if !reload_authorized {
-                report.push_str(
-                    "reload not applied: profile authority could not be revalidated\n",
-                );
-            }
-            let route_applied = reload_authorized
-                && apply_reloaded_config(
-                    live_provider,
-                    provider,
-                    live_model.as_deref(),
-                    applied_model,
-                    applied_model_display_name,
-                    applied_endpoint,
-                    applied_protocol_str,
-                    applied_credential,
-                    applied_credential_raw,
-                    recomposed_config,
-                    &mut report,
-                );
-            let non_live_changed = reload_authorized
-                && (fresh_non_live.is_none()
-                    && applied_non_live_digest.is_some()
-                    || fresh_non_live.as_ref().is_some_and(|digest| {
-                        Some(digest) != applied_non_live_digest.as_ref()
-                    }));
-            let provider_would_change = reload_authorized
-                && fresh_non_live.is_some()
-                && report.contains("provider changed");
-            if !reload_authorized
-                || !route_applied
-                || non_live_changed
-                || provider_would_change
-            {
-                *authority_revoked = true;
-                *applied_credential = None;
-                *applied_credential_raw = None;
-                *applied_endpoint = None;
-                *applied_model = None;
-                *applied_model_display_name = None;
-                let _ = live_provider.set_live_credential(None);
-                let _ = live_provider.set_live_endpoint(None);
-                report.push_str(
-                    "profile reload invalidated live authority; further turns are refused until restart\n",
-                );
-            } else if let Some(digest) = fresh_non_live {
-                *applied_non_live_digest = Some(digest);
-            }
-            let rendered = sanitize_for_display(&report);
+            // Intercepted by the stdio loop, which calls the session-owned
+            // `SessionComposition::reload`; a raw dispatcher has no session
+            // to validate, apply, or revoke. Reached only by a caller that
+            // bypasses the loop.
             writer
                 .borrow_mut()
-                .write_all(rendered.as_bytes())
+                .write_all(b"reload requires the session loop\n")
                 .map_err(InteractiveError::Io)?;
         }
         SlashCommand::Evolve => {

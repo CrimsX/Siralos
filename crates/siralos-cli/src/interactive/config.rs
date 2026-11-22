@@ -624,12 +624,6 @@ pub(super) fn reload_authority_is_revalidated(
     profile_token.matches_path(&profile_path, final_bytes.as_deref())
 }
 
-pub(super) struct ReloadAuthorityEvidence {
-    pub(super) snapshot: WorkspaceProfileSnapshot,
-    pub(super) approved: WorkspaceProfileLoad,
-    pub(super) config: ComposedUserConfig,
-}
-
 pub(super) fn effective_profile_protocol(
     provider: Option<&str>,
     declared: siralos_core::composition::Protocol,
