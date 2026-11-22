@@ -5,7 +5,7 @@
 use super::apply_declared_modules;
 use super::{
     ApplicationProjectionConfig, BTreeMap, BashTool, ComposedSkills,
-    ConfigurationError, ContextCapacity, ContextPolicy,
+    ConfigurationError, ContextCapacity, ContextClaimDecision, ContextPolicy,
     DEFAULT_REVIEW_PROVIDER_ID, EditTool, EffectiveRunPolicy, FlushError,
     FlushOutcome, HostCredential, HostProvider, InteractiveError,
     InteractiveOptions, ModuleHost, ModuleLifecycle, ModuleManifest,
@@ -19,9 +19,9 @@ use super::{
     apply_reloaded_config, approve_workspace_profile,
     compose_skill_turn_segment, compose_skills_segment,
     declare_and_compose_profile, effective_profile_protocol,
-    load_replay_store, load_sourced_user_specs, load_user_configuration,
-    load_workspace_profile_snapshot, module_ui_state, non_live_state_digest,
-    redact_skill_text, redacted_credential_display,
+    evaluate_context_claim, load_replay_store, load_sourced_user_specs,
+    load_user_configuration, load_workspace_profile_snapshot, module_ui_state,
+    non_live_state_digest, redact_skill_text, redacted_credential_display,
     reload_authority_is_revalidated, reload_report_from_load,
     render_context_segment, render_tools_segment, render_ui_preview_text,
     resolve_spec_content, resolve_workspace_root, safe_alias_for_display,
@@ -457,9 +457,19 @@ impl crate::session_worker::WorkerSession for SessionComposition<'_> {
     }
 
     fn pane(&self) -> Option<crate::tui::ContextPaneData> {
+        let control = match self.context_claim_decision() {
+            ContextClaimDecision::Fresh => crate::tui::PaneControl::Live,
+            ContextClaimDecision::Stale { .. } => {
+                crate::tui::PaneControl::Stale
+            }
+            ContextClaimDecision::Refused { .. } => {
+                crate::tui::PaneControl::Refused
+            }
+        };
         crate::tui::build_context_pane(
             self.context_system_enabled,
             self.application.last_projection(),
+            control,
         )
     }
 
@@ -713,14 +723,19 @@ impl crate::session_worker::WorkerSession for SessionComposition<'_> {
         // provider round time accumulate as the session observes rounds,
         // and context use comes from the same `LastProjection` the
         // `/context` inspector and the optional pane render (single source).
+        // A refused Frozen claim suppresses the footer percentage as well:
+        // the data it would describe is not usable.
         let mut metrics = self.session_metrics.clone();
-        metrics.context_use = self.application.last_projection().map(|last| {
-            crate::tui::ContextUse {
-                estimated_tokens: last.request.estimated_tokens,
-                working_maximum: last.request.pressure.working_maximum,
-                blocked: last.request.blocked.is_some(),
-            }
-        });
+        metrics.context_use = match self.context_claim_decision() {
+            ContextClaimDecision::Refused { .. } => None,
+            _ => self.application.last_projection().map(|last| {
+                crate::tui::ContextUse {
+                    estimated_tokens: last.request.estimated_tokens,
+                    working_maximum: last.request.pressure.working_maximum,
+                    blocked: last.request.blocked.is_some(),
+                }
+            }),
+        };
         crate::session_worker::SessionStatus {
             status: "ready".to_owned(),
             provider,
@@ -911,6 +926,17 @@ impl crate::session_worker::WorkerSession for SessionComposition<'_> {
 }
 
 impl SessionComposition<'_> {
+    /// The Live/Pinned/Frozen decision over the complete inspector claim.
+    ///
+    /// The same evaluation `/context` renders; the optional pane and the
+    /// footer percentage follow it.
+    fn context_claim_decision(&self) -> ContextClaimDecision {
+        evaluate_context_claim(
+            self.application.last_projection(),
+            self.context_control.as_ref(),
+        )
+    }
+
     /// Install the trusted-UI prompt used by the opt-in outside request.
     #[cfg(windows)]
     pub(crate) fn set_outside_path_resolver(

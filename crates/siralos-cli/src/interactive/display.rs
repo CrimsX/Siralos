@@ -405,6 +405,53 @@ fn context_claim_text(
     claim
 }
 
+/// The Live/Pinned/Frozen decision for the complete inspector claim.
+///
+/// Derived from the same digest and the same `decide_context_control` call
+/// `/context` uses, so the optional pane and the footer cannot disagree with
+/// the text report.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum ContextClaimDecision {
+    /// Live, or a fresh pinned claim.
+    Fresh,
+    /// Pinned claim changed: usable, labelled stale.
+    Stale {
+        /// The decision's explanation.
+        reason: String,
+    },
+    /// Frozen claim changed: refuse and suppress derived data.
+    Refused {
+        /// The decision's explanation.
+        reason: String,
+    },
+}
+
+/// Evaluate the applied profile's control over the complete claim.
+pub(super) fn evaluate_context_claim(
+    last: Option<&siralos_core::projection::LastProjection>,
+    control: Option<&ContextPolicy>,
+) -> ContextClaimDecision {
+    let Some(control) = control else {
+        return ContextClaimDecision::Fresh;
+    };
+    let claim = context_claim_text(last);
+    let observed = siralos_core::identity::sha256_hex(claim.as_bytes());
+    let decision = decide_context_control(Some(control), &observed);
+    match decision.outcome {
+        siralos_core::context::ContextControlOutcome::Fresh { .. } => {
+            ContextClaimDecision::Fresh
+        }
+        outcome => {
+            let reason = decision.reason.unwrap_or_default();
+            if outcome.usable() {
+                ContextClaimDecision::Stale { reason }
+            } else {
+                ContextClaimDecision::Refused { reason }
+            }
+        }
+    }
+}
+
 /// Stage 5.8 (decision 54): evaluate the applied profile's context
 /// control against the rendered `/context` claim. Without a control the
 /// render is byte-for-byte transparent (R7.5 rubric). `Pinned`-stale

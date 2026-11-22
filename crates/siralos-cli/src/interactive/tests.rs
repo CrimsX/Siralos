@@ -2848,6 +2848,76 @@ mod on_demand_skills {
         let _ = remove_dir_all(off_root);
         let _ = remove_dir_all(on_root);
     }
+
+    #[test]
+    fn a_stale_control_gates_the_pane_and_the_footer_percentage() {
+        let run_case = |kind: &str| {
+            let root = temporary_directory(&format!("context-control-{kind}"));
+            write(root.join("README.md"), "# Siralos\n").expect("readme");
+            write(
+                root.join("siralos.toml"),
+                format!(
+                    "\n[profile]\nname = \"dev\"\n\n[profile.context_system]\nenabled = true\n\n[profile.context]\nkind = \"{kind}\"\ndigest = \"{}\"\n",
+                    "a".repeat(64)
+                ),
+            )
+            .expect("profile");
+            let config = write_test_profile_digest_approval(&root);
+            let provider = super::super::model::ScriptedProvider::new(vec![
+                vec![text("ok"), completed()],
+            ]);
+            let outcome =
+                super::super::session::compose_session_with_provider_for_test(
+                    InteractiveOptions {
+                        workspace_root: Some(&root),
+                        config_path: Some(&config),
+                    },
+                    provider,
+                    |mut session| {
+                        crate::session_worker::WorkerSession::send_prompt(
+                            &mut session,
+                            "hello",
+                        )
+                        .expect("prompt");
+                        drain(&mut session);
+                        let status =
+                            crate::session_worker::WorkerSession::status(
+                                &session,
+                            );
+                        let pane = crate::session_worker::WorkerSession::pane(
+                            &session,
+                        )
+                        .expect("the opt-in pane is on");
+                        (status.metrics.context_percent(), pane.lines)
+                    },
+                )
+                .expect("composition");
+            let _ = remove_dir_all(root);
+            outcome
+        };
+
+        let (pinned_percent, pinned_lines) = run_case("pinned");
+        assert!(pinned_percent.is_some(), "pinned data stays usable");
+        assert_eq!(pinned_lines[0], "Stale (pinned profile)");
+
+        let (frozen_percent, frozen_lines) = run_case("frozen");
+        assert!(
+            frozen_percent.is_none(),
+            "a frozen refusal suppresses the footer percentage"
+        );
+        assert!(
+            frozen_lines
+                .iter()
+                .any(|line| line == "Context projection refused"),
+            "{frozen_lines:?}"
+        );
+        for line in &frozen_lines {
+            assert!(
+                !line.contains("tok") && !line.contains('%'),
+                "a frozen refusal must not show derived values: {line}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -3544,17 +3614,10 @@ fn context_system_optin_shows_the_inspector_pane_without_context_tools() {
                 .expect("the detailed pane is on");
             let joined = pane.lines.join("\n");
             assert!(
-                joined.contains("Context projection: not yet computed"),
+                joined.contains("Context: not computed"),
                 "the uncomputed state is honest: {joined}"
             );
-            assert!(
-                joined.contains("Workspace content sources: none yet"),
-                "{joined}"
-            );
-            assert!(
-                joined.contains("History reduction: none yet"),
-                "{joined}"
-            );
+            assert!(!joined.contains("src/"), "{joined}");
         },
     )
     .expect("compose");

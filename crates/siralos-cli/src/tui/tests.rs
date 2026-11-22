@@ -875,13 +875,17 @@ mod context_pane_tests {
     #[test]
     fn off_is_byte_identical_and_the_pane_needs_no_graph() {
         // The opt-in is the only gate; the default layout stays byte-equal.
-        assert!(build_context_pane(false, None).is_none());
+        assert!(build_context_pane(false, None, PaneControl::Live).is_none());
         let projected = project(&turns(2), 32_768);
         assert!(
-            build_context_pane(false, Some(&projected)).is_none(),
+            build_context_pane(false, Some(&projected), PaneControl::Live)
+                .is_none(),
             "default layout: no pane"
         );
-        assert!(build_context_pane(true, Some(&projected)).is_some());
+        assert!(
+            build_context_pane(true, Some(&projected), PaneControl::Live)
+                .is_some()
+        );
 
         let mut state = TuiState::new();
         state.transcript_lines = vec![
@@ -898,7 +902,7 @@ mod context_pane_tests {
             let content: String =
                 off.content().iter().map(|c| c.symbol()).collect();
             assert!(!content.contains("counters:"));
-            assert!(!content.contains("Context projection ("));
+            assert!(!content.contains("Context "));
         }
     }
 
@@ -915,22 +919,20 @@ mod context_pane_tests {
             projected.dropped_items
         );
         let pane =
-            build_context_pane(true, Some(&projected)).expect("pane on");
+            build_context_pane(true, Some(&projected), PaneControl::Live)
+                .expect("pane on");
         let joined = pane.lines.join("\n");
-        assert!(joined.contains("Estimated: "), "{joined}");
-        assert!(joined.contains("/ 200 working"), "{joined}");
+        assert!(joined.contains("Context "), "{joined}");
+        assert!(joined.contains("/200 tok"), "{joined}");
         assert!(joined.contains("src/file2.txt"), "{joined}");
         assert!(!joined.contains("src/file0.txt"), "{joined}");
-        assert!(
-            joined.contains("History reduction: 6 earlier items dropped"),
-            "{joined}"
-        );
+        assert!(joined.contains("Dropped: 6 earlier items"), "{joined}");
 
         let state = TuiState::new();
         let frame = render_pane(&state, Some(&pane), 80, 24);
         let content: String =
             frame.content().iter().map(|c| c.symbol()).collect();
-        assert!(content.contains("Context projection (mode generic)"));
+        assert!(content.contains("Context "));
         assert!(content.contains("src/file2.txt"));
     }
 
@@ -946,33 +948,78 @@ mod context_pane_tests {
         let projected = project(&messages, 100);
         assert!(projected.request.blocked.is_some(), "fixture must block");
         let pane =
-            build_context_pane(true, Some(&projected)).expect("pane on");
+            build_context_pane(true, Some(&projected), PaneControl::Live)
+                .expect("pane on");
         let joined = pane.lines.join("\n");
+        assert!(joined.contains("Pressure: hard (not sent)"), "{joined}");
+    }
+
+    #[test]
+    fn pane_control_labels_and_suppresses_at_80x24() {
+        let projected = project(&turns(3), 200);
+        assert!(projected.reduced, "fixture must reduce");
+
+        let live =
+            build_context_pane(true, Some(&projected), PaneControl::Live)
+                .expect("pane on");
+        let live_lines = context_pane_lines(&live, 38);
         assert!(
-            joined.contains("projection blocked: hard; not sent"),
-            "{joined}"
+            live_lines.iter().any(|line| line == "Dropped: 6 earlier items"),
+            "the dropped count must be readable at 38 columns: {live_lines:?}"
+        );
+        let state = TuiState::new();
+        let live_frame = render_pane(&state, Some(&live), 80, 24);
+        let live_cells: String =
+            live_frame.content().iter().map(|c| c.symbol()).collect();
+        assert!(live_cells.contains("Context "), "{live_cells}");
+        assert!(live_cells.contains("src/file2.txt"), "{live_cells}");
+        assert!(
+            live_cells.contains("Dropped: 6 earlier items"),
+            "{live_cells}"
+        );
+
+        let stale =
+            build_context_pane(true, Some(&projected), PaneControl::Stale)
+                .expect("pane on");
+        let stale_frame = render_pane(&state, Some(&stale), 80, 24);
+        let stale_cells: String =
+            stale_frame.content().iter().map(|c| c.symbol()).collect();
+        assert!(
+            stale_cells.contains("Stale (pinned profile)"),
+            "{stale_cells}"
+        );
+        assert!(stale_cells.contains("src/file2.txt"), "{stale_cells}");
+
+        let refused =
+            build_context_pane(true, Some(&projected), PaneControl::Refused)
+                .expect("pane on");
+        let refused_frame = render_pane(&state, Some(&refused), 80, 24);
+        let refused_cells: String =
+            refused_frame.content().iter().map(|c| c.symbol()).collect();
+        assert!(
+            refused_cells.contains("Context projection refused"),
+            "{refused_cells}"
         );
         assert!(
-            joined.contains(
-                "History reduction: none (the last projected request was not sent)"
-            ),
-            "{joined}"
+            refused_cells.contains("Frozen profile: claim changed"),
+            "{refused_cells}"
         );
+        for suppressed in ["src/file", "Dropped:", "tok", "%"] {
+            assert!(
+                !refused_cells.contains(suppressed),
+                "a frozen refusal must not show {suppressed}: {refused_cells}"
+            );
+        }
     }
 
     #[test]
     fn pane_handles_the_uncomputed_state() {
-        let pane = build_context_pane(true, None).expect("pane on");
+        let pane = build_context_pane(true, None, PaneControl::Live)
+            .expect("pane on");
         let joined = pane.lines.join("\n");
-        assert!(
-            joined.contains("Context projection: not yet computed"),
-            "{joined}"
-        );
-        assert!(
-            joined.contains("Workspace content sources: none yet"),
-            "{joined}"
-        );
-        assert!(joined.contains("History reduction: none yet"), "{joined}");
+        assert!(joined.contains("Context: not computed"), "{joined}");
+        assert!(!joined.contains("Sources:"), "{joined}");
+        assert!(!joined.contains("Dropped:"), "{joined}");
         assert!(pane.counters.is_empty());
         assert!(pane.ring.is_empty());
         assert!(pane.activity.is_empty());
@@ -982,7 +1029,8 @@ mod context_pane_tests {
     fn pane_is_bounded_and_deterministic() {
         let projected = project(&turns(3), 32_768);
         let pane =
-            build_context_pane(true, Some(&projected)).expect("pane on");
+            build_context_pane(true, Some(&projected), PaneControl::Live)
+                .expect("pane on");
         let lines = context_pane_lines(&pane, 38);
         assert!(lines.len() > 3);
         for line in &lines {
@@ -996,7 +1044,7 @@ mod context_pane_tests {
         assert_eq!(a, b, "same projection renders byte-identically");
         assert_ne!(a, render_off(&state, 80, 24));
         let content: String = a.content().iter().map(|c| c.symbol()).collect();
-        assert!(content.contains("Context projection"));
+        assert!(content.contains("Context "));
     }
 
     #[test]

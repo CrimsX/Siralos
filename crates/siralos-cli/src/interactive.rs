@@ -157,6 +157,7 @@ use display::{
     ComposedSkills, SKILL_CATALOG_SEGMENT_ID, compose_skill_turn_segment,
     compose_skills_segment, redact_skill_text, skill_catalog_segment,
 };
+use display::{ContextClaimDecision, evaluate_context_claim};
 pub use model::InteractiveError;
 pub use model::InteractiveOptions;
 use model::SCOPED_SYSTEM_INSTRUCTIONS;

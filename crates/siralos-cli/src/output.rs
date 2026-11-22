@@ -83,13 +83,13 @@ fn source_path(path: &str) -> Option<String> {
 /// that match's `text` is non-empty, so a names-only listing adds nothing.
 ///
 /// Scoped `/context` only: this is a detached local view of
-/// `application.last_projection().request.messages`. It never rescans the
-/// workspace, reads more content, or changes what the provider receives.
+/// Distinct, validated, sanitized workspace-relative source paths carried by
+/// the last projected request (sorted). The single collector behind
+/// [`format_context_sources`] and the optional pane.
 #[must_use]
-pub fn format_context_sources(last: Option<&LastProjection>) -> String {
+pub fn context_source_paths(last: Option<&LastProjection>) -> Vec<String> {
     let Some(last) = last else {
-        return "Workspace content sources: none yet (send a prompt first)\n"
-            .to_owned();
+        return Vec::new();
     };
     let mut paths = BTreeSet::new();
     for item in &last.request.messages {
@@ -145,6 +145,26 @@ pub fn format_context_sources(last: Option<&LastProjection>) -> String {
             _ => {}
         }
     }
+    paths.into_iter().collect()
+}
+
+/// List the workspace files whose successful `read` or `workspace.search`
+/// output was carried by the last projected model request.
+///
+/// A direct `read` contributes its Host-reported `path` when `content` is
+/// non-empty. A `workspace.search` contributes each match's own `path` when
+/// that match's `text` is non-empty, so a names-only listing adds nothing.
+///
+/// Scoped `/context` only: this is a detached local view of
+/// `application.last_projection().request.messages`. It never rescans the
+/// workspace, reads more content, or changes what the provider receives.
+#[must_use]
+pub fn format_context_sources(last: Option<&LastProjection>) -> String {
+    let Some(last) = last else {
+        return "Workspace content sources: none yet (send a prompt first)\n"
+            .to_owned();
+    };
+    let paths = context_source_paths(Some(last));
 
     let label = match last.request.blocked.as_ref() {
         Some(reason) => {

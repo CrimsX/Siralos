@@ -143,27 +143,94 @@ pub fn tool_activity_from_history(
     entries[start..].to_vec()
 }
 
+/// The control decision the optional pane follows.
+///
+/// The session computes this with the same Live/Pinned/Frozen evaluation
+/// `/context` applies to the complete claim (status, sources, reduction).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PaneControl {
+    /// Live profile, fresh pinned claim, or no control: show the data.
+    Live,
+    /// Pinned claim changed: the data is usable but visibly labelled stale.
+    Stale,
+    /// Frozen claim changed: refuse, and show no derived content.
+    Refused,
+}
+
+/// Maximum source paths the compact pane names before an overflow line.
+const PANE_SOURCE_LIMIT: usize = 6;
+
+/// Compact inspector lines for the 38-column pane.
+fn pane_lines(last: Option<&LastProjection>) -> Vec<String> {
+    let Some(last) = last else {
+        return vec!["Context: not computed".to_owned()];
+    };
+    let estimated = last.request.estimated_tokens;
+    let working = last.request.pressure.working_maximum;
+    let percent = super::context_percent(estimated, working);
+    let mut lines =
+        vec![format!("Context {estimated}/{working} tok ({percent}%)")];
+    if last.request.blocked.is_some() {
+        lines.push(format!(
+            "Pressure: {} (not sent)",
+            last.request.pressure.state.as_str()
+        ));
+    } else {
+        lines.push(format!(
+            "Pressure: {}",
+            last.request.pressure.state.as_str()
+        ));
+    }
+    let sources = crate::output::context_source_paths(Some(last));
+    if !sources.is_empty() {
+        lines.push(format!("Sources: {}", sources.len()));
+        for path in sources.iter().take(PANE_SOURCE_LIMIT) {
+            lines.push(format!("  {path}"));
+        }
+        if sources.len() > PANE_SOURCE_LIMIT {
+            lines.push(format!(
+                "  ... ({} more)",
+                sources.len() - PANE_SOURCE_LIMIT
+            ));
+        }
+    }
+    if last.reduced {
+        lines.push(format!(
+            "Dropped: {} earlier item{}",
+            last.dropped_items,
+            if last.dropped_items == 1 { "" } else { "s" }
+        ));
+    }
+    lines
+}
+
 /// Build the live pane snapshot when the approved profile opted in.
 ///
 /// The opt-in is the only gate: the pane is display-only, so it needs no
 /// built subsystem. OFF (`!enabled`) returns `None`, which is what keeps the
-/// default layout byte-identical. An uncomputed projection still renders the
-/// honest "not yet computed" state from the shared renderers.
+/// default layout byte-identical. A refused control suppresses every derived
+/// value (filenames, counts, percentage) and renders the refusal alone.
 #[must_use]
 pub fn build_context_pane(
     enabled: bool,
     last: Option<&LastProjection>,
+    control: PaneControl,
 ) -> Option<ContextPaneData> {
     if !enabled {
         return None;
     }
-    let mut text = crate::output::format_context_status(last);
-    text.push_str(&crate::output::format_context_sources(last));
-    text.push_str(&crate::output::format_context_reduction(last));
-    let mut lines: Vec<String> = text.lines().map(str::to_owned).collect();
-    while lines.last().is_some_and(String::is_empty) {
-        lines.pop();
-    }
+    let lines = match control {
+        PaneControl::Refused => vec![
+            "Context projection refused".to_owned(),
+            "Frozen profile: claim changed".to_owned(),
+        ],
+        PaneControl::Stale => {
+            let mut lines = vec!["Stale (pinned profile)".to_owned()];
+            lines.extend(pane_lines(last));
+            lines
+        }
+        PaneControl::Live => pane_lines(last),
+    };
     Some(ContextPaneData {
         lines,
         counters: Vec::new(),

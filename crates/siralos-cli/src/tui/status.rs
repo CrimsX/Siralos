@@ -135,14 +135,7 @@ impl SessionMetrics {
     #[must_use]
     pub fn context_percent(&self) -> Option<i64> {
         let usage = self.context_use?;
-        if usage.working_maximum <= 0 {
-            return Some(100);
-        }
-        Some(
-            ((usage.estimated_tokens as f64 / usage.working_maximum as f64)
-                * 100.0)
-                .round() as i64,
-        )
+        Some(context_percent(usage.estimated_tokens, usage.working_maximum))
     }
 
     /// Whether the last projected request was blocked (never sent).
@@ -203,6 +196,16 @@ fn fit_to_budget(text: &str, budget: usize) -> String {
         return String::new();
     }
     format!("{}…", truncate_to_width(text, budget.saturating_sub(1)))
+}
+
+/// Context-usage percentage of the working maximum: the single definition
+/// the footer and the optional pane share with `/context`'s rounding.
+#[must_use]
+pub fn context_percent(estimated_tokens: usize, working_maximum: i64) -> i64 {
+    if working_maximum <= 0 {
+        return 100;
+    }
+    ((estimated_tokens as f64 / working_maximum as f64) * 100.0).round() as i64
 }
 
 /// Compose the single bottom row (owner 2026-10-18): provider/model at the
