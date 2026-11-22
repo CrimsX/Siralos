@@ -1870,9 +1870,43 @@ denied with `Path is denied by the Host read policy.`, and the public read
 succeeded with `PUBLIC-MARKER` content. `--permissions` still starts directly
 at the picker, and the outside-file Read approval popup is unchanged.
 
+Closed the Phase 5 review findings. Applying `/permissions` in an approved
+replay profile now asks the worker whether a scoped replacement is possible
+before the picker opens, before any queued prompt is cancelled, and before the
+current worker is stopped; the replay incompatibility is rendered locally as
+`permissions: not applied: this approved replay profile cannot start a
+Read-only scoped session; the current session is unchanged and /context still
+answers`, and the same session remains usable. Scoped replay itself stays
+unavailable. Verified in a plain 80x24 Windows TUI with an approved
+`replay = true` profile: the refusal appeared, the process stayed alive, and
+`/context` then answered `Context projection: not yet computed` plus the
+workspace-source and history-reduction lines. The in-session picker copy now
+states both branches (`Enter applies changes in a fresh Read-only conversation;
+unchanged keeps this conversation.`), and the old `--permissions`-only
+guidance was replaced in the palette catalog, stdio refusal, non-Windows
+refusal, CLI help, and `SECURITY.md`. The footer now keeps both notes when a
+blocked and stale projection coincide: `ctx N% (not sent, stale)`.
+
+Added the mixed Read checkbox. A folder's row is derived from the effective
+Host policy plus the pending picker choices using the existing component-aware
+path comparison: an allowed folder with a denied descendant renders `[-]`, a
+denied folder with an allowed child also renders `[-]`, and uniformly allowed
+or denied folders keep `[x]` / `[ ]`. Only explicit rules and visited choices
+are inspected (no recursive filesystem scan); mixed folders remain navigable,
+Space still toggles only the selected row, and explicit child exceptions are
+preserved. Observed in a plain 80x24 Windows TUI: `/permissions` showed
+`[x] src/`, expanding `src/` showed `[x] private.txt` / `[x] public.txt`,
+denying `private.txt` and going up rendered `[-] src/`; re-enabling it
+restored `[x] src/`; denying it again and applying produced `read scope
+active: 1 item(s) denied`, and reopening `/permissions` kept `[-] src/` with
+`[ ] private.txt` / `[x] public.txt` inside. The scoped reads then returned
+`Path is denied by the Host read policy.` for `src/private.txt` and
+`PUBLIC-MARKER` content for `src/public.txt`; the captured provider requests
+show `c1` denied and `c2` successful in the fresh conversation.
+
 _Verification._ `npm run check` passes end to end on this tree (siralos-adapters
-521 with 1 ignored, domain-conformance 28, siralos-cli 513, siralos-core 608,
-siralos-harness 244 with 2 ignored — 1,914 passed, 3 ignored, 0 failed), and
+521 with 1 ignored, domain-conformance 28, siralos-cli 516, siralos-core 608,
+siralos-harness 244 with 2 ignored — 1,917 passed, 3 ignored, 0 failed), and
 `npm run check:differential` holds **351/351 applicable required** v92 parity
 with four explicit platform skips and one accepted informational deviation.
 
