@@ -212,8 +212,8 @@ pub fn run_permissions_tui() -> Result<(), InteractiveError> {
     let Some(policy) = run_permissions_picker(&root)? else {
         return Ok(());
     };
-    let scope =
-        SessionReadScope { denied_items: policy.rules().len(), policy };
+    let denied_items = permissions::denied_rule_count(&policy);
+    let scope = SessionReadScope { denied_items, policy };
     run_interactive_tui_scoped(
         InteractiveOptions { workspace_root: Some(&root), config_path: None },
         scope,

@@ -48,10 +48,10 @@ pub struct PermissionEntry {
     pub is_dir: bool,
     /// A folder whose effective descendants disagree with its own checkbox.
     ///
-    /// Derived from the active Host policy and the pending choices, never from
-    /// a recursive scan: an explicit descendant rule (or a visited child's
-    /// pending choice) that differs from the folder's decision makes the row
-    /// `[-]`. Uniformly allowed and denied folders stay `[x]` and `[ ]`.
+    /// Derived from the exact policy Apply would install, never from a
+    /// recursive scan: an explicit descendant rule that differs from the
+    /// folder's decision makes the row `[-]`. Uniformly allowed and denied
+    /// folders stay `[x]` and `[ ]`, even when their children were visited.
     pub mixed: bool,
 }
 
@@ -64,12 +64,13 @@ impl PermissionEntry {
     }
 }
 
-/// One pending checkbox value keyed by its full workspace-relative path.
+/// One explicit user change keyed by its full workspace-relative path.
+///
+/// Merely visiting a row never creates an entry: navigation must not turn a
+/// visited child into a policy rule. Only a Space toggle records a change.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct PendingChoice {
+struct ExplicitChoice {
     read: bool,
-    /// Value the active policy gave this path when first visited.
-    seeded: bool,
     is_dir: bool,
 }
 
@@ -80,9 +81,9 @@ pub struct PermissionsPicker {
     /// Canonical workspace-relative directory currently listed (`"."` at root).
     current_dir: String,
     entries: Vec<PermissionEntry>,
-    /// Every visited choice, keyed by full workspace-relative path.
-    choices: BTreeMap<String, PendingChoice>,
-    /// Active policy used to seed newly visited paths.
+    /// Explicit toggles only, keyed by full workspace-relative path.
+    explicit: BTreeMap<String, ExplicitChoice>,
+    /// Policy the picker opened over; untouched paths keep these rules.
     seed_policy: ReadPolicy,
     selected: usize,
     truncated: bool,
@@ -118,7 +119,7 @@ impl PermissionsPicker {
             root: root.to_path_buf(),
             current_dir: ".".to_owned(),
             entries: Vec::new(),
-            choices: BTreeMap::new(),
+            explicit: BTreeMap::new(),
             seed_policy: policy.clone(),
             selected: 0,
             truncated: false,
@@ -145,27 +146,15 @@ impl PermissionsPicker {
             | ListOutcome::Failed { message } => return Err(message),
         };
         let mut entries = Vec::new();
-        let effective_seed = self.effective_policy();
         for entry in listed {
             let is_dir = match entry.kind {
                 EntryKind::Directory => true,
                 EntryKind::File { .. } => false,
                 EntryKind::Symlink | EntryKind::Other => continue,
             };
-            let seeded = if self.choices.contains_key(&entry.path) {
-                None
-            } else {
-                Some(read_is_allowed(&effective_seed, &entry.path))
-            };
-            let choice =
-                self.choices.entry(entry.path.clone()).or_insert_with(|| {
-                    let read = seeded.unwrap_or(false);
-                    PendingChoice { read, seeded: read, is_dir }
-                });
-            choice.is_dir = is_dir;
             entries.push(PermissionEntry {
                 name: entry.path,
-                read: choice.read,
+                read: false,
                 is_dir,
                 mixed: false,
             });
@@ -176,37 +165,41 @@ impl PermissionsPicker {
         self.truncated = truncated;
         self.selected = 0;
         self.notice = None;
-        self.refresh_mixed();
+        self.refresh_visible();
         Ok(())
     }
 
-    /// Recompute every displayed folder's mixed state from the effective
-    /// policy plus the pending choices.
+    /// Recompute every visible checkbox and mixed marker from the policy Apply
+    /// will install.
     ///
-    /// Called after navigation and after a toggle, so `[-]` never outlives the
-    /// choices that produced it.
-    fn refresh_mixed(&mut self) {
+    /// The display never reads a visited row directly: a child hidden under a
+    /// newly denied folder must render unchecked, and a uniform folder denial
+    /// must render `[ ]` rather than `[-]`. Called after navigation and after a
+    /// toggle.
+    fn refresh_visible(&mut self) {
         let policy = self.effective_policy();
         for entry in &mut self.entries {
+            entry.read = read_is_allowed(&policy, &entry.name);
             entry.mixed = entry.is_dir
-                && folder_is_mixed(
-                    &policy,
-                    &self.choices,
-                    &entry.name,
-                    entry.read,
-                );
+                && folder_is_mixed(&policy, &entry.name, entry.read);
         }
     }
 
-    /// The active policy with every changed pending choice merged in.
+    /// The exact policy Apply would install for this picker.
     ///
-    /// The same merge Apply uses for an in-session reopen; an ambiguity keeps
-    /// the seeded policy, exactly as the later Apply refuses it.
+    /// The pre-run picker always builds its one-run policy; an in-session
+    /// reopen merges only explicit changes and keeps the current rules
+    /// otherwise. An ambiguity falls back to the seeded policy exactly as
+    /// Apply refuses it.
     fn effective_policy(&self) -> ReadPolicy {
-        self.policy_from_changes(&self.seed_policy)
-            .ok()
-            .flatten()
-            .unwrap_or_else(|| self.seed_policy.clone())
+        if self.session_reopen {
+            self.policy_from_changes(&self.seed_policy)
+                .ok()
+                .flatten()
+                .unwrap_or_else(|| self.seed_policy.clone())
+        } else {
+            self.policy().unwrap_or_else(|_| self.seed_policy.clone())
+        }
     }
 
     /// Open the selected readable folder one level down.
@@ -301,20 +294,48 @@ impl PermissionsPicker {
     }
 
     /// Toggle the selected entry's Read checkbox.
+    ///
+    /// The desired value is the opposite of the CURRENT effective decision,
+    /// not the opposite of a stale visited value. A row that is unchecked by
+    /// inheritance therefore becomes an explicit allow when toggled.
     pub fn toggle(&mut self) {
-        if let Some(entry) = self.entries.get_mut(self.selected) {
-            entry.read = !entry.read;
-            if let Some(choice) = self.choices.get_mut(&entry.name) {
-                choice.read = entry.read;
-            }
-        }
-        self.refresh_mixed();
+        let Some(entry) = self.entries.get(self.selected) else {
+            return;
+        };
+        let name = entry.name.clone();
+        let choice =
+            ExplicitChoice { read: !entry.read, is_dir: entry.is_dir };
+        self.explicit.insert(name.clone(), choice);
+        self.drop_redundant(&name);
+        self.refresh_visible();
     }
 
-    /// Whether any visited row differs from the seeded policy.
+    /// Drop an explicit row that no longer changes the effective decision.
+    ///
+    /// Toggling a row back to its inherited value must not keep a fresh
+    /// conversation (or an unnecessary rule) alive. The comparison composes
+    /// the policy WITHOUT this row, so a child exception under a changed
+    /// ancestor is correctly kept.
+    fn drop_redundant(&mut self, name: &str) {
+        let Some(choice) = self.explicit.get(name) else {
+            return;
+        };
+        let desired = choice.read;
+        let mut without = self.explicit.clone();
+        without.remove(name);
+        let Ok(policy) = self.compose_policy(&without, &self.seed_policy)
+        else {
+            return;
+        };
+        if read_is_allowed(&policy, name) == desired {
+            self.explicit.remove(name);
+        }
+    }
+
+    /// Whether any explicit user change exists.
     #[must_use]
     pub fn changed(&self) -> bool {
-        self.choices.values().any(|choice| choice.read != choice.seeded)
+        !self.explicit.is_empty()
     }
 
     /// Whether this picker is the in-session `/permissions` reopen.
@@ -323,12 +344,12 @@ impl PermissionsPicker {
         self.session_reopen
     }
 
-    /// Merge only the rows whose checkbox changed into `current`.
+    /// Merge only explicit toggles into `current`.
     ///
-    /// Rules for unvisited or unchanged entries are copied verbatim: navigating
-    /// one directory at a time can never silently drop an existing denial.
-    /// `Ok(None)` means the user returned to the seeded choices and no
-    /// replacement is needed.
+    /// Rules for unvisited or untouched entries are copied verbatim:
+    /// navigating one directory at a time can never silently drop or invent a
+    /// rule. `Ok(None)` means there is no explicit change and no replacement
+    /// is needed.
     pub fn policy_from_changes(
         &self,
         current: &ReadPolicy,
@@ -339,38 +360,11 @@ impl PermissionsPicker {
         if let Some(ambiguity) = self.host_policy_ambiguity(current) {
             return Err(format!("{ambiguity}; the active policy was kept"));
         }
-        let mut rules = current.rules().to_vec();
-        let root = current.root_rule();
-        for (name, choice) in &self.choices {
-            if choice.read == choice.seeded {
-                continue;
-            }
-            let path = WorkspaceRelativePath::parse(name).map_err(|_| {
-                "a listed entry is not a valid workspace-relative path"
-                    .to_owned()
-            })?;
-            rules.retain(|rule| !same_path(&rule.path, &path));
-            let desired = if choice.read {
-                PermissionRule::Allow
-            } else {
-                PermissionRule::Deny
-            };
-            if desired != root {
-                rules.push(ReadRule {
-                    path,
-                    scope: if choice.is_dir {
-                        ReadRuleScope::Folder
-                    } else {
-                        ReadRuleScope::File
-                    },
-                    rule: desired,
-                });
-            }
-        }
-        Ok(Some(ReadPolicy::new(root, rules)))
+        self.compose_policy(&self.explicit, current).map(Some)
     }
 
-    /// Detect visited rows whose independent checkbox cannot state Host policy.
+    /// Detect explicit rows whose independent checkbox cannot state Host
+    /// policy.
     ///
     /// Two cases are refused rather than guessed: an exact-file denial whose
     /// target is now a directory, and two visible names that fold to the same
@@ -381,7 +375,7 @@ impl PermissionsPicker {
         current: &ReadPolicy,
     ) -> Option<&'static str> {
         let mut seen: BTreeSet<Vec<String>> = BTreeSet::new();
-        for (name, choice) in &self.choices {
+        for (name, choice) in &self.explicit {
             let Ok(path) = WorkspaceRelativePath::parse(name) else {
                 continue;
             };
@@ -401,24 +395,37 @@ impl PermissionsPicker {
         None
     }
 
-    /// The number of entries unchecked for denial. One folder counts once.
+    /// The number of explicit denials. One folder counts once.
     #[must_use]
     pub fn denied_count(&self) -> usize {
-        self.choices.values().filter(|choice| !choice.read).count()
+        self.explicit.values().filter(|choice| !choice.read).count()
     }
 
-    /// Build the one-run policy: root Allow plus one exact File Deny per
-    /// unchecked file and one Folder Deny per unchecked folder.
+    /// Build the one-run policy: the seeded root plus one explicit rule per
+    /// toggled row.
+    ///
+    /// An explicit allow is kept, because it can be a necessary exception
+    /// under a denied ancestor. `drop_redundant` removes toggles that add no
+    /// decision, so no rule here is merely a visited row.
     pub fn policy(&self) -> Result<ReadPolicy, String> {
-        let mut rules = Vec::new();
-        for (name, choice) in &self.choices {
-            if choice.read {
-                continue;
-            }
+        self.compose_policy(&self.explicit, &self.seed_policy)
+    }
+
+    /// Compose one policy from a base and the explicit rows.
+    ///
+    /// Exact-path rules are replaced; every other rule is preserved verbatim.
+    fn compose_policy(
+        &self,
+        explicit: &BTreeMap<String, ExplicitChoice>,
+        base: &ReadPolicy,
+    ) -> Result<ReadPolicy, String> {
+        let mut rules = base.rules().to_vec();
+        for (name, choice) in explicit {
             let path = WorkspaceRelativePath::parse(name).map_err(|_| {
                 "a listed entry is not a valid workspace-relative path"
                     .to_owned()
             })?;
+            rules.retain(|rule| !same_path(&rule.path, &path));
             rules.push(ReadRule {
                 path,
                 scope: if choice.is_dir {
@@ -426,10 +433,14 @@ impl PermissionsPicker {
                 } else {
                     ReadRuleScope::File
                 },
-                rule: PermissionRule::Deny,
+                rule: if choice.read {
+                    PermissionRule::Allow
+                } else {
+                    PermissionRule::Deny
+                },
             });
         }
-        Ok(ReadPolicy::new(PermissionRule::Allow, rules))
+        Ok(ReadPolicy::new(base.root_rule(), rules))
     }
 }
 
@@ -448,6 +459,19 @@ fn directory_header(label: &str, width: usize) -> String {
     let mut tail: String = tail.chars().rev().collect();
     tail.insert(0, '…');
     crate::tui::truncate_to_width(&format!("{PREFIX}{tail}"), width)
+}
+
+/// The number of Deny rules in one composed Read policy.
+///
+/// An explicit allow exception is not a denial; counting every rule would
+/// overstate what the one-run scope refuses.
+#[must_use]
+pub fn denied_rule_count(policy: &ReadPolicy) -> usize {
+    policy
+        .rules()
+        .iter()
+        .filter(|rule| rule.rule == PermissionRule::Deny)
+        .count()
 }
 
 /// Whether the active policy allows Read for one listed entry.
@@ -495,16 +519,11 @@ fn is_strict_descendant(
 /// Whether one displayed folder's known descendants disagree with its
 /// checkbox.
 ///
-/// Only explicit policy rules and visited pending choices are inspected: the
-/// picker never walks the tree. A pending choice for the exact descendant
-/// wins over the rule scan because that checkbox is what the user sees and
-/// what a later Apply carries.
-fn folder_is_mixed(
-    policy: &ReadPolicy,
-    choices: &BTreeMap<String, PendingChoice>,
-    folder: &str,
-    own_read: bool,
-) -> bool {
+/// Only the explicit rules of the effective policy are inspected: the picker
+/// never walks the tree and never overlays visited rows. A folder whose
+/// descendants all inherit the same decision is uniform even if those rows
+/// were visited.
+fn folder_is_mixed(policy: &ReadPolicy, folder: &str, own_read: bool) -> bool {
     let Ok(folder_path) = WorkspaceRelativePath::parse(folder) else {
         return false;
     };
@@ -517,14 +536,6 @@ fn folder_is_mixed(
             );
         }
     }
-    for (name, choice) in choices {
-        let Ok(path) = WorkspaceRelativePath::parse(name) else {
-            continue;
-        };
-        if is_strict_descendant(&folder_path, &path) {
-            decisions.insert(folded_path_key(&path), choice.read);
-        }
-    }
     decisions.values().any(|&read| read != own_read)
 }
 
@@ -533,7 +544,7 @@ fn folder_is_mixed(
 pub enum PickerAction {
     /// Stay in the picker.
     Continue,
-    /// Apply the choices and start the scoped session.
+    /// Apply the explicit changes and start the scoped session.
     Apply,
     /// Exit without starting a session.
     Cancel,
@@ -932,9 +943,9 @@ fn run_picker_loop(
 
 /// Reopen the picker inside a running scoped session.
 ///
-/// Returns the merged policy only when the user changed at least one row;
-/// Esc or Enter with the seeded choices returns `None` and the caller keeps
-/// the same conversation.
+/// Returns the merged policy only when the user made an explicit change;
+/// Esc or Enter with no change returns `None` and the caller keeps the same
+/// conversation.
 pub fn pick_session_permissions(
     terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
     root: &Path,
@@ -1236,8 +1247,8 @@ mod tests {
         picker.selected = picker
             .entries()
             .iter()
-            .position(|entry| entry.name == "public.txt")
-            .expect("public row");
+            .position(|entry| entry.name == "private-dir")
+            .expect("private directory row");
         picker.toggle();
         let error = picker
             .policy_from_changes(&current)
@@ -1252,18 +1263,14 @@ mod tests {
             PermissionDecision::Deny { .. }
         ));
 
-        let mut choices = std::collections::BTreeMap::new();
+        let mut explicit = std::collections::BTreeMap::new();
         for name in ["Data.txt", "data.txt"] {
-            choices.insert(
+            explicit.insert(
                 name.to_owned(),
-                super::PendingChoice {
-                    read: true,
-                    seeded: true,
-                    is_dir: false,
-                },
+                super::ExplicitChoice { read: true, is_dir: false },
             );
         }
-        let mut shared = PermissionsPicker {
+        let shared = PermissionsPicker {
             root: PathBuf::new(),
             current_dir: ".".to_owned(),
             entries: vec![
@@ -1280,14 +1287,13 @@ mod tests {
                     mixed: false,
                 },
             ],
-            choices,
+            explicit,
             seed_policy: ReadPolicy::allow_all(),
             selected: 0,
             truncated: false,
             session_reopen: true,
             notice: None,
         };
-        shared.toggle();
         let error = shared
             .policy_from_changes(&ReadPolicy::allow_all())
             .expect_err("case-folded visible names must refuse");
@@ -1757,6 +1763,129 @@ mod tests {
     }
 
     #[test]
+    fn toggling_a_row_back_leaves_no_explicit_change() {
+        let root = fixture();
+        let private =
+            WorkspaceRelativePath::parse("private.txt").expect("path");
+        let current = ReadPolicy::new(
+            PermissionRule::Allow,
+            vec![ReadRule {
+                path: private.clone(),
+                scope: ReadRuleScope::File,
+                rule: PermissionRule::Deny,
+            }],
+        );
+        let mut picker =
+            PermissionsPicker::from_workspace_for_session(&root, &current)
+                .expect("session picker");
+        picker.selected = picker
+            .entries()
+            .iter()
+            .position(|entry| entry.name == "private.txt")
+            .expect("private row");
+        picker.toggle();
+        assert!(picker.changed());
+        let merged = picker
+            .policy_from_changes(&current)
+            .expect("merge")
+            .expect("explicit allow");
+        assert!(matches!(
+            merged.decide(&private, true),
+            PermissionDecision::Allow
+        ));
+        picker.toggle();
+        assert!(
+            !picker.changed(),
+            "toggling back must not keep an unnecessary rule"
+        );
+        assert!(
+            picker
+                .policy_from_changes(&current)
+                .expect("unchanged merge")
+                .is_none(),
+            "an unchanged reopen keeps the running conversation"
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn visiting_children_does_not_make_a_denied_parent_mixed() {
+        let root = fixture();
+        fs::create_dir(root.join("src")).expect("src");
+        fs::write(root.join("src").join("private.txt"), b"private")
+            .expect("private");
+        fs::write(root.join("src").join("public.txt"), b"public")
+            .expect("public");
+        let mut picker =
+            PermissionsPicker::from_workspace(&root).expect("picker");
+        let src = picker
+            .entries()
+            .iter()
+            .position(|entry| entry.name == "src")
+            .expect("src folder");
+        while picker.selected() != src {
+            picker.move_down();
+        }
+        assert!(picker.open_selected());
+        assert!(
+            picker.entries().iter().all(|entry| entry.read),
+            "both children start allowed"
+        );
+        assert!(picker.go_parent());
+
+        // The rows were only VISITED. Denying the parent applies uniformly;
+        // the visited children must not survive as checked rows or as a
+        // mixed-folder override.
+        picker.toggle();
+        let src = picker
+            .entries()
+            .iter()
+            .position(|entry| entry.name == "src")
+            .expect("src folder");
+        assert!(!picker.entries()[src].read);
+        assert!(
+            !picker.entries()[src].mixed,
+            "a uniform folder denial is not mixed"
+        );
+        let mut terminal =
+            Terminal::new(TestBackend::new(80, 24)).expect("terminal");
+        draw_picker_test(&mut terminal, &picker);
+        let rows = frame_rows(&terminal);
+        assert!(
+            rows.iter().any(|row| row.contains("[ ] src/")),
+            "the denied parent must render [ ]: {rows:?}"
+        );
+        assert!(!rows.iter().any(|row| row.contains("[-] src/")), "{rows:?}");
+
+        let policy = picker.policy().expect("policy");
+        for name in ["src/private.txt", "src/public.txt"] {
+            let path = WorkspaceRelativePath::parse(name).expect("path");
+            assert!(
+                matches!(
+                    policy.decide(&path, true),
+                    PermissionDecision::Deny { .. }
+                ),
+                "{name} must follow the parent denial"
+            );
+        }
+        // The child checkboxes now derive from that same policy: a direct
+        // listing of the denied folder shows both rows unchecked.
+        picker.load_directory("src").expect("denied child listing");
+        assert!(picker.entries().iter().all(|entry| !entry.read));
+        let reopened =
+            PermissionsPicker::from_workspace_for_session(&root, &policy)
+                .expect("reopened picker");
+        let src = reopened
+            .entries()
+            .iter()
+            .position(|entry| entry.name == "src")
+            .expect("src folder");
+        assert!(!reopened.entries()[src].read);
+        assert!(!reopened.entries()[src].mixed);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn a_folder_with_a_denied_child_renders_mixed_and_stays_navigable() {
         let root = fixture();
         fs::create_dir(root.join("src")).expect("src");
@@ -1834,6 +1963,7 @@ mod tests {
         picker.toggle();
         assert!(picker.go_parent());
         let policy = picker.policy().expect("policy");
+        assert_eq!(super::denied_rule_count(&policy), 1);
         let denied =
             WorkspaceRelativePath::parse("src/private.txt").expect("path");
         assert!(matches!(
@@ -1891,6 +2021,32 @@ mod tests {
         assert_eq!(denied_picker.current_directory(), "src");
         assert!(denied_picker.entries()[0].read, "the explicit child allow");
         assert!(!denied_picker.entries()[1].read, "the inherited denial");
+        // Adding another explicit choice must preserve the seeded child allow.
+        denied_picker.selected = 1;
+        denied_picker.toggle();
+        let merged = denied_picker
+            .policy_from_changes(&denied_folder)
+            .expect("merge")
+            .expect("changed policy");
+        for name in ["src/private.txt", "src/public.txt"] {
+            let path = WorkspaceRelativePath::parse(name).expect("path");
+            assert!(matches!(
+                merged.decide(&path, true),
+                PermissionDecision::Allow
+            ));
+        }
+        assert!(matches!(
+            merged.decide(
+                &WorkspaceRelativePath::parse("src").expect("src"),
+                true
+            ),
+            PermissionDecision::Deny { .. }
+        ));
+        assert_eq!(
+            super::denied_rule_count(&merged),
+            1,
+            "the folder denial counts once; the two allow exceptions do not"
+        );
         let _ = fs::remove_dir_all(&root);
     }
 

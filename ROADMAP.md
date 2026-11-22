@@ -1888,13 +1888,13 @@ refusal, CLI help, and `SECURITY.md`. The footer now keeps both notes when a
 blocked and stale projection coincide: `ctx N% (not sent, stale)`.
 
 Added the mixed Read checkbox. A folder's row is derived from the effective
-Host policy plus the pending picker choices using the existing component-aware
-path comparison: an allowed folder with a denied descendant renders `[-]`, a
-denied folder with an allowed child also renders `[-]`, and uniformly allowed
-or denied folders keep `[x]` / `[ ]`. Only explicit rules and visited choices
-are inspected (no recursive filesystem scan); mixed folders remain navigable,
-Space still toggles only the selected row, and explicit child exceptions are
-preserved. Observed in a plain 80x24 Windows TUI: `/permissions` showed
+Host policy using the existing component-aware path comparison: an allowed
+folder with a denied descendant renders `[-]`, a denied folder with an allowed
+child also renders `[-]`, and uniformly allowed or denied folders keep `[x]` /
+`[ ]`. Only explicit rules are inspected (no recursive filesystem scan); mixed
+folders remain navigable, Space still toggles only the selected row, and
+explicit child exceptions are preserved. Observed in a plain 80x24 Windows
+TUI: `/permissions` showed
 `[x] src/`, expanding `src/` showed `[x] private.txt` / `[x] public.txt`,
 denying `private.txt` and going up rendered `[-] src/`; re-enabling it
 restored `[x] src/`; denying it again and applying produced `read scope
@@ -1904,9 +1904,35 @@ active: 1 item(s) denied`, and reopening `/permissions` kept `[-] src/` with
 `PUBLIC-MARKER` content for `src/public.txt`; the captured provider requests
 show `c1` denied and `c2` successful in the fresh conversation.
 
+Corrected the Phase 6 Read preview. The picker now tracks only explicit Space
+toggles: merely visiting a directory records no choice. `refresh_visible`
+derives every visible checkbox, `[-]` marker, and folder-navigation decision
+from the exact policy Apply would install (`policy()` for the pre-run picker,
+`policy_from_changes` for an in-session reopen). `folder_is_mixed` scans only
+that policy's explicit rules, so visited children can no longer keep a denied
+parent mixed: a uniform folder denial renders `[ ]`. `drop_redundant` composes
+the policy without the toggled row and removes the toggle when it changes no
+decision, preserving unchanged-Apply. Existing explicit child rules survive
+composition, and `denied_rule_count` counts only Deny rules so an allow
+exception is not reported as a denial. Regression
+`visiting_children_does_not_make_a_denied_parent_mixed` fails on the previous
+tree and passes here; `toggling_a_row_back_leaves_no_explicit_change` covers
+the redundant-rule removal.
+
+Observed at 80x24 through both plain `siralos` → `/permissions` and direct
+`--permissions` (four runs). Workflow 1: browsing `src/private.txt` and
+`src/public.txt`, going up, and unchecking `src/` rendered `[ ] src/` before
+Apply and after reopening; Apply reported `1 item(s) denied`, and both scoped
+reads returned `Path is denied by the Host read policy.`. Workflow 2: denying
+only `private.txt` rendered `[-] src/`; Apply left `private.txt` denied and
+`public.txt` successful with `PUBLIC-MARKER` content; reopening kept
+`[-] src/` with `[ ] private.txt` / `[x] public.txt`, and re-enabling
+`private.txt` restored `[x] src/`. The displayed checkboxes and mixed markers
+matched the Host decisions in every run.
+
 _Verification._ `npm run check` passes end to end on this tree (siralos-adapters
-521 with 1 ignored, domain-conformance 28, siralos-cli 516, siralos-core 608,
-siralos-harness 244 with 2 ignored — 1,917 passed, 3 ignored, 0 failed), and
+521 with 1 ignored, domain-conformance 28, siralos-cli 518, siralos-core 608,
+siralos-harness 244 with 2 ignored — 1,919 passed, 3 ignored, 0 failed), and
 `npm run check:differential` holds **351/351 applicable required** v92 parity
 with four explicit platform skips and one accepted informational deviation.
 

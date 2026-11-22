@@ -796,9 +796,8 @@ fn reopen_session_permissions(
         );
         return Err(InteractiveError::Worker(error));
     }
-    let new_scope =
-        SessionReadScope { denied_items: policy.rules().len(), policy };
-    let denied_items = new_scope.denied_items;
+    let denied_items = super::permissions::denied_rule_count(&policy);
+    let new_scope = SessionReadScope { denied_items, policy };
     {
         let mut state = state.borrow_mut();
         state.begin_fresh_conversation();
