@@ -10,6 +10,8 @@ description = "Standalone Rust source outline parser for the reference plugin (P
 
 [dependencies]
 syn = { version = "=2.0.119", features = ["full"] }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
 wit-bindgen = "=0.55.0"
 
 [lib]
@@ -21,4 +23,5 @@ lto = true
 panic = "abort"
 
 [lints.rust]
+unsafe_code = "deny"
 missing_docs = "deny"

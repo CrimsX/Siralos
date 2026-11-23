@@ -2036,9 +2036,48 @@ proof: product Wasm interface/activation, Linux build containment, and
 reproducibility remain deferred. The CI deferral is `c5c531b`; this proof is
 the companion commit in this slice.
 
+Registered a developer test-only `rust_outline` tool through the existing
+coding loop. The tool is registered in a `ToolRegistry` with the existing
+`workspace.read` capability and driven by `SiralosApplication` with a scripted
+provider; it reads a workspace-relative path through the Windows handle-bound
+reader under the active `ReadPolicy`, passes complete bounded text to the
+example Wasm export, and returns declarations/kinds or a typed failure. The
+read bound is 160 KiB characters; the parser's 128 KiB input bound remains
+authoritative. A truncated read returns `OutputLimit` before guest invocation.
+The normal component call keeps the existing 64 MiB memory and 100,000,000 fuel
+bounds; one deliberate exhaustion case lowers fuel to 1 and returns a
+resource-limit result without panicking.
+
+Observed on Windows (`cargo test --locked -p siralos-adapters --lib
+rust_outline_tool_proof -- --ignored --nocapture`, 1 passed):
+
+- Allowed copy of `crates/siralos-cli/src/interactive/session.rs`: provider
+  follow-up carried 9 declarations in order — `flush_record_replay` (function),
+  `SessionSkills` (struct), `SessionComposition` (struct), `accumulate_usage`
+  (function), `compose_session` (function), `compose_session_with_scope`
+  (function), `compose_session_with_scope_for_test` (function),
+  `compose_session_with_provider_for_test` (function),
+  `compose_session_with_scope_inner` (function); `truncated=false`.
+- Denied `private.rs`: `Denied("Path is denied by the Host read policy.")`,
+  guest calls 0.
+- Malformed `broken.rs`: `Failed("invalid Rust source: cannot parse string
+into token stream")`, guest calls 1.
+- Truncated `big.rs`: `OutputLimit("workspace read was truncated; rust_outline
+requires the complete source")`, guest calls 0.
+- Fuel exhaustion `small.rs`: `OutputLimit("rust_outline component resource
+limit: wasm trap: all fuel consumed by WebAssembly")`, guest calls 1.
+
+The example's `wit-bindgen` dependency is scoped to `target_arch = "wasm32"`
+and its unsafe allowance is confined to the component module; the parser crate
+keeps `unsafe_code = "deny"`. The tool and module are test-only and never enter
+the product registry. The locked example tests pass (7 tests), and the existing
+component invocation proof still passes (1 ignored test, artifact SHA-256
+`6b8953f666861f55ac1820b5d58b5c49677b27b8f06b4bd59716c27881def9ce`).
+
 _Verification._ `npm run check` passes end to end on this tree (siralos-adapters
-523 with 1 ignored, domain-conformance 28, siralos-cli 521, siralos-core 608,
-siralos-harness 244 with 2 ignored — 1,924 passed, 3 ignored, 0 failed), and
+523 with 2 ignored, domain-conformance 28, siralos-cli 521, siralos-core 608,
+siralos-harness 244 with 2 ignored — 1,924 passed, **5 ignored** (adapters 2,
+the component integration test 1, harness 2), 0 failed), and
 `npm run check:differential` holds **351/351 applicable required** v92 parity
 with four explicit platform skips and one accepted informational deviation.
 

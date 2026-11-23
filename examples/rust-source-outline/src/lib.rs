@@ -183,6 +183,7 @@ fn classify(item: &Item) -> Option<(String, DeclarationKind)> {
 }
 
 #[cfg(target_arch = "wasm32")]
+#[allow(unsafe_code)]
 mod component {
     wit_bindgen::generate!({
         path: "wit/rust-source-outline.wit",
