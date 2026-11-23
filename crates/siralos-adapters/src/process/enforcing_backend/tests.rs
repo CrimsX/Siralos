@@ -54,6 +54,88 @@ fn settings_deny_all_network_and_deny_root_re_allow() {
     assert_eq!(settings["filesystem"]["denyWrite"], serde_json::json!(["/"]));
 }
 
+/// Phase 2b gate (developer-only): the controlled Linux build proof needs a
+/// read-only source/dependency input tree and a separate writable output
+/// directory. The current backend grants exactly one workdir read+write and
+/// drops `HOME`/`CARGO_HOME`/`RUSTUP_HOME` from the child environment, so that
+/// layout cannot be expressed without weakening it. This test records the gap
+/// and checks the pinned guest inputs are present; it does not claim a build.
+/// The product build route stays unavailable and the live Linux result is
+/// unknown until a backend with per-root modes exists.
+#[test]
+fn phase_2b_build_layout_is_not_expressible_by_the_single_workdir_grant() {
+    let staging = std::env::temp_dir().join("siralos-phase2b-staging");
+    let settings = build_srt_settings(&staging).expect("absolute staging");
+    let granted = staging.to_string_lossy().into_owned();
+    assert_eq!(
+        settings["filesystem"]["allowRead"],
+        serde_json::json!([granted.clone()])
+    );
+    assert_eq!(
+        settings["filesystem"]["allowWrite"],
+        serde_json::json!([granted])
+    );
+    // If the settings schema grows per-root modes, replace this gate with the
+    // enforced read-only-input / writable-output split instead of weakening it.
+    assert_eq!(
+        settings["filesystem"]["allowRead"],
+        settings["filesystem"]["allowWrite"],
+        "one workdir is both the input and output grant: no read-only split"
+    );
+
+    let env = crate::process::sandbox_backend::build_sandbox_env(
+        &[
+            ("PATH".to_owned(), "/usr/bin".to_owned()),
+            ("HOME".to_owned(), "/synthetic/home".to_owned()),
+            ("CARGO_HOME".to_owned(), "/synthetic/cargo".to_owned()),
+            ("RUSTUP_HOME".to_owned(), "/synthetic/rustup".to_owned()),
+        ],
+        &[],
+    );
+    assert!(env.iter().any(|(name, _)| name == "PATH"));
+    for dropped in ["HOME", "CARGO_HOME", "RUSTUP_HOME"] {
+        assert!(
+            !env.iter().any(|(name, _)| name == dropped),
+            "{dropped} must not reach a sandboxed build: {env:?}"
+        );
+    }
+
+    let repository =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..");
+    let guest =
+        repository.join("tests").join("domain-conformance").join("guest");
+    for required in [
+        guest.join("Cargo.toml"),
+        guest.join("Cargo.lock"),
+        guest.join("src").join("lib.rs"),
+        repository
+            .join("crates")
+            .join("siralos-adapters")
+            .join("wit")
+            .join("module-abi.wit"),
+    ] {
+        assert!(
+            required.is_file(),
+            "missing proof input: {}",
+            required.display()
+        );
+    }
+    let lock =
+        std::fs::read_to_string(guest.join("Cargo.lock")).expect("guest lock");
+    assert!(
+        lock.contains("name = \"wit-bindgen\"")
+            && lock.contains("version = \"0.55.0\""),
+        "the proof lock must pin wit-bindgen 0.55.0"
+    );
+    let toolchain =
+        std::fs::read_to_string(repository.join("rust-toolchain.toml"))
+            .expect("pinned toolchain");
+    assert!(
+        toolchain.contains("channel = \"1.97.1\""),
+        "the proof must use the repository's pinned Rust toolchain"
+    );
+}
+
 #[test]
 fn settings_refuse_relative_workdirs() {
     assert!(

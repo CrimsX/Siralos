@@ -59,6 +59,26 @@ update the digest constants in the conformance test file in the same
 change. The standalone guest lockfiles are audited with the shared
 dependency policy exactly like the retained experiments.
 
+## Phase 2b controlled build proof (developer-only, blocked)
+
+The first build proof targets Linux x86-64 and builds this guest for
+`wasm32-wasip2` offline with the pinned toolchain. Inputs are a staged,
+read-only tree (guest source, `Cargo.lock`, the production WIT, and the
+resolved dependency sources); the artifact goes to a separate approved
+output directory. The run is a developer-only live path over
+`SrtEnforcingBackend`, reusing the existing timeout/cancel rows. It must
+prove the artifact exists, the input digests stay unchanged, a disposable
+undeclared file is inaccessible, and a loopback connect to a host listener is
+denied.
+
+Status: **blocked; live result unknown.** No Linux x86-64 runner is
+available on the current host, and the current backend cannot express the
+layout: `build_srt_settings` grants one workdir read+write and denies
+everything else, so a read-only input tree plus a separate writable output
+tree has no per-root mode. The child environment also drops
+`HOME`/`CARGO_HOME`/`RUSTUP_HOME`. The product build route stays
+unavailable; the plugin API and package format remain Phase 3 work.
+
 ## What the conformance tests prove
 
 `cargo test -p siralos-adapters --test domain_conformance` proves, on
