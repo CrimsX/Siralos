@@ -24,6 +24,7 @@ Thumbs.db
 /audit/
 /audits/
 /fuzz/target/
+/examples/rust-source-outline/target/
 /fuzz/artifacts/
 /fuzz/corpus/
 /experiments/**/target/

@@ -11,3 +11,4 @@ tests/differential/out/
 tests/differential/evidence/**/*.json
 tests/domain-conformance/guest/target/
 tests/domain-conformance/guest-incompatible/target/
+examples/rust-source-outline/target/

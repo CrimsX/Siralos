@@ -1,0 +1,16 @@
+[package]
+name = "siralos-rust-source-outline"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.85"
+publish = false
+description = "Standalone Rust source outline parser for the reference plugin (Phase 3 parser slice)."
+
+[workspace]
+
+[dependencies]
+syn = { version = "=2.0.119", features = ["full"] }
+
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "deny"
