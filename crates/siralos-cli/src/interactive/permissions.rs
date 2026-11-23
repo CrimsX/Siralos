@@ -413,19 +413,38 @@ impl PermissionsPicker {
 
     /// Compose one policy from a base and the explicit rows.
     ///
-    /// Exact-path rules are replaced; every other rule is preserved verbatim.
+    /// Every touched path loses its old exact rule first. The requested
+    /// decision is then compared with inheritance from the rules that remain
+    /// (including pending parent choices); an exact exception is added only
+    /// when the two differ. A reassigned child therefore cannot pin a stale
+    /// Allow over a later parent denial. Every untouched rule is preserved
+    /// verbatim.
     fn compose_policy(
         &self,
         explicit: &BTreeMap<String, ExplicitChoice>,
         base: &ReadPolicy,
     ) -> Result<ReadPolicy, String> {
         let mut rules = base.rules().to_vec();
+        let mut entries = Vec::with_capacity(explicit.len());
         for (name, choice) in explicit {
             let path = WorkspaceRelativePath::parse(name).map_err(|_| {
                 "a listed entry is not a valid workspace-relative path"
                     .to_owned()
             })?;
+            entries.push((name, choice, path));
+        }
+        // Parents before descendants: a child's inheritance must include the
+        // pending parent rules, not a later insertion.
+        entries.sort_by_key(|(_, _, path)| path.components().len());
+        for (_, choice, path) in entries {
             rules.retain(|rule| !same_path(&rule.path, &path));
+            let inherited = path_is_allowed(
+                &ReadPolicy::new(base.root_rule(), rules.clone()),
+                &path,
+            );
+            if inherited == choice.read {
+                continue;
+            }
             rules.push(ReadRule {
                 path,
                 scope: if choice.is_dir {
@@ -474,12 +493,17 @@ pub fn denied_rule_count(policy: &ReadPolicy) -> usize {
         .count()
 }
 
+/// Whether the active policy allows Read for one parsed path.
+fn path_is_allowed(policy: &ReadPolicy, path: &WorkspaceRelativePath) -> bool {
+    matches!(policy.decide(path, cfg!(windows)), PermissionDecision::Allow)
+}
+
 /// Whether the active policy allows Read for one listed entry.
 fn read_is_allowed(policy: &ReadPolicy, name: &str) -> bool {
     let Ok(path) = WorkspaceRelativePath::parse(name) else {
         return false;
     };
-    matches!(policy.decide(&path, cfg!(windows)), PermissionDecision::Allow)
+    path_is_allowed(policy, &path)
 }
 
 /// Path components under the same platform case policy as `ReadPolicy`.
@@ -1805,6 +1829,210 @@ mod tests {
                 .is_none(),
             "an unchanged reopen keeps the running conversation"
         );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn rechecking_a_child_before_denying_its_parent_stays_inherited() {
+        let root = fixture();
+        fs::create_dir(root.join("src")).expect("src");
+        fs::write(root.join("src").join("private.txt"), b"private")
+            .expect("private");
+        fs::write(root.join("src").join("public.txt"), b"public")
+            .expect("public");
+
+        // Apply 1: deny src/private.txt from the ordinary picker.
+        let mut picker =
+            PermissionsPicker::from_workspace(&root).expect("picker");
+        open_src(&mut picker);
+        assert!(picker.entries()[0].read);
+        picker.toggle();
+        let first = picker.policy().expect("first policy");
+        assert!(matches!(
+            first.decide(
+                &WorkspaceRelativePath::parse("src/private.txt")
+                    .expect("path"),
+                true
+            ),
+            PermissionDecision::Deny { .. }
+        ));
+
+        // Apply 2: recheck it while src/ still allows Read. Removing the old
+        // exact deny is enough; inheritance from the remaining rules already
+        // allows it, so no exact Allow exception may survive.
+        let mut second_picker =
+            PermissionsPicker::from_workspace_for_session(&root, &first)
+                .expect("second picker");
+        open_src(&mut second_picker);
+        second_picker.toggle();
+        let second = second_picker
+            .policy_from_changes(&first)
+            .expect("second merge")
+            .expect("changed policy");
+        assert!(
+            second.rules().is_empty(),
+            "inherited Allow must not become an exact rule: {:?}",
+            second.rules()
+        );
+
+        // Apply 3: deny src/. The inherited child allowance must vanish.
+        let mut third_picker =
+            PermissionsPicker::from_workspace_for_session(&root, &second)
+                .expect("third picker");
+        let src = third_picker
+            .entries()
+            .iter()
+            .position(|entry| entry.name == "src")
+            .expect("src folder");
+        third_picker.selected = src;
+        third_picker.toggle();
+        assert!(!third_picker.entries()[src].read);
+        assert!(!third_picker.entries()[src].mixed);
+        let third = third_picker
+            .policy_from_changes(&second)
+            .expect("third merge")
+            .expect("changed policy");
+        for name in ["src", "src/private.txt", "src/public.txt"] {
+            let path = WorkspaceRelativePath::parse(name).expect("path");
+            assert!(
+                matches!(
+                    third.decide(&path, true),
+                    PermissionDecision::Deny { .. }
+                ),
+                "{name} must inherit the parent denial"
+            );
+        }
+        assert_eq!(super::denied_rule_count(&third), 1);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// Select and open `src/` from a picker at the workspace root.
+    fn open_src(picker: &mut PermissionsPicker) {
+        let src = picker
+            .entries()
+            .iter()
+            .position(|entry| entry.name == "src")
+            .expect("src folder");
+        picker.selected = src;
+        assert!(picker.open_selected());
+    }
+
+    #[test]
+    fn pending_child_allow_and_parent_deny_compose_parent_first() {
+        let root = fixture();
+        fs::create_dir(root.join("src")).expect("src");
+        fs::write(root.join("src").join("private.txt"), b"private")
+            .expect("private");
+        fs::write(root.join("src").join("public.txt"), b"public")
+            .expect("public");
+        let seed = ReadPolicy::new(
+            PermissionRule::Allow,
+            vec![ReadRule {
+                path: WorkspaceRelativePath::parse("src/private.txt")
+                    .expect("path"),
+                scope: ReadRuleScope::File,
+                rule: PermissionRule::Deny,
+            }],
+        );
+        let mut picker =
+            PermissionsPicker::from_workspace_for_session(&root, &seed)
+                .expect("session picker");
+        open_src(&mut picker);
+        assert!(!picker.entries()[0].read);
+        picker.toggle();
+        assert!(picker.entries()[0].read);
+        assert!(picker.go_parent());
+        // The parent denial is a pending explicit row while the child Allow
+        // is still pending: composition must apply the parent first.
+        picker.toggle();
+        let src = picker
+            .entries()
+            .iter()
+            .position(|entry| entry.name == "src")
+            .expect("src folder");
+        assert!(!picker.entries()[src].read);
+        assert!(picker.entries()[src].mixed);
+        let mut terminal =
+            Terminal::new(TestBackend::new(80, 24)).expect("terminal");
+        draw_picker_test(&mut terminal, &picker);
+        let rows = frame_rows(&terminal);
+        assert!(
+            rows.iter().any(|row| row.contains("[-] src/")),
+            "the pending child Allow keeps the parent mixed: {rows:?}"
+        );
+        let merged = picker
+            .policy_from_changes(&seed)
+            .expect("merge")
+            .expect("changed policy");
+        let private =
+            WorkspaceRelativePath::parse("src/private.txt").expect("path");
+        let public =
+            WorkspaceRelativePath::parse("src/public.txt").expect("path");
+        assert!(matches!(
+            merged.decide(&private, true),
+            PermissionDecision::Allow
+        ));
+        assert!(matches!(
+            merged.decide(&public, true),
+            PermissionDecision::Deny { .. }
+        ));
+        assert!(matches!(
+            merged.decide(
+                &WorkspaceRelativePath::parse("src").expect("src"),
+                true
+            ),
+            PermissionDecision::Deny { .. }
+        ));
+        assert_eq!(super::denied_rule_count(&merged), 1);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_genuine_child_allow_under_a_denied_parent_survives_composition() {
+        let root = fixture();
+        fs::create_dir(root.join("src")).expect("src");
+        fs::write(root.join("src").join("private.txt"), b"private")
+            .expect("private");
+        fs::write(root.join("src").join("public.txt"), b"public")
+            .expect("public");
+        let denied_parent = ReadPolicy::new(
+            PermissionRule::Allow,
+            vec![ReadRule {
+                path: WorkspaceRelativePath::parse("src").expect("path"),
+                scope: ReadRuleScope::Folder,
+                rule: PermissionRule::Deny,
+            }],
+        );
+        let mut picker = PermissionsPicker::from_workspace_for_session(
+            &root,
+            &denied_parent,
+        )
+        .expect("session picker");
+        // The uniform denial is not navigable through the UI; list it
+        // directly so the toggle models an explicit exception the user can
+        // reach once the folder becomes mixed.
+        picker.load_directory("src").expect("child listing");
+        picker.selected = 0;
+        assert!(!picker.entries()[0].read);
+        picker.toggle();
+        let merged = picker
+            .policy_from_changes(&denied_parent)
+            .expect("merge")
+            .expect("changed policy");
+        let private =
+            WorkspaceRelativePath::parse("src/private.txt").expect("path");
+        assert!(
+            matches!(merged.decide(&private, true), PermissionDecision::Allow),
+            "src/private.txt must keep the explicit Allow"
+        );
+        assert!(matches!(
+            merged.decide(
+                &WorkspaceRelativePath::parse("src/public.txt").expect("path"),
+                true
+            ),
+            PermissionDecision::Deny { .. }
+        ));
+        assert_eq!(super::denied_rule_count(&merged), 1);
         let _ = fs::remove_dir_all(&root);
     }
 
