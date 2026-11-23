@@ -18,7 +18,7 @@ pub mod rust_outline;
 #[cfg(windows)]
 pub use rust_outline::{
     PrebuiltOutline, RUST_OUTLINE_ABI, RUST_OUTLINE_TOOL_NAME,
-    RustOutlineTool, select_prebuilt_outline,
+    RustOutlineTool, activate_prebuilt_outline, select_prebuilt_outline,
 };
 
 #[cfg(test)]

@@ -273,6 +273,16 @@ host-call, and component-byte limits, and by workspace containment and
 protected-path checks. Declarations grant no network, subprocess, filesystem,
 checkpoint, or approval authority.
 
+The opt-in prebuilt `rust_outline` plugin follows a stricter rule: the
+workspace declaration only requests it, and activation requires one
+`moduleApproval` object in the trusted user configuration with the exact module
+id, ABI (`siralos:rust-source-outline@0.1.0`), and component SHA-256. A missing
+or mismatched tuple leaves the tool unregistered; a matching tuple is checked
+before compilation, and the compiled component's typed export and linkage are
+validated once after compilation, before registration. `profileApproval`
+covers parsed `[profile]` semantics and deliberately excludes
+`[modules.<id>]`, so it never authorizes this artifact.
+
 `/rebuild` applies module declarations only. It never re-reads or applies
 `[profile]`, never writes `siralos.toml`, and never creates or updates
 `siralos.lock`; existing lock files remain verify-only. `[profile] modules` is

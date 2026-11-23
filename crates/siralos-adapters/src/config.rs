@@ -30,6 +30,12 @@ pub const MAX_IDENTIFIER_LENGTH: usize = 64;
 pub const MAX_REVIEW_PROVIDER_LENGTH: usize = 128;
 /// Workspace-profile approval is an exact 64-character SHA-256 digest.
 pub const PROFILE_APPROVAL_DIGEST_LENGTH: usize = 64;
+
+/// Maximum module id length in one Host-owned module approval.
+pub const MAX_MODULE_APPROVAL_ID_LENGTH: usize = 64;
+
+/// Maximum module ABI length in one Host-owned module approval.
+pub const MAX_MODULE_APPROVAL_ABI_LENGTH: usize = 128;
 /// Maximum reference description size in UTF-8 bytes.
 pub const MAX_REFERENCE_DESCRIPTION_BYTES: usize = 512;
 /// Maximum local-directory reference path length.
@@ -253,6 +259,22 @@ impl fmt::Debug for UserReferenceConfig {
     }
 }
 
+/// Host-owned approval for one prebuilt module artifact.
+///
+/// The workspace `[modules]` declaration is only the requested selection:
+/// the canonical `profileApproval` digest deliberately excludes modules, so
+/// authorizing an artifact requires this exact `(id, abi, digest)` tuple in
+/// the trusted user configuration.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModuleApproval {
+    /// Exact module id the approval binds.
+    pub id: String,
+    /// Exact module ABI version the approval binds.
+    pub abi: String,
+    /// Exact component SHA-256 (hex, without the `sha256:` prefix).
+    pub digest: String,
+}
+
 /// Parsed user configuration with all absent sections materialized to their
 /// deterministic defaults.
 #[derive(Clone, PartialEq, Eq)]
@@ -268,6 +290,8 @@ pub struct UserConfig {
     /// Optional exact SHA-256 approval for a workspace profile that requests
     /// credential-bearing or otherwise authority-bearing profile fields.
     pub profile_approval: Option<String>,
+    /// Optional exact tuple approval for one prebuilt module artifact.
+    pub module_approval: Option<ModuleApproval>,
 }
 
 impl fmt::Debug for UserConfig {
@@ -281,6 +305,10 @@ impl fmt::Debug for UserConfig {
             .field(
                 "profile_approval",
                 &self.profile_approval.as_ref().map(|_| "[DIGEST]"),
+            )
+            .field(
+                "module_approval",
+                &self.module_approval.as_ref().map(|_| "[APPROVED]"),
             )
             .finish()
     }
@@ -301,6 +329,7 @@ impl Default for UserConfig {
             quality: UserQualityConfig { review_provider: None },
             references: BTreeMap::new(),
             profile_approval: None,
+            module_approval: None,
         }
     }
 }
@@ -599,7 +628,14 @@ pub fn parse_user_config(value: &Value) -> Result<UserConfig, ConfigError> {
     let root = object(value, "Siralos configuration")?;
     if first_unknown(
         root,
-        &["sandbox", "godot", "quality", "references", "profileApproval"],
+        &[
+            "sandbox",
+            "godot",
+            "quality",
+            "references",
+            "profileApproval",
+            "moduleApproval",
+        ],
     )
     .is_some()
     {
@@ -628,6 +664,10 @@ pub fn parse_user_config(value: &Value) -> Result<UserConfig, ConfigError> {
         profile_approval: match root.get("profileApproval") {
             None | Some(Value::Null) => None,
             Some(value) => Some(parse_profile_approval(value)?),
+        },
+        module_approval: match root.get("moduleApproval") {
+            None | Some(Value::Null) => None,
+            Some(value) => Some(parse_module_approval(value)?),
         },
     })
 }
@@ -758,6 +798,64 @@ fn parse_profile_approval(value: &Value) -> Result<String, ConfigError> {
         ));
     }
     Ok(digest.to_ascii_lowercase())
+}
+
+fn parse_module_approval(
+    value: &Value,
+) -> Result<ModuleApproval, ConfigError> {
+    let object = object(value, "moduleApproval")?;
+    reject_unknown(object, &["id", "abi", "digest"], "moduleApproval")?;
+    let id = module_approval_field(object, "id")?;
+    if id.is_empty() || id.len() > MAX_MODULE_APPROVAL_ID_LENGTH {
+        return Err(ConfigError::new(
+            ConfigErrorCategory::InvalidValue,
+            format!(
+                "moduleApproval.id must be 1-{MAX_MODULE_APPROVAL_ID_LENGTH} characters."
+            ),
+        ));
+    }
+    let abi = module_approval_field(object, "abi")?;
+    if abi.is_empty() || abi.len() > MAX_MODULE_APPROVAL_ABI_LENGTH {
+        return Err(ConfigError::new(
+            ConfigErrorCategory::InvalidValue,
+            format!(
+                "moduleApproval.abi must be 1-{MAX_MODULE_APPROVAL_ABI_LENGTH} characters."
+            ),
+        ));
+    }
+    let digest = module_approval_field(object, "digest")?;
+    let digest = digest.strip_prefix("sha256:").unwrap_or(digest);
+    if digest.len() != PROFILE_APPROVAL_DIGEST_LENGTH
+        || !digest.bytes().all(|byte| byte.is_ascii_hexdigit())
+    {
+        return Err(ConfigError::new(
+            ConfigErrorCategory::InvalidValue,
+            "moduleApproval.digest must be 64 hexadecimal SHA-256 characters with an optional lowercase sha256: prefix.",
+        ));
+    }
+    Ok(ModuleApproval {
+        id: id.to_owned(),
+        abi: abi.to_owned(),
+        digest: digest.to_ascii_lowercase(),
+    })
+}
+
+fn module_approval_field<'a>(
+    object: &'a Map<String, Value>,
+    key: &str,
+) -> Result<&'a str, ConfigError> {
+    let value = object.get(key).ok_or_else(|| {
+        ConfigError::new(
+            ConfigErrorCategory::InvalidValue,
+            format!("moduleApproval requires \"{key}\"."),
+        )
+    })?;
+    value.as_str().ok_or_else(|| {
+        ConfigError::new(
+            ConfigErrorCategory::InvalidValue,
+            format!("moduleApproval.{key} must be a string."),
+        )
+    })
 }
 
 fn parse_godot(value: &Value) -> Result<UserGodotConfig, ConfigError> {
@@ -1335,6 +1433,55 @@ mod tests {
             Some(UserRepositoryRef::Commit("0123456".to_owned()))
         );
         assert!(reference_configuration_error(&config).is_none());
+    }
+
+    #[test]
+    fn module_approval_binds_one_exact_tuple() {
+        let digest = "A".repeat(64);
+        let config = parse_user_config(&json!({
+            "moduleApproval": {
+                "id": "rust-outline",
+                "abi": "siralos:rust-source-outline@0.1.0",
+                "digest": format!("sha256:{}", digest.to_ascii_lowercase()),
+            }
+        }))
+        .expect("valid module approval");
+        let approval = config.module_approval.expect("approval is present");
+        assert_eq!(approval.id, "rust-outline");
+        assert_eq!(approval.abi, "siralos:rust-source-outline@0.1.0");
+        assert_eq!(approval.digest, digest.to_ascii_lowercase());
+        assert!(
+            parse_user_config(&json!({ "moduleApproval": null }))
+                .expect("null approval")
+                .module_approval
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn module_approval_rejects_incomplete_or_malformed_tuples() {
+        let digest = "a".repeat(64);
+        for approval in [
+            json!({ "abi": "abi", "digest": digest.clone() }),
+            json!({ "id": "id", "digest": digest.clone() }),
+            json!({ "id": "id", "abi": "abi" }),
+            json!({ "id": "", "abi": "abi", "digest": digest.clone() }),
+            json!({ "id": "id", "abi": "", "digest": digest.clone() }),
+            json!({ "id": "id", "abi": "abi", "digest": "a".repeat(63) }),
+            json!({ "id": "id", "abi": "abi", "digest": "z".repeat(64) }),
+            json!({
+                "id": "id",
+                "abi": "abi",
+                "digest": digest.clone(),
+                "extra": true
+            }),
+            json!({ "id": 7, "abi": "abi", "digest": digest.clone() }),
+        ] {
+            assert!(
+                parse_user_config(&json!({ "moduleApproval": approval }))
+                    .is_err()
+            );
+        }
     }
 
     #[test]

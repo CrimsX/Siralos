@@ -142,6 +142,17 @@ not invalidate an approved profile.
 dangerous profile. Editing a module declaration does not revoke live
 authority because it is not a profile-authority change.
 
+**Amendment (owner-directed, 2026-11-22):** A `[modules.<id>]` declaration
+requests a prebuilt component but authorizes nothing. The prebuilt
+`rust_outline` plugin additionally requires one `moduleApproval` tuple in the
+trusted user configuration, `{ "id", "abi", "digest" }`, matching the declared
+module id, `siralos:rust-source-outline@0.1.0`, and the component SHA-256.
+Missing or mismatched tuples leave the tool unregistered; a matching tuple is
+checked before compilation, and the compiled component's typed export and
+linkage are validated once before registration. `profileApproval` continues to
+exclude `[modules.<id>]` and never authorizes this artifact. The approval is
+evaluated at startup; adding or removing it takes effect at the next start.
+
 ### 2.5 Deprecated `[profile] modules`
 
 The field is accepted so old files do not become syntax errors, but it has no

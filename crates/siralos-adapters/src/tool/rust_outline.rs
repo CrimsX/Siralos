@@ -1,11 +1,13 @@
 //! Shared adapter for the prebuilt Rust source outline component.
 //!
-//! This is not a general plugin runtime. One explicitly declared, prebuilt
-//! component is selected from the workspace Module manifest, its exact bytes
-//! are verified against the approved package digest and outline ABI version,
-//! and it is compiled once for the session. The model-facing tool reads
-//! source through the existing handle-bound workspace reader under the active
-//! `ReadPolicy`; the guest only ever receives source text.
+//! This is not a general plugin runtime. One prebuilt component is requested
+//! by a workspace `[modules]` declaration and authorized by the trusted user
+//! configuration's exact `(id, ABI, digest)` approval. The approval is checked
+//! before compilation; the compiled component's typed export and linkage are
+//! validated once after compilation and before the tool is registered. The
+//! model-facing tool reads source through the existing handle-bound workspace
+//! reader under the active `ReadPolicy`; the guest only ever receives source
+//! text.
 
 use std::path::{Path, PathBuf};
 
@@ -18,12 +20,13 @@ use siralos_core::tool::capability::CapabilityId;
 use siralos_core::tool::permission::ReadPolicy;
 use siralos_core::tool::registry::Tool;
 use siralos_core::workspace::bounds::{WORKSPACE_LIMITS, WorkspaceLimits};
-use wasmtime::component::{Component, Linker};
+use wasmtime::component::{Component, Instance, Linker, TypedFunc};
 use wasmtime::{Config, Engine, Store, StoreLimits, StoreLimitsBuilder, Trap};
 use wasmtime_wasi::{
     ResourceTable, WasiCtx, WasiCtxBuilder, WasiCtxView, WasiView,
 };
 
+use crate::config::ModuleApproval;
 use crate::module::manifest::{
     MAX_COMPONENT_BYTES, load_manifest, load_module_declarations,
     resolve_module_declaration,
@@ -42,7 +45,7 @@ mod bindings {
 
 use bindings::exports::siralos::rust_source_outline::outline::{
     DeclarationKind as WitKind, OutlineError as WitError,
-    OutlineResult as WitResult,
+    OutlineResult as WitResult, OutlineSuccess as WitSuccess,
 };
 
 /// The exact outline ABI version approval is bound to.
@@ -50,6 +53,18 @@ pub const RUST_OUTLINE_ABI: &str = "siralos:rust-source-outline@0.1.0";
 
 /// The model-facing tool name.
 pub const RUST_OUTLINE_TOOL_NAME: &str = "rust_outline";
+
+/// The typed interface the activated guest must export.
+const OUTLINE_INTERFACE: &str = "siralos:rust-source-outline/outline@0.1.0";
+
+/// The typed function the activated guest must export.
+const OUTLINE_FUNCTION: &str = "outline";
+
+/// The guest's declaration output bound.
+const MAX_DECLARATIONS: usize = 128;
+
+/// Serialized-result byte bound, pinned to the Module Host default by a test.
+const MAX_RESULT_BYTES: usize = 64 * 1024;
 
 /// Memory granted to one guest call.
 const MEMORY_LIMIT_BYTES: usize = 64 * 1024 * 1024;
@@ -61,27 +76,27 @@ const FUEL_LIMIT: u64 = 100_000_000;
 /// workspace reader's bound).
 const MAX_SOURCE_CHARS: usize = 128 * 1024;
 
-/// One approved prebuilt outline component selected from the Module manifest.
+/// One prebuilt outline component requested by a Module declaration.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PrebuiltOutline {
     /// The declared module id.
     pub id: String,
     /// Absolute component path inside the workspace.
     pub component: PathBuf,
-    /// Approved package digest (hex, without the `sha256:` prefix).
+    /// The requested package digest (hex, without the `sha256:` prefix), to be
+    /// matched against the Host approval.
     pub digest: String,
-    /// Approved outline ABI version.
+    /// The requested outline ABI version, to be matched against the Host
+    /// approval.
     pub abi: String,
 }
 
-/// Select one approved prebuilt outline component from `[modules.<id>]`.
+/// Select the requested prebuilt outline component from `[modules.<id>]`.
 ///
-/// The existing declaration/manifest flow is the Host approval: the
-/// declaration and manifest must resolve, the manifest ABI must equal
-/// [`RUST_OUTLINE_ABI`], and the component is digest-verified by
-/// `resolve_module_declaration`. Unrelated declarations are ignored. A
-/// matching declaration that fails verification is reported and the tool is
-/// omitted by the caller.
+/// The declaration is only the request: it must pin one exact digest, name an
+/// outline-ABI manifest, and resolve to a digest-verified component. It is
+/// never authorization by itself. Unrelated declarations are ignored; a
+/// matching declaration that fails verification is reported.
 pub fn select_prebuilt_outline(
     root: &Path,
 ) -> Result<Option<PrebuiltOutline>, String> {
@@ -98,12 +113,12 @@ pub fn select_prebuilt_outline(
         if manifest.package().abi().as_str() != RUST_OUTLINE_ABI {
             continue;
         }
-        // The approval is the declaration's exact digest pin, checked again
-        // against the manifest and component bytes. An omitted digest is not
-        // an approval for this prebuilt plugin.
-        let Some(approved_digest) = declaration.digest.as_deref() else {
+        // The declaration pin is only the requested digest, checked against
+        // the manifest and component bytes. Authorization is the separate
+        // Host-owned approval tuple.
+        let Some(requested_digest) = declaration.digest.as_deref() else {
             return Err(
-                "rust_outline module must pin its approved digest".to_owned()
+                "rust_outline module must pin its requested digest".to_owned()
             );
         };
         let resolved = resolve_module_declaration(root, &declaration)
@@ -118,9 +133,9 @@ pub fn select_prebuilt_outline(
         selected.push(PrebuiltOutline {
             id: declaration.id,
             component: component.to_path_buf(),
-            digest: approved_digest
+            digest: requested_digest
                 .strip_prefix("sha256:")
-                .unwrap_or(approved_digest)
+                .unwrap_or(requested_digest)
                 .to_owned(),
             abi: resolved.manifest.package().abi().as_str().to_owned(),
         });
@@ -130,6 +145,39 @@ pub fn select_prebuilt_outline(
         1 => Ok(selected.pop()),
         _ => Err("more than one rust_outline module is declared".to_owned()),
     }
+}
+
+/// Authorize, validate, and compile one requested prebuilt outline component.
+///
+/// The Host-owned `approval` must match the requested module id, the outline
+/// ABI, and the component's exact SHA-256 before the artifact is compiled or
+/// the tool is advertised. A missing or mismatched approval and an artifact
+/// whose typed export or linkage does not validate all leave the tool
+/// unregistered.
+pub fn activate_prebuilt_outline(
+    root: &Path,
+    approval: Option<&ModuleApproval>,
+    policy: ReadPolicy,
+) -> Result<Option<RustOutlineTool>, String> {
+    let Some(prebuilt) = select_prebuilt_outline(root)? else {
+        return Ok(None);
+    };
+    let Some(approval) = approval else {
+        return Err("rust_outline requires Host approval".to_owned());
+    };
+    if !approval_matches(approval, &prebuilt) {
+        return Err("rust_outline Host approval does not match".to_owned());
+    }
+    RustOutlineTool::from_prebuilt(root, &prebuilt, policy).map(Some)
+}
+
+fn approval_matches(
+    approval: &ModuleApproval,
+    prebuilt: &PrebuiltOutline,
+) -> bool {
+    approval.id == prebuilt.id
+        && approval.abi == prebuilt.abi
+        && approval.digest.eq_ignore_ascii_case(&prebuilt.digest)
 }
 
 struct State {
@@ -159,8 +207,8 @@ pub struct RustOutlineTool {
 }
 
 impl RustOutlineTool {
-    /// Verify one approved prebuilt component and compile it once.
-    pub fn from_prebuilt(
+    /// Validate one authorized prebuilt component and compile it once.
+    fn from_prebuilt(
         root: &Path,
         prebuilt: &PrebuiltOutline,
         policy: ReadPolicy,
@@ -175,7 +223,7 @@ impl RustOutlineTool {
         fuel_limit: u64,
     ) -> Result<Self, String> {
         if prebuilt.abi != RUST_OUTLINE_ABI {
-            return Err("rust_outline ABI version is not approved".to_owned());
+            return Err("rust_outline ABI is not approved".to_owned());
         }
         let bytes = match read_complete_file_bounded(
             &prebuilt.component,
@@ -183,12 +231,10 @@ impl RustOutlineTool {
         ) {
             BoundedFileRead::Complete(bytes) => bytes,
             BoundedFileRead::TooLarge => {
-                return Err(
-                    "rust_outline component exceeds the byte bound".to_owned()
-                );
+                return Err("rust_outline artifact too large".to_owned());
             }
             BoundedFileRead::NotReadable | BoundedFileRead::IoError(_) => {
-                return Err("rust_outline component is unavailable".to_owned());
+                return Err("rust_outline artifact unavailable".to_owned());
             }
         };
         let approved = prebuilt
@@ -198,9 +244,7 @@ impl RustOutlineTool {
         if !approved
             .eq_ignore_ascii_case(&siralos_core::identity::sha256_hex(&bytes))
         {
-            return Err(
-                "rust_outline component digest is not approved".to_owned()
-            );
+            return Err("rust_outline artifact digest changed".to_owned());
         }
         let mut config = Config::new();
         config.consume_fuel(true);
@@ -208,8 +252,14 @@ impl RustOutlineTool {
         let engine = Engine::new(&config)
             .map_err(|_| "rust_outline engine unavailable".to_owned())?;
         let component = Component::from_binary(&engine, &bytes)
-            .map_err(|_| "rust_outline component rejected".to_owned())?;
+            .map_err(|_| "rust_outline artifact invalid".to_owned())?;
         drop(bytes);
+        // One activation check for the typed export and linkage the guest
+        // must provide; per-call code resolves the same export again because
+        // a typed function is store-bound. Activation always uses the normal
+        // budget so a deliberately lowered per-call bound still validates.
+        validate_outline_export(&engine, &component, FUEL_LIMIT)
+            .map_err(|()| "rust_outline artifact incompatible".to_owned())?;
         let workspace = cap_std::fs::Dir::open_ambient_dir(
             root,
             cap_std::ambient_authority(),
@@ -292,64 +342,34 @@ impl RustOutlineTool {
     fn invoke(&self, source: &str) -> ToolExecutionResult {
         #[cfg(test)]
         self.guest_calls.set(self.guest_calls.get() + 1);
-        let mut linker = Linker::new(&self.engine);
-        if wasmtime_wasi::p2::add_to_linker_sync(&mut linker).is_err() {
-            return ToolExecutionResult::Failed {
-                message: "rust_outline component unavailable".to_owned(),
-            };
-        }
-        let mut store = Store::new(
-            &self.engine,
-            State {
-                limits: StoreLimitsBuilder::new()
-                    .memory_size(MEMORY_LIMIT_BYTES)
-                    .build(),
-                wasi: WasiCtxBuilder::new().build(),
-                table: ResourceTable::new(),
-            },
-        );
-        store.limiter(|state| &mut state.limits);
-        if store.set_fuel(self.fuel_limit).is_err() {
-            return ToolExecutionResult::OutputLimit {
-                message: "rust_outline component resource limit".to_owned(),
-            };
-        }
+        let linker = match new_linker(&self.engine) {
+            Ok(linker) => linker,
+            Err(()) => {
+                return ToolExecutionResult::Failed {
+                    message: "rust_outline unavailable".to_owned(),
+                };
+            }
+        };
+        let mut store = match new_store(&self.engine, self.fuel_limit) {
+            Ok(store) => store,
+            Err(()) => {
+                return ToolExecutionResult::OutputLimit {
+                    message: "rust_outline resource limit".to_owned(),
+                };
+            }
+        };
         let instance = match linker.instantiate(&mut store, &self.component) {
             Ok(instance) => instance,
             Err(error) => return classify_guest_error(&error),
         };
-        let Some((_, interface)) = instance.get_export(
-            &mut store,
-            None,
-            "siralos:rust-source-outline/outline@0.1.0",
-        ) else {
+        let Some(function) = outline_function(&mut store, &instance) else {
             return ToolExecutionResult::Failed {
-                message: "rust_outline component export is unavailable"
-                    .to_owned(),
+                message: "rust_outline export unavailable".to_owned(),
             };
-        };
-        let Some((_, function)) =
-            instance.get_export(&mut store, Some(&interface), "outline")
-        else {
-            return ToolExecutionResult::Failed {
-                message: "rust_outline component export is unavailable"
-                    .to_owned(),
-            };
-        };
-        let function = match instance
-            .get_typed_func::<(String,), (WitResult,)>(&mut store, function)
-        {
-            Ok(function) => function,
-            Err(_) => {
-                return ToolExecutionResult::Failed {
-                    message: "rust_outline component export is unavailable"
-                        .to_owned(),
-                };
-            }
         };
         if store.set_fuel(self.fuel_limit).is_err() {
             return ToolExecutionResult::OutputLimit {
-                message: "rust_outline component resource limit".to_owned(),
+                message: "rust_outline resource limit".to_owned(),
             };
         }
         let (result,) = match function.call(&mut store, (source.to_owned(),)) {
@@ -357,41 +377,112 @@ impl RustOutlineTool {
             Err(error) => return classify_guest_error(&error),
         };
         match result {
-            WitResult::Success(success) => {
-                let declarations: Vec<Value> = success
-                    .declarations
-                    .into_iter()
-                    .map(|entry| {
-                        json!({
-                            "name": entry.name,
-                            "kind": kind_label(entry.kind),
-                        })
-                    })
-                    .collect();
-                ToolExecutionResult::Success {
-                    summary: format!(
-                        "outlined {} top-level declaration(s)",
-                        declarations.len()
-                    ),
-                    output: json!({
-                        "declarations": declarations,
-                        "truncated": success.truncated,
-                    }),
-                }
-            }
-            WitResult::Failure(WitError::InvalidRust(message)) => {
+            WitResult::Success(success) => bounded_outline_result(success),
+            WitResult::Failure(WitError::InvalidRust(_)) => {
                 ToolExecutionResult::Failed {
-                    message: format!("invalid Rust source: {message}"),
+                    message: "invalid Rust source".to_owned(),
                 }
             }
-            WitResult::Failure(WitError::InputTooLarge((bytes, maximum))) => {
+            WitResult::Failure(WitError::InputTooLarge(_)) => {
                 ToolExecutionResult::OutputLimit {
-                    message: format!(
-                        "Rust source is {bytes} bytes; the outline limit is {maximum} bytes"
-                    ),
+                    message: "Rust source exceeds the outline input bound"
+                        .to_owned(),
                 }
             }
         }
+    }
+}
+
+fn new_linker(engine: &Engine) -> Result<Linker<State>, ()> {
+    let mut linker = Linker::new(engine);
+    wasmtime_wasi::p2::add_to_linker_sync(&mut linker).map_err(|_| ())?;
+    Ok(linker)
+}
+
+fn new_store(engine: &Engine, fuel_limit: u64) -> Result<Store<State>, ()> {
+    let mut store = Store::new(
+        engine,
+        State {
+            limits: StoreLimitsBuilder::new()
+                .memory_size(MEMORY_LIMIT_BYTES)
+                .build(),
+            wasi: WasiCtxBuilder::new().build(),
+            table: ResourceTable::new(),
+        },
+    );
+    store.limiter(|state| &mut state.limits);
+    store.set_fuel(fuel_limit).map_err(|_| ())?;
+    Ok(store)
+}
+
+fn outline_function(
+    store: &mut Store<State>,
+    instance: &Instance,
+) -> Option<TypedFunc<(String,), (WitResult,)>> {
+    let (_, interface) =
+        instance.get_export(&mut *store, None, OUTLINE_INTERFACE)?;
+    let (_, function) = instance.get_export(
+        &mut *store,
+        Some(&interface),
+        OUTLINE_FUNCTION,
+    )?;
+    instance
+        .get_typed_func::<(String,), (WitResult,)>(&mut *store, function)
+        .ok()
+}
+
+/// Validate the typed export and linkage once, at activation.
+fn validate_outline_export(
+    engine: &Engine,
+    component: &Component,
+    fuel_limit: u64,
+) -> Result<(), ()> {
+    let linker = new_linker(engine)?;
+    let mut store = new_store(engine, fuel_limit)?;
+    let instance =
+        linker.instantiate(&mut store, component).map_err(|_| ())?;
+    outline_function(&mut store, &instance).map(|_| ()).ok_or(())
+}
+
+/// Bound the guest's success payload before it becomes a tool result.
+fn bounded_outline_result(success: WitSuccess) -> ToolExecutionResult {
+    if success.declarations.len() > MAX_DECLARATIONS {
+        return ToolExecutionResult::OutputLimit {
+            message: "rust_outline result exceeds the declaration limit"
+                .to_owned(),
+        };
+    }
+    let declarations: Vec<Value> = success
+        .declarations
+        .into_iter()
+        .map(|entry| {
+            json!({
+                "name": entry.name,
+                "kind": kind_label(entry.kind),
+            })
+        })
+        .collect();
+    let output = json!({
+        "declarations": declarations,
+        "truncated": success.truncated,
+    });
+    match serde_json::to_vec(&output) {
+        Ok(bytes) if bytes.len() > MAX_RESULT_BYTES => {
+            ToolExecutionResult::OutputLimit {
+                message: "rust_outline result exceeds the byte limit"
+                    .to_owned(),
+            }
+        }
+        Ok(_) => ToolExecutionResult::Success {
+            summary: format!(
+                "outlined {} top-level declaration(s)",
+                declarations.len()
+            ),
+            output,
+        },
+        Err(_) => ToolExecutionResult::Failed {
+            message: "rust_outline result unavailable".to_owned(),
+        },
     }
 }
 
@@ -441,28 +532,24 @@ impl Tool for RustOutlineTool {
     }
 }
 
-/// Typed Wasmtime trap classification with provider-safe wording.
+/// Typed Wasmtime trap classification with short provider-safe wording.
 fn classify_guest_error(error: &wasmtime::Error) -> ToolExecutionResult {
     if let Some(trap) = error.downcast_ref::<Trap>() {
         return match trap {
             Trap::OutOfFuel => ToolExecutionResult::OutputLimit {
-                message: "rust_outline component exhausted its fuel budget"
-                    .to_owned(),
+                message: "rust_outline resource limit".to_owned(),
             },
             Trap::MemoryOutOfBounds
             | Trap::StackOverflow
             | Trap::AllocationTooLarge => ToolExecutionResult::OutputLimit {
-                message: "rust_outline component exceeded its memory budget"
-                    .to_owned(),
+                message: "rust_outline resource limit".to_owned(),
             },
             _ => ToolExecutionResult::Failed {
-                message: "rust_outline component trapped".to_owned(),
+                message: "rust_outline failed".to_owned(),
             },
         };
     }
-    ToolExecutionResult::Failed {
-        message: "rust_outline component failed".to_owned(),
-    }
+    ToolExecutionResult::Failed { message: "rust_outline failed".to_owned() }
 }
 
 fn kind_label(kind: WitKind) -> &'static str {
@@ -483,11 +570,22 @@ fn kind_label(kind: WitKind) -> &'static str {
 }
 
 #[cfg(test)]
-mod selection_tests {
+mod tests {
     use std::fs::{create_dir_all, remove_dir_all, write};
     use std::path::{Path, PathBuf};
 
-    use super::{RUST_OUTLINE_ABI, select_prebuilt_outline};
+    use siralos_core::provider::ToolExecutionResult;
+    use siralos_core::tool::permission::{PermissionRule, ReadPolicy};
+
+    use super::bindings::exports::siralos::rust_source_outline::outline::{
+        Declaration, DeclarationKind, OutlineSuccess,
+    };
+    use super::{
+        MAX_DECLARATIONS, MAX_RESULT_BYTES, RUST_OUTLINE_ABI,
+        activate_prebuilt_outline, bounded_outline_result,
+        select_prebuilt_outline,
+    };
+    use crate::config::ModuleApproval;
 
     fn workspace(label: &str) -> PathBuf {
         let root = std::env::temp_dir().join(format!(
@@ -522,6 +620,38 @@ mod selection_tests {
         write(root.join(&folder).join(format!("{id}.component.wasm")), bytes)
             .expect("component");
         (folder, digest)
+    }
+
+    fn declare(root: &Path, folder: &str, digest: &str) {
+        write(
+            root.join("siralos.toml"),
+            format!(
+                "[modules.rust-outline]\npath = \"{folder}\"\ndigest = \"sha256:{digest}\"\n"
+            ),
+        )
+        .expect("declarations");
+    }
+
+    fn approval(id: &str, abi: &str, digest: &str) -> ModuleApproval {
+        ModuleApproval {
+            id: id.to_owned(),
+            abi: abi.to_owned(),
+            digest: digest.to_owned(),
+        }
+    }
+
+    fn allow_policy() -> ReadPolicy {
+        ReadPolicy::new(PermissionRule::Allow, Vec::new())
+    }
+
+    fn activation_error(
+        result: Result<Option<super::RustOutlineTool>, String>,
+        context: &str,
+    ) -> String {
+        match result {
+            Ok(_) => panic!("{context}: activation unexpectedly succeeded"),
+            Err(error) => error,
+        }
     }
 
     #[test]
@@ -589,7 +719,7 @@ mod selection_tests {
         .expect("declarations");
         let error = select_prebuilt_outline(&root)
             .expect_err("the pin is the approval");
-        assert!(error.contains("must pin its approved digest"), "{error}");
+        assert!(error.contains("must pin its requested digest"), "{error}");
         let _ = remove_dir_all(root);
     }
 
@@ -627,6 +757,179 @@ mod selection_tests {
             .expect_err("one prebuilt plugin at most");
         assert!(error.contains("more than one"), "{error}");
         let _ = remove_dir_all(root);
+    }
+
+    #[test]
+    fn activation_without_approval_stops_before_compilation() {
+        // The artifact bytes are deliberately not a component: an approval
+        // rejection must arrive before compilation (which would fail
+        // differently on these bytes).
+        let root = workspace("activation-missing");
+        let (folder, digest) = plugin(
+            &root,
+            "rust-outline",
+            RUST_OUTLINE_ABI,
+            b"not a component",
+        );
+        declare(&root, &folder, &digest);
+
+        let missing = activation_error(
+            activate_prebuilt_outline(&root, None, allow_policy()),
+            "no Host approval",
+        );
+        assert!(missing.contains("requires Host approval"), "{missing}");
+
+        for wrong in [
+            approval("other", RUST_OUTLINE_ABI, &digest),
+            approval("rust-outline", "siralos:other-abi@1.0.0", &digest),
+            approval("rust-outline", RUST_OUTLINE_ABI, &"0".repeat(64)),
+        ] {
+            let error = activation_error(
+                activate_prebuilt_outline(&root, Some(&wrong), allow_policy()),
+                "approval does not match",
+            );
+            assert!(error.contains("Host approval does not match"), "{error}");
+        }
+        let _ = remove_dir_all(root);
+    }
+
+    #[test]
+    fn matching_approval_reaches_artifact_validation() {
+        let root = workspace("activation-match");
+        let (folder, digest) = plugin(
+            &root,
+            "rust-outline",
+            RUST_OUTLINE_ABI,
+            b"not a component",
+        );
+        declare(&root, &folder, &digest);
+        let approved = approval("rust-outline", RUST_OUTLINE_ABI, &digest);
+        let error = activation_error(
+            activate_prebuilt_outline(&root, Some(&approved), allow_policy()),
+            "bytes are not a component",
+        );
+        assert!(error.contains("artifact invalid"), "{error}");
+        let _ = remove_dir_all(root);
+    }
+
+    #[test]
+    fn approved_component_without_the_typed_export_is_rejected() {
+        // A valid empty component: magic, component version, and layer bytes.
+        // It has no imports, so instantiation succeeds and only the missing
+        // typed export can reject activation. Removing the outline-function
+        // lookup from validation would make this test fail.
+        let bytes = [0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00];
+        let root = workspace("no-export");
+        let (folder, digest) =
+            plugin(&root, "rust-outline", RUST_OUTLINE_ABI, &bytes);
+        declare(&root, &folder, &digest);
+        let approved = approval("rust-outline", RUST_OUTLINE_ABI, &digest);
+        let error = activation_error(
+            activate_prebuilt_outline(&root, Some(&approved), allow_policy()),
+            "the empty component must not export the outline interface",
+        );
+        assert!(error.contains("artifact incompatible"), "{error}");
+        let _ = remove_dir_all(root);
+    }
+
+    #[test]
+    fn approved_component_with_unresolved_imports_is_rejected() {
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/domain-conformance/fixtures")
+            .join("incompatible-module.component.wasm");
+        let bytes = std::fs::read(&fixture).expect("fixture bytes");
+        let root = workspace("incompatible");
+        let (folder, digest) =
+            plugin(&root, "rust-outline", RUST_OUTLINE_ABI, &bytes);
+        declare(&root, &folder, &digest);
+        let approved = approval("rust-outline", RUST_OUTLINE_ABI, &digest);
+        let error = activation_error(
+            activate_prebuilt_outline(&root, Some(&approved), allow_policy()),
+            "the fixture imports a non-WASI host interface",
+        );
+        assert!(error.contains("artifact incompatible"), "{error}");
+        let _ = remove_dir_all(root);
+    }
+
+    #[test]
+    fn absent_declaration_selects_nothing_with_an_approval() {
+        let root = workspace("activation-absent");
+        let approved =
+            approval("rust-outline", RUST_OUTLINE_ABI, &"a".repeat(64));
+        assert!(
+            activate_prebuilt_outline(&root, Some(&approved), allow_policy())
+                .expect("selection resolves")
+                .is_none()
+        );
+        let _ = remove_dir_all(root);
+    }
+
+    fn outline_success(count: usize, truncated: bool) -> OutlineSuccess {
+        OutlineSuccess {
+            declarations: (0..count)
+                .map(|index| Declaration {
+                    name: format!("item{index}"),
+                    kind: DeclarationKind::Function,
+                })
+                .collect(),
+            truncated,
+        }
+    }
+
+    fn outline_success_with_long_names(count: usize) -> OutlineSuccess {
+        OutlineSuccess {
+            declarations: (0..count)
+                .map(|index| Declaration {
+                    name: format!("item{index:03}{}", "x".repeat(600)),
+                    kind: DeclarationKind::Function,
+                })
+                .collect(),
+            truncated: false,
+        }
+    }
+
+    #[test]
+    fn activation_caps_match_the_module_host_contract() {
+        assert_eq!(MAX_DECLARATIONS, 128);
+        assert_eq!(
+            MAX_RESULT_BYTES,
+            crate::module::ModuleHostBounds::default().max_result_bytes
+        );
+    }
+
+    #[test]
+    fn declaration_limit_is_enforced_at_the_adapter() {
+        let at_limit =
+            bounded_outline_result(outline_success(MAX_DECLARATIONS, false));
+        assert!(matches!(at_limit, ToolExecutionResult::Success { .. }));
+
+        let over_limit = bounded_outline_result(outline_success(
+            MAX_DECLARATIONS + 1,
+            false,
+        ));
+        let ToolExecutionResult::OutputLimit { message } = over_limit else {
+            panic!("over-limit declarations must be refused");
+        };
+        assert!(message.contains("declaration limit"), "{message}");
+    }
+
+    #[test]
+    fn result_byte_bound_is_enforced_at_the_adapter() {
+        // 128 declarations with 600-character names exceed the real 64 KiB
+        // bound, so this exercises the value the tool actually applies.
+        let over_bound = bounded_outline_result(
+            outline_success_with_long_names(MAX_DECLARATIONS),
+        );
+        let ToolExecutionResult::OutputLimit { message } = over_bound else {
+            panic!("over-bound result must be refused");
+        };
+        assert!(message.contains("byte limit"), "{message}");
+
+        let within = bounded_outline_result(outline_success(1, true));
+        let ToolExecutionResult::Success { output, .. } = within else {
+            panic!("bounded result succeeds");
+        };
+        assert_eq!(output["truncated"], serde_json::json!(true));
     }
 }
 

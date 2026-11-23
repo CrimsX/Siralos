@@ -2075,16 +2075,17 @@ The locked example tests pass (7 tests), and the existing component invocation
 proof still passes (1 ignored test, artifact SHA-256
 `6b8953f666861f55ac1820b5d58b5c49677b27b8f06b4bd59716c27881def9ce`).
 
-Promoted the proof into one shared adapter and the first approved prebuilt
-plugin startup path. `crates/siralos-adapters/src/tool/rust_outline.rs` (Windows
-only) now owns the model-facing `rust_outline` Tool: it selects at most one
+Promoted the proof into one shared adapter and the first prebuilt plugin
+startup path (its declaration-pin activation is superseded by the Host approval
+correction below). `crates/siralos-adapters/src/tool/rust_outline.rs` (Windows
+only) owns the model-facing `rust_outline` Tool: it selects at most one
 `[modules.<id>]` declaration whose manifest ABI is exactly
 `siralos:rust-source-outline@0.1.0`, requires the declaration's exact
 `sha256:<hex>` digest pin, and re-verifies the component bytes through
 `resolve_module_declaration` before compiling the component once for the
-session. Registration binds approval to that digest and ABI: no declaration,
-another ABI, a wrong pin, an omitted pin, a failed verification, or a second
-outline declaration leaves the tool out of the Windows scoped session's
+session. That slice treated the declaration digest pin as authorization: no
+declaration, another ABI, a wrong pin, an omitted pin, a failed verification, or
+a second outline declaration left the tool out of the Windows scoped session's
 `ToolRegistry` (the rejection rows surface
 `siralos: rust_outline selection rejected; tool omitted`). Reads stay on the
 existing handle-bound reader under the active `ReadPolicy`, bounded at 128 Ki
@@ -2107,21 +2108,66 @@ pinned selection exposed `rust_outline` in the provider schema (6 tools; `read`,
 `Path is denied by the Host read policy.` with no guest call. A profile with no
 module declaration exposed 5 tools and an unselected `hello` turn without
 `rust_outline`, and a declaration pinning 64 zeroes exposed the same 5 tools
-with the rejection notice and no `rust_outline`. Six adapter selection tests
-cover absent declaration, pinned selection, wrong pin, omitted pin, other ABI,
-and two outline declarations. The developer tool proof now drives the shared
-adapter and still returns `Denied`/guest calls 0 for the denied file,
+with the rejection notice and no `rust_outline`. At that commit, six adapter
+selection tests covered absent declaration, pinned selection, wrong pin, omitted
+pin, other ABI, and two outline declarations. The developer tool proof drove the
+shared adapter and returned `Denied`/guest calls 0 for the denied file,
 `Failed("invalid Rust source: cannot parse string into token stream")` for
 malformed source, `OutputLimit` before guest invocation for a truncated read,
 and `OutputLimit("rust_outline component exhausted its fuel budget")` with
-guest calls 1 at 1 fuel. The component invocation test remains the independent
-raw-ABI proof and deliberately does not route through the model-facing adapter.
+guest calls 1 at 1 fuel; the Host approval correction below replaces those
+error strings. The component invocation test remains the independent raw-ABI
+proof and deliberately does not route through the model-facing adapter.
 Linux remains deferred: the adapter module is `#[cfg(windows)]`, and the scoped
 session route already refuses off Windows.
 
+Corrected the activation authority: a workspace `[modules]` declaration is now
+only the requested selection, never authorization. The canonical
+`profileApproval` digest deliberately excludes modules, so the trusted user
+configuration may carry one `moduleApproval` object with the exact tuple
+`{ "id", "abi", "digest" }`; the digest accepts an optional lowercase
+`sha256:` prefix and is stored normalized. Activation requires that tuple to
+match the declared module id, `siralos:rust-source-outline@0.1.0`, and the
+component's exact SHA-256 before the artifact is compiled or the tool is
+advertised; a missing or mismatched approval leaves the tool out of the schema
+with a distinct startup notice (`siralos: rust_outline requires Host approval;
+tool omitted`, `siralos: rust_outline Host approval does not match; tool
+omitted`). Activation also instantiates the guest once with the normal budget
+to validate the actual typed `outline` export and its linkage (per-call code
+still resolves the store-bound function), and the adapter now enforces the
+128-declaration limit plus a 64 KiB serialized result bound pinned to the
+Module Host default (`ModuleHostBounds::default().max_result_bytes`) by test.
+Guest failures use short provider-safe strings (`invalid Rust source`,
+`rust_outline resource limit`, `rust_outline failed`).
+
+Observed on Windows through the real `siralos --permissions` TUI with the local
+scripted provider (three runs, one per approval state): the matching Host
+approval exposed `rust_outline` in the provider schema (6 tools) and the
+allowed `src/session.rs` call returned 10 declarations in source order
+(`flush_record_replay`, `SessionSkills`, `SessionComposition`,
+`accumulate_usage`, `compose_session`, `compose_session_with_scope`,
+`compose_session_with_scope_for_test`,
+`compose_session_with_provider_for_test`, `approved_outline_tool`,
+`compose_session_with_scope_inner`), while `src/private.txt` returned
+`Path is denied by the Host read policy.`; the same profile without
+`moduleApproval` exposed 5 tools with `siralos: rust_outline requires Host
+approval; tool omitted`, and an approval for a valid empty component (no
+imports, no `outline` export) exposed the same 5 tools with `siralos:
+rust_outline artifact incompatible; tool omitted`, proving the typed-export
+check rejects independently of import linkage. Adapter tests now cover approval
+absence, id/ABI/digest mismatches, pre-compilation ordering, absent declaration,
+the export-missing and unresolved-import artifacts, the 128-declaration limit,
+the real 64 KiB result byte bound (pinned to the Module Host default), and the
+activation contract; configuration tests cover the accepted tuple, normalization, and
+malformed shapes; a scoped-session test composes with a trusted config and
+asserts that a matching tuple reaches typed-export validation while a missing
+tuple reports the approval notice. The developer proof still returns
+`Denied`/guest calls 0, `Failed("invalid Rust source")`, the truncated-read
+`OutputLimit`, and `OutputLimit("rust_outline resource limit")` at 1 fuel.
+
 _Verification._ `npm run check` passes end to end on this tree (siralos-adapters
-529 with 2 ignored, domain-conformance 28, siralos-cli 521, siralos-core 608,
-siralos-harness 244 with 2 ignored — 1,930 passed, **5 ignored** (adapters 2,
+539 with 2 ignored, domain-conformance 28, siralos-cli 522, siralos-core 608,
+siralos-harness 244 with 2 ignored — 1,941 passed, **5 ignored** (adapters 2,
 the component integration test 1, harness 2), 0 failed), and
 `npm run check:differential` holds **351/351 applicable required** v92 parity
 with four explicit platform skips and one accepted informational deviation.

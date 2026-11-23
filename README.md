@@ -239,13 +239,19 @@ cargo run --locked --bin siralos -- --profile-digest .
 ```
 
 The digest covers the `[profile]` section and ignores `[modules.<id>]`, so
-adding or removing a module declaration does not need a fresh approval. Editing
-the profile's authority-bearing fields does. The startup message prints the
-first 16 characters of the digest it wanted; compare those against the value
-you computed instead of copying what is on screen. Existing whole-file
-approvals remain valid until the first module edit; after that, regenerate with
-`--profile-digest`. `/reload` re-reads the trusted file, so a config change does
-not need a restart.
+adding or removing a module declaration does not need a fresh profile approval.
+Editing the profile's authority-bearing fields does. Selecting the prebuilt
+`rust_outline` component is separate: the trusted configuration also needs one
+`moduleApproval` object naming the exact module id, ABI, and component SHA-256;
+without it the tool is left out of the session. Compute that digest from the
+component file yourself (for example `Get-FileHash <component> -Algorithm
+SHA256` on Windows) rather than copying the workspace manifest, so the approval
+records bytes you verified out of band. The startup message prints the first 16
+characters of the digest it wanted; compare those against the value you computed
+instead of copying what is on screen. Existing whole-file approvals remain valid
+until the first module edit; after that, regenerate with `--profile-digest`.
+`/reload` re-reads the trusted file, so a changed profile approval does not need
+a restart; adding or removing `moduleApproval` takes effect at the next start.
 
 ## Install modules declaratively
 

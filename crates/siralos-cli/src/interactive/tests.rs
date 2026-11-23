@@ -8561,6 +8561,93 @@ mod scoped_read_permissions {
         let _ = remove_dir_all(root);
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn scoped_outline_activation_reads_the_trusted_host_approval() {
+        let root = fixture("scoped-outline-approval");
+        // A valid empty component: it links, but has no outline export, so a
+        // matching approval must fail at typed-export validation while a
+        // missing approval must fail earlier with a distinct notice.
+        let bytes = [0x00_u8, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00];
+        let digest = siralos_core::identity::sha256_hex(&bytes);
+        let plugin = root.join("plugins/rust-outline");
+        create_dir_all(&plugin).expect("plugin folder");
+        write(
+            plugin.join("module-manifest.toml"),
+            format!(
+                "id = \"rust-outline\"\ndigest = \"{digest}\"\nabi = \"siralos:rust-source-outline@0.1.0\"\ncomponent = \"rust-outline.component.wasm\"\n"
+            ),
+        )
+        .expect("manifest");
+        write(plugin.join("rust-outline.component.wasm"), bytes)
+            .expect("component");
+        write(
+            root.join("siralos.toml"),
+            format!(
+                "[modules.rust-outline]\npath = \"plugins/rust-outline\"\ndigest = \"sha256:{digest}\"\n"
+            ),
+        )
+        .expect("declarations");
+        let config = root.join("config.json");
+        let scope = || super::super::SessionReadScope {
+            denied_items: 0,
+            policy: siralos_core::tool::permission::ReadPolicy::allow_all(),
+        };
+
+        write(
+            &config,
+            format!(
+                "{{\"moduleApproval\":{{\"id\":\"rust-outline\",\"abi\":\"siralos:rust-source-outline@0.1.0\",\"digest\":\"sha256:{digest}\"}}}}"
+            ),
+        )
+        .expect("approved config");
+        super::super::session::compose_session_with_scope_for_test(
+            InteractiveOptions {
+                workspace_root: Some(&root),
+                config_path: Some(&config),
+            },
+            Some(scope()),
+            super::super::model::ScriptedProvider::new(Vec::new()),
+            |session| {
+                assert!(
+                    !session
+                        .tool_definitions
+                        .iter()
+                        .any(|tool| tool.definition.name == "rust_outline"),
+                    "an incompatible artifact must not be advertised"
+                );
+                assert!(
+                    session.startup_notices.iter().any(|notice| notice
+                        .contains("artifact incompatible")),
+                    "{:?}",
+                    session.startup_notices
+                );
+            },
+        )
+        .expect("approved scoped composition");
+
+        write(&config, "{}").expect("unapproved config");
+        super::super::session::compose_session_with_scope_for_test(
+            InteractiveOptions {
+                workspace_root: Some(&root),
+                config_path: Some(&config),
+            },
+            Some(scope()),
+            super::super::model::ScriptedProvider::new(Vec::new()),
+            |session| {
+                assert!(
+                    session.startup_notices.iter().any(
+                        |notice| notice.contains("requires Host approval")
+                    ),
+                    "{:?}",
+                    session.startup_notices
+                );
+            },
+        )
+        .expect("unapproved scoped composition");
+        let _ = remove_dir_all(root);
+    }
+
     #[test]
     fn scoped_context_report_lists_only_successful_content_sources() {
         let root = fixture("scoped-context-sources");
