@@ -4,7 +4,9 @@
 //! network, or process access, so a future Module host can supply the
 //! bytes and the plugin can return bounded declaration metadata.
 
-#![forbid(unsafe_code)]
+// The parser itself is safe Rust. The generated wasm32 guest shim emitted by
+// wit-bindgen contains its own unsafe export machinery, so the crate cannot
+// forbid the lint at crate scope without rejecting the generated interface.
 
 use syn::Item;
 
@@ -169,18 +171,77 @@ fn classify(item: &Item) -> Option<(String, DeclarationKind)> {
         Item::Type(item) => (&item.ident, DeclarationKind::TypeAlias),
         Item::Union(item) => (&item.ident, DeclarationKind::Union),
         Item::Macro(item) => {
-            let ident = item.ident.clone().or_else(|| {
-                item.mac
-                    .path
-                    .segments
-                    .last()
-                    .map(|segment| segment.ident.clone())
-            })?;
+            // Only a named `macro_rules!` definition declares a name.
+            // Invocations such as `include!(...)` have no identifier of
+            // their own and must not crowd out real declarations.
+            let ident = item.ident.clone()?;
             return Some((ident.to_string(), DeclarationKind::Macro));
         }
         _ => return None,
     };
     Some((ident.to_string(), kind))
+}
+
+#[cfg(target_arch = "wasm32")]
+mod component {
+    wit_bindgen::generate!({
+        path: "wit/rust-source-outline.wit",
+        world: "siralos-rust-source-outline",
+    });
+
+    use super::{DeclarationKind as ParserKind, OutlineError as ParserError};
+    use exports::siralos::rust_source_outline::outline::{
+        Declaration, DeclarationKind, Guest, OutlineError, OutlineResult,
+        OutlineSuccess,
+    };
+
+    struct Component;
+
+    impl Guest for Component {
+        fn outline(source: String) -> OutlineResult {
+            match super::outline(&source) {
+                Ok(outline) => OutlineResult::Success(OutlineSuccess {
+                    declarations: outline
+                        .declarations
+                        .into_iter()
+                        .map(|entry| Declaration {
+                            name: entry.name,
+                            kind: map_kind(entry.kind),
+                        })
+                        .collect(),
+                    truncated: outline.truncated,
+                }),
+                Err(ParserError::InputTooLarge { bytes, maximum }) => {
+                    OutlineResult::Failure(OutlineError::InputTooLarge((
+                        bytes as u64,
+                        maximum as u64,
+                    )))
+                }
+                Err(ParserError::InvalidRust { message }) => {
+                    OutlineResult::Failure(OutlineError::InvalidRust(message))
+                }
+            }
+        }
+    }
+
+    fn map_kind(kind: ParserKind) -> DeclarationKind {
+        match kind {
+            ParserKind::Function => DeclarationKind::Function,
+            ParserKind::Struct => DeclarationKind::Struct,
+            ParserKind::Enum => DeclarationKind::EnumDecl,
+            ParserKind::Trait => DeclarationKind::Trait,
+            ParserKind::TraitAlias => DeclarationKind::TraitAlias,
+            ParserKind::TypeAlias => DeclarationKind::TypeAlias,
+            ParserKind::Const => DeclarationKind::ConstItem,
+            ParserKind::Static => DeclarationKind::StaticItem,
+            ParserKind::Module => DeclarationKind::Module,
+            ParserKind::Union => DeclarationKind::Union,
+            ParserKind::Macro => DeclarationKind::Macro,
+            ParserKind::ExternCrate => DeclarationKind::ExternCrate,
+        }
+    }
+
+    export!(Component);
 }
 
 #[cfg(test)]
@@ -295,6 +356,22 @@ mod tests {
                 .declarations
                 .iter()
                 .all(|entry| entry.kind == DeclarationKind::Module)
+        );
+    }
+
+    #[test]
+    fn macro_invocations_do_not_crowd_out_a_real_declaration() {
+        let mut source = String::new();
+        for _ in 0..=MAX_DECLARATIONS {
+            source.push_str("include!(\"fixture.rs\");\n");
+        }
+        source.push_str("fn real() {}\n");
+        let outline =
+            outline(&source).expect("invocations and function parse");
+        assert!(!outline.truncated);
+        assert_eq!(
+            outline.declarations,
+            vec![declaration("real", DeclarationKind::Function)]
         );
     }
 

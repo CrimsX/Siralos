@@ -1996,6 +1996,46 @@ the deferred CI steps are reachable; neither was triggered from this host.
 Non-Linux hosts record the unrun state through
 `phase_2b_live_build_proof_is_unrun_unknown_on_this_platform`.
 
+Started the reference plugin parser and its developer-only Windows component
+invocation proof. `examples/rust-source-outline` is a standalone package with
+its own checked-in lockfile (`syn 2.0.119`, `wit-bindgen 0.55.0`). The parser
+now skips macro invocations without their own declaration identifier while
+keeping named `macro_rules!` definitions; a focused test proves 129 `include!`
+calls cannot crowd out one real function. The parser accepts source text,
+returns top-level names/kinds in source order, bounds input to 128 KiB and
+output to 128 entries with an explicit truncation flag, and returns a typed
+error for invalid Rust; it performs no filesystem access. An example-local,
+versioned WIT package (`siralos:rust-source-outline@0.1.0`) exports the same
+result as typed declarations/kinds, truncation, or a typed error.
+
+Build command:
+
+```text
+cargo build --locked --manifest-path examples/rust-source-outline/Cargo.toml \
+  --release --target wasm32-wasip2
+```
+
+Artifact: `examples/rust-source-outline/target/wasm32-wasip2/release/siralos_rust_source_outline.wasm`,
+SHA-256 `6b8953f666861f55ac1820b5d58b5c49677b27b8f06b4bd59716c27881def9ce`.
+
+Opt-in adapter test command:
+
+```text
+cargo test --locked -p siralos-adapters --test rust_source_outline_component \
+  -- --ignored --nocapture
+```
+
+The test loads the artifact with an empty WASI context and explicit
+64 MiB memory and 100,000,000 fuel bounds. Observed on Windows: the real
+`crates/siralos-core/src/lib.rs` returned 27 `Module` declarations in order
+(`composition` through `workspace`); malformed `fn broken( {` returned
+`InvalidRust("cannot parse string into token stream")`; a 129-function fixture
+returned `truncated=true` with 128 entries (`f0` through `f127`). The package's
+locked tests pass (7 tests). This is a developer-only component invocation
+proof: product Wasm interface/activation, Linux build containment, and
+reproducibility remain deferred. The CI deferral is `c5c531b`; this proof is
+the companion commit in this slice.
+
 _Verification._ `npm run check` passes end to end on this tree (siralos-adapters
 523 with 1 ignored, domain-conformance 28, siralos-cli 521, siralos-core 608,
 siralos-harness 244 with 2 ignored — 1,924 passed, 3 ignored, 0 failed), and

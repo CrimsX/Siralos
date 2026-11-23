@@ -10,7 +10,15 @@ description = "Standalone Rust source outline parser for the reference plugin (P
 
 [dependencies]
 syn = { version = "=2.0.119", features = ["full"] }
+wit-bindgen = "=0.55.0"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[profile.release]
+opt-level = "s"
+lto = true
+panic = "abort"
 
 [lints.rust]
-unsafe_code = "forbid"
 missing_docs = "deny"

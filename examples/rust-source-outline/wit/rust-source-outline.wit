@@ -1,0 +1,48 @@
+// Example-local, versioned component interface for the Rust source outline
+// parser. This is not the production Module ABI; it is the first reference
+// plugin's developer-only export.
+
+package siralos:rust-source-outline@0.1.0;
+
+interface outline {
+    enum declaration-kind {
+        function,
+        struct,
+        enum-decl,
+        trait,
+        trait-alias,
+        type-alias,
+        const-item,
+        static-item,
+        module,
+        union,
+        macro,
+        extern-crate,
+    }
+
+    record declaration {
+        name: string,
+        kind: declaration-kind,
+    }
+
+    variant outline-error {
+        input-too-large(tuple<u64, u64>),
+        invalid-rust(string),
+    }
+
+    record outline-success {
+        declarations: list<declaration>,
+        truncated: bool,
+    }
+
+    variant outline-result {
+        success(outline-success),
+        failure(outline-error),
+    }
+
+    outline: func(source: string) -> outline-result;
+}
+
+world siralos-rust-source-outline {
+    export outline;
+}
