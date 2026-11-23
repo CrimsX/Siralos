@@ -59,25 +59,40 @@ update the digest constants in the conformance test file in the same
 change. The standalone guest lockfiles are audited with the shared
 dependency policy exactly like the retained experiments.
 
-## Phase 2b controlled build proof (developer-only, blocked)
+## Phase 2b controlled build proof (developer-only)
 
 The first build proof targets Linux x86-64 and builds this guest for
-`wasm32-wasip2` offline with the pinned toolchain. Inputs are a staged,
-read-only tree (guest source, `Cargo.lock`, the production WIT, and the
-resolved dependency sources); the artifact goes to a separate approved
-output directory. The run is a developer-only live path over
-`SrtEnforcingBackend`, reusing the existing timeout/cancel rows. It must
-prove the artifact exists, the input digests stay unchanged, a disposable
-undeclared file is inaccessible, and a loopback connect to a host listener is
-denied.
+`wasm32-wasip2` offline with the repo-pinned toolchain. The live test is
+`live_phase_2b_linux_build_proof` in
+`crates/siralos-adapters/src/process/enforcing_backend/tests.rs`. It is
+Linux x86-64-only and `#[ignore]`d; run it with `SIRALOS_PROVE_SRT=1`,
+`srt@0.0.70` on `PATH`, the `wasm32-wasip2` target installed, and a cargo
+registry available for the pre-run `cargo vendor` staging step:
 
-Status: **blocked; live result unknown.** No Linux x86-64 runner is
-available on the current host, and the current backend cannot express the
-layout: `build_srt_settings` grants one workdir read+write and denies
-everything else, so a read-only input tree plus a separate writable output
-tree has no per-root mode. The child environment also drops
-`HOME`/`CARGO_HOME`/`RUSTUP_HOME`. The product build route stays
-unavailable; the plugin API and package format remain Phase 3 work.
+```text
+cargo test -p siralos-adapters --lib live_phase_2b_linux_build_proof -- --ignored
+```
+
+The test stages the guest source, `Cargo.lock`, and production WIT; vendors
+the locked dependencies before the sandbox; gives the supervisor disjoint
+read-only input and writable output roots plus a fixed Host-supplied Cargo
+environment; and runs:
+
+```text
+cargo build --locked --offline --release --target wasm32-wasip2
+```
+
+It proves a fresh artifact in the output root, an unchanged input digest, a
+denied write to a disposable input, a denied read of an undeclared fixture
+file, and a denied loopback connect to a host listener. The existing live
+timeout/cancel rows remain the supervisor coverage; this test does not
+duplicate them. The product build route remains unavailable until this proof
+passes on a live Linux runner. The plugin API and package format remain
+Phase 3 work.
+
+Status on the current Windows host: **runnable test present; live result
+unknown** because no Linux x86-64 runner is available. No artifact or digest
+is claimed here.
 
 ## What the conformance tests prove
 

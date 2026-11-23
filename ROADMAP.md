@@ -1930,7 +1930,7 @@ only `private.txt` rendered `[-] src/`; Apply left `private.txt` denied and
 `private.txt` restored `[x] src/`. The displayed checkboxes and mixed markers
 matched the Host decisions in every run.
 
-Fixed Read inheritance composition (`50fba67`). `compose_policy` now removes a
+Fixed Read inheritance composition (`a6087db`). `compose_policy` now removes a
 touched path's old exact rule, compares the requested decision against
 inheritance from the remaining and pending parent rules, and adds an exact
 exception only when the two differ. Rechecking a denied child while its parent
@@ -1946,31 +1946,36 @@ read), and `src/public.txt` remained denied. The regression
 `rechecking_a_child_before_denying_its_parent_stays_inherited` fails on the
 previous composition and passes here.
 
-Started Phase 2b with a developer-only Linux x86-64 build-proof gate. The
-intended proof builds `tests/domain-conformance/guest` for `wasm32-wasip2`
-offline from a staged, read-only source/dependency tree into a separate
-approved output directory using the pinned Rust toolchain, then proves the
-artifact, unchanged input digests, denial of a disposable undeclared file, and
-denial of a loopback connect to a host listener over the existing
-`enforcing_backend` live path; the existing timeout/cancel rows are reused. The current backend cannot express
-that layout: `build_srt_settings` grants one workdir read+write and denies
-everything else, so a read-only input tree plus a separate writable output has
-no per-root mode, and the child environment drops
-`HOME`/`CARGO_HOME`/`RUSTUP_HOME`, so a staged toolchain/registry needs an
-in-workdir shell wrapper. The developer gate
-`phase_2b_build_layout_is_not_expressible_by_the_single_workdir_grant` records
-that gap and checks the pinned guest, lock (`wit-bindgen 0.55.0`), and WIT are
-present. The product build route remains unavailable, no artifact claim is
-made, and the plugin API/package format stay deferred to Phase 3. Commits:
-`a6087db` (Read inheritance) and `df0d36e` (Phase 2b gate record).
+Implemented the Phase 2b developer-only Linux x86-64 build proof. The opt-in
+`live_phase_2b_linux_build_proof` test stages the guest source, `Cargo.lock`,
+and production WIT; vendors the locked dependencies before the sandbox; gives
+the supervisor disjoint read-only input and writable output roots (plus the
+pinned toolchain sysroot and declared system read roots) and a fixed
+Host-supplied Cargo environment through `run_srt_with_env`; then runs
+`cargo build --locked --offline --release --target wasm32-wasip2`. It checks a
+fresh artifact, an unchanged input digest, a denied write to a disposable
+input, a denied read of an undeclared fixture file, and a denied loopback
+connect to a host listener. The existing live timeout/cancel rows remain the
+supervisor coverage; the proof does not duplicate them. The test is
+`#[ignore]`d and Linux x86-64 only, selected with
+`cargo test -p siralos-adapters --lib live_phase_2b_linux_build_proof -- --ignored`
+under `SIRALOS_PROVE_SRT=1`, `srt@0.0.70`, the `wasm32-wasip2` target, and a
+cargo registry for the pre-run vendor step. The product build route remains
+unavailable until this proof passes live; the plugin API and package format
+stay deferred to Phase 3. Read inheritance remains `a6087db`; this Phase 2b
+proof is the companion commit in this slice.
 
-Not verified for Phase 2b: **the live Linux x86-64 result is unknown.** No
-Linux runner is available on this host (no WSL distribution, no container
-runtime, and the configured remote host is unreachable), and the layout gap
-above blocks a truthful sandboxed build even if a runner were added. The
-artifact-produced, unchanged-input, undeclared-file, and loopback-denial
-criteria therefore carry no live evidence; only the Windows-side portable gate
-and the existing Unix live timeout/cancel rows are unchanged.
+**Live Linux result: unknown; the proof did not run on this host.** No Linux
+x86-64 runner is available (no WSL distribution, no container runtime, and the
+configured remote host is unreachable), so there is no exit status, artifact
+digest, `PROVEN` line, or artifact claim. What did run here: the Windows
+`npm run check` gate and a Linux-target `cargo check --tests` of
+`siralos-adapters` (type-check only under a local cross-compiler shim, not
+execution evidence). The live criteria remain unverified: artifact produced,
+input digests unchanged, input-write denial, undeclared-file read denial,
+loopback connect denial, and the build under the supervisor. Non-Linux hosts
+record the unrun state through
+`phase_2b_live_build_proof_is_unrun_unknown_on_this_platform`.
 
 _Verification._ `npm run check` passes end to end on this tree (siralos-adapters
 522 with 1 ignored, domain-conformance 28, siralos-cli 521, siralos-core 608,

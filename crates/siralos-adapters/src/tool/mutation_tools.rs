@@ -2275,7 +2275,7 @@ mod tests {
         );
         assert!(
             matches!(
-                refused,
+                &refused,
                 ToolExecutionResult::Conflict { message }
                     if message
                         == "The target path changed while it was being written."
@@ -2306,7 +2306,7 @@ mod tests {
         );
         assert!(
             matches!(
-                refused,
+                &refused,
                 ToolExecutionResult::Conflict { message }
                     if message
                         == "The target path changed while it was being written."
@@ -2341,7 +2341,7 @@ mod tests {
         let refused = verify_committed(&fixture.root, &absolute, b"data");
         assert!(
             matches!(
-                refused,
+                &refused,
                 Err(ToolExecutionResult::Conflict { message })
                     if message
                         == "The target directory changed while it was being written."

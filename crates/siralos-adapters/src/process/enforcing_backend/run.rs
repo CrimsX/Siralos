@@ -138,12 +138,39 @@ pub(super) fn run_srt(
     limits: &SandboxLimits,
     cancellation: CancellationSignal<'_>,
 ) -> Result<SrtRun, SrtSpawnFault> {
-    use std::io::Read as _;
+    run_srt_with_env(
+        binary,
+        settings,
+        argv,
+        workdir,
+        limits,
+        cancellation,
+        &[],
+    )
+}
+
+/// Run the supervisor with a fixed Host-supplied environment layer.
+///
+/// The ordinary product path passes an empty layer and keeps the
+/// allowlist-only environment. The developer-only Phase 2b build proof
+/// uses this seam to give cargo its fixed `PATH`/`CARGO_HOME`/`TMPDIR`
+/// contract without changing the product route.
+pub(super) fn run_srt_with_env(
+    binary: &Path,
+    settings: &serde_json::Value,
+    argv: &[String],
+    workdir: &Path,
+    limits: &SandboxLimits,
+    cancellation: CancellationSignal<'_>,
+    controlled_env: &[(String, String)],
+) -> Result<SrtRun, SrtSpawnFault> {
     use std::process::{Command, Stdio};
 
     let settings_path = write_settings_file(settings)?;
-    let mut env =
-        build_sandbox_env(&std::env::vars().collect::<Vec<_>>(), &[]);
+    let mut env = build_sandbox_env(
+        &std::env::vars().collect::<Vec<_>>(),
+        controlled_env,
+    );
     // The supervisor reads `SRT_DEBUG` for debug logging (which
     // would log the command string): never forward it, even though
     // the allowlist would otherwise drop it as an unknown name.
@@ -242,8 +269,6 @@ fn join_run(
 /// hostile child cannot grow the host buffer without bound; the
 /// caller derives the truncation flag from the cap.
 fn read_bounded(pipe: &mut impl std::io::Read, cap: usize) -> Vec<u8> {
-    use std::io::Read as _;
-
     let mut buffer = Vec::new();
     let mut chunk = [0_u8; 8_192];
     while buffer.len() < cap {

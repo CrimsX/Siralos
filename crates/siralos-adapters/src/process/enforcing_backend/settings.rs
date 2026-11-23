@@ -13,12 +13,10 @@ use std::path::Path;
 /// so a relative grant would mis-scope, and refusing is the only
 /// safe mapping.
 ///
-/// Phase 2b note: the single workdir is both the read and the write
-/// grant. A controlled build proof needs a read-only source/dependency
-/// input tree plus a separate writable output tree; that split is not
-/// expressible here, so the product build route stays unavailable until
-/// the backend grows per-root modes and a staged toolchain/registry
-/// environment.
+/// Phase 2b note: this product helper keeps the single-workdir layout.
+/// The developer-only Linux build proof supplies a test-local settings
+/// document with disjoint read-only input and writable output roots; the
+/// product build route stays unavailable until that live proof passes.
 #[must_use]
 pub fn build_srt_settings(workdir: &Path) -> Option<serde_json::Value> {
     if !workdir.is_absolute() {
