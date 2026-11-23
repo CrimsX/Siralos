@@ -65,6 +65,44 @@ fn settings_refuse_relative_workdirs() {
 }
 
 #[test]
+fn phase_2b_proof_inputs_are_pinned() {
+    let repository =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..");
+    let guest =
+        repository.join("tests").join("domain-conformance").join("guest");
+    for required in [
+        guest.join("Cargo.toml"),
+        guest.join("Cargo.lock"),
+        guest.join("src").join("lib.rs"),
+        repository
+            .join("crates")
+            .join("siralos-adapters")
+            .join("wit")
+            .join("module-abi.wit"),
+    ] {
+        assert!(
+            required.is_file(),
+            "missing Phase 2b proof input: {}",
+            required.display()
+        );
+    }
+    let lock =
+        std::fs::read_to_string(guest.join("Cargo.lock")).expect("guest lock");
+    assert!(
+        lock.contains("name = \"wit-bindgen\"")
+            && lock.contains("version = \"0.55.0\""),
+        "the proof lock must pin wit-bindgen 0.55.0"
+    );
+    let toolchain =
+        std::fs::read_to_string(repository.join("rust-toolchain.toml"))
+            .expect("pinned toolchain");
+    assert!(
+        toolchain.contains("channel = \"1.97.1\""),
+        "the proof must use the repository's pinned Rust toolchain"
+    );
+}
+
+#[test]
 fn version_gate_reads_package_json_not_cli_output() {
     let base = std::env::temp_dir()
         .join(format!("siralos-srt-pin-{}-version", std::process::id()));
@@ -786,21 +824,17 @@ fn phase2b_settings(
 ) -> serde_json::Value {
     // System read roots are declared Host inputs for the compiler/runtime;
     // the project input root is read-only and the output root is the only
-    // writable root.
-    let mut read: Vec<String> = [
-        input,
-        output,
-        sysroot,
-        std::path::Path::new("/usr"),
-        std::path::Path::new("/lib"),
-        std::path::Path::new("/lib64"),
-        std::path::Path::new("/bin"),
-        std::path::Path::new("/sbin"),
-        std::path::Path::new("/etc/ld.so.cache"),
-    ]
-    .iter()
-    .map(|path| path.to_string_lossy().into_owned())
-    .collect();
+    // writable root. Optional roots are listed only when present on this host.
+    let mut read: Vec<String> = [input, output, sysroot]
+        .iter()
+        .map(|path| path.to_string_lossy().into_owned())
+        .collect();
+    for root in ["/usr", "/lib", "/lib64", "/bin", "/sbin", "/etc/ld.so.cache"]
+    {
+        if std::path::Path::new(root).exists() {
+            read.push(root.to_owned());
+        }
+    }
     read.sort();
     let write = vec![output.to_string_lossy().into_owned()];
     serde_json::json!({
@@ -816,12 +850,6 @@ fn phase2b_settings(
             "denyWrite": ["/"],
         },
     })
-}
-
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-fn phase2b_unknown(base: &std::path::Path, reason: &str) {
-    eprintln!("UNKNOWN phase2b_linux_build_proof: {reason}");
-    let _ = std::fs::remove_dir_all(base);
 }
 
 /// The developer-only Linux x86-64 build proof. Select with:
@@ -859,108 +887,100 @@ fn live_phase_2b_linux_build_proof() {
         .join("siralos-adapters")
         .join("wit")
         .join("module-abi.wit");
-    if let Err(error) = phase2b_stage(
+    phase2b_stage(
         &guest_source,
         &wit_source,
         &staged_guest,
         &staged_wit,
         &output,
-    ) {
-        phase2b_unknown(&base, &format!("staging inputs failed: {error}"));
-        return;
-    }
-
-    // Stage the locked dependency sources before the sandboxed run. This is
-    // the only step allowed to resolve inputs; the build itself is offline.
-    let vendor_dir = staged_guest.join("vendor");
-    let vendor = std::process::Command::new("cargo")
-        .args(["vendor", "--locked"])
-        .arg(&vendor_dir)
-        .current_dir(&staged_guest)
-        .output();
-    let Ok(vendor) = vendor else {
-        phase2b_unknown(&base, "cargo vendor could not start");
-        return;
-    };
-    if !vendor.status.success() {
-        phase2b_unknown(
-            &base,
-            &format!(
-                "cargo vendor failed: {}",
-                String::from_utf8_lossy(&vendor.stderr)
-            ),
-        );
-        return;
-    }
-    let config = input.join(".cargo").join("config.toml");
-    if let Err(error) =
-        std::fs::create_dir_all(config.parent().expect("cargo config parent"))
-            .and_then(|()| {
-                std::fs::write(
-                    &config,
-                    format!(
-                        "[source.crates-io]\n\
-                 replace-with = \"vendored-sources\"\n\
-                 \n\
-                 [source.vendored-sources]\n\
-                 directory = {:?}\n",
-                        vendor_dir.to_string_lossy().as_ref()
-                    ),
-                )
-            })
-    {
-        phase2b_unknown(&base, &format!("cargo config failed: {error}"));
-        return;
-    }
+    )
+    .unwrap_or_else(|error| {
+        panic!("phase2b_linux_build_proof: staging inputs failed: {error}")
+    });
 
     let rustc = std::process::Command::new("rustc").arg("--version").output();
     let sysroot = std::process::Command::new("rustc")
         .args(["--print", "sysroot"])
         .output();
-    let (Ok(rustc), Ok(sysroot)) = (rustc, sysroot) else {
-        phase2b_unknown(&base, "rustc unavailable");
-        return;
+    let (rustc, sysroot) = match (rustc, sysroot) {
+        (Ok(rustc), Ok(sysroot)) => (rustc, sysroot),
+        _ => panic!("phase2b_linux_build_proof: rustc unavailable"),
     };
     let rustc_version = String::from_utf8_lossy(&rustc.stdout).into_owned();
     let pinned =
         std::fs::read_to_string(repository.join("rust-toolchain.toml"))
-            .unwrap_or_default();
+            .expect("phase2b: pinned toolchain file");
     let channel = pinned
         .lines()
         .find_map(|line| line.trim().strip_prefix("channel = "))
         .map(|value| value.trim_matches('"'))
         .unwrap_or_default();
-    if channel.is_empty() || !rustc_version.contains(channel) {
-        phase2b_unknown(
-            &base,
-            &format!(
-                "toolchain mismatch: expected {channel}, got {rustc_version}"
-            ),
-        );
-        return;
-    }
+    assert!(
+        !channel.is_empty() && rustc_version.contains(channel),
+        "phase2b_linux_build_proof: toolchain mismatch: expected {channel}, \
+         got {rustc_version}"
+    );
     let sysroot = std::path::PathBuf::from(
         String::from_utf8_lossy(&sysroot.stdout).trim(),
     );
-    if !sysroot.join("lib").join("rustlib").join("wasm32-wasip2").is_dir() {
-        phase2b_unknown(&base, "wasm32-wasip2 target is not installed");
-        return;
-    }
+    assert!(
+        sysroot.join("lib").join("rustlib").join("wasm32-wasip2").is_dir(),
+        "phase2b_linux_build_proof: wasm32-wasip2 target is not installed"
+    );
     let cargo = sysroot.join("bin").join("cargo");
-    if !cargo.is_file() {
-        phase2b_unknown(&base, "pinned cargo binary is missing");
-        return;
-    }
+    assert!(
+        cargo.is_file(),
+        "phase2b_linux_build_proof: pinned cargo binary is missing"
+    );
+
+    // Stage the locked dependency sources before the sandboxed run with the
+    // same pinned cargo the build uses. This is the only step allowed to
+    // resolve inputs; the build itself is offline.
+    let vendor_dir = staged_guest.join("vendor");
+    let vendor = std::process::Command::new(&cargo)
+        .args(["vendor", "--locked"])
+        .arg(&vendor_dir)
+        .env(
+            "PATH",
+            format!("{}/bin:/usr/local/bin:/usr/bin:/bin", sysroot.display()),
+        )
+        .current_dir(&staged_guest)
+        .output()
+        .unwrap_or_else(|error| {
+            panic!("phase2b_linux_build_proof: cargo vendor failed: {error}")
+        });
+    assert!(
+        vendor.status.success(),
+        "phase2b_linux_build_proof: cargo vendor failed: {}",
+        String::from_utf8_lossy(&vendor.stderr)
+    );
+    let config = input.join(".cargo").join("config.toml");
+    std::fs::create_dir_all(config.parent().expect("cargo config parent"))
+        .and_then(|()| {
+            std::fs::write(
+                &config,
+                format!(
+                    "[source.crates-io]\n\
+                     replace-with = \"vendored-sources\"\n\
+                     \n\
+                     [source.vendored-sources]\n\
+                     directory = {:?}\n",
+                    vendor_dir.to_string_lossy().as_ref()
+                ),
+            )
+        })
+        .unwrap_or_else(|error| {
+            panic!("phase2b_linux_build_proof: cargo config failed: {error}")
+        });
 
     let home = output.join("home");
     let cargo_home = output.join("cargo-home");
     let tmp = output.join("tmp");
     let target = output.join("target");
     for directory in [&home, &cargo_home, &tmp, &target] {
-        if let Err(error) = std::fs::create_dir_all(directory) {
-            phase2b_unknown(&base, &format!("output setup failed: {error}"));
-            return;
-        }
+        std::fs::create_dir_all(directory).unwrap_or_else(|error| {
+            panic!("phase2b_linux_build_proof: output setup failed: {error}")
+        });
     }
     let env = vec![
         (
@@ -975,13 +995,9 @@ fn live_phase_2b_linux_build_proof() {
         ("RUST_BACKTRACE".to_owned(), "0".to_owned()),
     ];
     let settings = phase2b_settings(&input, &output, &sysroot);
-    let before = match phase2b_tree_digest(&input) {
-        Ok(digest) => digest,
-        Err(error) => {
-            phase2b_unknown(&base, &format!("input digest failed: {error}"));
-            return;
-        }
-    };
+    let before = phase2b_tree_digest(&input).unwrap_or_else(|error| {
+        panic!("phase2b_linux_build_proof: input digest failed: {error}")
+    });
     let token = CancellationToken::new();
     let limits = SandboxLimits {
         timeout_ms: 600_000,
@@ -1000,7 +1016,7 @@ fn live_phase_2b_linux_build_proof() {
         "repo/tests/domain-conformance/guest/Cargo.toml".to_owned(),
     ];
     let binary = backend.binary().expect("proven backend resolves");
-    let build = match run_srt_with_env(
+    let build = run_srt_with_env(
         &binary,
         &settings,
         &build_argv,
@@ -1008,16 +1024,10 @@ fn live_phase_2b_linux_build_proof() {
         &limits,
         token.signal(),
         &env,
-    ) {
-        Ok(run) => run,
-        Err(fault) => {
-            phase2b_unknown(
-                &base,
-                &format!("build supervisor fault: {fault:?}"),
-            );
-            return;
-        }
-    };
+    )
+    .unwrap_or_else(|fault| {
+        panic!("phase2b_linux_build_proof: build supervisor fault: {fault:?}")
+    });
     if build.status_code != Some(0) {
         panic!(
             "phase 2b build failed (status {:?}): {}",
@@ -1035,18 +1045,14 @@ fn live_phase_2b_linux_build_proof() {
     let artifact_digest = siralos_core::identity::sha256_hex(
         &std::fs::read(&artifact).expect("artifact"),
     );
-    let after = match phase2b_tree_digest(&input) {
-        Ok(digest) => digest,
-        Err(error) => {
-            phase2b_unknown(&base, &format!("input digest failed: {error}"));
-            return;
-        }
-    };
+    let after = phase2b_tree_digest(&input).unwrap_or_else(|error| {
+        panic!("phase2b_linux_build_proof: input digest failed: {error}")
+    });
     assert_eq!(before, after, "staged inputs changed during the build");
 
     let probe = input.join("phase2b-tamper.txt");
     let write_word = format!(
-        "touch {} 2>/dev/null && printf 'WROTE\\n' || printf 'DENIED\\n'",
+        "if : > {}; then printf 'WROTE\\n'; else printf 'DENIED\\n'; fi",
         shell_quote(&probe)
     );
     let write_probe = run_srt_with_env(
@@ -1069,7 +1075,8 @@ fn live_phase_2b_linux_build_proof() {
     let undeclared = base.join("undeclared.txt");
     std::fs::write(&undeclared, "PHASE2B-UNDECLARED\n").expect("undeclared");
     let read_word = format!(
-        "cat {} 2>/dev/null && printf 'READ\\n' || printf 'DENIED\\n'",
+        "if IFS= read -r line < {}; then printf 'READ:%s\\n' \"$line\"; \
+         else printf 'DENIED\\n'; fi",
         shell_quote(&undeclared)
     );
     let read_probe = run_srt_with_env(
@@ -1115,10 +1122,10 @@ fn live_phase_2b_linux_build_proof() {
     )
     .expect("node probe runs");
     let node_text = String::from_utf8_lossy(&node_probe.stdout);
-    if !node_text.contains("node") {
-        phase2b_unknown(&base, "node is unavailable for the loopback probe");
-        return;
-    }
+    assert!(
+        node_text.contains("node"),
+        "phase2b_linux_build_proof: node is required for the loopback probe"
+    );
     let connect_word = format!("node {}", shell_quote(&script));
     let connect = run_srt_with_env(
         &binary,
@@ -1136,18 +1143,17 @@ fn live_phase_2b_linux_build_proof() {
         !connect_text.contains("CONNECTED"),
         "loopback connected: network denial broken: {connect_text:?}"
     );
-    if !connect_text.contains("DENIED") {
-        phase2b_unknown(
-            &base,
-            &format!("loopback probe inconclusive: {connect_text:?}"),
-        );
-        return;
-    }
+    assert!(
+        connect_text.contains("DENIED"),
+        "loopback probe inconclusive: {connect_text:?}"
+    );
 
     eprintln!(
         "PROVEN phase2b_linux_build_proof platform={} arch={} srt@{}={} \
          command=\"cargo build --locked --offline --release --target \
-         wasm32-wasip2\" status=0 artifact_sha256={} input_digest={}",
+         wasm32-wasip2 --manifest-path \
+         repo/tests/domain-conformance/guest/Cargo.toml\" status=0 \
+         artifact_sha256={} input_digest={}",
         std::env::consts::OS,
         std::env::consts::ARCH,
         PINNED_SRT_VERSION,

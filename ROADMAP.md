@@ -1952,34 +1952,39 @@ and production WIT; vendors the locked dependencies before the sandbox; gives
 the supervisor disjoint read-only input and writable output roots (plus the
 pinned toolchain sysroot and declared system read roots) and a fixed
 Host-supplied Cargo environment through `run_srt_with_env`; then runs
-`cargo build --locked --offline --release --target wasm32-wasip2`. It checks a
+`cargo build --locked --offline --release --target wasm32-wasip2
+--manifest-path repo/tests/domain-conformance/guest/Cargo.toml`. It checks a
 fresh artifact, an unchanged input digest, a denied write to a disposable
 input, a denied read of an undeclared fixture file, and a denied loopback
 connect to a host listener. The existing live timeout/cancel rows remain the
 supervisor coverage; the proof does not duplicate them. The test is
 `#[ignore]`d and Linux x86-64 only, selected with
-`cargo test -p siralos-adapters --lib live_phase_2b_linux_build_proof -- --ignored`
-under `SIRALOS_PROVE_SRT=1`, `srt@0.0.70`, the `wasm32-wasip2` target, and a
-cargo registry for the pre-run vendor step. The product build route remains
-unavailable until this proof passes live; the plugin API and package format
-stay deferred to Phase 3. Read inheritance remains `a6087db`; this Phase 2b
-proof is the companion commit in this slice.
+`cargo test --locked -p siralos-adapters --lib
+live_phase_2b_linux_build_proof -- --ignored` under `SIRALOS_PROVE_SRT=1`,
+`srt@0.0.70`, the `wasm32-wasip2` target, Node.js for the loopback probe, and a
+cargo registry for the pre-run vendor step. A selected run fails if any
+prerequisite or check is missing; only the non-Linux inventory test prints
+`UNKNOWN`. The product build route remains unavailable until this proof passes
+live; the plugin API and package format stay deferred to Phase 3. Read
+inheritance remains `a6087db`; this Phase 2b proof is the companion commit in
+this slice.
 
 **Live Linux result: unknown; the proof did not run on this host.** No Linux
 x86-64 runner is available (no WSL distribution, no container runtime, and the
 configured remote host is unreachable), so there is no exit status, artifact
 digest, `PROVEN` line, or artifact claim. What did run here: the Windows
-`npm run check` gate and a Linux-target `cargo check --tests` of
-`siralos-adapters` (type-check only under a local cross-compiler shim, not
-execution evidence). The live criteria remain unverified: artifact produced,
+`npm run check` gate (including the portable
+`phase_2b_proof_inputs_are_pinned` input/lock/toolchain check) and a
+Linux-target `cargo check --tests` of `siralos-adapters` (type-check only
+under a local cross-compiler shim, not execution evidence). The live criteria remain unverified: artifact produced,
 input digests unchanged, input-write denial, undeclared-file read denial,
 loopback connect denial, and the build under the supervisor. Non-Linux hosts
 record the unrun state through
 `phase_2b_live_build_proof_is_unrun_unknown_on_this_platform`.
 
 _Verification._ `npm run check` passes end to end on this tree (siralos-adapters
-522 with 1 ignored, domain-conformance 28, siralos-cli 521, siralos-core 608,
-siralos-harness 244 with 2 ignored — 1,923 passed, 3 ignored, 0 failed), and
+523 with 1 ignored, domain-conformance 28, siralos-cli 521, siralos-core 608,
+siralos-harness 244 with 2 ignored — 1,924 passed, 3 ignored, 0 failed), and
 `npm run check:differential` holds **351/351 applicable required** v92 parity
 with four explicit platform skips and one accepted informational deviation.
 

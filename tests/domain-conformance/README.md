@@ -66,20 +66,25 @@ The first build proof targets Linux x86-64 and builds this guest for
 `live_phase_2b_linux_build_proof` in
 `crates/siralos-adapters/src/process/enforcing_backend/tests.rs`. It is
 Linux x86-64-only and `#[ignore]`d; run it with `SIRALOS_PROVE_SRT=1`,
-`srt@0.0.70` on `PATH`, the `wasm32-wasip2` target installed, and a cargo
-registry available for the pre-run `cargo vendor` staging step:
+`srt@0.0.70` on `PATH`, the `wasm32-wasip2` target installed, Node.js for the
+loopback probe, and a cargo registry available for the pre-run `cargo vendor`
+staging step:
 
 ```text
-cargo test -p siralos-adapters --lib live_phase_2b_linux_build_proof -- --ignored
+cargo test --locked -p siralos-adapters --lib \
+  live_phase_2b_linux_build_proof -- --ignored
 ```
 
-The test stages the guest source, `Cargo.lock`, and production WIT; vendors
-the locked dependencies before the sandbox; gives the supervisor disjoint
-read-only input and writable output roots plus a fixed Host-supplied Cargo
-environment; and runs:
+A selected run fails if any prerequisite or check is missing; only the
+non-Linux inventory test prints `UNKNOWN`. The test stages the guest source,
+`Cargo.lock`, and production WIT; vendors the locked dependencies before the
+sandbox with the pinned cargo; gives the supervisor disjoint read-only input
+and writable output roots plus a fixed Host-supplied Cargo environment; and
+runs:
 
 ```text
-cargo build --locked --offline --release --target wasm32-wasip2
+cargo build --locked --offline --release --target wasm32-wasip2 \
+  --manifest-path repo/tests/domain-conformance/guest/Cargo.toml
 ```
 
 It proves a fresh artifact in the output root, an unchanged input digest, a
