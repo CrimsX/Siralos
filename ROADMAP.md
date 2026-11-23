@@ -1930,9 +1930,51 @@ only `private.txt` rendered `[-] src/`; Apply left `private.txt` denied and
 `private.txt` restored `[x] src/`. The displayed checkboxes and mixed markers
 matched the Host decisions in every run.
 
+Fixed Read inheritance composition (`50fba67`). `compose_policy` now removes a
+touched path's old exact rule, compares the requested decision against
+inheritance from the remaining and pending parent rules, and adds an exact
+exception only when the two differ. Rechecking a denied child while its parent
+allows Read therefore leaves no stale exact Allow that could override a later
+parent denial, while a genuine explicit Allow under a denied parent is still
+installed. Observed in the plain 80x24 Windows TUI across three separate
+Applies: deny `src/private.txt`, recheck it while `src/` allows Read, then deny
+`src/`. At the end `src/` rendered `[ ]` and both scoped reads returned
+`Path is denied by the Host read policy.`. A separate run rechecked
+`src/private.txt` and denied `src/` in one picker: the preview rendered
+`[-] src/`, applying kept the explicit Allow (`PRIVATE-MARKER` content was
+read), and `src/public.txt` remained denied. The regression
+`rechecking_a_child_before_denying_its_parent_stays_inherited` fails on the
+previous composition and passes here.
+
+Started Phase 2b with a developer-only Linux x86-64 build-proof gate. The
+intended proof builds `tests/domain-conformance/guest` for `wasm32-wasip2`
+offline from a staged, read-only source/dependency tree into a separate
+approved output directory using the pinned Rust toolchain, then proves the
+artifact, unchanged input digests, denial of a disposable undeclared file, and
+denial of a loopback connect to a host listener over the existing
+`enforcing_backend` live path; the existing timeout/cancel rows are reused. The current backend cannot express
+that layout: `build_srt_settings` grants one workdir read+write and denies
+everything else, so a read-only input tree plus a separate writable output has
+no per-root mode, and the child environment drops
+`HOME`/`CARGO_HOME`/`RUSTUP_HOME`, so a staged toolchain/registry needs an
+in-workdir shell wrapper. The developer gate
+`phase_2b_build_layout_is_not_expressible_by_the_single_workdir_grant` records
+that gap and checks the pinned guest, lock (`wit-bindgen 0.55.0`), and WIT are
+present. The product build route remains unavailable, no artifact claim is
+made, and the plugin API/package format stay deferred to Phase 3. Commits:
+`a6087db` (Read inheritance) and `df0d36e` (Phase 2b gate record).
+
+Not verified for Phase 2b: **the live Linux x86-64 result is unknown.** No
+Linux runner is available on this host (no WSL distribution, no container
+runtime, and the configured remote host is unreachable), and the layout gap
+above blocks a truthful sandboxed build even if a runner were added. The
+artifact-produced, unchanged-input, undeclared-file, and loopback-denial
+criteria therefore carry no live evidence; only the Windows-side portable gate
+and the existing Unix live timeout/cancel rows are unchanged.
+
 _Verification._ `npm run check` passes end to end on this tree (siralos-adapters
-521 with 1 ignored, domain-conformance 28, siralos-cli 518, siralos-core 608,
-siralos-harness 244 with 2 ignored — 1,919 passed, 3 ignored, 0 failed), and
+522 with 1 ignored, domain-conformance 28, siralos-cli 521, siralos-core 608,
+siralos-harness 244 with 2 ignored — 1,923 passed, 3 ignored, 0 failed), and
 `npm run check:differential` holds **351/351 applicable required** v92 parity
 with four explicit platform skips and one accepted informational deviation.
 
