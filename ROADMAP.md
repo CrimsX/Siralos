@@ -1983,12 +1983,15 @@ control, confined TCP outcome, and artifact SHA-256 are all unknown. What did
 run here: the Windows `npm run check` gate (including the portable
 `phase_2b_proof_inputs_are_pinned` input/toolchain check; the offline locked
 build, not a lockfile substring, verifies the dependency lock) and a
-Linux-target `cargo check --tests` of `siralos-adapters` (type-check only
-under a local cross-compiler shim, not execution evidence). The live criteria
+Linux-target `cargo check --tests` and clippy with warnings denied for
+`siralos-adapters` (type-check only under a local cross-compiler shim, not
+execution evidence). The live criteria
 remain unverified: artifact produced, input digests unchanged, input-write
 denial, undeclared-file read denial, host-control reachability, confined TCP
-denial, and the build under the supervisor. The CI gate step is prepared but
-was not triggered from this host. Non-Linux hosts record the unrun state through
+denial, and the build under the supervisor. The existing Linux-target
+`needless_return` in `module/host.rs` was fixed (same identity comparison) so
+the prepared CI step is reachable; it was not triggered from this host.
+Non-Linux hosts record the unrun state through
 `phase_2b_live_build_proof_is_unrun_unknown_on_this_platform`.
 
 _Verification._ `npm run check` passes end to end on this tree (siralos-adapters

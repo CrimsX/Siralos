@@ -293,14 +293,14 @@ fn same_component_identity(initial: &Metadata, observed: &Metadata) -> bool {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
-        return initial.file_type() == observed.file_type()
+        initial.file_type() == observed.file_type()
             && initial.dev() == observed.dev()
             && initial.ino() == observed.ino()
             && initial.len() == observed.len()
             && initial.mtime() == observed.mtime()
             && initial.mtime_nsec() == observed.mtime_nsec()
             && initial.ctime() == observed.ctime()
-            && initial.ctime_nsec() == observed.ctime_nsec();
+            && initial.ctime_nsec() == observed.ctime_nsec()
     }
     #[cfg(not(unix))]
     {

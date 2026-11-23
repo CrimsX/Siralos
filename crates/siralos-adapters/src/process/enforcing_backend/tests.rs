@@ -569,6 +569,9 @@ fn resolve_node() -> Option<std::path::PathBuf> {
     std::env::split_paths(&path)
         .map(|directory| directory.join("node"))
         .find(|candidate| candidate.is_file())
+        .map(|candidate| {
+            std::fs::canonicalize(&candidate).unwrap_or(candidate)
+        })
 }
 
 /// One direct TCP-connect probe. No HTTP stack: a successful connect prints
@@ -584,7 +587,7 @@ fn write_tcp_probe_script(
         format!(
             "const net = require('net');\n\
              const socket = net.connect({{ host: '127.0.0.1', port: {port} }});\n\
-             const finish = (mark) => {{ console.log(mark); socket.destroy(); process.exit(0); }};\n\
+             const finish = (mark) => {{ console.log(mark); socket.destroy(); }};\n\
              socket.setTimeout(3000, () => finish('DENIED'));\n\
              socket.on('connect', () => finish('CONNECTED'));\n\
              socket.on('error', () => finish('DENIED'));\n"
