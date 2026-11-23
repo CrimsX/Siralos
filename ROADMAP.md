@@ -2069,14 +2069,59 @@ limit: wasm trap: all fuel consumed by WebAssembly")`, guest calls 1.
 
 The example's `wit-bindgen` dependency is scoped to `target_arch = "wasm32"`
 and its unsafe allowance is confined to the component module; the parser crate
-keeps `unsafe_code = "deny"`. The tool and module are test-only and never enter
-the product registry. The locked example tests pass (7 tests), and the existing
-component invocation proof still passes (1 ignored test, artifact SHA-256
+keeps `unsafe_code = "deny"`. The proof tool itself is test-only; its invocation
+and resource handling were promoted into the shared adapter described below.
+The locked example tests pass (7 tests), and the existing component invocation
+proof still passes (1 ignored test, artifact SHA-256
 `6b8953f666861f55ac1820b5d58b5c49677b27b8f06b4bd59716c27881def9ce`).
 
+Promoted the proof into one shared adapter and the first approved prebuilt
+plugin startup path. `crates/siralos-adapters/src/tool/rust_outline.rs` (Windows
+only) now owns the model-facing `rust_outline` Tool: it selects at most one
+`[modules.<id>]` declaration whose manifest ABI is exactly
+`siralos:rust-source-outline@0.1.0`, requires the declaration's exact
+`sha256:<hex>` digest pin, and re-verifies the component bytes through
+`resolve_module_declaration` before compiling the component once for the
+session. Registration binds approval to that digest and ABI: no declaration,
+another ABI, a wrong pin, an omitted pin, a failed verification, or a second
+outline declaration leaves the tool out of the Windows scoped session's
+`ToolRegistry` (the rejection rows surface
+`siralos: rust_outline selection rejected; tool omitted`). Reads stay on the
+existing handle-bound reader under the active `ReadPolicy`, bounded at 128 Ki
+UTF-16 units, with cancellation checked before file I/O and again before the
+guest call; each call keeps the 64 MiB memory and 100,000,000 fuel bounds, and
+Wasmtime traps are classified to `OutputLimit` for fuel/memory exhaustion and a
+concise `Failed` otherwise.
+
+Observed on Windows through the real `siralos --permissions` TUI with a local
+scripted OpenAI-compatible provider (three runs, one per selection): the digest-
+pinned selection exposed `rust_outline` in the provider schema (6 tools; `read`,
+`workspace_list`, `workspace_search`, `outside_request`, `outside_read`,
+`rust_outline`) and the `/tools` projection listed it as read-only; an allowed
+`src/session.rs` call returned 9 declarations in source order
+(`flush_record_replay`, `SessionSkills`, `SessionComposition`,
+`accumulate_usage`, `compose_session`, `compose_session_with_scope`,
+`compose_session_with_scope_for_test`,
+`compose_session_with_provider_for_test`,
+`compose_session_with_scope_inner`); a denied `src/private.txt` call returned
+`Path is denied by the Host read policy.` with no guest call. A profile with no
+module declaration exposed 5 tools and an unselected `hello` turn without
+`rust_outline`, and a declaration pinning 64 zeroes exposed the same 5 tools
+with the rejection notice and no `rust_outline`. Six adapter selection tests
+cover absent declaration, pinned selection, wrong pin, omitted pin, other ABI,
+and two outline declarations. The developer tool proof now drives the shared
+adapter and still returns `Denied`/guest calls 0 for the denied file,
+`Failed("invalid Rust source: cannot parse string into token stream")` for
+malformed source, `OutputLimit` before guest invocation for a truncated read,
+and `OutputLimit("rust_outline component exhausted its fuel budget")` with
+guest calls 1 at 1 fuel. The component invocation test remains the independent
+raw-ABI proof and deliberately does not route through the model-facing adapter.
+Linux remains deferred: the adapter module is `#[cfg(windows)]`, and the scoped
+session route already refuses off Windows.
+
 _Verification._ `npm run check` passes end to end on this tree (siralos-adapters
-523 with 2 ignored, domain-conformance 28, siralos-cli 521, siralos-core 608,
-siralos-harness 244 with 2 ignored — 1,924 passed, **5 ignored** (adapters 2,
+529 with 2 ignored, domain-conformance 28, siralos-cli 521, siralos-core 608,
+siralos-harness 244 with 2 ignored — 1,930 passed, **5 ignored** (adapters 2,
 the component integration test 1, harness 2), 0 failed), and
 `npm run check:differential` holds **351/351 applicable required** v92 parity
 with four explicit platform skips and one accepted informational deviation.

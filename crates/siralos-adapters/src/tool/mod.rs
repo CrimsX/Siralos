@@ -13,6 +13,14 @@ pub mod bash_tool;
 pub mod mutation_tools;
 pub mod workspace_tools;
 
+#[cfg(windows)]
+pub mod rust_outline;
+#[cfg(windows)]
+pub use rust_outline::{
+    PrebuiltOutline, RUST_OUTLINE_ABI, RUST_OUTLINE_TOOL_NAME,
+    RustOutlineTool, select_prebuilt_outline,
+};
+
 #[cfg(test)]
 #[cfg(windows)]
 mod rust_outline_proof;

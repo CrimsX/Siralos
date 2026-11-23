@@ -2,47 +2,77 @@
 // parser. This is not the production Module ABI; it is the first reference
 // plugin's developer-only export.
 
+/// The exact outline ABI version approval is bound to.
 package siralos:rust-source-outline@0.1.0;
 
+/// Bounded Rust source outline export.
 interface outline {
+    /// The kind of one top-level Rust declaration.
     enum declaration-kind {
+        /// A function declaration.
         function,
+        /// A struct declaration.
         struct,
+        /// An enum declaration.
         enum-decl,
+        /// A trait declaration.
         trait,
+        /// A trait alias declaration.
         trait-alias,
+        /// A type alias declaration.
         type-alias,
+        /// A constant declaration.
         const-item,
+        /// A static declaration.
         static-item,
+        /// A module declaration.
         module,
+        /// A union declaration.
         union,
+        /// A named macro declaration.
         macro,
+        /// An extern crate declaration.
         extern-crate,
     }
 
+    /// One top-level declaration.
     record declaration {
+        /// The declared name.
         name: string,
+        /// The declaration kind.
         kind: declaration-kind,
     }
 
+    /// A typed outline failure.
     variant outline-error {
+        /// The source exceeded the input byte bound.
         input-too-large(tuple<u64, u64>),
+        /// The source was not valid Rust.
         invalid-rust(string),
     }
 
+    /// A successful bounded outline.
     record outline-success {
+        /// Declarations in source order.
         declarations: list<declaration>,
+        /// More named declarations existed than the output bound.
         truncated: bool,
     }
 
+    /// The result of one outline call.
     variant outline-result {
+        /// A bounded outline.
         success(outline-success),
+        /// A typed failure.
         failure(outline-error),
     }
 
+    /// Return top-level declarations for one source text.
     outline: func(source: string) -> outline-result;
 }
 
+/// The developer-only outline component world.
 world siralos-rust-source-outline {
+    /// Export the bounded outline interface.
     export outline;
 }

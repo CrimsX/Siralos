@@ -1125,6 +1125,41 @@ pub(crate) fn compose_session_with_provider_for_test<R>(
     )
 }
 
+/// Select and compile at most one approved prebuilt outline plugin.
+///
+/// The approval is the Module declaration's exact digest pin plus the
+/// manifest's exact outline ABI. An absent declaration selects nothing; a
+/// rejected declaration or component reports one provider-safe notice and
+/// leaves the tool out of the scoped session.
+#[cfg(windows)]
+fn approved_outline_tool(
+    workspace_root: &std::path::Path,
+    scope: &SessionReadScope,
+) -> Result<Option<Box<dyn siralos_core::tool::Tool>>, &'static str> {
+    use siralos_adapters::tool::rust_outline::{
+        RustOutlineTool, select_prebuilt_outline,
+    };
+
+    match select_prebuilt_outline(workspace_root) {
+        Ok(Some(prebuilt)) => {
+            match RustOutlineTool::from_prebuilt(
+                workspace_root,
+                &prebuilt,
+                scope.policy.clone(),
+            ) {
+                Ok(tool) => Ok(Some(Box::new(tool))),
+                Err(_) => {
+                    Err("siralos: rust_outline plugin rejected; tool omitted")
+                }
+            }
+        }
+        Ok(None) => Ok(None),
+        Err(_) => {
+            Err("siralos: rust_outline selection rejected; tool omitted")
+        }
+    }
+}
+
 fn compose_session_with_scope_inner<R>(
     options: InteractiveOptions<'_>,
     scope: Option<SessionReadScope>,
@@ -1149,6 +1184,7 @@ fn compose_session_with_scope_inner<R>(
     let workspace_root = resolve_workspace_root(&workspace_root)?;
     #[cfg(windows)]
     let mut outside_host = None;
+    let mut startup_notices = Vec::new();
     let mut tools: Vec<Box<dyn siralos_core::tool::Tool>> =
         if let Some(scope) = &scope {
             #[cfg(windows)]
@@ -1158,7 +1194,17 @@ fn compose_session_with_scope_inner<R>(
                     scope.policy.clone(),
                 )?;
                 outside_host = Some(toolset.outside_host());
-                toolset.into_tools()
+                let mut tools = toolset.into_tools();
+                // One prebuilt outline component may be selected through the
+                // existing Module manifest flow. Approval is bound to the
+                // declaration's digest pin and exact outline ABI; any other
+                // module is not applied in a scoped session.
+                match approved_outline_tool(&workspace_root, scope) {
+                    Ok(Some(tool)) => tools.push(tool),
+                    Ok(None) => {}
+                    Err(notice) => startup_notices.push(notice.to_owned()),
+                }
+                tools
             }
             #[cfg(not(windows))]
             {
@@ -1179,7 +1225,6 @@ fn compose_session_with_scope_inner<R>(
                 Box::new(ReadTool::new(&workspace_root)?),
             ]
         };
-    let mut startup_notices = Vec::new();
     if !scoped {
         // ADR 0038: the default mutation tools join the registry with the
         // checkpoint store bound to this workspace. A store that cannot be

@@ -1,22 +1,19 @@
-//! Developer-only Windows proof for the reference `rust_outline` tool.
+//! Developer-only Windows proof for the shared `rust_outline` adapter.
 //!
 //! This module is test-only. It registers one Tool in a `ToolRegistry`, gives
-//! it the existing `workspace.read` capability, reads through the Windows
-//! handle-bound reader under the active `ReadPolicy`, and passes complete,
-//! bounded source to the example-local Wasm component. The scripted provider
-//! drives the existing `SiralosApplication` loop and records the follow-up
-//! request.
+//! it the existing `workspace.read` capability, drives the existing
+//! `SiralosApplication` loop with a scripted provider, and exercises the
+//! shared handle-bound read plus prebuilt component adapter.
 
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use serde_json::{Value, json};
+use serde_json::json;
 
 use siralos_core::provider::{
     CancellationSignal, ConversationItem, ModelEvent, ModelProvider,
-    ModelRequest, ProviderEvent, ToolCallInput, ToolDefinition,
-    ToolExecutionResult,
+    ModelRequest, ProviderEvent, ToolCallInput, ToolExecutionResult,
 };
 use siralos_core::tool::capability::CapabilityId;
 use siralos_core::tool::permission::{
@@ -25,330 +22,13 @@ use siralos_core::tool::permission::{
 };
 use siralos_core::tool::registry::{Tool, ToolRegistry};
 use siralos_core::tool::session::SiralosApplication;
-use siralos_core::workspace::bounds::{WORKSPACE_LIMITS, WorkspaceLimits};
 use siralos_core::workspace::path::WorkspaceRelativePath;
-use wasmtime::component::{Component, Linker};
-use wasmtime::{Config, Engine, Store, StoreLimits, StoreLimitsBuilder};
-use wasmtime_wasi::{
-    ResourceTable, WasiCtx, WasiCtxBuilder, WasiCtxView, WasiView,
-};
 
-use crate::workspace::handle_read::read_file_handle_bound;
-use crate::workspace::read::{ReadInput, ReadMode, ReadOutcome};
+use crate::tool::rust_outline::outline_tool_with_fuel;
 
-wasmtime::component::bindgen!({
-    path: "../../examples/rust-source-outline/wit/rust-source-outline.wit",
-    world: "siralos-rust-source-outline",
-});
-
-use exports::siralos::rust_source_outline::outline::{
-    DeclarationKind as WitKind, OutlineError as WitError,
-    OutlineResult as WitResult,
-};
-
-const MEMORY_LIMIT_BYTES: usize = 64 * 1024 * 1024;
+const ARTIFACT_SHA256: &str =
+    "6b8953f666861f55ac1820b5d58b5c49677b27b8f06b4bd59716c27881def9ce";
 const FUEL_LIMIT: u64 = 100_000_000;
-const READ_CONTENT_CHARS: usize = 160 * 1024;
-
-struct State {
-    limits: StoreLimits,
-    wasi: WasiCtx,
-    table: ResourceTable,
-}
-
-impl WasiView for State {
-    fn ctx(&mut self) -> WasiCtxView<'_> {
-        WasiCtxView { ctx: &mut self.wasi, table: &mut self.table }
-    }
-}
-
-struct RustOutlineTool {
-    workspace: cap_std::fs::Dir,
-    policy: ReadPolicy,
-    limits: WorkspaceLimits,
-    artifact: PathBuf,
-    fuel_limit: u64,
-    guest_calls: Rc<Cell<usize>>,
-    capability: CapabilityId,
-}
-
-impl RustOutlineTool {
-    fn new(
-        root: &Path,
-        policy: ReadPolicy,
-        artifact: &Path,
-        fuel_limit: u64,
-        guest_calls: Rc<Cell<usize>>,
-    ) -> Result<Self, String> {
-        let workspace = cap_std::fs::Dir::open_ambient_dir(
-            root,
-            cap_std::ambient_authority(),
-        )
-        .map_err(|error| format!("open workspace: {error}"))?;
-        let mut limits = WORKSPACE_LIMITS;
-        limits.max_read_content_chars = READ_CONTENT_CHARS;
-        Ok(Self {
-            workspace,
-            policy,
-            limits,
-            artifact: artifact.to_path_buf(),
-            fuel_limit,
-            guest_calls,
-            capability: CapabilityId::parse("workspace.read")
-                .expect("workspace.read is valid"),
-        })
-    }
-
-    fn read_source(&self, path: &str) -> Result<String, ToolExecutionResult> {
-        let outcome = read_file_handle_bound(
-            &self.workspace,
-            &ReadInput {
-                path: path.to_owned(),
-                start_line: 1,
-                end_line: None,
-                mode: ReadMode::Exact,
-            },
-            &self.limits,
-            &self.policy,
-        );
-        match outcome {
-            ReadOutcome::Success { content, truncated, .. } => {
-                if truncated {
-                    Err(ToolExecutionResult::OutputLimit {
-                        message: "workspace read was truncated; rust_outline requires the complete source"
-                            .to_owned(),
-                    })
-                } else {
-                    Ok(content)
-                }
-            }
-            ReadOutcome::InvalidInput { message } => {
-                Err(ToolExecutionResult::InvalidInput { message })
-            }
-            ReadOutcome::Denied { message } => {
-                Err(ToolExecutionResult::Denied { message })
-            }
-            ReadOutcome::Cancelled => Err(ToolExecutionResult::Cancelled {
-                message: "Reading was cancelled.".to_owned(),
-            }),
-            ReadOutcome::Failed { message } => {
-                Err(ToolExecutionResult::Failed { message })
-            }
-            ReadOutcome::Unsupported { reason, .. } => {
-                Err(ToolExecutionResult::Unavailable { message: reason })
-            }
-        }
-    }
-
-    fn invoke(&self, source: &str) -> ToolExecutionResult {
-        self.guest_calls.set(self.guest_calls.get() + 1);
-        invoke_component(&self.artifact, source, self.fuel_limit)
-    }
-}
-
-impl Tool for RustOutlineTool {
-    fn definition(&self) -> ToolDefinition {
-        ToolDefinition {
-            name: "rust_outline".to_owned(),
-            description: "Return top-level declaration names and kinds for one workspace Rust source file."
-                .to_owned(),
-            input_schema: json!({
-                "type": "object",
-                "properties": {
-                    "path": {
-                        "type": "string",
-                        "description": "Workspace-relative Rust source path."
-                    }
-                },
-                "required": ["path"],
-                "additionalProperties": false
-            }),
-        }
-    }
-
-    fn capability(&self) -> &CapabilityId {
-        &self.capability
-    }
-
-    fn execute(
-        &self,
-        input: &Value,
-        _cancellation: CancellationSignal<'_>,
-    ) -> ToolExecutionResult {
-        let Some(path) = input.get("path").and_then(Value::as_str) else {
-            return ToolExecutionResult::InvalidInput {
-                message: "rust_outline requires a string path.".to_owned(),
-            };
-        };
-        match self.read_source(path) {
-            Ok(source) => self.invoke(&source),
-            Err(result) => result,
-        }
-    }
-}
-
-fn invoke_component(
-    artifact: &Path,
-    source: &str,
-    fuel_limit: u64,
-) -> ToolExecutionResult {
-    let bytes = match std::fs::read(artifact) {
-        Ok(bytes) => bytes,
-        Err(error) => {
-            return ToolExecutionResult::Failed {
-                message: format!(
-                    "rust_outline component artifact is unavailable: {error}"
-                ),
-            };
-        }
-    };
-    let mut config = Config::new();
-    config.consume_fuel(true);
-    config.wasm_component_model(true);
-    let engine = match Engine::new(&config) {
-        Ok(engine) => engine,
-        Err(error) => {
-            return ToolExecutionResult::Failed {
-                message: format!("rust_outline engine: {error}"),
-            };
-        }
-    };
-    let component = match Component::from_binary(&engine, &bytes) {
-        Ok(component) => component,
-        Err(error) => {
-            return ToolExecutionResult::Failed {
-                message: format!("rust_outline component: {error}"),
-            };
-        }
-    };
-    let mut linker = Linker::new(&engine);
-    if let Err(error) = wasmtime_wasi::p2::add_to_linker_sync(&mut linker) {
-        return ToolExecutionResult::Failed {
-            message: format!("rust_outline WASI linker: {error}"),
-        };
-    }
-    let mut store = Store::new(
-        &engine,
-        State {
-            limits: StoreLimitsBuilder::new()
-                .memory_size(MEMORY_LIMIT_BYTES)
-                .build(),
-            wasi: WasiCtxBuilder::new().build(),
-            table: ResourceTable::new(),
-        },
-    );
-    store.limiter(|state| &mut state.limits);
-    if let Err(error) = store.set_fuel(fuel_limit) {
-        return resource_or_failure(error.to_string());
-    }
-    let instance = match linker.instantiate(&mut store, &component) {
-        Ok(instance) => instance,
-        Err(error) => return resource_or_failure(error.to_string()),
-    };
-    let Some((_, interface)) = instance.get_export(
-        &mut store,
-        None,
-        "siralos:rust-source-outline/outline@0.1.0",
-    ) else {
-        return ToolExecutionResult::Failed {
-            message: "rust_outline component has no outline interface"
-                .to_owned(),
-        };
-    };
-    let Some((_, function)) =
-        instance.get_export(&mut store, Some(&interface), "outline")
-    else {
-        return ToolExecutionResult::Failed {
-            message: "rust_outline component has no outline function"
-                .to_owned(),
-        };
-    };
-    let function = match instance
-        .get_typed_func::<(String,), (WitResult,)>(&mut store, function)
-    {
-        Ok(function) => function,
-        Err(error) => {
-            return ToolExecutionResult::Failed {
-                message: format!("rust_outline export shape: {error}"),
-            };
-        }
-    };
-    if let Err(error) = store.set_fuel(fuel_limit) {
-        return resource_or_failure(error.to_string());
-    }
-    let (result,) = match function.call(&mut store, (source.to_owned(),)) {
-        Ok(result) => result,
-        Err(error) => return resource_or_failure(error.to_string()),
-    };
-    match result {
-        WitResult::Success(success) => {
-            let declarations: Vec<Value> = success
-                .declarations
-                .into_iter()
-                .map(|entry| {
-                    json!({
-                        "name": entry.name,
-                        "kind": kind_label(entry.kind),
-                    })
-                })
-                .collect();
-            ToolExecutionResult::Success {
-                summary: format!(
-                    "outlined {} top-level declaration(s)",
-                    declarations.len()
-                ),
-                output: json!({
-                    "declarations": declarations,
-                    "truncated": success.truncated,
-                }),
-            }
-        }
-        WitResult::Failure(WitError::InvalidRust(message)) => {
-            ToolExecutionResult::Failed {
-                message: format!("invalid Rust source: {message}"),
-            }
-        }
-        WitResult::Failure(WitError::InputTooLarge((bytes, maximum))) => {
-            ToolExecutionResult::OutputLimit {
-                message: format!(
-                    "Rust source is {bytes} bytes; the outline limit is {maximum} bytes"
-                ),
-            }
-        }
-    }
-}
-
-fn resource_or_failure(message: String) -> ToolExecutionResult {
-    let lower = message.to_ascii_lowercase();
-    if lower.contains("fuel") || lower.contains("memory limit") {
-        ToolExecutionResult::OutputLimit {
-            message: format!(
-                "rust_outline component resource limit: {message}"
-            ),
-        }
-    } else {
-        ToolExecutionResult::Failed {
-            message: format!("rust_outline component failed: {message}"),
-        }
-    }
-}
-
-fn kind_label(kind: WitKind) -> &'static str {
-    match kind {
-        WitKind::Function => "function",
-        WitKind::Struct => "struct",
-        WitKind::EnumDecl => "enum",
-        WitKind::Trait => "trait",
-        WitKind::TraitAlias => "trait_alias",
-        WitKind::TypeAlias => "type_alias",
-        WitKind::ConstItem => "const",
-        WitKind::StaticItem => "static",
-        WitKind::Module => "module",
-        WitKind::Union => "union",
-        WitKind::Macro => "macro",
-        WitKind::ExternCrate => "extern_crate",
-    }
-}
 
 struct ScriptedProvider {
     turns: Vec<Vec<ProviderEvent>>,
@@ -432,15 +112,15 @@ fn run_case(
     fuel_limit: u64,
     path: &str,
 ) -> (ToolExecutionResult, usize, Vec<ModelRequest>) {
-    let guest_calls = Rc::new(Cell::new(0));
-    let tool = RustOutlineTool::new(
+    let tool = outline_tool_with_fuel(
         root,
-        read_policy,
         artifact,
+        ARTIFACT_SHA256,
+        read_policy,
         fuel_limit,
-        guest_calls.clone(),
     )
     .expect("rust_outline tool");
+    let guest_calls = tool.guest_call_counter();
     let registry = ToolRegistry::new(vec![Box::new(tool) as Box<dyn Tool>])
         .expect("registry");
     let provider = ScriptedProvider::outline(path);
@@ -466,7 +146,8 @@ fn run_case(
             })
         })
         .expect("provider follow-up carries the tool result");
-    (result, guest_calls.get(), requests)
+    let calls = guest_calls.get();
+    (result, calls, requests)
 }
 
 fn temp_workspace() -> PathBuf {
