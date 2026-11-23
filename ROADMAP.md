@@ -1967,14 +1967,16 @@ duplicate them. The test is `#[ignore]`d and Linux x86-64 only, selected with
 `cargo test --locked -p siralos-adapters --lib
 live_phase_2b_linux_build_proof -- --ignored --nocapture` under
 `SIRALOS_PROVE_SRT=1`, `srt@0.0.70`, the `wasm32-wasip2` target, Node.js, and a
-cargo registry for the pre-run vendor step. The Linux CI gate now installs the
-wasm target and selects this test explicitly because the `live_row_` filter
-does not match it. The product build route remains unavailable until this proof
-passes live; the plugin API and package format stay deferred to Phase 3. Read
+cargo registry for the pre-run vendor step. The Linux CI install and proof
+steps are deferred: they run only on a manual `workflow_dispatch` with
+`phase2b_live=true` (default false), so normal push/PR jobs keep their existing
+checks. The product build route remains unavailable until this proof passes
+live; the plugin API and package format stay deferred to Phase 3. Read
 inheritance remains `a6087db`; this Phase 2b proof is the companion commit in
 this slice.
 
-**Live Linux result: unknown; the proof did not run on this host.** No Linux
+**Live Linux result: deferred and unknown; the proof did not run on this
+host.** No Linux
 x86-64 runner is available (no WSL distribution, no container runtime, and the
 configured remote host is unreachable), so there is no exit status, artifact
 digest, `PROVEN` line, or artifact claim. The selected test count is one
@@ -1990,7 +1992,7 @@ remain unverified: artifact produced, input digests unchanged, input-write
 denial, undeclared-file read denial, host-control reachability, confined TCP
 denial, and the build under the supervisor. The existing Linux-target
 `needless_return` in `module/host.rs` was fixed (same identity comparison) so
-the prepared CI step is reachable; it was not triggered from this host.
+the deferred CI steps are reachable; neither was triggered from this host.
 Non-Linux hosts record the unrun state through
 `phase_2b_live_build_proof_is_unrun_unknown_on_this_platform`.
 

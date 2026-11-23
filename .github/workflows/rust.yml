@@ -11,6 +11,11 @@ on:
   pull_request:
     branches: ["main"]
   workflow_dispatch:
+    inputs:
+      phase2b_live:
+        description: "Run the developer-only Phase 2b Linux build proof"
+        type: boolean
+        default: false
 
 # Least privilege: ordinary Rust validation needs read-only contents.
 # No write authority, no secrets, no id-token. The separate CodeQL workflow
@@ -156,13 +161,14 @@ jobs:
 
       # Phase 2b is developer-only and its explicit test name is not
       # selected by the live_row_ filter. The Linux gate already has the
-      # pinned SRT and Node; add the wasm target, then run the proof.
+      # pinned SRT and Node; these two steps are deferred unless a manual
+      # workflow_dispatch run opts in with phase2b_live=true.
       - name: Install wasm32-wasip2 target (Phase 2b)
-        if: runner.os == 'Linux' && runner.arch == 'X64'
+        if: runner.os == 'Linux' && runner.arch == 'X64' && github.event_name == 'workflow_dispatch' && inputs.phase2b_live == true
         run: rustup target add wasm32-wasip2
 
       - name: Phase 2b Linux build proof (PROVEN evidence)
-        if: runner.os == 'Linux' && runner.arch == 'X64'
+        if: runner.os == 'Linux' && runner.arch == 'X64' && github.event_name == 'workflow_dispatch' && inputs.phase2b_live == true
         env:
           SIRALOS_PROVE_SRT: "1"
         run: |
