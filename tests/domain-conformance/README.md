@@ -66,9 +66,9 @@ The first build proof targets Linux x86-64 and builds this guest for
 `live_phase_2b_linux_build_proof` in
 `crates/siralos-adapters/src/process/enforcing_backend/tests.rs`. It is
 Linux x86-64-only and `#[ignore]`d; run it with `SIRALOS_PROVE_SRT=1`,
-`srt@0.0.70` on `PATH`, the `wasm32-wasip2` target installed, Node.js for the
-loopback probe, and a cargo registry available for the pre-run `cargo vendor`
-staging step:
+`srt@0.0.70` on `PATH`, the `wasm32-wasip2` target installed, Node.js (resolved
+from the host `PATH` and granted explicitly) for the direct TCP probe, and a
+cargo registry available for the pre-run `cargo vendor` staging step:
 
 ```text
 cargo test --locked -p siralos-adapters --lib \
@@ -88,12 +88,14 @@ cargo build --locked --offline --release --target wasm32-wasip2 \
 ```
 
 It proves a fresh artifact in the output root, an unchanged input digest, a
-denied write to a disposable input, a denied read of an undeclared fixture
-file, and a denied loopback connect to a host listener. The existing live
-timeout/cancel rows remain the supervisor coverage; this test does not
-duplicate them. The product build route remains unavailable until this proof
-passes on a live Linux runner. The plugin API and package format remain
-Phase 3 work.
+denied write to a disposable input, and a denied read of an undeclared fixture
+file. The network check is one direct TCP connect: a host control proves the
+same Node binary and script reach a disposable listener, then the confined run
+must print `DENIED`. Missing Node, supervisor errors, and inconclusive output
+fail the selected proof. The existing live timeout/cancel rows remain the
+supervisor coverage; this test does not duplicate them. The product build route
+remains unavailable until this proof passes on a live Linux runner. The plugin
+API and package format remain Phase 3 work.
 
 Status on the current Windows host: **runnable test present; live result
 unknown** because no Linux x86-64 runner is available. No artifact or digest

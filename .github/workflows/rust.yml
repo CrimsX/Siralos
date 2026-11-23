@@ -154,6 +154,21 @@ jobs:
           cargo test -p siralos-adapters --lib --all-features --locked \
             -- --ignored live_row_
 
+      # Phase 2b is developer-only and its explicit test name is not
+      # selected by the live_row_ filter. The Linux gate already has the
+      # pinned SRT and Node; add the wasm target, then run the proof.
+      - name: Install wasm32-wasip2 target (Phase 2b)
+        if: runner.os == 'Linux' && runner.arch == 'X64'
+        run: rustup target add wasm32-wasip2
+
+      - name: Phase 2b Linux build proof (PROVEN evidence)
+        if: runner.os == 'Linux' && runner.arch == 'X64'
+        env:
+          SIRALOS_PROVE_SRT: "1"
+        run: |
+          cargo test --locked -p siralos-adapters --lib \
+            live_phase_2b_linux_build_proof -- --ignored --nocapture
+
       - name: CLI identity and help (default features)
         run: |
           cargo run --locked --bin siralos -- --version

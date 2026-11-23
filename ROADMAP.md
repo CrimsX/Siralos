@@ -1955,31 +1955,40 @@ Host-supplied Cargo environment through `run_srt_with_env`; then runs
 `cargo build --locked --offline --release --target wasm32-wasip2
 --manifest-path repo/tests/domain-conformance/guest/Cargo.toml`. It checks a
 fresh artifact, an unchanged input digest, a denied write to a disposable
-input, a denied read of an undeclared fixture file, and a denied loopback
-connect to a host listener. The existing live timeout/cancel rows remain the
-supervisor coverage; the proof does not duplicate them. The test is
-`#[ignore]`d and Linux x86-64 only, selected with
+input, and a denied read of an undeclared fixture file. The network check is
+one direct TCP connect, not an HTTP fetch: a host control proves the resolved
+Node binary and script reach a disposable listener, then the confined run must
+print `DENIED`. Node is resolved from the host `PATH` before the controlled
+environment replaces it, granted through an explicit read root, and passed to
+the pinned srt launcher and probe by absolute path. Missing Node, supervisor
+errors, and inconclusive output fail the selected proof. The existing live
+timeout/cancel rows remain the supervisor coverage; the proof does not
+duplicate them. The test is `#[ignore]`d and Linux x86-64 only, selected with
 `cargo test --locked -p siralos-adapters --lib
-live_phase_2b_linux_build_proof -- --ignored` under `SIRALOS_PROVE_SRT=1`,
-`srt@0.0.70`, the `wasm32-wasip2` target, Node.js for the loopback probe, and a
-cargo registry for the pre-run vendor step. A selected run fails if any
-prerequisite or check is missing; only the non-Linux inventory test prints
-`UNKNOWN`. The product build route remains unavailable until this proof passes
-live; the plugin API and package format stay deferred to Phase 3. Read
+live_phase_2b_linux_build_proof -- --ignored --nocapture` under
+`SIRALOS_PROVE_SRT=1`, `srt@0.0.70`, the `wasm32-wasip2` target, Node.js, and a
+cargo registry for the pre-run vendor step. The Linux CI gate now installs the
+wasm target and selects this test explicitly because the `live_row_` filter
+does not match it. The product build route remains unavailable until this proof
+passes live; the plugin API and package format stay deferred to Phase 3. Read
 inheritance remains `a6087db`; this Phase 2b proof is the companion commit in
 this slice.
 
 **Live Linux result: unknown; the proof did not run on this host.** No Linux
 x86-64 runner is available (no WSL distribution, no container runtime, and the
 configured remote host is unreachable), so there is no exit status, artifact
-digest, `PROVEN` line, or artifact claim. What did run here: the Windows
-`npm run check` gate (including the portable
-`phase_2b_proof_inputs_are_pinned` input/lock/toolchain check) and a
+digest, `PROVEN` line, or artifact claim. The selected test count is one
+(`live_phase_2b_linux_build_proof`); executed here: zero. Exit status, host
+control, confined TCP outcome, and artifact SHA-256 are all unknown. What did
+run here: the Windows `npm run check` gate (including the portable
+`phase_2b_proof_inputs_are_pinned` input/toolchain check; the offline locked
+build, not a lockfile substring, verifies the dependency lock) and a
 Linux-target `cargo check --tests` of `siralos-adapters` (type-check only
-under a local cross-compiler shim, not execution evidence). The live criteria remain unverified: artifact produced,
-input digests unchanged, input-write denial, undeclared-file read denial,
-loopback connect denial, and the build under the supervisor. Non-Linux hosts
-record the unrun state through
+under a local cross-compiler shim, not execution evidence). The live criteria
+remain unverified: artifact produced, input digests unchanged, input-write
+denial, undeclared-file read denial, host-control reachability, confined TCP
+denial, and the build under the supervisor. The CI gate step is prepared but
+was not triggered from this host. Non-Linux hosts record the unrun state through
 `phase_2b_live_build_proof_is_unrun_unknown_on_this_platform`.
 
 _Verification._ `npm run check` passes end to end on this tree (siralos-adapters

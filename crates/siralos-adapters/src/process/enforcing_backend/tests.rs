@@ -86,13 +86,6 @@ fn phase_2b_proof_inputs_are_pinned() {
             required.display()
         );
     }
-    let lock =
-        std::fs::read_to_string(guest.join("Cargo.lock")).expect("guest lock");
-    assert!(
-        lock.contains("name = \"wit-bindgen\"")
-            && lock.contains("version = \"0.55.0\""),
-        "the proof lock must pin wit-bindgen 0.55.0"
-    );
     let toolchain =
         std::fs::read_to_string(repository.join("rust-toolchain.toml"))
             .expect("pinned toolchain");
@@ -567,6 +560,82 @@ fn live_row_cancel_kills() {
     let _ = std::fs::remove_dir_all(&workdir);
 }
 
+/// Resolve Node before any sandbox PATH replacement. The live flow needs the
+/// real runner binary (the srt launcher and the TCP probe), not just a name
+/// that happens to be visible in the confined environment.
+#[cfg(unix)]
+fn resolve_node() -> Option<std::path::PathBuf> {
+    let path = std::env::var_os("PATH")?;
+    std::env::split_paths(&path)
+        .map(|directory| directory.join("node"))
+        .find(|candidate| candidate.is_file())
+}
+
+/// One direct TCP-connect probe. No HTTP stack: a successful connect prints
+/// `CONNECTED`; a timeout or error prints `DENIED`.
+#[cfg(unix)]
+fn write_tcp_probe_script(
+    directory: &std::path::Path,
+    port: u16,
+) -> std::path::PathBuf {
+    let script = directory.join("tcp-connect-probe.js");
+    std::fs::write(
+        &script,
+        format!(
+            "const net = require('net');\n\
+             const socket = net.connect({{ host: '127.0.0.1', port: {port} }});\n\
+             const finish = (mark) => {{ console.log(mark); socket.destroy(); process.exit(0); }};\n\
+             socket.setTimeout(3000, () => finish('DENIED'));\n\
+             socket.on('connect', () => finish('CONNECTED'));\n\
+             socket.on('error', () => finish('DENIED'));\n"
+        ),
+    )
+    .expect("TCP probe script");
+    script
+}
+
+/// Host control: the same Node binary and script must reach the listener
+/// without the supervisor. A failing control fails the probe.
+#[cfg(unix)]
+fn run_host_tcp_probe(
+    node: &std::path::Path,
+    script: &std::path::Path,
+) -> Result<String, String> {
+    let output = std::process::Command::new(node)
+        .arg(script)
+        .output()
+        .map_err(|error| format!("host TCP control could not run: {error}"))?;
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+/// Settings for the direct TCP row: the workdir and Node's own directory are
+/// read-only grants; the workdir is writable for the script/side effects.
+#[cfg(unix)]
+fn loopback_settings(
+    workdir: &std::path::Path,
+    node: &std::path::Path,
+) -> serde_json::Value {
+    let mut read = vec![workdir.to_string_lossy().into_owned()];
+    if let Some(parent) = node.parent() {
+        read.push(parent.to_string_lossy().into_owned());
+    }
+    read.sort();
+    read.dedup();
+    serde_json::json!({
+        "network": {
+            "allowedDomains": [],
+            "deniedDomains": ["*"],
+            "strictAllowlist": true,
+        },
+        "filesystem": {
+            "denyRead": ["/"],
+            "allowRead": read,
+            "allowWrite": [workdir.to_string_lossy().into_owned()],
+            "denyWrite": ["/"],
+        },
+    })
+}
+
 #[cfg(unix)]
 #[ignore = "live row: run with --ignored, SIRALOS_PROVE_SRT=1, srt@0.0.70 on PATH"]
 #[test]
@@ -574,49 +643,44 @@ fn live_row_loopback_connect_is_denied() {
     let backend = require_live_backend();
     let workdir = live_workdir("network");
     let token = CancellationToken::new();
-    // Tooling gate: the row needs a connect primitive inside the
-    // sandbox. Absent tooling is UNKNOWN (recorded), never a
-    // pass claimed on settings alone.
-    let probe = backend
-        .execute(
-            &row_command(&workdir, "sh", "command -v node"),
-            &row_limits(15_000),
-            token.signal(),
-        )
-        .expect("tooling probe runs");
-    let tooling = String::from_utf8_lossy(&probe.stdout);
-    if !tooling.contains("node") {
-        eprintln!("UNKNOWN live_row_loopback: no node in sandbox");
+    let Some(node) = resolve_node() else {
+        eprintln!("UNKNOWN live_row_loopback: node is not on the host PATH");
         let _ = std::fs::remove_dir_all(&workdir);
         return;
-    }
-    // The listener proves the port is reachable: a failure to
-    // connect is then denial, not refusal.
+    };
     let listener =
         std::net::TcpListener::bind("127.0.0.1:0").expect("listener");
     let port = listener.local_addr().expect("port").port();
-    let script = workdir.join("connect.js");
-    std::fs::write(
-        &script,
-        format!(
-            "fetch('http://127.0.0.1:{port}/',\
-             {{signal:AbortSignal.timeout(5000)}})\
-             .then(r=>console.log('CONNECTED:'+r.status))\
-             .catch(()=>console.log('DENIED'))"
-        ),
+    let script = write_tcp_probe_script(&workdir, port);
+    let host = match run_host_tcp_probe(&node, &script) {
+        Ok(text) => text,
+        Err(reason) => {
+            eprintln!("UNKNOWN live_row_loopback: {reason}");
+            let _ = std::fs::remove_dir_all(&workdir);
+            return;
+        }
+    };
+    if !host.contains("CONNECTED") {
+        eprintln!("UNKNOWN live_row_loopback: host control: {host:?}");
+        let _ = std::fs::remove_dir_all(&workdir);
+        return;
+    }
+    let settings = loopback_settings(&workdir, &node);
+    let argv = vec![
+        node.to_string_lossy().into_owned(),
+        script.to_string_lossy().into_owned(),
+    ];
+    let run = run_srt(
+        &backend.binary().expect("proven backend resolves"),
+        &settings,
+        &argv,
+        &workdir,
+        &row_limits(15_000),
+        token.signal(),
     )
-    .expect("script");
-    let quoted = shell_quote(&script);
-    let word = format!("node {quoted}");
-    let outcome = backend
-        .execute(
-            &row_command(&workdir, "sh", &word),
-            &row_limits(15_000),
-            token.signal(),
-        )
-        .expect("network row runs");
+    .expect("network row runs");
     drop(listener);
-    let text = String::from_utf8_lossy(&outcome.stdout);
+    let text = String::from_utf8_lossy(&run.stdout);
     assert!(
         !text.contains("CONNECTED"),
         "loopback connected: network denial broken: {text:?}"
@@ -821,6 +885,7 @@ fn phase2b_settings(
     input: &std::path::Path,
     output: &std::path::Path,
     sysroot: &std::path::Path,
+    node: &std::path::Path,
 ) -> serde_json::Value {
     // System read roots are declared Host inputs for the compiler/runtime;
     // the project input root is read-only and the output root is the only
@@ -829,6 +894,9 @@ fn phase2b_settings(
         .iter()
         .map(|path| path.to_string_lossy().into_owned())
         .collect();
+    if let Some(parent) = node.parent() {
+        read.push(parent.to_string_lossy().into_owned());
+    }
     for root in ["/usr", "/lib", "/lib64", "/bin", "/sbin", "/etc/ld.so.cache"]
     {
         if std::path::Path::new(root).exists() {
@@ -836,6 +904,7 @@ fn phase2b_settings(
         }
     }
     read.sort();
+    read.dedup();
     let write = vec![output.to_string_lossy().into_owned()];
     serde_json::json!({
         "network": {
@@ -973,6 +1042,10 @@ fn live_phase_2b_linux_build_proof() {
             panic!("phase2b_linux_build_proof: cargo config failed: {error}")
         });
 
+    let node = resolve_node().unwrap_or_else(|| {
+        panic!("phase2b_linux_build_proof: node is required for the TCP probe")
+    });
+    let node_dir = node.parent().expect("resolved node has a parent");
     let home = output.join("home");
     let cargo_home = output.join("cargo-home");
     let tmp = output.join("tmp");
@@ -985,7 +1058,11 @@ fn live_phase_2b_linux_build_proof() {
     let env = vec![
         (
             "PATH".to_owned(),
-            format!("{}/bin:/usr/local/bin:/usr/bin:/bin", sysroot.display()),
+            format!(
+                "{}/bin:{}:/usr/local/bin:/usr/bin:/bin",
+                sysroot.display(),
+                node_dir.display()
+            ),
         ),
         ("HOME".to_owned(), home.to_string_lossy().into_owned()),
         ("TMPDIR".to_owned(), tmp.to_string_lossy().into_owned()),
@@ -994,7 +1071,7 @@ fn live_phase_2b_linux_build_proof() {
         ("CARGO_NET_OFFLINE".to_owned(), "true".to_owned()),
         ("RUST_BACKTRACE".to_owned(), "0".to_owned()),
     ];
-    let settings = phase2b_settings(&input, &output, &sysroot);
+    let settings = phase2b_settings(&input, &output, &sysroot, &node);
     let before = phase2b_tree_digest(&input).unwrap_or_else(|error| {
         panic!("phase2b_linux_build_proof: input digest failed: {error}")
     });
@@ -1100,43 +1177,32 @@ fn live_phase_2b_linux_build_proof() {
     let listener =
         std::net::TcpListener::bind("127.0.0.1:0").expect("listener");
     let port = listener.local_addr().expect("port").port();
-    let script = output.join("connect.js");
-    std::fs::write(
-        &script,
-        format!(
-            "fetch('http://127.0.0.1:{port}/',\
-             {{signal:AbortSignal.timeout(5000)}})\
-             .then(r=>console.log('CONNECTED:'+r.status))\
-             .catch(()=>console.log('DENIED'))"
-        ),
-    )
-    .expect("connect script");
-    let node_probe = run_srt_with_env(
-        &binary,
-        &settings,
-        &["sh".to_owned(), "-c".to_owned(), "command -v node".to_owned()],
-        &input,
-        &row_limits(15_000),
-        token.signal(),
-        &env,
-    )
-    .expect("node probe runs");
-    let node_text = String::from_utf8_lossy(&node_probe.stdout);
+    let script = write_tcp_probe_script(&output, port);
+    let host = run_host_tcp_probe(&node, &script).unwrap_or_else(|reason| {
+        panic!("phase2b_linux_build_proof: {reason}")
+    });
     assert!(
-        node_text.contains("node"),
-        "phase2b_linux_build_proof: node is required for the loopback probe"
+        host.contains("CONNECTED"),
+        "phase2b_linux_build_proof: host TCP control did not reach the \
+         listener: {host:?}"
     );
-    let connect_word = format!("node {}", shell_quote(&script));
     let connect = run_srt_with_env(
         &binary,
         &settings,
-        &["sh".to_owned(), "-c".to_owned(), connect_word],
+        &[
+            node.to_string_lossy().into_owned(),
+            script.to_string_lossy().into_owned(),
+        ],
         &input,
         &row_limits(15_000),
         token.signal(),
         &env,
     )
-    .expect("loopback probe runs");
+    .unwrap_or_else(|fault| {
+        panic!(
+            "phase2b_linux_build_proof: TCP probe supervisor fault: {fault:?}"
+        )
+    });
     let connect_text = String::from_utf8_lossy(&connect.stdout);
     drop(listener);
     assert!(
