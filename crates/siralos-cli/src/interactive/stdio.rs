@@ -10,12 +10,12 @@ use super::{
     apply_provider_remove_confirmation_at, compose_session, drain_events,
     execute_ui_remove, io, is_unknown_slash_command,
     load_workspace_profile_snapshot, model_listing_diagnostic,
-    model_listing_gate, modules_report, parse_slash_command,
-    read_approval_via_input_queue, render_context_segment,
-    render_evolve_lines, render_model_line, render_provider_line,
-    render_startup_notices, render_tools_segment, render_ui_list_text,
-    render_ui_preview_text, safe_alias_for_display, sanitize_for_display,
-    slash_command_catalog, verify_session_lock,
+    model_listing_gate, parse_slash_command, read_approval_via_input_queue,
+    render_context_segment, render_evolve_lines, render_model_line,
+    render_modules, render_provider_line, render_startup_notices,
+    render_tools_segment, render_ui_list_text, render_ui_preview_text,
+    safe_alias_for_display, sanitize_for_display, slash_command_catalog,
+    verify_session_lock,
 };
 /// Run the default interactive session over process stdin/stdout.
 pub fn run_interactive_stdio() -> Result<(), InteractiveError> {
@@ -274,9 +274,6 @@ where
                     &mut session.hosts,
                     &mut session.hostless,
                     &mut session.manifests,
-                    session.scoped,
-                    session.scoped_module.as_ref(),
-                    session.scoped_lock.as_ref(),
                     &session.effective_policy,
                     session.context_control.as_ref(),
                     session.applied_provider.as_deref(),
@@ -393,9 +390,6 @@ pub(super) fn dispatch_stdio_command<P, W, R>(
     hosts: &mut BTreeMap<String, ModuleHost>,
     hostless: &mut BTreeMap<String, ModuleLifecycle>,
     manifests: &mut BTreeMap<String, ModuleManifest>,
-    scoped: bool,
-    scoped_module: Option<&siralos_adapters::module::ModuleRecord>,
-    scoped_lock: Option<&siralos_core::composition::LockVerificationDecision>,
     effective_policy: &super::EffectiveRunPolicy,
     context_control: Option<&ContextPolicy>,
     provider: Option<&str>,
@@ -430,15 +424,8 @@ where
                 .map_err(InteractiveError::Io)?;
         }
         SlashCommand::Modules => {
-            // A scoped session renders its startup-resolved record, never the
-            // declaration currently on disk.
-            let rendered = modules_report(
-                scoped,
-                workspace_root,
-                scoped_module,
-                scoped_lock,
-            );
-            let rendered = sanitize_for_display(&rendered);
+            let rendered =
+                sanitize_for_display(&render_modules(workspace_root));
             writer
                 .borrow_mut()
                 .write_all(rendered.as_bytes())

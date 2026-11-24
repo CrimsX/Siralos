@@ -980,6 +980,52 @@ activation (startup and `/rebuild`); the scoped session retains the resolved
 deferred; controlled source builds and lock-format migration remain separate
 milestones.
 
+**Phase 5 acceptance (Windows, 2026-11-23).** Removed the unreachable scoped
+`/modules` arguments and branch from stdio; the TUI worker report remains the
+scoped display path. ADR 0040 now distinguishes the ordinary declaration view
+from the scoped active-module report. The Phase 0 `note.txt` workload was
+reused on the current `--stdio` path with the local scripted provider: the
+normal turn (selected `baseline` skill) carried `Selected skills: baseline`
+metadata and no body at 5,221 → 5,656 request bytes, while the explicit
+`/skill baseline Read note.txt and return its exact text.` turn carried the
+same metadata plus the 44-byte body with its digest and delimiters at
+5,462 → 5,897 bytes (a 241-byte first-round delta). Both completed one `read`
+round and returned `needle in hay` in the tool result and final answer. Phase 0
+recorded 6,373 → 6,808 bytes for its selected-skill variant and had no
+explicit-body run; the current run is 1,152 bytes smaller. The comparison is
+directional, not byte-equal: the Phase 0 baseline registered seven tools
+(`workspace_list`, `workspace_read`, `workspace_search`, `read`, `write`,
+`edit`, `bash`), while the current surface advertises six (`workspace_read`
+was removed in Phase 1), and the provider/model names, system guidance, and
+request framing differ (current request keys include `prompt_cache_key` and
+`stream_options`; the tool schema is 3,325 bytes and the system guidance
+1,645 bytes). The smaller request is therefore consistent with the removed
+tool and framing changes, not with a larger surface.
+
+In a scoped `--permissions` session, two reads of `note.txt` with an on-disk
+edit between them left the newest tool result carrying
+`BETA-MARKER changed content` and SHA-256
+`c547dea6dc527e32189533fc664e953f8c24a7cf11494e7f1c39e296c41b9c76`, while the
+earlier result carried the initial alpha content. Reopening `/permissions` and
+denying `note.txt` produced `Read permissions applied: 1 item(s) denied;
+fresh Read-only conversation (Edit and commands off)`. The fresh request
+contained only system and user roles, carried neither the alpha/beta content
+nor the `c1`/`c2` tool results, and the next read was refused with
+`Path is denied by the Host read policy.` The scoped schema was the five
+read-only tools (no write/edit/bash).
+
+Bounded history and oversized requests reuse the recorded four
+47,000-byte-read evidence in this ledger: 195,110 → 100,086 request bytes with
+`read-3`/`read-4` retained and eight earlier items dropped at 24,771 estimated
+tokens, and an oversized active turn blocked with the hard-limit message while
+the following small turn completed. No gap was demonstrated in that evidence,
+so this slice did not change the context path. **Unmet:** explicit bounded
+compaction (a derived summary replacing older turns) remains unimplemented, so
+failed or cancelled compaction cannot be exercised yet. Paired-history
+retention, permission filtering, stale-source re-reads, denial, and the fresh
+conversation after `/permissions` all passed. Linux verification remains
+deferred.
+
 The differential gate is no longer blocked. `harness/Cargo.lock` was stale
 against the product lock (it predated the adapters' `libc` target dependency),
 so `--locked` refused to build the harness and every differential result was

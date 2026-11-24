@@ -82,8 +82,10 @@ declarations and reconciles the live session.
 - Startup reports failures as existing startup notices and continues.
 - `/rebuild` applies module declarations only. It never re-reads or applies
   `[profile]`, never edits `siralos.toml`, and never writes `siralos.lock`.
-- `/modules` remains a read-only declaration list. Live lifecycle status in
-  the TUI is deferred.
+- `/modules` remains a read-only declaration list in an ordinary session; live
+  lifecycle status for generic modules in the TUI is deferred. A scoped
+  session with an approved prebuilt record reports that retained record and
+  its advisory lock (see the §2.4 amendment).
 
 The product command catalog adds `/rebuild` and removes the three imperative
 commands. The frozen `siralos-core::commands` replay vocabulary and
@@ -153,6 +155,13 @@ linkage are validated once before registration. `profileApproval` continues to
 exclude `[modules.<id>]` and never authorizes this artifact. The approval is
 evaluated at startup; adding or removing it takes effect at the next start.
 
+`/modules` has two views under this model: an ordinary session lists the
+current `[modules.<id>]` declarations and makes no live-lifecycle claim, while
+a scoped session that activated an approved prebuilt record reports that
+retained record and its advisory startup lock instead of re-reading the
+declaration. A declaration edit therefore cannot change what the scoped session
+reports as active.
+
 ### 2.5 Deprecated `[profile] modules`
 
 The field is accepted so old files do not become syntax errors, but it has no
@@ -190,9 +199,11 @@ Declarative application adds no authority.
   if they used the legacy whole-file digest.
 - The in-memory registry is not persisted separately. It is reconstructed on
   every session and rebuilt on demand.
-- Live module lifecycle status in `/modules` remains future work; the view
-  is intentionally honest about declarations rather than guessing runtime
-  state.
+- Live module lifecycle status in `/modules` remains future work for ordinary
+  declarations; the view is intentionally honest about declarations rather
+  than guessing runtime state. A scoped session with an approved prebuilt
+  record reports that retained record and its advisory lock (see the §2.4
+  amendment).
 
 ## 5. Non-goals
 
