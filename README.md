@@ -246,10 +246,11 @@ Editing the profile's authority-bearing fields does. Selecting the prebuilt
 without it the tool is left out of the session. Compute that digest from the
 component file yourself (for example `Get-FileHash <component> -Algorithm
 SHA256` on Windows) rather than copying the workspace manifest, so the approval
-records bytes you verified out of band. The startup message prints the first 16
-characters of the digest it wanted; compare those against the value you computed
-instead of copying what is on screen. Existing whole-file approvals remain valid
-until the first module edit; after that, regenerate with `--profile-digest`.
+records bytes you verified out of band. For `profileApproval`, the startup
+message prints the first 16 characters of the digest it wanted; compare those
+against the value you computed instead of copying what is on screen. Existing
+whole-file approvals remain valid until the first module edit; after that,
+regenerate with `--profile-digest`.
 `/reload` re-reads the trusted file, so a changed profile approval does not need
 a restart; adding or removing `moduleApproval` takes effect at the next start.
 
@@ -269,9 +270,11 @@ The manifest id must match the table id, and the manifest and any named
 component are still verified against the manifest digest. At session startup,
 and whenever you run `/rebuild`, the Host reads every declaration, stages
 changes before touching the old module, and reports per-module failures without
-blocking the session. `/modules` lists the declarations; it does not claim live
-lifecycle state. Startup activation runs a component's guest `bind` with an
-empty Host authority, so a module cannot grant itself a capability.
+blocking the session. In an ordinary session `/modules` lists the declarations;
+it does not claim live lifecycle state. A scoped session with an approved
+prebuilt outline instead reports the record it activated and the advisory lock
+it verified at startup. Startup activation runs a component's guest `bind` with
+an empty Host authority, so a module cannot grant itself a capability.
 
 `/rebuild` applies module declarations only. It never re-applies `[profile]`,
 never edits `siralos.toml`, and never writes `siralos.lock`. Lock files, when

@@ -5987,6 +5987,85 @@ fn write_component_module(root: &Path, id: &str) -> String {
     digest
 }
 
+fn write_outline_component_module(root: &Path, id: &str) -> String {
+    let folder = root.join("modules").join(id);
+    create_dir_all(&folder).expect("module folder");
+    let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/domain-conformance/fixtures/conformance-module.component.wasm");
+    let bytes = std::fs::read(&fixture).expect("fixture");
+    let digest = siralos_core::identity::sha256_hex(&bytes);
+    write(folder.join("module.component.wasm"), &bytes).expect("component");
+    write(
+        folder.join("module-manifest.toml"),
+        format!(
+            "id = \"{id}\"\ndigest = \"{digest}\"\nabi = \"{}\"\ncomponent = \"module.component.wasm\"\n",
+            siralos_adapters::module::RUST_OUTLINE_ABI
+        ),
+    )
+    .expect("manifest");
+    digest
+}
+
+#[test]
+fn declarative_apply_rejects_the_reserved_outline_abi_before_activation() {
+    let root = temporary_directory("declarative-outline-reserved");
+    let digest = write_outline_component_module(&root, "rust-outline");
+    write(
+        root.join("siralos.toml"),
+        format!(
+            "[modules.rust-outline]\npath = \"modules/rust-outline\"\ndigest = \"sha256:{digest}\"\n"
+        ),
+    )
+    .expect("declaration");
+    let mut hosts = std::collections::BTreeMap::new();
+    let mut hostless = std::collections::BTreeMap::new();
+    let mut manifests = std::collections::BTreeMap::new();
+    let outcome = super::apply_declared_modules(
+        &root,
+        &mut hosts,
+        &mut hostless,
+        &mut manifests,
+    );
+    assert_eq!(outcome.declared, 1, "{outcome:?}");
+    assert_eq!(outcome.applied, 0, "{outcome:?}");
+    assert!(outcome.records.is_empty(), "{outcome:?}");
+    assert!(hosts.is_empty(), "{outcome:?}");
+    assert!(hostless.is_empty(), "{outcome:?}");
+    assert!(manifests.is_empty(), "{outcome:?}");
+    let failures = outcome.failures.join("\n");
+    assert!(
+        failures.contains("reserved for the approved scoped loader"),
+        "{failures}"
+    );
+
+    // Ordering: a digest mismatch must fail at resolution, not at the
+    // reserved-ABI check. This would flip if the check moved earlier.
+    write(
+        root.join("siralos.toml"),
+        format!(
+            "[modules.rust-outline]\npath = \"modules/rust-outline\"\ndigest = \"sha256:{}\"\n",
+            "0".repeat(64)
+        ),
+    )
+    .expect("mismatched declaration");
+    let mut hosts = std::collections::BTreeMap::new();
+    let mut hostless = std::collections::BTreeMap::new();
+    let mut manifests = std::collections::BTreeMap::new();
+    let mismatched = super::apply_declared_modules(
+        &root,
+        &mut hosts,
+        &mut hostless,
+        &mut manifests,
+    );
+    let failures = mismatched.failures.join("\n");
+    assert!(failures.contains("not resolved"), "{failures}");
+    assert!(
+        !failures.contains("reserved for the approved scoped loader"),
+        "{failures}"
+    );
+    let _ = remove_dir_all(root);
+}
+
 #[test]
 fn declarative_apply_installs_enables_and_removes_spec_only() {
     use siralos_core::module::lifecycle::LifecycleState;
@@ -6699,6 +6778,9 @@ fn dispatch_prompt(
         &mut hosts,
         &mut hostless,
         &mut manifests,
+        false,
+        None,
+        None,
         &effective,
         None,
         None,
@@ -8559,6 +8641,105 @@ mod scoped_read_permissions {
         )
         .expect("scoped composition");
         let _ = remove_dir_all(root);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn scoped_modules_render_from_session_state() {
+        use siralos_core::composition::{
+            LockVerificationDecision, LockVerificationOutcome,
+        };
+        let record = siralos_adapters::module::ModuleRecord {
+            id: "rust-outline".to_owned(),
+            path: "plugins/rust-outline".to_owned(),
+            digest: format!("sha256:{}", "a".repeat(64)),
+        };
+        let lock = LockVerificationDecision {
+            outcome: LockVerificationOutcome::Current,
+            reason: None,
+        };
+        let rendered = super::super::modules_report(
+            true,
+            Path::new("."),
+            Some(&record),
+            Some(&lock),
+        );
+        assert!(rendered.contains("Modules active (session):"), "{rendered}");
+        assert!(rendered.contains("rust-outline"), "{rendered}");
+        assert!(rendered.contains("plugins/rust-outline"), "{rendered}");
+        assert!(rendered.contains("lock: current (advisory)"), "{rendered}");
+
+        let empty =
+            super::super::modules_report(true, Path::new("."), None, None);
+        assert_eq!(empty, "read-scope session: no modules are loaded\n");
+
+        let sensitive = siralos_adapters::module::ModuleRecord {
+            id: "token-outline".to_owned(),
+            path: "secret/plugins".to_owned(),
+            digest: format!("sha256:{}", "b".repeat(64)),
+        };
+        let redacted = super::super::modules_report(
+            true,
+            Path::new("."),
+            Some(&sensitive),
+            Some(&lock),
+        );
+        assert!(!redacted.contains("token-outline"), "{redacted}");
+        assert!(!redacted.contains("secret/plugins"), "{redacted}");
+        assert!(redacted.contains("[REDACTED]"), "{redacted}");
+
+        let root = temporary_directory("scoped-modules-ordinary");
+        let ordinary = super::super::modules_report(false, &root, None, None);
+        assert!(ordinary.contains("No modules declared."), "{ordinary}");
+        let _ = remove_dir_all(root);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "developer-only: writes siralos.lock for a staged workspace (SIRALOS_LOCK_ROOT)"]
+    fn stage_portable_workspace_lock() {
+        let root = PathBuf::from(
+            std::env::var("SIRALOS_LOCK_ROOT")
+                .expect("SIRALOS_LOCK_ROOT must name the staged workspace"),
+        );
+        let snapshot = super::super::load_workspace_profile_snapshot(&root);
+        let approval =
+            super::super::profile_approval_digest_for_workspace(&root).ok();
+        let loaded = super::super::approve_workspace_profile(
+            &snapshot,
+            approval.as_deref(),
+        );
+        let effective = super::super::declare_and_compose_profile(
+            &loaded,
+            &super::super::session::composed_host_rules(true),
+        );
+        let loaded_declarations =
+            siralos_adapters::module::load_module_declarations(&root)
+                .expect("declarations");
+        let records: Vec<_> = loaded_declarations
+            .declarations
+            .iter()
+            .map(|declaration| {
+                siralos_adapters::module::resolve_module_declaration(
+                    &root,
+                    declaration,
+                )
+                .expect("resolved declaration")
+                .record
+            })
+            .collect();
+        let lock =
+            super::super::profile::current_session_lock(&effective, &records)
+                .expect("current lock");
+        siralos_adapters::lockfile::write_workspace_lock(&root, &lock)
+            .expect("write lock");
+        let decision =
+            super::super::verify_session_lock(&root, &effective, &records);
+        assert_eq!(
+            decision.outcome,
+            siralos_core::composition::LockVerificationOutcome::Current,
+            "{decision:?}"
+        );
     }
 
     #[cfg(windows)]

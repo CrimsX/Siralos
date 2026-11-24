@@ -312,14 +312,22 @@ pub(super) fn dispatch_tui_command(
             render_answer(answer, sink)?;
         }
         SlashCommand::Modules => {
-            // Display only, and the workspace root is frontend state (R1), so
-            // this stays a local render. A scoped read session loaded no
-            // module declarations, and this display path must not read them.
+            // Display only. A scoped session owns the resolved module record
+            // and its startup lock decision, so the worker renders it; the
+            // local path must not re-read declarations the session did not
+            // apply.
             if scoped {
-                let rendered = sanitize_for_display(
-                    "read-scope session: no modules are loaded\n",
-                );
-                let _ = sink.write_all(rendered.as_bytes());
+                let answer = ask_worker(
+                    worker,
+                    sink,
+                    state,
+                    pane,
+                    progress,
+                    reasoning,
+                    WorkerCommand::ModulesReport,
+                    Until::Answer,
+                )?;
+                render_answer(answer, sink)?;
             } else {
                 let rendered =
                     sanitize_for_display(&render_modules(workspace_root));

@@ -70,35 +70,15 @@ fn profile_error(
 /// the session lock covers AUTHORITY identity (effective policy, modules);
 /// provider/model/endpoint are routing configuration set by the workspace
 /// owner and intentionally do not drift the lock.
+///
+/// An effective-policy evidence failure is reported as an untrusted lock
+/// rather than silently dropping the profile digest from the comparison.
 pub(super) fn verify_session_lock(
     workspace_root: &Path,
     effective: &EffectiveRunPolicy,
     records: &[siralos_adapters::module::ModuleRecord],
 ) -> LockVerificationDecision {
-    let lock_profile_digest: Option<String> =
-        if effective.applied_profile.is_some() {
-            create_effective_policy_evidence(effective)
-                .ok()
-                .map(|evidence| evidence.effective_digest)
-        } else {
-            None
-        };
-    let lock_identities: Vec<LockModuleIdentity> = records
-        .iter()
-        .map(|record| LockModuleIdentity {
-            id: record.id.clone(),
-            path: record.path.clone(),
-            digest: record
-                .digest
-                .strip_prefix("sha256:")
-                .unwrap_or(&record.digest)
-                .to_owned(),
-        })
-        .collect();
-    match create_workspace_lock(
-        lock_profile_digest.as_deref(),
-        &lock_identities,
-    ) {
+    match current_session_lock(effective, records) {
         Ok(current_lock) => {
             let stored =
                 match verify_workspace_lock(workspace_root, &current_lock) {
@@ -117,11 +97,44 @@ pub(super) fn verify_session_lock(
                 };
             decide_lock_verification(stored, &current_lock.lock_digest)
         }
-        Err(error) => decide_lock_verification(
-            StoredLockDigest::Untrusted(error.message),
-            "",
-        ),
+        Err(message) => {
+            decide_lock_verification(StoredLockDigest::Untrusted(message), "")
+        }
     }
+}
+
+/// Compute the lock the current authority and module records describe.
+///
+/// Kept separate from verification so the developer-only portability staging
+/// helper can write exactly the lock the verifier recomputes.
+pub(super) fn current_session_lock(
+    effective: &EffectiveRunPolicy,
+    records: &[siralos_adapters::module::ModuleRecord],
+) -> Result<siralos_core::composition::WorkspaceLock, String> {
+    let lock_profile_digest: Option<String> =
+        if effective.applied_profile.is_some() {
+            Some(
+                create_effective_policy_evidence(effective)
+                    .map_err(|error| error.message)?
+                    .effective_digest,
+            )
+        } else {
+            None
+        };
+    let lock_identities: Vec<LockModuleIdentity> = records
+        .iter()
+        .map(|record| LockModuleIdentity {
+            id: record.id.clone(),
+            path: record.path.clone(),
+            digest: record
+                .digest
+                .strip_prefix("sha256:")
+                .unwrap_or(&record.digest)
+                .to_owned(),
+        })
+        .collect();
+    create_workspace_lock(lock_profile_digest.as_deref(), &lock_identities)
+        .map_err(|error| error.message)
 }
 
 #[cfg(test)]

@@ -269,6 +269,11 @@ pub(crate) struct SessionComposition<'a> {
     /// tests. The model-facing tools hold their own clone of the policy; this
     /// copy never grants anything.
     pub(super) read_scope: Option<SessionReadScope>,
+    /// The resolved module record for an approved scoped prebuilt plugin.
+    pub(super) scoped_module: Option<siralos_adapters::module::ModuleRecord>,
+    /// The advisory lock decision computed from that record at startup.
+    pub(super) scoped_lock:
+        Option<siralos_core::composition::LockVerificationDecision>,
     /// The shared host for the opt-in one-time outside read.
     #[cfg(windows)]
     pub(super) outside_host: Option<siralos_adapters::tool::OutsideReadHost>,
@@ -511,6 +516,18 @@ impl crate::session_worker::WorkerSession for SessionComposition<'_> {
             &self.tool_definitions,
             &self.policy,
             &self.application,
+        )
+    }
+
+    fn modules_report(&self) -> String {
+        // A scoped session reports the record resolved at activation, never the
+        // declaration currently on disk. The lock decision was computed from
+        // that same record at startup and is advisory.
+        super::modules_report(
+            self.scoped,
+            &self.workspace_root,
+            self.scoped_module.as_ref(),
+            self.scoped_lock.as_ref(),
         )
     }
 
@@ -1125,6 +1142,13 @@ pub(crate) fn compose_session_with_provider_for_test<R>(
     )
 }
 
+/// One activated scoped tool plus the resolved record it reports.
+#[cfg(windows)]
+type ActivatedOutlineTool = (
+    Box<dyn siralos_core::tool::Tool>,
+    siralos_adapters::module::ModuleRecord,
+);
+
 /// Activate at most one Host-approved prebuilt outline plugin.
 ///
 /// The workspace declaration requests the selection; the trusted user
@@ -1136,7 +1160,7 @@ fn approved_outline_tool(
     workspace_root: &std::path::Path,
     scope: &SessionReadScope,
     approval: Option<&siralos_adapters::config::ModuleApproval>,
-) -> Result<Option<Box<dyn siralos_core::tool::Tool>>, String> {
+) -> Result<Option<ActivatedOutlineTool>, String> {
     use siralos_adapters::tool::rust_outline::activate_prebuilt_outline;
 
     match activate_prebuilt_outline(
@@ -1144,10 +1168,36 @@ fn approved_outline_tool(
         approval,
         scope.policy.clone(),
     ) {
-        Ok(Some(tool)) => Ok(Some(Box::new(tool))),
+        Ok(Some((tool, record))) => Ok(Some((Box::new(tool), record))),
         Ok(None) => Ok(None),
         Err(reason) => Err(format!("siralos: {reason}; tool omitted")),
     }
+}
+
+/// The Host rules for one session shape: the ordinary posture, plus the
+/// scoped session's outside-read preparation/read pair.
+pub(super) fn composed_host_rules(scoped: bool) -> Vec<PolicyRule> {
+    let mut host_rules = session_host_rules();
+    if scoped {
+        // The scoped Windows session exposes prepare-on-user-path and a
+        // one-time approval-gated read. The prepare call itself reads no
+        // bytes; the read capability is Ask so the approval gate runs.
+        host_rules.push(PolicyRule {
+            capability: siralos_core::tool::CapabilityId::parse(
+                "outside.request",
+            )
+            .expect("outside.request is a valid capability id"),
+            rule: PermissionRule::Allow,
+        });
+        host_rules.push(PolicyRule {
+            capability: siralos_core::tool::CapabilityId::parse(
+                "outside.read",
+            )
+            .expect("outside.read is a valid capability id"),
+            rule: PermissionRule::Ask,
+        });
+    }
+    host_rules
 }
 
 fn compose_session_with_scope_inner<R>(
@@ -1174,6 +1224,11 @@ fn compose_session_with_scope_inner<R>(
     let workspace_root = resolve_workspace_root(&workspace_root)?;
     #[cfg(windows)]
     let mut outside_host = None;
+    #[cfg(windows)]
+    let mut scoped_module: Option<siralos_adapters::module::ModuleRecord> =
+        None;
+    #[cfg(not(windows))]
+    let scoped_module: Option<siralos_adapters::module::ModuleRecord> = None;
     let mut startup_notices = Vec::new();
     let mut tools: Vec<Box<dyn siralos_core::tool::Tool>> =
         if let Some(scope) = &scope {
@@ -1194,7 +1249,10 @@ fn compose_session_with_scope_inner<R>(
                     scope,
                     composed.config.module_approval.as_ref(),
                 ) {
-                    Ok(Some(tool)) => tools.push(tool),
+                    Ok(Some((tool, record))) => {
+                        tools.push(tool);
+                        scoped_module = Some(record);
+                    }
                     Ok(None) => {}
                     Err(notice) => startup_notices.push(notice),
                 }
@@ -1278,26 +1336,7 @@ fn compose_session_with_scope_inner<R>(
     // Host's own, and a refused or invalid profile is simply not applied
     // with a truthful diagnostic (C3). `/reload` recomposes through the
     // same [`declare_and_compose_profile`] below — one composition path.
-    let mut host_rules = session_host_rules();
-    if scoped {
-        // The scoped Windows session exposes prepare-on-user-path and a
-        // one-time approval-gated read. The prepare call itself reads no
-        // bytes; the read capability is Ask so the approval gate runs.
-        host_rules.push(PolicyRule {
-            capability: siralos_core::tool::CapabilityId::parse(
-                "outside.request",
-            )
-            .expect("outside.request is a valid capability id"),
-            rule: PermissionRule::Allow,
-        });
-        host_rules.push(PolicyRule {
-            capability: siralos_core::tool::CapabilityId::parse(
-                "outside.read",
-            )
-            .expect("outside.read is a valid capability id"),
-            rule: PermissionRule::Ask,
-        });
-    }
+    let host_rules = composed_host_rules(scoped);
     let profile_snapshot = load_workspace_profile_snapshot(&workspace_root);
     let loaded_profile = approve_workspace_profile(
         &profile_snapshot,
@@ -1651,6 +1690,22 @@ fn compose_session_with_scope_inner<R>(
             eprintln!("siralos: lock not trusted: {reason}");
         }
     }
+    // A scoped session applies no generic modules, but an approved prebuilt
+    // plugin still contributes its resolved record to the same advisory lock
+    // check. The decision is retained for `/modules`, so the display cannot
+    // drift with an edited declaration or lock file.
+    let scoped_lock = scoped_module.as_ref().map(|record| {
+        verify_session_lock(
+            &workspace_root,
+            &effective,
+            std::slice::from_ref(record),
+        )
+    });
+    if let Some(decision) = &scoped_lock {
+        if let Some(reason) = &decision.reason {
+            eprintln!("siralos: lock not trusted: {reason}");
+        }
+    }
     // Stage 5.10 (decision 56) is deliberately narrowed for the CLI:
     // an approved ordinary profile advertises only its eligible selected
     // skill names. Bodies are loaded by an explicit `/skill` invocation
@@ -1736,6 +1791,8 @@ fn compose_session_with_scope_inner<R>(
         policy,
         scoped,
         read_scope: scope,
+        scoped_module,
+        scoped_lock,
         #[cfg(windows)]
         outside_host,
         application,

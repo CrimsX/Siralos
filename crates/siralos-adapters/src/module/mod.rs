@@ -17,6 +17,14 @@ mod effects;
 mod host;
 pub mod manifest;
 
+/// The ABI reserved for the approved scoped prebuilt-outline loader.
+///
+/// Both the scoped activation path and the generic declarative apply path
+/// compare against this one identifier: the generic path rejects it before
+/// activation so the artifact can only be loaded through its Host-approved
+/// scoped route.
+pub const RUST_OUTLINE_ABI: &str = "siralos:rust-source-outline@0.1.0";
+
 pub use effects::{
     EffectMediation, EffectMediationBounds, MAX_EFFECT_COMMAND_BYTES,
     MAX_EFFECT_PATH_BYTES, MediatedAnswer,

@@ -12,6 +12,7 @@ use super::{
     format_modules, load_module_declarations, resolve_module_declaration,
     sanitize_for_display,
 };
+use siralos_core::composition::LockVerificationDecision;
 
 /// One declarative apply pass. Lines are user-facing success/change
 /// observations; failures are startup notices or `/rebuild` diagnostics.
@@ -88,6 +89,54 @@ pub(super) fn render_modules(workspace_root: &Path) -> String {
     }
 }
 
+/// Render the scoped session's active module from session state.
+///
+/// The declaration on disk is never re-read here, so an edited
+/// `siralos.toml` cannot change what this session reports as active. The lock
+/// decision is advisory and comes from the session's startup verification.
+pub(super) fn render_scoped_modules(
+    record: &ModuleRecord,
+    lock: &LockVerificationDecision,
+) -> String {
+    let digest =
+        record.digest.strip_prefix("sha256:").unwrap_or(&record.digest);
+    let short: String = digest.chars().take(8).collect();
+    let mut rendered = format!(
+        "Modules active (session):\n  {} (digest {}, path {})\n",
+        crate::output::safe_module_label(&record.id),
+        short,
+        crate::output::safe_module_label(&record.path),
+    );
+    rendered.push_str(&format!("lock: {} (advisory)", lock.outcome.as_str()));
+    if let Some(reason) = &lock.reason {
+        rendered.push_str(": ");
+        rendered.push_str(&sanitize_for_display(reason));
+    }
+    rendered.push('\n');
+    rendered
+}
+
+/// Render `/modules` from the session's own state.
+///
+/// A scoped session with an activated record reports that record and its
+/// startup lock decision; a scoped session without one reports no modules.
+/// Only an ordinary session re-reads the declarations on disk.
+pub(super) fn modules_report(
+    scoped: bool,
+    workspace_root: &Path,
+    scoped_module: Option<&ModuleRecord>,
+    scoped_lock: Option<&LockVerificationDecision>,
+) -> String {
+    if scoped {
+        match (scoped_module, scoped_lock) {
+            (Some(record), Some(lock)) => render_scoped_modules(record, lock),
+            _ => "read-scope session: no modules are loaded\n".to_owned(),
+        }
+    } else {
+        render_modules(workspace_root)
+    }
+}
+
 /// Apply the desired `[modules.<id>]` set to the session's live maps.
 ///
 /// Resolution happens before any mutation, so a malformed replacement can
@@ -132,6 +181,19 @@ pub(super) fn apply_declared_modules(
     for declaration in loaded.declarations {
         match resolve_module_declaration(workspace_root, &declaration) {
             Ok(resolved) => {
+                // The outline ABI is reserved for the approved scoped loader:
+                // the generic path must reject it after manifest resolution
+                // and before any activation, for startup and /rebuild alike.
+                if resolved.manifest.package().abi().as_str()
+                    == siralos_adapters::module::RUST_OUTLINE_ABI
+                {
+                    blocked.insert(declaration.id.clone());
+                    outcome.failures.push(format!(
+                        "module {} is reserved for the approved scoped loader and was not applied",
+                        sanitize_for_display(&declaration.id)
+                    ));
+                    continue;
+                }
                 outcome.records.push(resolved.record.clone());
                 desired.insert(declaration.id, resolved);
             }

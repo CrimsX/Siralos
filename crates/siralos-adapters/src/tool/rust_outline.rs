@@ -49,7 +49,7 @@ use bindings::exports::siralos::rust_source_outline::outline::{
 };
 
 /// The exact outline ABI version approval is bound to.
-pub const RUST_OUTLINE_ABI: &str = "siralos:rust-source-outline@0.1.0";
+pub use crate::module::RUST_OUTLINE_ABI;
 
 /// The model-facing tool name.
 pub const RUST_OUTLINE_TOOL_NAME: &str = "rust_outline";
@@ -89,6 +89,8 @@ pub struct PrebuiltOutline {
     /// The requested outline ABI version, to be matched against the Host
     /// approval.
     pub abi: String,
+    /// The resolved workspace record to carry into the scoped session.
+    pub record: crate::module::ModuleRecord,
 }
 
 /// Select the requested prebuilt outline component from `[modules.<id>]`.
@@ -138,6 +140,7 @@ pub fn select_prebuilt_outline(
                 .unwrap_or(requested_digest)
                 .to_owned(),
             abi: resolved.manifest.package().abi().as_str().to_owned(),
+            record: resolved.record.clone(),
         });
     }
     match selected.len() {
@@ -153,12 +156,14 @@ pub fn select_prebuilt_outline(
 /// ABI, and the component's exact SHA-256 before the artifact is compiled or
 /// the tool is advertised. A missing or mismatched approval and an artifact
 /// whose typed export or linkage does not validate all leave the tool
-/// unregistered.
+/// unregistered. A successful activation also returns the resolved
+/// workspace-relative `ModuleRecord` for the scoped session's own module view
+/// and lock verification.
 pub fn activate_prebuilt_outline(
     root: &Path,
     approval: Option<&ModuleApproval>,
     policy: ReadPolicy,
-) -> Result<Option<RustOutlineTool>, String> {
+) -> Result<Option<(RustOutlineTool, crate::module::ModuleRecord)>, String> {
     let Some(prebuilt) = select_prebuilt_outline(root)? else {
         return Ok(None);
     };
@@ -168,7 +173,9 @@ pub fn activate_prebuilt_outline(
     if !approval_matches(approval, &prebuilt) {
         return Err("rust_outline Host approval does not match".to_owned());
     }
-    RustOutlineTool::from_prebuilt(root, &prebuilt, policy).map(Some)
+    let record = prebuilt.record.clone();
+    let tool = RustOutlineTool::from_prebuilt(root, &prebuilt, policy)?;
+    Ok(Some((tool, record)))
 }
 
 fn approval_matches(
@@ -645,7 +652,10 @@ mod tests {
     }
 
     fn activation_error(
-        result: Result<Option<super::RustOutlineTool>, String>,
+        result: Result<
+            Option<(super::RustOutlineTool, crate::module::ModuleRecord)>,
+            String,
+        >,
         context: &str,
     ) -> String {
         match result {
@@ -954,6 +964,11 @@ mod test_support {
             component: component.to_path_buf(),
             digest: digest.to_owned(),
             abi: RUST_OUTLINE_ABI.to_owned(),
+            record: crate::module::ModuleRecord {
+                id: "rust-outline-test".to_owned(),
+                path: "plugins/rust-outline".to_owned(),
+                digest: format!("sha256:{digest}"),
+            },
         };
         RustOutlineTool::from_prebuilt_with_fuel(
             root, &prebuilt, policy, fuel_limit,

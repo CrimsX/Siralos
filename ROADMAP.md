@@ -950,11 +950,35 @@ The current working tree is green for the complete local gate as of this
 update. `npm run check` passes end to end in this working tree: format, lint,
 documentation links, documentation truth, project context, identity,
 public hygiene, secret hygiene, the Rust architecture check, the reachability
-ratchet, the Rust format/clippy/test gates (siralos-core 684 library tests,
-siralos-adapters 536 library tests plus 28 domain-conformance tests,
-siralos-cli 434 library tests, differential harness 77), and
-`npm run check:differential` with **parity held on 351/351 applicable required
-scenarios** (4 explicit platform skips, 0 accepted informational deviations).
+ratchet, the Rust format/clippy/test gates (siralos-core 608 library tests,
+siralos-adapters 539 library tests plus 28 domain-conformance tests,
+siralos-cli 524 library tests, differential harness 244: 1,943 passed,
+6 ignored, 0 failed), and `npm run check:differential` with **parity held on
+351/351 applicable required scenarios** (4 explicit platform skips, 1 accepted
+informational deviation).
+
+**Prebuilt-outline portability (Windows, 2026-11-23).** Two fresh workspaces
+carried byte-identical portable inputs — the 889,818-byte component (SHA-256
+`6b8953f666861f55ac1820b5d58b5c49677b27b8f06b4bd59716c27881def9ce`), manifest
+(`868263c42249ab1a290c81eadf33aac15bccb7f3ffde03839dc294a6fcd2618a`),
+declaration (`e32b178b5c03d9abe5ff4a875230209d0ca1cbc1eb547415eacd8c09cb2a20fc`),
+and existing-format `siralos.lock` (file
+`3dbad601b244e9e12a6c4882cb4836e0fa9810640c818bdb6ef90b4b6f2416a9`; lock digest
+`421afc9332912d398d7d0a63d8853666514939456630d0ba28f9d0c323a13814`, profile
+digest `4b5bdef96976b4a5a361e2db2aed3b9004451fbd8603cbf6c44e0df92b9bc023`).
+Run through the real `siralos --permissions` TUI with the local scripted
+provider, both matching-approval runs exposed the same 6-tool schema including
+`rust_outline`, returned the same `src/session.rs` outline result, and
+`/modules` reported `Modules active (session): rust-outline (digest 6b8953f6,
+path plugins/rust-outline)` with `lock: current (advisory)`. Removing only
+`moduleApproval` from the second run left every portable file and the lock
+byte-identical, dropped `rust_outline` from the 5-tool schema, and `/modules`
+reported `read-scope session: no modules are loaded`. The generic declarative
+path rejects the reserved outline ABI after manifest resolution and before
+activation (startup and `/rebuild`); the scoped session retains the resolved
+`ModuleRecord` for the display and lock check. Linux verification remains
+deferred; controlled source builds and lock-format migration remain separate
+milestones.
 
 The differential gate is no longer blocked. `harness/Cargo.lock` was stale
 against the product lock (it predated the adapters' `libc` target dependency),
@@ -2165,10 +2189,54 @@ tuple reports the approval notice. The developer proof still returns
 `Denied`/guest calls 0, `Failed("invalid Rust source")`, the truncated-read
 `OutputLimit`, and `OutputLimit("rust_outline resource limit")` at 1 fuel.
 
+Closed the reserved-ABI and scoped-record gaps and gathered portability
+evidence. The outline ABI is now one constant in
+`siralos-adapters::module`, shared by the scoped loader and the generic
+declarative path; `apply_declared_modules` resolves the manifest and then
+rejects that ABI before any generic activation, so ordinary startup and
+`/rebuild` both report `module rust-outline is reserved for the approved scoped
+loader and was not applied` (regression test
+`declarative_apply_rejects_the_reserved_outline_abi_before_activation` asserts
+zero applied modules, no hosts/manifests, and no lock record). A successful
+`activate_prebuilt_outline` now returns the resolved `ModuleRecord` (id,
+workspace-relative path, verified digest) with the tool. The scoped session
+retains that record and its startup `verify_session_lock` decision; `/modules`
+renders from that session state (the TUI through a worker report, stdio through
+explicit session arguments), so an edited declaration cannot change the active
+display. The lock remains advisory and Host approval stays in the trusted user
+configuration.
+
+Portability evidence on Windows used two fresh workspaces with byte-identical
+portable inputs: the same 889,818-byte component (SHA-256
+`6b8953f666861f55ac1820b5d58b5c49677b27b8f06b4bd59716c27881def9ce`), the same
+manifest (SHA-256 `868263c42249ab1a290c81eadf33aac15bccb7f3ffde03839dc294a6fcd2618a`),
+the same declaration (SHA-256
+`e32b178b5c03d9abe5ff4a875230209d0ca1cbc1eb547415eacd8c09cb2a20fc`), and the
+same existing-format `siralos.lock` (file SHA-256
+`3dbad601b244e9e12a6c4882cb4836e0fa9810640c818bdb6ef90b4b6f2416a9`; lock
+digest `421afc9332912d398d7d0a63d8853666514939456630d0ba28f9d0c323a13814`,
+profile digest `4b5bdef96976b4a5a361e2db2aed3b9004451fbd8603cbf6c44e0df92b9bc023`).
+A matching local `moduleApproval` exposed the same 6-tool schema including
+`rust_outline` and the same `src/session.rs` outline result in both locations;
+`/modules` reported `Modules active (session): rust-outline (digest 6b8953f6,
+path plugins/rust-outline)` with `lock: current (advisory)`. Removing only
+`moduleApproval` from one run left every portable file and the lock
+byte-identical, omitted `rust_outline` from the 5-tool schema, and `/modules`
+reported `read-scope session: no modules are loaded`. That run issued no
+outline call (the scripted provider only issues one for the explicit
+`outline allowed` prompt), so the omission is proven by the schema and the
+`/tools` projection rather than by an attempted call. The lock was generated
+for each workspace by the ignored developer-only
+`stage_portable_workspace_lock` helper through the product's own
+`current_session_lock` and lock writer, not by a second digest implementation.
+Controlled source builds and any lock-format migration remain separate
+milestones; Linux verification remains deferred.
+
 _Verification._ `npm run check` passes end to end on this tree (siralos-adapters
-539 with 2 ignored, domain-conformance 28, siralos-cli 522, siralos-core 608,
-siralos-harness 244 with 2 ignored — 1,941 passed, **5 ignored** (adapters 2,
-the component integration test 1, harness 2), 0 failed), and
+539 with 2 ignored, domain-conformance 28, siralos-cli 524 with 1 ignored,
+siralos-core 608, siralos-harness 244 with 2 ignored — 1,943 passed,
+**6 ignored** (adapters 2, the component integration test 1, the CLI
+lock-staging helper 1, harness 2), 0 failed), and
 `npm run check:differential` holds **351/351 applicable required** v92 parity
 with four explicit platform skips and one accepted informational deviation.
 

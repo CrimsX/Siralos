@@ -166,6 +166,7 @@ use model::SessionProvider;
 pub use model::SessionReadScope;
 use modules::apply_declared_modules;
 use modules::module_ui_state;
+use modules::modules_report;
 use modules::render_modules;
 #[cfg(windows)]
 pub use permissions::{

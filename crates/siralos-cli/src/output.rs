@@ -274,7 +274,7 @@ fn fingerprint_prefix(fingerprint: &str) -> &str {
     &fingerprint[..fingerprint.len().min(8)]
 }
 
-fn safe_module_label(value: &str) -> String {
+pub(crate) fn safe_module_label(value: &str) -> String {
     let lower = value.to_ascii_lowercase();
     if value.chars().any(char::is_control)
         || value.len() > 512

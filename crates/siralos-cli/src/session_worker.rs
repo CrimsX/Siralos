@@ -76,6 +76,8 @@ pub enum WorkerCommand {
     ContextReport,
     /// Display-only: the tool projection behind \`/tools\`.
     ToolsReport,
+    /// Display-only: the module view behind \`/modules\`, from session state.
+    ModulesReport,
     /// \`/model <id>\`: the UI has already persisted the profile, so the worker
     /// only applies it live and reports the outcome (decision 167 D3 keeps
     /// persist-before-live by ordering, not by sharing state).
@@ -421,6 +423,10 @@ pub trait WorkerSession {
     fn context_report(&self) -> String;
     /// The tool projection report behind `/tools`.
     fn tools_report(&self) -> String;
+    /// The module view behind `/modules`, rendered from session state.
+    fn modules_report(&self) -> String {
+        "No modules declared.\n".to_owned()
+    }
     /// Render one UI component preview with live feed content.
     fn ui_preview(&self, id: &str) -> String;
     /// Resolve and project the current UI panel snapshot.
@@ -830,6 +836,10 @@ fn run_worker_loop_with_stop<S: WorkerSession>(
                 let report = session.tools_report();
                 let _ = events.send(WorkerEvent::Report(report));
             }
+            WorkerCommand::ModulesReport => {
+                let report = session.modules_report();
+                let _ = events.send(WorkerEvent::Report(report));
+            }
             WorkerCommand::UiPreview(id) => {
                 let report = session.ui_preview(&id);
                 let _ = events.send(WorkerEvent::Report(report));
@@ -962,6 +972,7 @@ impl WorkerHandle {
             WorkerCommand::Cancel
             | WorkerCommand::ContextReport
             | WorkerCommand::ToolsReport
+            | WorkerCommand::ModulesReport
             | WorkerCommand::PanelsReport
             | WorkerCommand::ScopedPermissionsCheck
             | WorkerCommand::Rebuild
