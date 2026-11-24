@@ -66,7 +66,7 @@ secret-redaction optimization" below.
 | `task/evidence-attach-acceptance`     | 1 evidence record   | ~6.17 µs | stable 1.97.1 (release/bench profile) | see `git rev-parse HEAD` |
 | `task/findings-validation`            | 1 finding           | ~190 ns  | stable 1.97.1 (release/bench profile) | see `git rev-parse HEAD` |
 
-Command: `cargo bench -p siralos-core --locked --bench task_baseline`.
+Command: `cargo bench --manifest-path harness/Cargo.toml --locked --bench task_baseline`.
 No optimization was justified by these baselines; they exist for later
 before/after comparison when the task kernel gains consumers.
 

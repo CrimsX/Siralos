@@ -316,7 +316,7 @@ fn parse_verification(
 ) -> Result<EvidenceVerification, HarnessError> {
     let milestone = match value.get("milestone") {
         None | Some(Value::Null) => None,
-        Some(target) => Some(siralos_core::task::MilestoneEvidenceTarget {
+        Some(target) => Some(crate::task::MilestoneEvidenceTarget {
             manifest_id: string_field(target, "manifestId")?,
             manifest_version: object_field(target, "manifestVersion")?
                 .as_u64()
@@ -415,9 +415,7 @@ fn disposition_json(disposition: &WorkflowDisposition) -> Value {
     }
 }
 
-fn evidence_ref_json(
-    reference: &siralos_core::task::model::EvidenceRef,
-) -> Value {
+fn evidence_ref_json(reference: &crate::task::model::EvidenceRef) -> Value {
     json!({
         "evidenceId": reference.evidence_id,
         "kind": reference.kind.as_str(),
@@ -709,7 +707,7 @@ fn run_task_op(
                 })?
                 .iter()
                 .map(|reference| {
-                    Ok(siralos_core::task::model::EvidenceRef {
+                    Ok(crate::task::model::EvidenceRef {
                         evidence_id: string_field(reference, "evidenceId")?,
                         kind: evidence_kind(&string_field(
                             reference, "kind",

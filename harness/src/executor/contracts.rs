@@ -8,7 +8,7 @@
 
 use serde_json::json;
 
-use crate::identity::{canonical_json_value, sha256_hex};
+use siralos_core::identity::{canonical_json_value, sha256_hex};
 
 /// Stable reference to one immutable validation-profile revision.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -121,7 +121,7 @@ pub struct ExecutionContractRef {
 }
 
 fn is_contract_id(id: &str) -> bool {
-    crate::identifier::is_element_id(id)
+    siralos_core::is_element_id(id)
 }
 
 fn is_rule_id(id: &str) -> bool {
@@ -135,7 +135,7 @@ fn is_rule_id(id: &str) -> bool {
 }
 
 fn is_reporting_id(id: &str) -> bool {
-    crate::identifier::is_element_id(id)
+    siralos_core::is_element_id(id)
 }
 
 fn copy_rules(

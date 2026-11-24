@@ -542,7 +542,7 @@ later session needs must appear here or in a commit.
 - **One secret-redaction owner in `siralos-core`.** `crates/siralos-core/src/doctor.rs`
   now owns the six ordered passes — `redact_secrets`, the ASCII `\b` boundary, the
   JavaScript `\s` set, and the greedy-run backtracking the reference's regular
-  expressions rely on — and `crates/siralos-core/src/executor/brief.rs` re-exports
+  expressions rely on — and `harness/src/executor/brief.rs` re-exports
   it, so the 290-line duplicate and its thirteen functions are gone. The divergence
   shapes the four-seat panel enumerated are fixed against the recovered reference
   (`packages/core/src/doctor/safe-report.ts` at `5da5cde`), and the durable corpus
@@ -1086,21 +1086,25 @@ manifest entries, harness record builders, validation and dispatch arms, and
 the `runtime_ops` module directory including its 20 module tests. The corpus
 manifest was regenerated (`corpusSha256`
 `f4da34bda82f6f26fdb142202c827e5afd99832df27cdc8b3522a90ecd0e3160`), both
-`CORPUS_VERSION`/loader stamps and the 384 → 340 strict cap moved together,
-and the post-freeze retirements/supersessions documents were re-stamped to v93
+`CORPUS_VERSION`/loader stamps moved to 93, the strict-loader assertion remains
+340, and the 384-scenario capacity that the retirement reduced to 340 was
+restored by the follow-up review, and the post-freeze
+retirements/supersessions documents were re-stamped to v93
 (retirements entries hash
 `6d118e368365f08dbfb6ec6dbec9aa010e69d5d5bf38f6761f36f013730b330f`;
 supersessions entries hash
 `fe57ea1a4781cd848c2fa125d78cc2fe25a4bf330ab45ab1918476b635cb71d4`).
 
 This is a retirement of coverage, not a silent deletion: **3,086 lines of
-code** were deleted (runtime_ops 2,077 — interaction 526, visual 521, qa 500,
-profiling 495, wrapper 35; record builders 458; protocol validators 259;
-scenario-input validation 234; records dispatch 20; contract lists 14 — 12
-subject-list lines plus the replaced version and cap lines; harness dispatch
-8; loader lists 8; harness version/cap/module constants 7; the strict-loader
-count assertion 1), alongside the 16 scenario files and 16 expectation
-records. The
+code** were deleted by the retirement commit (runtime_ops 2,077 —
+interaction 526, visual 521, qa 500, profiling 495, wrapper 35; record builders
+458; protocol validators 259; scenario-input validation 234; records dispatch
+20; contract lists 14 — 12 subject-list lines plus the replaced version and
+capacity lines; harness dispatch 8; loader lists 8; harness version/cap/module
+constants 7; the strict-loader count assertion 1), alongside the 16 scenario
+files and 16 expectation records. The follow-up review restored the
+384-scenario capacity in two constants, so the standing net code deletion is
+**3,084**. The
 pinned v32 oracle bundle remains byte-identical, and the reachability report
 was refreshed by its generator (65 unreferenced product modules of 210; the
 four moved/removed modules left the product catalogue in the prior extraction,
@@ -1111,6 +1115,39 @@ applicable required scenarios**, four explicit platform skips, and one
 accepted informational deviation; the full gate is **1,923 passed, 6 ignored,
 0 failed**, with siralos-core 588 and siralos-harness 244 (the 20 runtime_ops
 tests are gone). Linux verification remains deferred.
+
+**Phase 8 task-cluster extraction (Windows, 2026-11-23).** The caller inventory
+came first. No product crate imports `siralos_core::{task,planning,executor}`;
+the in-repo consumers are the differential harness (`harness_r134`, the
+`task-contract` and runtime-record subjects) and
+`harness/benches/task_baseline.rs`. The standalone
+`siralos-godot` repository was checked at its supported revision
+`c8777b1bc5abc214e5092a489aef62ad1f0b9b41`; it imports only
+`siralos_core::{identity,workspace,language,runtime,tool}` and nothing from the
+cluster, so the downstream check cleared. Moved the 22-file cluster
+(14,152 lines: task 6,062, planning 3,308, executor 4,782) and its 154-line
+benchmark into `harness/src/task`, `harness/src/planning`, and `harness/src/executor` and
+`harness/benches/task_baseline.rs`. The harness consumes it as `crate::task`,
+`crate::planning`, and `crate::executor`; the benchmark uses
+`siralos_harness::task`. Core keeps the shared identity and approval code
+(`identity`, `identifier`, `doctor`, `security`), exposing only the shared
+identity primitives `artifact_digest_hex` and `is_element_id`; the
+task-specific identity schema constant moved with the cluster.
+The benchmark command is now
+`cargo bench --manifest-path harness/Cargo.toml --locked --bench task_baseline`.
+
+This is a move, not a deletion: the 22 files and the benchmark left
+`siralos-core` as renames, and no cluster test or replay behavior was
+removed. Core tests moved from 588 to 541 and harness tests from 244 to 291
+(the same 47 tests), keeping the full gate at **1,923 passed, 6 ignored, 0
+failed**; differential parity remains **335/335**, four platform skips, one
+informational deviation. Reachability was refreshed by its generator: **56
+unreferenced product modules of 190**. The corpus, expectations, and frozen
+v32 oracle bytes are unchanged. The review follow-up restored the
+384-scenario capacity in `MAX_SCENARIOS` and `CONTRACT_LIMITS.scenarios`
+while keeping the strict-loader assertion at 340 and the corpus at v93, and
+corrected the core runtime comment about the retired subjects. Linux
+verification remains deferred.
 
 The differential gate is no longer blocked. `harness/Cargo.lock` was stale
 against the product lock (it predated the adapters' `libc` target dependency),
@@ -1240,10 +1277,11 @@ private harness module; the real resolver, the real normalization, and the
 deterministic fake provider stay in the adapters. The remaining candidate
 groups carry recorded dispositions in the
 [audit's Phase 1 section](docs/research/2026-11-03-harness-simplification-audit.md#phase-1-extraction-dispositions):
-the task/planning/executor cluster, the unavailable
-visual/interaction/QA/profiling workflows, the remaining
-knowledge/reference/research/doctor code, and the historical security table are
-deferred with their live- and replay-caller evidence.
+the task/planning/executor cluster was extracted into the harness in Phase 8,
+the unavailable visual/interaction/QA/profiling workflows were retired at
+corpus v93, and the remaining knowledge/reference/research/doctor code and the
+historical security table are deferred with their live- and replay-caller
+evidence.
 
 _Verification._ `npm run check` passes end to end on this tree: format, lint,
 documentation links, documentation truth, project context, identity, public

@@ -146,7 +146,7 @@ const MAX_CLI_SESSION_INPUT_BYTES: usize = 64 * 1024;
 const RUNNER_PROTOCOL_SCHEMA_VERSION: u64 = 1;
 const MAX_MANIFEST_BYTES: usize = 64 * 1024;
 const MAX_SCENARIO_BYTES: usize = 16 * 1024;
-const MAX_SCENARIOS: usize = 340;
+const MAX_SCENARIOS: usize = 384;
 const MAX_IDENTIFIER_BYTES: usize = 128;
 const MAX_FILE_NAME_BYTES: usize = 160;
 const MAX_ENV_ENTRIES: usize = 16;
@@ -281,6 +281,23 @@ pub fn platform_name() -> &'static str {
     if cfg!(windows) { PLATFORM_WINDOWS } else { PLATFORM_POSIX }
 }
 
+use crate::task::contract::{
+    AcceptanceCriterion, ConstraintKind, CreateTaskContractInput, PausePolicy,
+    ReviseContext, ReviseTaskContractInput, TaskConstraint, TaskContract,
+    VerificationKind,
+};
+use crate::task::evidence::FindingInput;
+use crate::task::model::{
+    ActivityEvent, ApprovalDecision, DispositionSource, EvidenceKind,
+    EvidenceSource, EvidenceVerification, FindingSeverity, TaskPhase,
+    TaskReviewStatus, TaskStepKind, TaskStepSpec, TaskValidationStatus,
+    VerificationOutcome, WorkflowDisposition,
+};
+use crate::task::progress::HostObservation;
+use crate::task::runtime::{
+    AttachResult, CompletionResult, CreateTaskInput, CriterionResult,
+    StepOpResult, TaskRuntime,
+};
 use replay_fixtures::{
     FakeGodotDocsSource, FakeRepositoryBackend, FakeRepositoryFileFixture,
     FakeRepositoryFixtureEntry, FakeRepositoryResearchFixture,
@@ -330,23 +347,6 @@ use siralos_core::research::{
 use siralos_core::security::{
     CapabilityPolicy, PermissionDecision, SandboxProfile,
     create_default_policy, evaluate_permission, get_built_in_profile,
-};
-use siralos_core::task::contract::{
-    AcceptanceCriterion, ConstraintKind, CreateTaskContractInput, PausePolicy,
-    ReviseContext, ReviseTaskContractInput, TaskConstraint, TaskContract,
-    VerificationKind,
-};
-use siralos_core::task::evidence::FindingInput;
-use siralos_core::task::model::{
-    ActivityEvent, ApprovalDecision, DispositionSource, EvidenceKind,
-    EvidenceSource, EvidenceVerification, FindingSeverity, TaskPhase,
-    TaskReviewStatus, TaskStepKind, TaskStepSpec, TaskValidationStatus,
-    VerificationOutcome, WorkflowDisposition,
-};
-use siralos_core::task::progress::HostObservation;
-use siralos_core::task::runtime::{
-    AttachResult, CompletionResult, CreateTaskInput, CriterionResult,
-    StepOpResult, TaskRuntime,
 };
 use siralos_core::tool::permission::PermissionRule;
 use siralos_core::tool::permission::ReadPolicy;

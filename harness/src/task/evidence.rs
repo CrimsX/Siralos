@@ -11,11 +11,11 @@
 
 use std::collections::BTreeSet;
 
-use crate::identity::{CanonicalValue, canonicalize};
 use crate::task::model::{
     ApprovalDecision, EvidenceKind, EvidenceSource, EvidenceVerification,
     VerificationOutcome, limits,
 };
+use siralos_core::identity::{CanonicalValue, canonicalize};
 
 /// Whether a bounded evidence source independently represents a successful
 /// observation. Acceptance policy must never trust a claimed verification

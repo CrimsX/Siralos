@@ -93,7 +93,7 @@ export const ALLOWED_ENV_KEYS = new Set(["HOME", "HOMEDRIVE", "HOMEPATH", "USERP
 export const CONTRACT_LIMITS = Object.freeze({
   manifestBytes: 64 * 1024,
   scenarioBytes: 16 * 1024,
-  scenarios: 340,
+  scenarios: 384,
   identifierBytes: 128,
   fileNameBytes: 160,
   envEntries: 16,

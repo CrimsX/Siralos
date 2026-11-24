@@ -13,11 +13,11 @@
 //! planning parity lands, so the ten declared plan sections are compared
 //! as canonical values over the same section vocabulary.
 
-use crate::identity::{
+use crate::task::TaskContract;
+use siralos_core::identity::{
     ArtifactDigest, ArtifactIdentityError, CanonicalValue, SectionDelta,
     compute_artifact_digest, compute_section_delta,
 };
-use crate::task::TaskContract;
 use std::collections::BTreeMap;
 
 /// Schema version of the contract canonical payload.
@@ -203,12 +203,12 @@ mod tests {
         compute_task_contract_artifact_digest, compute_task_contract_delta,
         compute_task_plan_sections_delta,
     };
-    use crate::identity::CanonicalValue;
     use crate::task::{
         AcceptanceCriterion, ConstraintKind, CreateTaskContractInput,
         PausePolicy, ReviseContext, ReviseTaskContractInput, TaskConstraint,
         TaskContract, VerificationKind,
     };
+    use siralos_core::identity::CanonicalValue;
     use std::collections::BTreeMap;
 
     fn contract(request: &str) -> TaskContract {

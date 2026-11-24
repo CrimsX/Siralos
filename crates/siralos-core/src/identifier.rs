@@ -17,7 +17,7 @@
 /// The first byte must be ASCII alphabetic, and the remaining zero to
 /// sixty-three bytes must be ASCII alphanumeric or one of `.`, `_`, `-`.
 #[must_use]
-pub(crate) fn is_element_id(id: &str) -> bool {
+pub fn is_element_id(id: &str) -> bool {
     let bytes = id.as_bytes();
     !bytes.is_empty()
         && bytes.len() <= 64

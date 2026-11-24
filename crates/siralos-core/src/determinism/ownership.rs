@@ -48,25 +48,25 @@ pub const OWNERSHIP_INDEX: &[OwnershipEntry] = &[
     OwnershipEntry {
         responsibility: "planning depth",
         owner: "PlanningPolicy",
-        path: "crates/siralos-core/src/planning/policy.rs",
+        path: "harness/src/planning/policy.rs",
         overlaps_with: &["plan routing"],
     },
     OwnershipEntry {
         responsibility: "task state",
         owner: "TaskRuntime",
-        path: "crates/siralos-core/src/task/runtime.rs",
+        path: "harness/src/task/runtime.rs",
         overlaps_with: &["workflow state"],
     },
     OwnershipEntry {
         responsibility: "acceptance evaluation",
         owner: "AcceptanceEvaluator",
-        path: "crates/siralos-core/src/executor/acceptance.rs",
+        path: "harness/src/executor/acceptance.rs",
         overlaps_with: &["completion gate"],
     },
     OwnershipEntry {
         responsibility: "evidence",
         owner: "EvidenceStore",
-        path: "crates/siralos-core/src/task/evidence.rs",
+        path: "harness/src/task/evidence.rs",
         overlaps_with: &["evidence records"],
     },
     OwnershipEntry {
@@ -96,13 +96,13 @@ pub const OWNERSHIP_INDEX: &[OwnershipEntry] = &[
     OwnershipEntry {
         responsibility: "documentation selection",
         owner: "DocumentationSelection",
-        path: "crates/siralos-core/src/executor/context.rs",
+        path: "harness/src/executor/context.rs",
         overlaps_with: &["guidance selection"],
     },
     OwnershipEntry {
         responsibility: "executor briefing",
         owner: "ExecutorBriefCompiler",
-        path: "crates/siralos-core/src/executor/brief.rs",
+        path: "harness/src/executor/brief.rs",
         overlaps_with: &["task briefing"],
     },
     OwnershipEntry {

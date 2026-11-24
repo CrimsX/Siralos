@@ -75,11 +75,8 @@ pub use staleness::{
     IdentityStaleness, IdentityStalenessInput, derive_identity_staleness,
 };
 
-/// Schema version of the R3 TaskContract canonical payload.
-pub(crate) const TASK_CONTRACT_IDENTITY_SCHEMA: u64 = 1;
-
 /// Hex SHA-256 digest of a domain-separated artifact payload.
-pub(crate) fn artifact_digest_hex(
+pub fn artifact_digest_hex(
     artifact_type: &str,
     schema_version: u64,
     payload: &str,

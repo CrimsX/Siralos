@@ -56,3 +56,11 @@ time = { version = "0.3", features = ["local-offset", "formatting"] }
 [[bin]]
 name = "siralos-harness"
 path = "src/bin/siralos-harness.rs"
+
+[dev-dependencies]
+criterion = "0.7"
+proptest = "1"
+
+[[bench]]
+name = "task_baseline"
+harness = false

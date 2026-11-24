@@ -8,8 +8,8 @@
 
 use serde_json::json;
 
-use crate::identity::{canonical_json_value, sha256_hex};
 use crate::task::TaskContract;
+use siralos_core::identity::{canonical_json_value, sha256_hex};
 
 use super::context::ExecutorContextPack;
 use super::contracts::ExecutionContract;
@@ -476,12 +476,12 @@ pub fn compute_executor_brief_fingerprint(brief: &ExecutorBrief) -> String {
 }
 
 /// Secret-only redaction, re-exported from the single owner in
-/// [`crate::doctor`].
+/// [`siralos_core::doctor`].
 ///
 /// This module carried a second implementation of the same rule set until the
 /// consolidation recorded in `ROADMAP.md` §10 item 3; the reference had one
 /// owner, and the port's duplicate had drifted from it.
-pub use crate::doctor::sanitize_secrets_only;
+pub use siralos_core::doctor::sanitize_secrets_only;
 
 #[derive(Clone)]
 struct RenderSection {

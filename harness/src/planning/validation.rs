@@ -646,7 +646,7 @@ pub fn validate_plan_candidate(
         if declared_depth != depth_label {
             reasons.push(format!(
                 "The plan depth {} does not match the host-routed depth {}.",
-                crate::identity::json_escape(declared_depth),
+                siralos_core::identity::json_escape(declared_depth),
                 depth_label
             ));
         }
@@ -841,7 +841,7 @@ pub fn validate_plan_candidate(
             if !is_safe_plan_path(&path_text, allow_glob) {
                 reasons.push(format!(
                     "Touchpoint {id_text} path {} is not a safe workspace-relative path.",
-                    crate::identity::json_escape(&path_text)
+                    siralos_core::identity::json_escape(&path_text)
                 ));
             }
             let revision = touchpoint.get("revision");
@@ -1138,7 +1138,7 @@ pub fn validate_plan_candidate(
                 for reference in unknown {
                     reasons.push(format!(
                         "Step {id_text} references unknown touchpoint {}.",
-                        crate::identity::json_escape(reference)
+                        siralos_core::identity::json_escape(reference)
                     ));
                 }
                 expected_touchpoints = entries
@@ -1170,7 +1170,7 @@ pub fn validate_plan_candidate(
                         {
                             reasons.push(format!(
                                 "Step {id_text} references unknown acceptance criterion {}.",
-                                crate::identity::json_escape(reference)
+                                siralos_core::identity::json_escape(reference)
                             ));
                         }
                     }
@@ -1408,7 +1408,8 @@ fn aggregate_candidate_bytes(
             object.get(key).cloned().unwrap_or(Value::Null),
         );
     }
-    crate::identity::canonical_json_value(&Value::Object(aggregate)).len()
+    siralos_core::identity::canonical_json_value(&Value::Object(aggregate))
+        .len()
 }
 
 /// Extract a JSON object from planner text (tolerant of one code fence).

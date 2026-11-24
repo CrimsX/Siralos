@@ -16,9 +16,8 @@
 
 use std::collections::BTreeMap;
 
-use crate::identity::{
-    CanonicalValue, TASK_CONTRACT_IDENTITY_SCHEMA, artifact_digest_hex,
-};
+use super::identity::TASK_CONTRACT_IDENTITY_SCHEMA;
+use siralos_core::identity::{CanonicalValue, artifact_digest_hex};
 
 /// How a criterion's satisfaction is established.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

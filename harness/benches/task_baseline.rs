@@ -11,16 +11,16 @@
 
 use criterion::{Criterion, criterion_group, criterion_main};
 
-use siralos_core::task::contract::{
+use siralos_harness::task::contract::{
     AcceptanceCriterion, CreateTaskContractInput, TaskContract,
     VerificationKind,
 };
-use siralos_core::task::evidence::FindingInput;
-use siralos_core::task::model::{
+use siralos_harness::task::evidence::FindingInput;
+use siralos_harness::task::model::{
     ApprovalDecision, EvidenceKind, EvidenceSource, EvidenceVerification,
     TaskPhase, TaskStepSpec, VerificationOutcome,
 };
-use siralos_core::task::runtime::{CreateTaskInput, TaskRuntime};
+use siralos_harness::task::runtime::{CreateTaskInput, TaskRuntime};
 
 fn contract() -> TaskContract {
     TaskContract::create(CreateTaskContractInput {
@@ -61,7 +61,7 @@ fn bench_task_creation(criterion: &mut Criterion) {
         steps: vec![TaskStepSpec {
             id: "s1".to_owned(),
             description: "Implement".to_owned(),
-            kind: siralos_core::task::model::TaskStepKind::Implementation,
+            kind: siralos_harness::task::model::TaskStepKind::Implementation,
             accepts: vec![EvidenceKind::WorkspaceRead],
         }],
         iteration: None,
@@ -129,11 +129,11 @@ fn bench_findings_validation(criterion: &mut Criterion) {
         bencher.iter(|| {
             let findings = vec![FindingInput {
                 finding_id: "finding-1".to_owned(),
-                severity: siralos_core::task::model::FindingSeverity::Low,
+                severity: siralos_harness::task::model::FindingSeverity::Low,
                 source: "review".to_owned(),
             }];
             let _ = std::hint::black_box(
-                siralos_core::task::evidence::validate_findings(findings),
+                siralos_harness::task::evidence::validate_findings(findings),
             );
         });
     });

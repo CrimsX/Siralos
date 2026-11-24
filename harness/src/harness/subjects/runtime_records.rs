@@ -19,10 +19,10 @@ pub(in crate::harness) fn content_identity_artifact_digest_record(
 pub(in crate::harness) fn content_identity_contract_digest_record(
     input: &Value,
 ) -> Result<Value, HarnessError> {
-    use siralos_core::identity::CanonicalValue;
-    use siralos_core::task::identity::{
+    use crate::task::identity::{
         compute_contract_content_digest, compute_plan_content_digest_hex,
     };
+    use siralos_core::identity::CanonicalValue;
     fn string_list(value: Option<&Value>) -> Vec<CanonicalValue> {
         value
             .and_then(Value::as_array)

@@ -8,8 +8,8 @@
 
 use serde_json::json;
 
-use crate::identity::{canonical_json_value, sha256_hex};
 use crate::task::EvidenceKind;
+use siralos_core::identity::{canonical_json_value, sha256_hex};
 
 /// Stable standard-acceptance id.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -279,7 +279,7 @@ fn is_milestone_id(id: &str) -> bool {
 }
 
 fn is_entry_id(id: &str) -> bool {
-    crate::identifier::is_element_id(id)
+    siralos_core::is_element_id(id)
 }
 
 fn is_acceptance_id(id: &str) -> bool {

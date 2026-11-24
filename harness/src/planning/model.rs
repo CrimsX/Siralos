@@ -12,11 +12,11 @@
 
 use std::collections::BTreeMap;
 
-use crate::identity::{
-    ArtifactDigest, CanonicalValue, compute_artifact_digest,
-};
 use crate::task::identity::TASK_PLAN_IDENTITY_SCHEMA;
 use crate::task::{TaskContract, VerificationKind};
+use siralos_core::identity::{
+    ArtifactDigest, CanonicalValue, compute_artifact_digest,
+};
 
 /// Host-routed planning depth.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -365,7 +365,7 @@ pub fn is_valid_plan_id(id: &str) -> bool {
 
 /// `^[A-Za-z][A-Za-z0-9._-]{0,63}$` (step/touchpoint/constraint/risk ids).
 pub(crate) fn is_valid_plan_element_id(id: &str) -> bool {
-    crate::identifier::is_element_id(id)
+    siralos_core::is_element_id(id)
 }
 
 /// `^rev_[0-9a-f]{32}$` — opaque workspace revision handles.

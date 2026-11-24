@@ -342,6 +342,8 @@ export function runChecks(root) {
       "toml",
       "ratatui",
       "time",
+      "criterion",
+      "proptest",
     ]);
     for (const dependency of collectWorkspaceDependencies(harnessText)) {
       if (!allowedHarnessDependencies.has(dependency)) {

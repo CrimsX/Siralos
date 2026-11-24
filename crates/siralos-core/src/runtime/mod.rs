@@ -29,8 +29,8 @@
 //! yet and stay unported.
 //!
 //! The Stage 4.4–4.7 visual, interaction, QA, and profiling evidence slices
-//! moved to the developer harness in the Phase 8 extraction. The differential
-//! subjects still pin their typed `unavailable` outcomes; the generic runtime
+//! moved to the developer harness in the Phase 8 extraction and were retired
+//! with their four differential subjects at corpus v93. The generic runtime
 //! boundary that serves live gating stays here.
 
 pub mod artifacts;

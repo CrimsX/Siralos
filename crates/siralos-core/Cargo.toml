@@ -20,10 +20,6 @@ name = "version_parse"
 harness = false
 
 [[bench]]
-name = "task_baseline"
-harness = false
-
-[[bench]]
 name = "language_normalization"
 harness = false
 

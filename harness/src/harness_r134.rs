@@ -2,9 +2,9 @@
 //! executor-brief subjects.
 //!
 //! Mirrors `planning-runtime-oracle.mjs` / `executor-brief-oracle.mjs`
-//! against the real Rust candidate modules (`siralos_core::planning`,
-//! `siralos_core::executor`, and the plan lifecycle on
-//! `siralos_core::task`). Fixtures are synthetic constants; every
+//! against the real Rust candidate modules (`crate::planning`,
+//! `crate::executor`, and the plan lifecycle on
+//! `crate::task`). Fixtures are synthetic constants; every
 //! timestamp comes from the scenario clock.
 
 use serde_json::{Value, json};
@@ -13,53 +13,45 @@ const PLAN_REV_A: &str = "rev_a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6";
 const PLAN_REV_B: &str = "rev_b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6a1";
 pub(crate) const MAX_R13_PLANNING_BRIEFING_INPUT_BYTES: usize = 64 * 1024;
 
-type Contract = siralos_core::task::TaskContract;
-type Runtime = siralos_core::task::TaskRuntime;
+type Contract = crate::task::TaskContract;
+type Runtime = crate::task::TaskRuntime;
 
 fn contract_with_criteria(
-    criteria: Vec<siralos_core::task::AcceptanceCriterion>,
+    criteria: Vec<crate::task::AcceptanceCriterion>,
 ) -> Contract {
-    siralos_core::task::TaskContract::create(
-        siralos_core::task::CreateTaskContractInput {
-            id: "task-1".to_owned(),
-            request: "Implement the bounded feature".to_owned(),
-            context: None,
-            constraints: None,
-            acceptance_criteria: criteria,
-            pause_policy: None,
-        },
-    )
+    crate::task::TaskContract::create(crate::task::CreateTaskContractInput {
+        id: "task-1".to_owned(),
+        request: "Implement the bounded feature".to_owned(),
+        context: None,
+        constraints: None,
+        acceptance_criteria: criteria,
+        pause_policy: None,
+    })
     .expect("valid contract")
 }
 
 fn briefing_request_contract() -> Contract {
-    use siralos_core::task::VerificationKind;
-    siralos_core::task::TaskContract::create(
-        siralos_core::task::CreateTaskContractInput {
-            id: "task-1".to_owned(),
-            request: "Implement the executor briefing surface".to_owned(),
-            context: None,
-            constraints: None,
-            acceptance_criteria: vec![
-                criterion(
-                    "ac1",
-                    "feature works",
-                    VerificationKind::Deterministic,
-                ),
-                criterion("ac2", "review clean", VerificationKind::Review),
-            ],
-            pause_policy: None,
-        },
-    )
+    use crate::task::VerificationKind;
+    crate::task::TaskContract::create(crate::task::CreateTaskContractInput {
+        id: "task-1".to_owned(),
+        request: "Implement the executor briefing surface".to_owned(),
+        context: None,
+        constraints: None,
+        acceptance_criteria: vec![
+            criterion("ac1", "feature works", VerificationKind::Deterministic),
+            criterion("ac2", "review clean", VerificationKind::Review),
+        ],
+        pause_policy: None,
+    })
     .expect("valid contract")
 }
 
 fn criterion(
     id: &str,
     description: &str,
-    kind: siralos_core::task::VerificationKind,
-) -> siralos_core::task::AcceptanceCriterion {
-    siralos_core::task::AcceptanceCriterion::new(
+    kind: crate::task::VerificationKind,
+) -> crate::task::AcceptanceCriterion {
+    crate::task::AcceptanceCriterion::new(
         id.to_owned(),
         description.to_owned(),
         kind,
@@ -67,7 +59,7 @@ fn criterion(
 }
 
 fn main_contract() -> Contract {
-    use siralos_core::task::VerificationKind;
+    use crate::task::VerificationKind;
     contract_with_criteria(vec![
         criterion("ac1", "feature works", VerificationKind::Deterministic),
         criterion("ac2", "tests pass", VerificationKind::Review),
@@ -75,7 +67,7 @@ fn main_contract() -> Contract {
 }
 
 fn single_criterion_contract() -> Contract {
-    use siralos_core::task::VerificationKind;
+    use crate::task::VerificationKind;
     contract_with_criteria(vec![criterion(
         "ac1",
         "works",
@@ -84,7 +76,7 @@ fn single_criterion_contract() -> Contract {
 }
 
 fn user_only_contract() -> Contract {
-    use siralos_core::task::VerificationKind;
+    use crate::task::VerificationKind;
     contract_with_criteria(vec![
         criterion("ac1", "looks right", VerificationKind::User),
         criterion("ac2", "feels right", VerificationKind::User),
@@ -95,7 +87,7 @@ fn new_runtime(now_ms: i64, contract: &Contract) -> (Runtime, String) {
     crate::harness::store_scenario_now(now_ms);
     let mut runtime = Runtime::with_clock(crate::harness::scenario_clock);
     let task_id = runtime
-        .create_task(siralos_core::task::CreateTaskInput {
+        .create_task(crate::task::CreateTaskInput {
             contract: contract.clone(),
             steps: Vec::new(),
             iteration: None,
@@ -120,8 +112,8 @@ fn op_rejection(op: &str, result: &Result<(), String>) -> Value {
 // Planning fixtures.
 // ---------------------------------------------------------------------------
 
-fn plan_content() -> siralos_core::planning::TaskPlanContent {
-    use siralos_core::planning::{
+fn plan_content() -> crate::planning::TaskPlanContent {
+    use crate::planning::{
         PlanConstraint, PlanRisk, PlanRiskSeverity, PlanRollbackStrategy,
         PlanScope, PlanStep, PlanTouchpoint, PlanValidationStrategy,
         TaskPlanContent, TouchpointConfidence,
@@ -190,32 +182,30 @@ fn plan_content() -> siralos_core::planning::TaskPlanContent {
 fn create_plan(
     contract_digest: &str,
     id: &str,
-    content: siralos_core::planning::TaskPlanContent,
+    content: crate::planning::TaskPlanContent,
     created_at: i64,
-) -> siralos_core::planning::TaskPlan {
-    siralos_core::planning::create_task_plan(
-        siralos_core::planning::CreateTaskPlanInput {
-            id: id.to_owned(),
-            task_id: "task-1".to_owned(),
-            task_contract_revision: 1,
-            task_contract_digest: contract_digest.to_owned(),
-            depth: siralos_core::planning::PlanningDepth::Full,
-            content,
-            created_at,
-        },
-    )
+) -> crate::planning::TaskPlan {
+    crate::planning::create_task_plan(crate::planning::CreateTaskPlanInput {
+        id: id.to_owned(),
+        task_id: "task-1".to_owned(),
+        task_contract_revision: 1,
+        task_contract_digest: contract_digest.to_owned(),
+        depth: crate::planning::PlanningDepth::Full,
+        content,
+        created_at,
+    })
     .expect("valid plan")
 }
 
 fn revise_to(
-    previous: &siralos_core::planning::TaskPlan,
+    previous: &crate::planning::TaskPlan,
     revision: u64,
-) -> siralos_core::planning::TaskPlan {
+) -> crate::planning::TaskPlan {
     let mut plan = previous.clone();
     while plan.revision < revision {
-        plan = siralos_core::planning::revise_task_plan(
+        plan = crate::planning::revise_task_plan(
             &plan,
-            &siralos_core::planning::ReviseTaskPlanInput {
+            &crate::planning::ReviseTaskPlanInput {
                 content: plan_content(),
                 task_contract_digest: None,
             },
@@ -264,14 +254,14 @@ fn candidate_with_field(patch: Value) -> Value {
 }
 
 struct ScriptedPlanner {
-    queue: std::collections::VecDeque<siralos_core::planning::PlannerOutcome>,
+    queue: std::collections::VecDeque<crate::planning::PlannerOutcome>,
 }
 
-impl siralos_core::planning::PlannerPort for ScriptedPlanner {
+impl crate::planning::PlannerPort for ScriptedPlanner {
     fn plan(
         &mut self,
-        _input: &siralos_core::planning::PlannerRequest<'_>,
-    ) -> siralos_core::planning::PlannerOutcome {
+        _input: &crate::planning::PlannerRequest<'_>,
+    ) -> crate::planning::PlannerOutcome {
         match self.queue.pop_front() {
             Some(outcome) => outcome,
             None => panic!("scripted planner exhausted"),
@@ -281,7 +271,7 @@ impl siralos_core::planning::PlannerPort for ScriptedPlanner {
 
 fn planning_input(
     overrides: &Value,
-) -> siralos_core::planning::PlanningDecisionInput<'_> {
+) -> crate::planning::PlanningDecisionInput<'_> {
     let flag = |key: &str| {
         overrides.get(key).and_then(Value::as_bool).unwrap_or(false)
     };
@@ -289,15 +279,15 @@ fn planning_input(
         if overrides.get("requestedDepth").and_then(Value::as_str)
             == Some("light")
         {
-            Some(siralos_core::planning::RequestedDepth::Light)
+            Some(crate::planning::RequestedDepth::Light)
         } else {
             None
         };
     let surface = match overrides.get("surface").and_then(Value::as_str) {
-        Some("mixed") => Some(siralos_core::planning::SurfaceKind::Mixed),
+        Some("mixed") => Some(crate::planning::SurfaceKind::Mixed),
         _ => None,
     };
-    siralos_core::planning::PlanningDecisionInput {
+    crate::planning::PlanningDecisionInput {
         request: overrides
             .get("request")
             .and_then(Value::as_str)
@@ -329,7 +319,7 @@ fn planning_input(
     }
 }
 
-fn plan_state_value(state: &siralos_core::planning::TaskPlanState) -> Value {
+fn plan_state_value(state: &crate::planning::TaskPlanState) -> Value {
     json!({
         "planId": state.plan_id,
         "planRevision": state.plan_revision,
@@ -345,7 +335,7 @@ fn plan_state_value(state: &siralos_core::planning::TaskPlanState) -> Value {
 pub(crate) fn planning_runtime_record(
     input: &Value,
 ) -> Result<Value, crate::harness::HarnessError> {
-    use siralos_core::planning::{
+    use crate::planning::{
         PlanCandidateContext, PlanCandidateResult, PlannerOutcome,
         PlanningDepth, PlanningFlowState, PlanningLimits, PlanningPolicy,
         content_candidate_value, extract_plan_candidate_json,
@@ -374,16 +364,14 @@ pub(crate) fn planning_runtime_record(
                 );
                 let digest_a = plan_a.digest.value.clone();
                 let recomputed =
-                    siralos_core::planning::compute_plan_revision_digest(
-                        &plan_a,
-                    )
-                    .expect("digest");
+                    crate::planning::compute_plan_revision_digest(&plan_a)
+                        .expect("digest");
                 let mut content_b = plan_content();
                 content_b.objective =
                     "Implement the feature faster".to_owned();
-                let plan_b = siralos_core::planning::revise_task_plan(
+                let plan_b = crate::planning::revise_task_plan(
                     &plan_a,
-                    &siralos_core::planning::ReviseTaskPlanInput {
+                    &crate::planning::ReviseTaskPlanInput {
                         content: content_b,
                         task_contract_digest: None,
                     },
@@ -394,13 +382,13 @@ pub(crate) fn planning_runtime_record(
                     "revisionA": plan_a.revision,
                     "digestA": digest_a,
                     "digestADeterministic":
-                        recomputed == digest_a && siralos_core::planning::compute_plan_revision_digest(&plan_a).expect("digest") == digest_a,
+                        recomputed == digest_a && crate::planning::compute_plan_revision_digest(&plan_a).expect("digest") == digest_a,
                     "revisionB": plan_b.revision,
                     "digestB": plan_b.digest.value,
                     "idStable": plan_a.id == plan_b.id,
                     "previousUntouched": plan_a.revision == 1,
-                    "summaryA": siralos_core::planning::summarize_plan(&plan_a),
-                    "summaryB": siralos_core::planning::summarize_plan(&plan_b),
+                    "summaryA": crate::planning::summarize_plan(&plan_a),
+                    "summaryB": crate::planning::summarize_plan(&plan_b),
                     "meaningfulTwoMixed": has_meaningful_acceptance_criteria(&contract),
                     "meaningfulSingle": has_meaningful_acceptance_criteria(&single_criterion_contract()),
                     "meaningfulUserOnly": has_meaningful_acceptance_criteria(&user_only_contract()),
@@ -677,14 +665,14 @@ pub(crate) fn planning_runtime_record(
                     "name": "planning-policy-depth",
                     "decisions": decisions,
                     "markers": {
-                        "agentsMention": siralos_core::planning::contains_protected_config_reference("update AGENTS.md handling"),
-                        "siralosDirMention": siralos_core::planning::contains_protected_config_reference("see .siralos/rules"),
-                        "phraseMention": siralos_core::planning::contains_protected_config_reference("this touches behavioral config"),
-                        "plainMention": siralos_core::planning::contains_protected_config_reference("update the readme"),
-                        "sceneExtension": siralos_core::planning::contains_godot_scene_or_resource_reference("fix player.tscn layout"),
-                        "resourceTree": siralos_core::planning::contains_godot_scene_or_resource_reference("the resource tree is large"),
-                        "inheritedScene": siralos_core::planning::contains_godot_scene_or_resource_reference("an inherited scene broke"),
-                        "plainSceneWord": siralos_core::planning::contains_godot_scene_or_resource_reference("the scene is nice"),
+                        "agentsMention": crate::planning::contains_protected_config_reference("update AGENTS.md handling"),
+                        "siralosDirMention": crate::planning::contains_protected_config_reference("see .siralos/rules"),
+                        "phraseMention": crate::planning::contains_protected_config_reference("this touches behavioral config"),
+                        "plainMention": crate::planning::contains_protected_config_reference("update the readme"),
+                        "sceneExtension": crate::planning::contains_godot_scene_or_resource_reference("fix player.tscn layout"),
+                        "resourceTree": crate::planning::contains_godot_scene_or_resource_reference("the resource tree is large"),
+                        "inheritedScene": crate::planning::contains_godot_scene_or_resource_reference("an inherited scene broke"),
+                        "plainSceneWord": crate::planning::contains_godot_scene_or_resource_reference("the scene is nice"),
                     },
                 })
             }
@@ -700,7 +688,7 @@ pub(crate) fn planning_runtime_record(
                         runtime.task(&task_id).expect("task handle exists");
                     let early = flow.run(&mut handle, &mut planner, now_ms);
                     let early_message = match &early {
-                        siralos_core::planning::PlanFlowResult::Failed {
+                        crate::planning::PlanFlowResult::Failed {
                             message,
                             ..
                         } => json!(message),
@@ -736,7 +724,7 @@ pub(crate) fn planning_runtime_record(
                         ))
                         .expect("serializable"),
                     ));
-                    if let siralos_core::planning::PlanFlowResult::Planned {
+                    if let crate::planning::PlanFlowResult::Planned {
                         plan,
                         ..
                     } = flow.run(&mut handle, &mut planner, now_ms)
@@ -754,7 +742,7 @@ pub(crate) fn planning_runtime_record(
                         ))
                         .expect("serializable"),
                     ));
-                    if let siralos_core::planning::PlanFlowResult::Planned {
+                    if let crate::planning::PlanFlowResult::Planned {
                         plan,
                         ..
                     } = flow.run(&mut handle, &mut planner, now_ms)
@@ -789,7 +777,7 @@ pub(crate) fn planning_runtime_record(
                     handle.cancel("no longer needed");
                     let terminal = flow.run(&mut handle, &mut planner, now_ms);
                     let terminal_message = match &terminal {
-                        siralos_core::planning::PlanFlowResult::Failed {
+                        crate::planning::PlanFlowResult::Failed {
                             message,
                             ..
                         } => json!(message),
@@ -818,10 +806,18 @@ pub(crate) fn planning_runtime_record(
                     let mut handle =
                         runtime.task(&task_id).expect("task handle exists");
                     digest = handle.contract().digest().to_owned();
-                    let rev_plan = |id: &str, revision: u64| -> siralos_core::planning::TaskPlan {
-                        let first = create_plan(&digest, id, plan_content(), now_ms);
-                        revise_to(&first, revision)
-                    };
+                    let rev_plan =
+                        |id: &str,
+                         revision: u64|
+                         -> crate::planning::TaskPlan {
+                            let first = create_plan(
+                                &digest,
+                                id,
+                                plan_content(),
+                                now_ms,
+                            );
+                            revise_to(&first, revision)
+                        };
                     let first_two =
                         handle.set_plan(rev_plan("plan-task-1", 2));
                     observations
@@ -912,7 +908,7 @@ pub(crate) fn planning_runtime_record(
                     before = plan_state_value(&handle.snapshot().plan);
                     handle
                         .revise_contract(
-                            siralos_core::task::ReviseTaskContractInput {
+                            crate::task::ReviseTaskContractInput {
                                 id: "task-1".to_owned(),
                                 request: Some(
                                     "Implement the bounded feature now"
@@ -928,8 +924,11 @@ pub(crate) fn planning_runtime_record(
                     after = plan_state_value(&handle.snapshot().plan);
                     let mut events: Vec<Value> = Vec::new();
                     for event in handle.activity_log() {
-                        if let siralos_core::task::ActivityEvent::PlanInvalidated {
-                            plan_id, revision, reason, ..
+                        if let crate::task::ActivityEvent::PlanInvalidated {
+                            plan_id,
+                            revision,
+                            reason,
+                            ..
                         } = event
                         {
                             events.push(json!({
@@ -1029,7 +1028,7 @@ pub(crate) fn planning_runtime_record(
                         .expect("valid approve");
                     handle
                         .revise_contract(
-                            siralos_core::task::ReviseTaskContractInput {
+                            crate::task::ReviseTaskContractInput {
                                 id: "task-1".to_owned(),
                                 request: Some(
                                     "Implement the bounded feature again"
@@ -1163,8 +1162,10 @@ pub(crate) fn planning_runtime_record(
                         handle.snapshot().plan.stale_reason.clone();
                     let mut collected = Vec::new();
                     for event in handle.activity_log() {
-                        if let siralos_core::task::ActivityEvent::PlanInvalidated {
-                            sequence, reason, ..
+                        if let crate::task::ActivityEvent::PlanInvalidated {
+                            sequence,
+                            reason,
+                            ..
                         } = event
                         {
                             collected.push(json!({ "sequence": sequence, "reason": reason }));
@@ -1205,66 +1206,63 @@ fn string_field(case: &Value) -> Result<String, crate::harness::HarnessError> {
 
 const EXEC_NOW_MS: i64 = 1_700_000_000_000;
 
-fn exec_contract() -> siralos_core::executor::ExecutionContract {
-    use siralos_core::executor::{
+fn exec_contract() -> crate::executor::ExecutionContract {
+    use crate::executor::{
         CreateExecutionContractInput, ExecutionRule, ExecutionRuleKind,
         ReportingRequirement, ValidationProfileRef,
     };
-    siralos_core::executor::create_execution_contract(
-        CreateExecutionContractInput {
-            id: "siralos-execution-contract".to_owned(),
-            validation_profile: ValidationProfileRef {
-                profile_id: "standard-repo-validation".to_owned(),
-                revision: 1,
-            },
-            git_rules: vec![
-                ExecutionRule {
-                    id: "CORE.GIT.NO_PUSH".to_owned(),
-                    kind: ExecutionRuleKind::Git,
-                    requirement: "Never push or rewrite history.".to_owned(),
-                    enforced_by: "AGENTS.md Git discipline".to_owned(),
-                },
-                ExecutionRule {
-                    id: "CORE.GIT.LOGICAL_COMMITS".to_owned(),
-                    kind: ExecutionRuleKind::Git,
-                    requirement: "Use small logical commits.".to_owned(),
-                    enforced_by: "AGENTS.md Verification section".to_owned(),
-                },
-            ],
-            security_rules: vec![ExecutionRule {
-                id: "CORE.SECURITY.UNTRUSTED_OUTPUT".to_owned(),
-                kind: ExecutionRuleKind::Security,
-                requirement: "Provider output is untrusted data.".to_owned(),
-                enforced_by: "Provider protocol and terminal sanitizer"
-                    .to_owned(),
-            }],
-            architecture_rules: Vec::new(),
-            test_rules: vec![ExecutionRule {
-                id: "CORE.TEST.STANDARD_VALIDATION".to_owned(),
-                kind: ExecutionRuleKind::Test,
-                requirement:
-                    "Apply the standard validation profile before handoff."
-                        .to_owned(),
-                enforced_by: "STANDARD_REPO_VALIDATION profile".to_owned(),
-            }],
-            reporting_requirements: vec![ReportingRequirement {
-                id: "REPORT.MACHINE_KNOWN".to_owned(),
-                requirement: "Report machine-known facts from host evidence."
-                    .to_owned(),
-            }],
+    crate::executor::create_execution_contract(CreateExecutionContractInput {
+        id: "siralos-execution-contract".to_owned(),
+        validation_profile: ValidationProfileRef {
+            profile_id: "standard-repo-validation".to_owned(),
+            revision: 1,
         },
-    )
+        git_rules: vec![
+            ExecutionRule {
+                id: "CORE.GIT.NO_PUSH".to_owned(),
+                kind: ExecutionRuleKind::Git,
+                requirement: "Never push or rewrite history.".to_owned(),
+                enforced_by: "AGENTS.md Git discipline".to_owned(),
+            },
+            ExecutionRule {
+                id: "CORE.GIT.LOGICAL_COMMITS".to_owned(),
+                kind: ExecutionRuleKind::Git,
+                requirement: "Use small logical commits.".to_owned(),
+                enforced_by: "AGENTS.md Verification section".to_owned(),
+            },
+        ],
+        security_rules: vec![ExecutionRule {
+            id: "CORE.SECURITY.UNTRUSTED_OUTPUT".to_owned(),
+            kind: ExecutionRuleKind::Security,
+            requirement: "Provider output is untrusted data.".to_owned(),
+            enforced_by: "Provider protocol and terminal sanitizer".to_owned(),
+        }],
+        architecture_rules: Vec::new(),
+        test_rules: vec![ExecutionRule {
+            id: "CORE.TEST.STANDARD_VALIDATION".to_owned(),
+            kind: ExecutionRuleKind::Test,
+            requirement:
+                "Apply the standard validation profile before handoff."
+                    .to_owned(),
+            enforced_by: "STANDARD_REPO_VALIDATION profile".to_owned(),
+        }],
+        reporting_requirements: vec![ReportingRequirement {
+            id: "REPORT.MACHINE_KNOWN".to_owned(),
+            requirement: "Report machine-known facts from host evidence."
+                .to_owned(),
+        }],
+    })
     .expect("valid execution contract")
 }
 
-fn milestone() -> siralos_core::executor::MilestoneManifest {
-    use siralos_core::executor::{
+fn milestone() -> crate::executor::MilestoneManifest {
+    use crate::executor::{
         AcceptanceRequirementInput, CreateMilestoneManifestInput,
         MilestoneDeliverable, MilestoneInvariant, MilestoneRequirement,
         TestRequirement,
     };
-    use siralos_core::task::EvidenceKind;
-    siralos_core::executor::create_milestone_manifest(CreateMilestoneManifestInput {
+    use crate::task::EvidenceKind;
+    crate::executor::create_milestone_manifest(CreateMilestoneManifestInput {
         id: "M13".to_owned(),
         version: 1,
         title: "Planning and briefing parity".to_owned(),
@@ -1328,7 +1326,7 @@ fn milestone() -> siralos_core::executor::MilestoneManifest {
     .expect("valid manifest")
 }
 
-fn brief_plan(contract_digest: &str) -> siralos_core::planning::TaskPlan {
+fn brief_plan(contract_digest: &str) -> crate::planning::TaskPlan {
     let mut content = plan_content();
     content.objective = "Implement briefing".to_owned();
     content.scope.in_scope = vec!["crates/a.rs".to_owned()];
@@ -1347,8 +1345,8 @@ fn brief_plan(contract_digest: &str) -> siralos_core::planning::TaskPlan {
     create_plan(contract_digest, "plan-task-1", content, EXEC_NOW_MS)
 }
 
-fn doc_index() -> Vec<siralos_core::executor::DocumentationEntry> {
-    use siralos_core::executor::{
+fn doc_index() -> Vec<crate::executor::DocumentationEntry> {
+    use crate::executor::{
         DocumentationEntry, DocumentationKind as Kind,
         DocumentationStatus as Status,
     };
@@ -1414,9 +1412,9 @@ fn doc_index() -> Vec<siralos_core::executor::DocumentationEntry> {
     ]
 }
 
-fn arch_index() -> Vec<siralos_core::executor::ArchitectureContextEntry> {
+fn arch_index() -> Vec<crate::executor::ArchitectureContextEntry> {
     let entry = |id: &str, path: &str, concerns: &[&str]| {
-        siralos_core::executor::ArchitectureContextEntry {
+        crate::executor::ArchitectureContextEntry {
             id: id.to_owned(),
             path: path.to_owned(),
             concerns: concerns
@@ -1436,8 +1434,8 @@ fn arch_index() -> Vec<siralos_core::executor::ArchitectureContextEntry> {
     ]
 }
 
-fn scope_fixture() -> siralos_core::executor::WorkspaceScope {
-    use siralos_core::executor::{
+fn scope_fixture() -> crate::executor::WorkspaceScope {
+    use crate::executor::{
         ScopePromotionRecord, SourceFileConfidence as Confidence,
         SourceFileRef, SourceView,
     };
@@ -1463,8 +1461,8 @@ fn scope_fixture() -> siralos_core::executor::WorkspaceScope {
         revision: PLAN_REV_A.to_owned(),
         reason: "direct target".to_owned(),
     };
-    siralos_core::executor::create_workspace_scope(
-        &siralos_core::executor::CreateWorkspaceScopeInput {
+    crate::executor::create_workspace_scope(
+        &crate::executor::CreateWorkspaceScopeInput {
             verified_files: std::slice::from_ref(&verified),
             candidate_files: std::slice::from_ref(&candidate),
             allowed_create_roots: &[],
@@ -1476,10 +1474,10 @@ fn scope_fixture() -> siralos_core::executor::WorkspaceScope {
     .expect("valid scope")
 }
 
-fn working_set_fixture() -> siralos_core::executor::ActiveWorkingSet {
-    use siralos_core::executor::{ActiveFileInput, SourceView as View};
-    siralos_core::executor::create_active_working_set(
-        &siralos_core::executor::CreateActiveWorkingSetInput {
+fn working_set_fixture() -> crate::executor::ActiveWorkingSet {
+    use crate::executor::{ActiveFileInput, SourceView as View};
+    crate::executor::create_active_working_set(
+        &crate::executor::CreateActiveWorkingSetInput {
             step_id: "s1",
             files: &[
                 ActiveFileInput {
@@ -1500,8 +1498,8 @@ fn working_set_fixture() -> siralos_core::executor::ActiveWorkingSet {
     .expect("valid working set")
 }
 
-fn capability_snapshot() -> siralos_core::executor::CapabilityAreasSnapshot {
-    siralos_core::executor::CapabilityAreasSnapshot {
+fn capability_snapshot() -> crate::executor::CapabilityAreasSnapshot {
+    crate::executor::CapabilityAreasSnapshot {
         providers: vec!["unavailable".to_owned()],
         sandbox: "available".to_owned(),
         workspace: "degraded".to_owned(),
@@ -1514,11 +1512,9 @@ fn capability_snapshot() -> siralos_core::executor::CapabilityAreasSnapshot {
 
 fn build_pack(
     contract: &Contract,
-    plan: &siralos_core::planning::TaskPlan,
-) -> siralos_core::executor::ExecutorContextPack {
-    use siralos_core::executor::{
-        InstructionLite, NewFileRef, ScopeSignalRef,
-    };
+    plan: &crate::planning::TaskPlan,
+) -> crate::executor::ExecutorContextPack {
+    use crate::executor::{InstructionLite, NewFileRef, ScopeSignalRef};
     let instructions = [InstructionLite {
         content: "Keep modules focused and bounded.".to_owned(),
         source_kind: "managed".to_owned(),
@@ -1540,9 +1536,9 @@ fn build_pack(
         reason: "distinct responsibility boundary".to_owned(),
         existing_owners_inspected: vec!["crates/a.rs".to_owned()],
     }];
-    let findings = [siralos_core::task::FindingRef {
+    let findings = [crate::task::FindingRef {
         finding_id: "F-1".to_owned(),
-        severity: siralos_core::task::FindingSeverity::Low,
+        severity: crate::task::FindingSeverity::Low,
         source: "review".to_owned(),
     }];
     let areas =
@@ -1554,11 +1550,11 @@ fn build_pack(
     let working_set = working_set_fixture();
     let snapshot = capability_snapshot();
     let milestone_manifest = milestone();
-    siralos_core::executor::build_executor_context_pack(
-        &siralos_core::executor::BuildExecutorContextPackInput {
+    crate::executor::build_executor_context_pack(
+        &crate::executor::BuildExecutorContextPackInput {
             contract,
             plan: Some(plan),
-            execution_contract: siralos_core::executor::ExecutionContractRef {
+            execution_contract: crate::executor::ExecutionContractRef {
                 id: "siralos-execution-contract".to_owned(),
                 revision: 2,
             },
@@ -1582,16 +1578,13 @@ fn build_pack(
 
 fn compile_fixture_brief(
     contract: &Contract,
-    plan: &siralos_core::planning::TaskPlan,
-) -> (
-    siralos_core::executor::ExecutorContextPack,
-    siralos_core::executor::ExecutorBrief,
-) {
+    plan: &crate::planning::TaskPlan,
+) -> (crate::executor::ExecutorContextPack, crate::executor::ExecutorBrief) {
     let pack = build_pack(contract, plan);
     let execution_contract = exec_contract();
     let milestone_manifest = milestone();
-    let brief = siralos_core::executor::compile_executor_brief(
-        &siralos_core::executor::CompileExecutorBriefInput {
+    let brief = crate::executor::compile_executor_brief(
+        &crate::executor::CompileExecutorBriefInput {
             contract,
             execution_contract: &execution_contract,
             milestone: Some(&milestone_manifest),
@@ -1601,10 +1594,8 @@ fn compile_fixture_brief(
     (pack, brief)
 }
 
-fn acceptance_states() -> Vec<siralos_core::task::AcceptanceState> {
-    use siralos_core::task::{
-        AcceptanceState, AcceptanceStatus, VerificationKind,
-    };
+fn acceptance_states() -> Vec<crate::task::AcceptanceState> {
+    use crate::task::{AcceptanceState, AcceptanceStatus, VerificationKind};
     vec![
         AcceptanceState {
             criterion_id: "ac1".to_owned(),
@@ -1670,7 +1661,7 @@ pub(crate) fn validate_r13_planning_briefing_input(
 pub(crate) fn executor_brief_record(
     input: &Value,
 ) -> Result<Value, crate::harness::HarnessError> {
-    use siralos_core::executor::{
+    use crate::executor::{
         AcceptanceEvaluationInput, AcceptanceEvaluator,
         AcceptanceTaskIdentity, ExecutorBriefLimits,
         compute_executor_brief_fingerprint, render_executor_brief_bounded,
@@ -1690,7 +1681,7 @@ pub(crate) fn executor_brief_record(
         let name = string_field(input_case)?;
         let case = match name.as_str() {
             "execution-contract-identity" => {
-                use siralos_core::executor::{
+                use crate::executor::{
                     CreateExecutionContractInput, ExecutionRule,
                     ExecutionRuleKind, ReviseExecutionContractInput,
                     ValidationProfileRef, revise_execution_contract,
@@ -1717,9 +1708,7 @@ pub(crate) fn executor_brief_record(
                 )
                 .expect("valid revision");
                 let digest_one =
-                    siralos_core::executor::compute_execution_contract_digest(
-                        &first,
-                    );
+                    crate::executor::compute_execution_contract_digest(&first);
                 let round_tripped =
                     validate_execution_contract(&first).expect("valid");
                 let base_input = |git_rules| CreateExecutionContractInput {
@@ -1741,38 +1730,28 @@ pub(crate) fn executor_brief_record(
                     enforced_by: "b".to_owned(),
                 };
                 let duplicate_error =
-                    siralos_core::executor::create_execution_contract(
-                        base_input(vec![
+                    crate::executor::create_execution_contract(base_input(
+                        vec![
                             rule("RULE.A", ExecutionRuleKind::Git, "a"),
                             rule("RULE.A", ExecutionRuleKind::Git, "c"),
-                        ]),
-                    )
+                        ],
+                    ))
                     .expect_err("duplicate must fail");
                 let wrong_kind =
-                    siralos_core::executor::create_execution_contract(
-                        base_input(vec![rule(
-                            "RULE.A",
-                            ExecutionRuleKind::Test,
-                            "a",
-                        )]),
-                    )
+                    crate::executor::create_execution_contract(base_input(
+                        vec![rule("RULE.A", ExecutionRuleKind::Test, "a")],
+                    ))
                     .expect_err("wrong kind must fail");
                 let empty_requirement =
-                    siralos_core::executor::create_execution_contract(
-                        base_input(vec![rule(
-                            "RULE.A",
-                            ExecutionRuleKind::Git,
-                            "   ",
-                        )]),
-                    )
+                    crate::executor::create_execution_contract(base_input(
+                        vec![rule("RULE.A", ExecutionRuleKind::Git, "   ")],
+                    ))
                     .expect_err("empty requirement must fail");
                 let mut bad_id_input = base_input(Vec::new());
                 bad_id_input.id = "1bad-id".to_owned();
                 let bad_id =
-                    siralos_core::executor::create_execution_contract(
-                        bad_id_input,
-                    )
-                    .expect_err("bad id must fail");
+                    crate::executor::create_execution_contract(bad_id_input)
+                        .expect_err("bad id must fail");
                 json!({
                     "name": "execution-contract-identity",
                     "revisionFirst": first.revision,
@@ -1780,15 +1759,15 @@ pub(crate) fn executor_brief_record(
                     "idStable": first.id == second.id,
                     "digestFirst": digest_one,
                     "digestFirstDeterministic":
-                        siralos_core::executor::compute_execution_contract_digest(&first)
+                        crate::executor::compute_execution_contract_digest(&first)
                             == digest_one,
                     "digestSecond":
-                        siralos_core::executor::compute_execution_contract_digest(&second),
+                        crate::executor::compute_execution_contract_digest(&second),
                     "digestChanged":
-                        digest_one != siralos_core::executor::compute_execution_contract_digest(&second),
+                        digest_one != crate::executor::compute_execution_contract_digest(&second),
                     "roundTripPreserved":
                         round_tripped.revision == first.revision
-                            && siralos_core::executor::compute_execution_contract_digest(&round_tripped)
+                            && crate::executor::compute_execution_contract_digest(&round_tripped)
                                 == digest_one,
                     "previousUntouched": first.revision == 1 && first.security_rules.len() == 1,
                     "duplicateRuleError": duplicate_error,
@@ -1798,10 +1777,10 @@ pub(crate) fn executor_brief_record(
                 })
             }
             "milestone-manifest-acceptance-ids" => {
-                use siralos_core::executor::{
+                use crate::executor::{
                     AcceptanceRequirementInput, CreateMilestoneManifestInput,
                 };
-                use siralos_core::task::EvidenceKind;
+                use crate::task::EvidenceKind;
                 let manifest = milestone();
                 let requirement_input =
                     |id: &str, description: &str, kinds: Vec<EvidenceKind>| {
@@ -1831,33 +1810,31 @@ pub(crate) fn executor_brief_record(
                     next_milestone: None,
                 };
                 let duplicate_error =
-                    siralos_core::executor::create_milestone_manifest(build(
-                        vec![
-                            requirement_input(
-                                "ACC.A",
-                                "one",
-                                vec![EvidenceKind::ValidationResult],
-                            ),
-                            requirement_input(
-                                "ACC.A",
-                                "two",
-                                vec![EvidenceKind::ValidationResult],
-                            ),
-                        ],
-                    ))
+                    crate::executor::create_milestone_manifest(build(vec![
+                        requirement_input(
+                            "ACC.A",
+                            "one",
+                            vec![EvidenceKind::ValidationResult],
+                        ),
+                        requirement_input(
+                            "ACC.A",
+                            "two",
+                            vec![EvidenceKind::ValidationResult],
+                        ),
+                    ]))
                     .expect_err("duplicate must fail");
                 let missing_evidence =
-                    siralos_core::executor::create_milestone_manifest(build(
-                        vec![requirement_input(
+                    crate::executor::create_milestone_manifest(build(vec![
+                        requirement_input(
                             "ACC.B",
                             "no evidence declared",
                             Vec::new(),
-                        )],
-                    ))
+                        ),
+                    ]))
                     .expect_err("missing declaration must fail");
                 let mismatch =
-                    siralos_core::executor::create_milestone_manifest(build(
-                        vec![AcceptanceRequirementInput {
+                    crate::executor::create_milestone_manifest(build(vec![
+                        AcceptanceRequirementInput {
                             id: "ACC.C".to_owned(),
                             check_id: Some("OTHER".to_owned()),
                             criterion_id: Some("ac1".to_owned()),
@@ -1865,17 +1842,17 @@ pub(crate) fn executor_brief_record(
                             evidence_kinds: Vec::new(),
                             standard_ids: Vec::new(),
                             optional: false,
-                        }],
-                    ))
+                        },
+                    ]))
                     .expect_err("check-id mismatch must fail");
                 let oversized =
-                    siralos_core::executor::create_milestone_manifest(build(
-                        vec![requirement_input(
+                    crate::executor::create_milestone_manifest(build(vec![
+                        requirement_input(
                             "ACC.D",
                             &"z".repeat(513),
                             vec![EvidenceKind::ReviewResult],
-                        )],
-                    ))
+                        ),
+                    ]))
                     .expect_err("oversized description must fail");
                 let mut bad_id_input = build(vec![requirement_input(
                     "ACC.E",
@@ -1884,13 +1861,11 @@ pub(crate) fn executor_brief_record(
                 )]);
                 bad_id_input.id = "m-lower".to_owned();
                 let bad_id =
-                    siralos_core::executor::create_milestone_manifest(
-                        bad_id_input,
-                    )
-                    .expect_err("bad milestone id must fail");
+                    crate::executor::create_milestone_manifest(bad_id_input)
+                        .expect_err("bad milestone id must fail");
                 let unknown_standard =
-                    siralos_core::executor::create_milestone_manifest(build(
-                        vec![AcceptanceRequirementInput {
+                    crate::executor::create_milestone_manifest(build(vec![
+                        AcceptanceRequirementInput {
                             id: "ACC.F".to_owned(),
                             check_id: None,
                             description: "unknown standard".to_owned(),
@@ -1898,17 +1873,16 @@ pub(crate) fn executor_brief_record(
                             criterion_id: None,
                             standard_ids: vec!["STANDARD.NOT_REAL".to_owned()],
                             optional: false,
-                        }],
-                    ))
+                        },
+                    ]))
                     .expect_err("unknown standard must fail");
-                let revised =
-                    siralos_core::executor::revise_milestone_manifest(
-                        &manifest,
-                        Some("Planning and briefing parity v2"),
-                        None,
-                        None,
-                    )
-                    .expect("valid revision");
+                let revised = crate::executor::revise_milestone_manifest(
+                    &manifest,
+                    Some("Planning and briefing parity v2"),
+                    None,
+                    None,
+                )
+                .expect("valid revision");
                 json!({
                     "name": "milestone-manifest-acceptance-ids",
                     "acceptanceIds": manifest.acceptance.iter().map(|r| r.id.clone()).collect::<Vec<_>>(),
@@ -1923,11 +1897,11 @@ pub(crate) fn executor_brief_record(
                     "revisedVersion": revised.version,
                     "revisedTitleKeptGoal": revised.goal == manifest.goal,
                     "digestDeterministic":
-                        siralos_core::executor::compute_milestone_manifest_digest(&manifest)
-                            == siralos_core::executor::compute_milestone_manifest_digest(&manifest),
+                        crate::executor::compute_milestone_manifest_digest(&manifest)
+                            == crate::executor::compute_milestone_manifest_digest(&manifest),
                     "digestChangedOnRevise":
-                        siralos_core::executor::compute_milestone_manifest_digest(&manifest)
-                            != siralos_core::executor::compute_milestone_manifest_digest(&revised),
+                        crate::executor::compute_milestone_manifest_digest(&manifest)
+                            != crate::executor::compute_milestone_manifest_digest(&revised),
                     "errors": {
                         "duplicateAcceptance": duplicate_error,
                         "missingEvidenceDeclaration": missing_evidence,
@@ -1939,7 +1913,7 @@ pub(crate) fn executor_brief_record(
                 })
             }
             "acceptance-evaluator-evidence-only" => {
-                use siralos_core::task::{
+                use crate::task::{
                     EvidenceRecord as Record, EvidenceSource as Source,
                     EvidenceVerification, MilestoneEvidenceTarget,
                     VerificationOutcome,
@@ -1953,24 +1927,25 @@ pub(crate) fn executor_brief_record(
                     contract_digest: Some(digest.as_str()),
                 };
                 let states = acceptance_states();
-                let shape = |report: &siralos_core::executor::MilestoneAcceptanceReport| {
-                    json!({
-                        "statuses": report.requirements.iter().map(|r| json!({
-                            "id": r.id,
-                            "status": r.status.as_str(),
-                            "satisfiedBy": r.satisfied_by,
-                            "note": r.note,
-                        })).collect::<Vec<_>>(),
-                        "counts": {
-                            "pass": report.counts.pass,
-                            "fail": report.counts.fail,
-                            "incomplete": report.counts.incomplete,
-                            "not_applicable": report.counts.not_applicable,
-                            "total": report.counts.total,
-                        },
-                        "passed": report.passed,
-                    })
-                };
+                let shape =
+                    |report: &crate::executor::MilestoneAcceptanceReport| {
+                        json!({
+                            "statuses": report.requirements.iter().map(|r| json!({
+                                "id": r.id,
+                                "status": r.status.as_str(),
+                                "satisfiedBy": r.satisfied_by,
+                                "note": r.note,
+                            })).collect::<Vec<_>>(),
+                            "counts": {
+                                "pass": report.counts.pass,
+                                "fail": report.counts.fail,
+                                "incomplete": report.counts.incomplete,
+                                "not_applicable": report.counts.not_applicable,
+                                "total": report.counts.total,
+                            },
+                            "passed": report.passed,
+                        })
+                    };
                 let passing_source = Source::Validation {
                     outcome: "clean".to_owned(),
                     workspace_integrity_verified: true,
@@ -1990,7 +1965,7 @@ pub(crate) fn executor_brief_record(
                     });
                 let failed_target = [Record {
                     id: "ev-failed-target".to_owned(),
-                    kind: siralos_core::task::EvidenceKind::ValidationResult,
+                    kind: crate::task::EvidenceKind::ValidationResult,
                     task_id: "task-1".to_owned(),
                     task_contract_revision: 1,
                     task_contract_digest: digest.clone(),
@@ -2016,12 +1991,12 @@ pub(crate) fn executor_brief_record(
                     });
                 let mut wrong_states = states.clone();
                 wrong_states[0].status =
-                    siralos_core::task::AcceptanceStatus::Satisfied;
+                    crate::task::AcceptanceStatus::Satisfied;
                 wrong_states[0].verified_by =
                     Some("ev-wrong-digest".to_owned());
                 let wrong_digest_record = [Record {
                     id: "ev-wrong-digest".to_owned(),
-                    kind: siralos_core::task::EvidenceKind::ValidationResult,
+                    kind: crate::task::EvidenceKind::ValidationResult,
                     task_id: "task-1".to_owned(),
                     task_contract_revision: 1,
                     task_contract_digest: "f".repeat(64),
@@ -2043,14 +2018,13 @@ pub(crate) fn executor_brief_record(
                     });
                 let mut satisfied_states = states;
                 satisfied_states[0].status =
-                    siralos_core::task::AcceptanceStatus::Satisfied;
+                    crate::task::AcceptanceStatus::Satisfied;
                 satisfied_states[0].verified_by =
                     Some("ev-criterion".to_owned());
                 let passing_records = [
                     Record {
                         id: "ev-criterion".to_owned(),
-                        kind:
-                            siralos_core::task::EvidenceKind::ValidationResult,
+                        kind: crate::task::EvidenceKind::ValidationResult,
                         task_id: "task-1".to_owned(),
                         task_contract_revision: 1,
                         task_contract_digest: digest.clone(),
@@ -2065,8 +2039,7 @@ pub(crate) fn executor_brief_record(
                     },
                     Record {
                         id: "ev-milestone".to_owned(),
-                        kind:
-                            siralos_core::task::EvidenceKind::ValidationResult,
+                        kind: crate::task::EvidenceKind::ValidationResult,
                         task_id: "task-1".to_owned(),
                         task_contract_revision: 1,
                         task_contract_digest: digest.clone(),
@@ -2131,7 +2104,7 @@ pub(crate) fn executor_brief_record(
                 })
             }
             "brief-active-working-set" => {
-                use siralos_core::executor::{
+                use crate::executor::{
                     ActiveFileInput, CreateActiveWorkingSetInput,
                     SourceView as View,
                 };
@@ -2146,16 +2119,15 @@ pub(crate) fn executor_brief_record(
                         }
                     })
                     .collect();
-                let too_many =
-                    siralos_core::executor::create_active_working_set(
-                        &CreateActiveWorkingSetInput {
-                            step_id: "s1",
-                            files: &too_many_files,
-                        },
-                    )
-                    .expect_err("over-budget set must fail");
+                let too_many = crate::executor::create_active_working_set(
+                    &CreateActiveWorkingSetInput {
+                        step_id: "s1",
+                        files: &too_many_files,
+                    },
+                )
+                .expect_err("over-budget set must fail");
                 let invalid_reason =
-                    siralos_core::executor::create_active_working_set(
+                    crate::executor::create_active_working_set(
                         &CreateActiveWorkingSetInput {
                             step_id: "s1",
                             files: &[ActiveFileInput {
@@ -2167,40 +2139,38 @@ pub(crate) fn executor_brief_record(
                         },
                     )
                     .expect_err("invalid reason must fail");
-                let traversal =
-                    siralos_core::executor::create_active_working_set(
-                        &CreateActiveWorkingSetInput {
-                            step_id: "s1",
-                            files: &[ActiveFileInput {
-                                path: "../escape.ts",
-                                reason: "dependency",
+                let traversal = crate::executor::create_active_working_set(
+                    &CreateActiveWorkingSetInput {
+                        step_id: "s1",
+                        files: &[ActiveFileInput {
+                            path: "../escape.ts",
+                            reason: "dependency",
+                            view: View::Exact,
+                            revision: None,
+                        }],
+                    },
+                )
+                .expect_err("traversal must fail");
+                let working_set = crate::executor::create_active_working_set(
+                    &CreateActiveWorkingSetInput {
+                        step_id: "step-implement",
+                        files: &[
+                            ActiveFileInput {
+                                path: "crates/a.rs",
+                                reason: "direct task target",
                                 view: View::Exact,
+                                revision: Some(PLAN_REV_A),
+                            },
+                            ActiveFileInput {
+                                path: "crates/a.test.rs",
+                                reason: "test counterpart",
+                                view: View::Structural,
                                 revision: None,
-                            }],
-                        },
-                    )
-                    .expect_err("traversal must fail");
-                let working_set =
-                    siralos_core::executor::create_active_working_set(
-                        &CreateActiveWorkingSetInput {
-                            step_id: "step-implement",
-                            files: &[
-                                ActiveFileInput {
-                                    path: "crates/a.rs",
-                                    reason: "direct task target",
-                                    view: View::Exact,
-                                    revision: Some(PLAN_REV_A),
-                                },
-                                ActiveFileInput {
-                                    path: "crates/a.test.rs",
-                                    reason: "test counterpart",
-                                    view: View::Structural,
-                                    revision: None,
-                                },
-                            ],
-                        },
-                    )
-                    .expect("valid working set");
+                            },
+                        ],
+                    },
+                )
+                .expect("valid working set");
                 let plan = brief_plan(contract.digest());
                 let mut base_pack = build_pack(&contract, &plan);
                 // Override with this case's step-implement working set.
@@ -2222,8 +2192,8 @@ pub(crate) fn executor_brief_record(
                 let pack = base_pack;
                 let execution_contract = exec_contract();
                 let milestone_manifest = milestone();
-                let brief = siralos_core::executor::compile_executor_brief(
-                    &siralos_core::executor::CompileExecutorBriefInput {
+                let brief = crate::executor::compile_executor_brief(
+                    &crate::executor::CompileExecutorBriefInput {
                         contract: &contract,
                         execution_contract: &execution_contract,
                         milestone: Some(&milestone_manifest),
@@ -2245,7 +2215,7 @@ pub(crate) fn executor_brief_record(
                 })
             }
             "workspace-scope-classification" => {
-                use siralos_core::executor::{
+                use crate::executor::{
                     CreateWorkspaceScopeInput, PromotionRequest,
                     SourceFileConfidence as Confidence, SourceFileRef,
                     SourceView,
@@ -2266,7 +2236,7 @@ pub(crate) fn executor_brief_record(
                     evidence: None,
                     reason: None,
                 };
-                let scope = siralos_core::executor::create_workspace_scope(
+                let scope = crate::executor::create_workspace_scope(
                     &CreateWorkspaceScopeInput {
                         verified_files: std::slice::from_ref(&verified),
                         candidate_files: std::slice::from_ref(&candidate),
@@ -2278,7 +2248,7 @@ pub(crate) fn executor_brief_record(
                 )
                 .expect("valid scope");
                 let duplicate_ignored =
-                    match siralos_core::executor::add_candidate_file(
+                    match crate::executor::add_candidate_file(
                         &scope,
                         "crates/b.rs",
                         None,
@@ -2286,15 +2256,14 @@ pub(crate) fn executor_brief_record(
                         Ok(same) => same == scope,
                         Err(_) => false,
                     };
-                let scope_after_add =
-                    siralos_core::executor::add_candidate_file(
-                        &scope,
-                        "crates/c.ts",
-                        None,
-                    )
-                    .expect("valid add");
+                let scope_after_add = crate::executor::add_candidate_file(
+                    &scope,
+                    "crates/c.ts",
+                    None,
+                )
+                .expect("valid add");
                 let (scope_after_promote, promoted_record) =
-                    siralos_core::executor::promote_candidate_file(
+                    crate::executor::promote_candidate_file(
                         &scope_after_add,
                         "crates/c.ts",
                         &PromotionRequest {
@@ -2304,7 +2273,7 @@ pub(crate) fn executor_brief_record(
                         },
                     )
                     .expect("valid promotion");
-                let viewed = siralos_core::executor::set_file_view(
+                let viewed = crate::executor::set_file_view(
                     &scope_after_promote,
                     "crates/a.rs",
                     SourceView::Summary,
@@ -2315,19 +2284,18 @@ pub(crate) fn executor_brief_record(
                     .iter()
                     .find(|file| file.path == "crates/a.rs")
                     .is_some_and(|file| file.view == SourceView::Summary);
-                let promote_unknown =
-                    siralos_core::executor::promote_candidate_file(
-                        &viewed,
-                        "crates/zz.ts",
-                        &PromotionRequest {
-                            evidence: "e".to_owned(),
-                            revision: PLAN_REV_A.to_owned(),
-                            reason: "r".to_owned(),
-                        },
-                    )
-                    .expect_err("unknown promotion must fail");
+                let promote_unknown = crate::executor::promote_candidate_file(
+                    &viewed,
+                    "crates/zz.ts",
+                    &PromotionRequest {
+                        evidence: "e".to_owned(),
+                        revision: PLAN_REV_A.to_owned(),
+                        reason: "r".to_owned(),
+                    },
+                )
+                .expect_err("unknown promotion must fail");
                 let verified_without_handle =
-                    siralos_core::executor::create_workspace_scope(
+                    crate::executor::create_workspace_scope(
                         &CreateWorkspaceScopeInput {
                             verified_files: &[SourceFileRef {
                                 path: "x.ts".to_owned(),
@@ -2361,46 +2329,46 @@ pub(crate) fn executor_brief_record(
                     evidence: Some("read:two.rs".to_owned()),
                     reason: None,
                 };
-                let over_budget = siralos_core::executor::create_workspace_scope(
+                let over_budget = crate::executor::create_workspace_scope(
                     &CreateWorkspaceScopeInput {
                         verified_files: &[one, two],
                         candidate_files: &[],
                         allowed_create_roots: &[],
                         excluded_paths: &[],
-                        budget: Some(siralos_core::executor::WorkspaceContextBudget {
-                            max_active_exact_files: 1,
-                            max_exact_bytes: 100_000,
-                            max_structural_summaries: 12,
-                            max_candidate_files: 16,
-                            max_retained_historical_views: 4,
-                        }),
+                        budget: Some(
+                            crate::executor::WorkspaceContextBudget {
+                                max_active_exact_files: 1,
+                                max_exact_bytes: 100_000,
+                                max_structural_summaries: 12,
+                                max_candidate_files: 16,
+                                max_retained_historical_views: 4,
+                            },
+                        ),
                         promotions: &[],
                     },
                 )
                 .expect("valid scope");
-                let working_one = siralos_core::executor::ActiveFileInput {
+                let working_one = crate::executor::ActiveFileInput {
                     path: "one.rs",
                     reason: "direct task target",
                     view: SourceView::Exact,
                     revision: None,
                 };
-                let working_set =
-                    siralos_core::executor::create_active_working_set(
-                        &siralos_core::executor::CreateActiveWorkingSetInput {
-                            step_id: "s1",
-                            files: std::slice::from_ref(&working_one),
-                        },
-                    )
-                    .expect("valid working set");
-                let eviction =
-                    siralos_core::executor::evict_low_value_context(
-                        &siralos_core::executor::EvictLowValueContextInput {
-                            scope: &over_budget,
-                            working_set: Some(&working_set),
-                            exact_bytes_of: &[],
-                        },
-                    )
-                    .expect("valid eviction");
+                let working_set = crate::executor::create_active_working_set(
+                    &crate::executor::CreateActiveWorkingSetInput {
+                        step_id: "s1",
+                        files: std::slice::from_ref(&working_one),
+                    },
+                )
+                .expect("valid working set");
+                let eviction = crate::executor::evict_low_value_context(
+                    &crate::executor::EvictLowValueContextInput {
+                        scope: &over_budget,
+                        working_set: Some(&working_set),
+                        exact_bytes_of: &[],
+                    },
+                )
+                .expect("valid eviction");
                 json!({
                     "name": "workspace-scope-classification",
                     "duplicateIgnored": duplicate_ignored,
@@ -2425,23 +2393,23 @@ pub(crate) fn executor_brief_record(
                         .map(|file| file.path.clone())
                         .collect::<Vec<_>>(),
                     "exclusions": {
-                        "nodeModules": siralos_core::executor::is_excluded_source_path(
+                        "nodeModules": crate::executor::is_excluded_source_path(
                             "node_modules/pkg/index.js",
-                            siralos_core::executor::DEFAULT_SOURCE_EXCLUSIONS,
+                            crate::executor::DEFAULT_SOURCE_EXCLUSIONS,
                         ),
-                        "dist": siralos_core::executor::is_excluded_source_path(
+                        "dist": crate::executor::is_excluded_source_path(
                             "./dist/bundle.js",
-                            siralos_core::executor::DEFAULT_SOURCE_EXCLUSIONS,
+                            crate::executor::DEFAULT_SOURCE_EXCLUSIONS,
                         ),
-                        "source": siralos_core::executor::is_excluded_source_path(
+                        "source": crate::executor::is_excluded_source_path(
                             "crates/a.rs",
-                            siralos_core::executor::DEFAULT_SOURCE_EXCLUSIONS,
+                            crate::executor::DEFAULT_SOURCE_EXCLUSIONS,
                         ),
                     },
                 })
             }
             "documentation-selection" => {
-                use siralos_core::executor::{
+                use crate::executor::{
                     DocumentationEntry, DocumentationKind as Kind,
                     DocumentationStatus as Status,
                 };
@@ -2599,8 +2567,8 @@ pub(crate) fn executor_brief_record(
                     "packages/core/src/executor/brief.ts".to_owned(),
                     "docs/d1/readme.md".to_owned(),
                 ];
-                let selection = siralos_core::executor::select_documentation_context(
-                    &siralos_core::executor::SelectDocumentationContextInput {
+                let selection = crate::executor::select_documentation_context(
+                    &crate::executor::SelectDocumentationContextInput {
                         concerns: &[
                             "context".to_owned(),
                             "scope".to_owned(),
@@ -2612,13 +2580,14 @@ pub(crate) fn executor_brief_record(
                 );
                 let no_concerns: [String; 0] = [];
                 let empty_paths: [String; 0] = [];
-                let unconcerned = siralos_core::executor::select_documentation_context(
-                    &siralos_core::executor::SelectDocumentationContextInput {
-                        concerns: &no_concerns,
-                        paths: &empty_paths,
-                        index: &index,
-                    },
-                );
+                let unconcerned =
+                    crate::executor::select_documentation_context(
+                        &crate::executor::SelectDocumentationContextInput {
+                            concerns: &no_concerns,
+                            paths: &empty_paths,
+                            index: &index,
+                        },
+                    );
                 json!({
                     "name": "documentation-selection",
                     "rootAlwaysSelected": selection.root_agents,
@@ -2637,28 +2606,27 @@ pub(crate) fn executor_brief_record(
                 })
             }
             "new-file-discipline-signals" => {
-                use siralos_core::executor::{
+                use crate::executor::{
                     DetectProliferationSignalsInput, NewProductionFile,
                 };
-                let rationale =
-                    siralos_core::executor::create_new_file_rationale(
-                        "crates/newmod.rs",
-                        "isolated runtime seam",
-                        &[
-                            "crates/existing.rs".to_owned(),
-                            "crates/other.rs".to_owned(),
-                        ],
-                    )
-                    .expect("valid rationale");
+                let rationale = crate::executor::create_new_file_rationale(
+                    "crates/newmod.rs",
+                    "isolated runtime seam",
+                    &[
+                        "crates/existing.rs".to_owned(),
+                        "crates/other.rs".to_owned(),
+                    ],
+                )
+                .expect("valid rationale");
                 let empty_reason_error =
-                    siralos_core::executor::create_new_file_rationale(
+                    crate::executor::create_new_file_rationale(
                         "a.rs",
                         "   ",
                         &[],
                     )
                     .expect_err("empty reason must fail");
                 let too_many_owners =
-                    siralos_core::executor::create_new_file_rationale(
+                    crate::executor::create_new_file_rationale(
                         "a.rs",
                         "fine",
                         &(0..9)
@@ -2698,17 +2666,16 @@ pub(crate) fn executor_brief_record(
                 ];
                 let planned = ["src/planned*.ts".to_owned()];
                 let known = ["src".to_owned()];
-                let signals =
-                    siralos_core::executor::detect_proliferation_signals(
-                        &DetectProliferationSignalsInput {
-                            new_production_files: &new_files,
-                            planned_paths: &planned,
-                            known_directories: &known,
-                        },
-                    )
-                    .expect("valid signals");
+                let signals = crate::executor::detect_proliferation_signals(
+                    &DetectProliferationSignalsInput {
+                        new_production_files: &new_files,
+                        planned_paths: &planned,
+                        known_directories: &known,
+                    },
+                )
+                .expect("valid signals");
                 let expansion_rationale =
-                    siralos_core::executor::create_new_file_rationale(
+                    crate::executor::create_new_file_rationale(
                         "src/expansion.ts",
                         "recorded expansion rationale",
                         &["src/a.ts".to_owned()],
@@ -2720,8 +2687,8 @@ pub(crate) fn executor_brief_record(
                     "src/expansion.ts".to_owned(),
                     "src/mystery.ts".to_owned(),
                 ];
-                let diff = siralos_core::executor::evaluate_scope_diff(
-                    &siralos_core::executor::EvaluateScopeDiffInput {
+                let diff = crate::executor::evaluate_scope_diff(
+                    &crate::executor::EvaluateScopeDiffInput {
                         planned_paths: &[
                             "src/a.ts".to_owned(),
                             "docs/**".to_owned(),
@@ -2758,23 +2725,23 @@ pub(crate) fn executor_brief_record(
                     }).collect::<Vec<_>>(),
                     "unexplained": diff.unexplained,
                     "patterns": {
-                        "exact": siralos_core::executor::path_matches_pattern("src/a.ts", "src/a.ts"),
-                        "starSegment": siralos_core::executor::path_matches_pattern("src/abc.ts", "src/*.ts"),
-                        "starNotCrossSegment": siralos_core::executor::path_matches_pattern("src/deep/a.ts", "src/*.ts"),
-                        "doubleStar": siralos_core::executor::path_matches_pattern("a/b/c/d.ts", "a/**/*.ts"),
-                        "doubleStarZeroSegments": siralos_core::executor::path_matches_pattern("a/file.ts", "a/**"),
-                        "literalNoWildcard": siralos_core::executor::path_matches_pattern("src/b.ts", "src/a.ts"),
+                        "exact": crate::executor::path_matches_pattern("src/a.ts", "src/a.ts"),
+                        "starSegment": crate::executor::path_matches_pattern("src/abc.ts", "src/*.ts"),
+                        "starNotCrossSegment": crate::executor::path_matches_pattern("src/deep/a.ts", "src/*.ts"),
+                        "doubleStar": crate::executor::path_matches_pattern("a/b/c/d.ts", "a/**/*.ts"),
+                        "doubleStarZeroSegments": crate::executor::path_matches_pattern("a/file.ts", "a/**"),
+                        "literalNoWildcard": crate::executor::path_matches_pattern("src/b.ts", "src/a.ts"),
                     },
                 })
             }
             "brief-render-bounded" => {
-                use siralos_core::executor::ScopeSignalRef;
+                use crate::executor::ScopeSignalRef;
                 // Variant pack carrying a secret-shaped review signal so
                 // boundary redaction is observable in rendered output.
                 let plan = brief_plan(contract.digest());
                 let execution_contract = exec_contract();
                 let milestone_manifest = milestone();
-                let instructions = [siralos_core::executor::InstructionLite {
+                let instructions = [crate::executor::InstructionLite {
                     content: "Keep modules focused and bounded.".to_owned(),
                     source_kind: "managed".to_owned(),
                     source_path: None,
@@ -2798,14 +2765,14 @@ pub(crate) fn executor_brief_record(
                                 .to_owned(),
                     },
                 ];
-                let new_files = [siralos_core::executor::NewFileRef {
+                let new_files = [crate::executor::NewFileRef {
                     path: "crates/c.rs".to_owned(),
                     reason: "distinct responsibility boundary".to_owned(),
                     existing_owners_inspected: vec!["crates/a.rs".to_owned()],
                 }];
-                let findings = [siralos_core::task::FindingRef {
+                let findings = [crate::task::FindingRef {
                     finding_id: "F-1".to_owned(),
-                    severity: siralos_core::task::FindingSeverity::Low,
+                    severity: crate::task::FindingSeverity::Low,
                     source: "review".to_owned(),
                 }];
                 let areas = [
@@ -2820,12 +2787,12 @@ pub(crate) fn executor_brief_record(
                 let working_set = working_set_fixture();
                 let snapshot = capability_snapshot();
                 let concerns = ["executor-briefing".to_owned()];
-                let pack = siralos_core::executor::build_executor_context_pack(
-                    &siralos_core::executor::BuildExecutorContextPackInput {
+                let pack = crate::executor::build_executor_context_pack(
+                    &crate::executor::BuildExecutorContextPackInput {
                         contract: &contract,
                         plan: Some(&plan),
                         execution_contract:
-                            siralos_core::executor::ExecutionContractRef {
+                            crate::executor::ExecutionContractRef {
                                 id: "siralos-execution-contract".to_owned(),
                                 revision: 2,
                             },
@@ -2845,8 +2812,8 @@ pub(crate) fn executor_brief_record(
                         plan_approval: Some("approved"),
                     },
                 );
-                let brief = siralos_core::executor::compile_executor_brief(
-                    &siralos_core::executor::CompileExecutorBriefInput {
+                let brief = crate::executor::compile_executor_brief(
+                    &crate::executor::CompileExecutorBriefInput {
                         contract: &contract,
                         execution_contract: &execution_contract,
                         milestone: Some(&milestone_manifest),
