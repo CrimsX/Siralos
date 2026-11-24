@@ -3,12 +3,12 @@
 //! The second arrow of the frozen Stage-4 sequence (decision 08, step 4):
 //! a bounded, digest-bound capture-evidence lifecycle for visual runs,
 //! routed through the same generic host decision order as
-//! [`execution`](super::execution) — validation, capability, staleness,
+//! [`execution`](siralos_core::runtime::execution) — validation, capability, staleness,
 //! budget, cancellation, primitive — over the closed 13-kind failure
 //! taxonomy and the 6-disposition table, neither of which is extended.
 //!
 //! Visual-mode **readiness** (injected display availability,
-//! blocked/degraded/available) already lives in [`readiness`](super::readiness)
+//! blocked/degraded/available) already lives in [`readiness`](siralos_core::runtime::readiness)
 //! and is unchanged here. This module owns the **evidence** half: a capture
 //! request declares bounded frames, the decision table admits or refuses
 //! them, and the evidence record binds the outcome to per-frame digests,
@@ -24,17 +24,17 @@
 
 use std::collections::BTreeMap;
 
-use crate::identity::sha256_hex;
-use crate::identity::{CanonicalValue, compute_artifact_digest};
-use crate::provider::{CancellationSignal, CancellationToken};
-use crate::runtime::budget::RuntimeBudget;
-use crate::runtime::execution::{
+use siralos_core::identity::sha256_hex;
+use siralos_core::identity::{CanonicalValue, compute_artifact_digest};
+use siralos_core::provider::{CancellationSignal, CancellationToken};
+use siralos_core::runtime::budget::RuntimeBudget;
+use siralos_core::runtime::execution::{
     MAX_OPERATION_ID_BYTES, MAX_RUN_ID_BYTES, RuntimeExecutionOutcome,
 };
-use crate::runtime::identity::create_operation_id;
-use crate::runtime::readiness::RuntimeMode;
-use crate::tool::capability::CapabilityId;
-use crate::tool::permission::{
+use siralos_core::runtime::identity::create_operation_id;
+use siralos_core::runtime::readiness::RuntimeMode;
+use siralos_core::tool::capability::CapabilityId;
+use siralos_core::tool::permission::{
     PermissionDecision, PermissionPolicy, evaluate_permission,
 };
 
@@ -396,11 +396,11 @@ mod tests {
         is_identity_bound_visual_capture_primitive_available,
         render_visual_capture_evidence,
     };
-    use crate::runtime::execution::RuntimeExecutionOutcome;
-    use crate::runtime::readiness::RuntimeMode;
-    use crate::runtime::test_support::budget_with;
-    use crate::tool::capability::CapabilityId;
-    use crate::tool::permission::{
+    use crate::harness::runtime_ops::budget_with;
+    use siralos_core::runtime::execution::RuntimeExecutionOutcome;
+    use siralos_core::runtime::readiness::RuntimeMode;
+    use siralos_core::tool::capability::CapabilityId;
+    use siralos_core::tool::permission::{
         PermissionPolicy, PermissionRule, PolicyRule,
     };
 

@@ -165,10 +165,10 @@ These four files span 2,042 lines including tests:
 
 | Feature        | Direct evidence                                                                                 |
 | -------------- | ----------------------------------------------------------------------------------------------- |
-| Visual capture | [primitive predicate is always false](../../crates/siralos-core/src/runtime/visual.rs#L67)      |
-| Interaction    | [primitive predicate is always false](../../crates/siralos-core/src/runtime/interaction.rs#L61) |
-| QA workflows   | [primitive predicate is always false](../../crates/siralos-core/src/runtime/qa.rs#L62)          |
-| Profiling      | [primitive predicate is always false](../../crates/siralos-core/src/runtime/profiling.rs#L61)   |
+| Visual capture | [primitive predicate is always false](../../harness/src/harness/runtime_ops/visual.rs#L67)      |
+| Interaction    | [primitive predicate is always false](../../harness/src/harness/runtime_ops/interaction.rs#L61) |
+| QA workflows   | [primitive predicate is always false](../../harness/src/harness/runtime_ops/qa.rs#L62)          |
+| Profiling      | [primitive predicate is always false](../../harness/src/harness/runtime_ops/profiling.rs#L61)   |
 
 Their public decision functions are called by historical harness subjects and
 tests. The related

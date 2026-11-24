@@ -3,7 +3,7 @@
 //! The fifth arrow of the frozen Stage-4 sequence (decision 08, step 5):
 //! typed request/response exchange rounds with a supervised run, routed
 //! through the same generic host decision order as
-//! [`execution`](super::execution) and [`visual`](super::visual) —
+//! [`execution`](siralos_core::runtime::execution) and `visual` —
 //! validation, capability, staleness, budget, cancellation, primitive —
 //! over the closed 13-kind failure taxonomy and the 6-disposition table,
 //! neither of which is extended.
@@ -14,23 +14,23 @@
 //! `"identity-bound interactive-run primitive not available"`. A run
 //! interaction against a non-interactive (one-shot) run is a typed
 //! pairing refusal (mirroring the headless-capture refusal in
-//! [`visual`](super::visual)). No process is launched, no live process
+//! `visual`). No process is launched, no live process
 //! I/O occurs, no filesystem is touched, and no wall clock is read: all
 //! round content is injected request data, and evidence binds digests and
 //! counts only — never raw transcript streams.
 
 use std::collections::BTreeMap;
 
-use crate::identity::sha256_hex;
-use crate::identity::{CanonicalValue, compute_artifact_digest};
-use crate::provider::{CancellationSignal, CancellationToken};
-use crate::runtime::budget::RuntimeBudget;
-use crate::runtime::execution::{
+use siralos_core::identity::sha256_hex;
+use siralos_core::identity::{CanonicalValue, compute_artifact_digest};
+use siralos_core::provider::{CancellationSignal, CancellationToken};
+use siralos_core::runtime::budget::RuntimeBudget;
+use siralos_core::runtime::execution::{
     MAX_OPERATION_ID_BYTES, MAX_RUN_ID_BYTES, RuntimeExecutionOutcome,
 };
-use crate::runtime::identity::create_operation_id;
-use crate::tool::capability::CapabilityId;
-use crate::tool::permission::{
+use siralos_core::runtime::identity::create_operation_id;
+use siralos_core::tool::capability::CapabilityId;
+use siralos_core::tool::permission::{
     PermissionDecision, PermissionPolicy, evaluate_permission,
 };
 
@@ -396,10 +396,10 @@ mod tests {
         is_identity_bound_interactive_run_primitive_available,
         render_run_interaction_evidence,
     };
-    use crate::runtime::execution::RuntimeExecutionOutcome;
-    use crate::runtime::test_support::budget_with;
-    use crate::tool::capability::CapabilityId;
-    use crate::tool::permission::{
+    use crate::harness::runtime_ops::budget_with;
+    use siralos_core::runtime::execution::RuntimeExecutionOutcome;
+    use siralos_core::tool::capability::CapabilityId;
+    use siralos_core::tool::permission::{
         PermissionPolicy, PermissionRule, PolicyRule,
     };
 

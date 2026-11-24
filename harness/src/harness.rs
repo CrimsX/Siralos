@@ -400,6 +400,7 @@ use std::path::PathBuf;
 mod dispatch;
 pub(crate) mod legacy_context;
 mod loader;
+mod runtime_ops;
 mod subjects;
 
 // Shared name surface for the split submodules.

@@ -4,13 +4,15 @@ use crate::harness::*;
 pub(in crate::harness) fn visual_evidence_record(
     input: &Value,
 ) -> Result<Value, HarnessError> {
-    use siralos_core::runtime::{
-        RuntimeBudgetInput, RuntimeMode, VISUAL_CAPTURE_CAPABILITY,
-        VISUAL_CAPTURE_UNAVAILABLE_REASON, VisualCaptureRequest, VisualFrame,
-        create_runtime_budget, create_visual_capture_evidence,
+    use crate::harness::runtime_ops::visual::{
+        VISUAL_CAPTURE_CAPABILITY, VISUAL_CAPTURE_UNAVAILABLE_REASON,
+        VisualCaptureRequest, VisualFrame, create_visual_capture_evidence,
         decide_visual_capture_with_flag,
         is_identity_bound_visual_capture_primitive_available,
         render_visual_capture_evidence,
+    };
+    use siralos_core::runtime::{
+        RuntimeBudgetInput, RuntimeMode, create_runtime_budget,
     };
     use siralos_core::tool::capability::CapabilityId;
     use siralos_core::tool::permission::{
@@ -119,13 +121,14 @@ pub(in crate::harness) fn visual_evidence_record(
 pub(in crate::harness) fn run_profile_record(
     input: &Value,
 ) -> Result<Value, HarnessError> {
-    use siralos_core::runtime::{
+    use crate::harness::runtime_ops::profiling::{
         RUN_PROFILE_CAPABILITY, RUN_PROFILE_UNAVAILABLE_REASON,
-        RunProfileRequest, RuntimeBudgetInput, create_run_profile_evidence,
-        create_runtime_budget, decide_run_profile_with_flag,
+        RunProfileRequest, create_run_profile_evidence,
+        decide_run_profile_with_flag,
         is_identity_bound_profiling_primitive_available,
         render_run_profile_evidence,
     };
+    use siralos_core::runtime::{RuntimeBudgetInput, create_runtime_budget};
     use siralos_core::tool::capability::CapabilityId;
     use siralos_core::tool::permission::{
         PermissionPolicy, PermissionRule, PolicyRule,
@@ -156,7 +159,7 @@ pub(in crate::harness) fn run_profile_record(
                 .iter()
                 .enumerate()
                 .map(|(index, sample_value)| {
-                    siralos_core::runtime::ProfileSample {
+                    crate::harness::runtime_ops::profiling::ProfileSample {
                         index,
                         label: sample_value.as_str().unwrap_or("").to_owned(),
                     }
@@ -1213,13 +1216,14 @@ pub(in crate::harness) fn composition_skills_record(
 pub(in crate::harness) fn qa_workflow_record(
     input: &Value,
 ) -> Result<Value, HarnessError> {
-    use siralos_core::runtime::{
+    use crate::harness::runtime_ops::qa::{
         QA_WORKFLOW_CAPABILITY, QA_WORKFLOW_UNAVAILABLE_REASON,
-        QaWorkflowRequest, RuntimeBudgetInput, create_qa_workflow_evidence,
-        create_runtime_budget, decide_qa_workflow_with_flag,
+        QaWorkflowRequest, create_qa_workflow_evidence,
+        decide_qa_workflow_with_flag,
         is_identity_bound_qa_workflow_primitive_available,
         render_qa_workflow_evidence,
     };
+    use siralos_core::runtime::{RuntimeBudgetInput, create_runtime_budget};
     use siralos_core::tool::capability::CapabilityId;
     use siralos_core::tool::permission::{
         PermissionPolicy, PermissionRule, PolicyRule,
@@ -1250,7 +1254,7 @@ pub(in crate::harness) fn qa_workflow_record(
                 .iter()
                 .enumerate()
                 .map(|(index, step_value)| {
-                    siralos_core::runtime::QaWorkflowStep {
+                    crate::harness::runtime_ops::qa::QaWorkflowStep {
                         index,
                         spec: step_value.as_str().unwrap_or("").to_owned(),
                     }
@@ -1322,14 +1326,14 @@ pub(in crate::harness) fn qa_workflow_record(
 pub(in crate::harness) fn run_interaction_record(
     input: &Value,
 ) -> Result<Value, HarnessError> {
-    use siralos_core::runtime::{
+    use crate::harness::runtime_ops::interaction::{
         RUN_INTERACTION_CAPABILITY, RUN_INTERACTION_UNAVAILABLE_REASON,
-        RunInteractionRequest, RuntimeBudgetInput,
-        create_run_interaction_evidence, create_runtime_budget,
+        RunInteractionRequest, create_run_interaction_evidence,
         decide_run_interaction_with_flag,
         is_identity_bound_interactive_run_primitive_available,
         render_run_interaction_evidence,
     };
+    use siralos_core::runtime::{RuntimeBudgetInput, create_runtime_budget};
     use siralos_core::tool::capability::CapabilityId;
     use siralos_core::tool::permission::{
         PermissionPolicy, PermissionRule, PolicyRule,
@@ -1364,7 +1368,7 @@ pub(in crate::harness) fn run_interaction_record(
                 .iter()
                 .enumerate()
                 .map(|(index, round_value)| {
-                    siralos_core::runtime::InteractionRound {
+                    crate::harness::runtime_ops::interaction::InteractionRound {
                         index,
                         request: round_value.as_str().unwrap_or("").to_owned(),
                     }

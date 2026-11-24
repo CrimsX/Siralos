@@ -3,8 +3,8 @@
 //! The sixth arrow of the frozen Stage-4 sequence (decision 08, step 6):
 //! deterministic, ordered sequences of typed QA steps composed over the
 //! generic runtime boundary, routed through the same generic host decision
-//! order as [`execution`](super::execution), [`visual`](super::visual),
-//! and [`interaction`](super::interaction) — validation, capability,
+//! order as [`execution`](siralos_core::runtime::execution), `visual`,
+//! and `interaction` — validation, capability,
 //! staleness, budget, cancellation, primitive — over the closed 13-kind
 //! failure taxonomy and the 6-disposition table, neither of which is
 //! extended.
@@ -14,7 +14,7 @@
 //! `UNAVAILABLE` with the exact reason
 //! `"identity-bound QA workflow execution primitive not available"`. A
 //! workflow with zero steps is a typed pairing refusal (mirroring the
-//! one-shot-interaction refusal in [`interaction`](super::interaction)).
+//! one-shot-interaction refusal in `interaction`).
 //! No process is launched, no live process I/O occurs, no filesystem is
 //! touched, and no wall clock is read: all step content is injected
 //! request data, and evidence binds digests and counts only — never raw
@@ -22,16 +22,16 @@
 
 use std::collections::BTreeMap;
 
-use crate::identity::sha256_hex;
-use crate::identity::{CanonicalValue, compute_artifact_digest};
-use crate::provider::{CancellationSignal, CancellationToken};
-use crate::runtime::budget::RuntimeBudget;
-use crate::runtime::execution::{
+use siralos_core::identity::sha256_hex;
+use siralos_core::identity::{CanonicalValue, compute_artifact_digest};
+use siralos_core::provider::{CancellationSignal, CancellationToken};
+use siralos_core::runtime::budget::RuntimeBudget;
+use siralos_core::runtime::execution::{
     MAX_OPERATION_ID_BYTES, MAX_RUN_ID_BYTES, RuntimeExecutionOutcome,
 };
-use crate::runtime::identity::create_operation_id;
-use crate::tool::capability::CapabilityId;
-use crate::tool::permission::{
+use siralos_core::runtime::identity::create_operation_id;
+use siralos_core::tool::capability::CapabilityId;
+use siralos_core::tool::permission::{
     PermissionDecision, PermissionPolicy, evaluate_permission,
 };
 
@@ -377,10 +377,10 @@ mod tests {
         is_identity_bound_qa_workflow_primitive_available,
         render_qa_workflow_evidence,
     };
-    use crate::runtime::execution::RuntimeExecutionOutcome;
-    use crate::runtime::test_support::budget_with;
-    use crate::tool::capability::CapabilityId;
-    use crate::tool::permission::{
+    use crate::harness::runtime_ops::budget_with;
+    use siralos_core::runtime::execution::RuntimeExecutionOutcome;
+    use siralos_core::tool::capability::CapabilityId;
+    use siralos_core::tool::permission::{
         PermissionPolicy, PermissionRule, PolicyRule,
     };
 
