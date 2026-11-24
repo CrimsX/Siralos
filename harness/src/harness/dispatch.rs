@@ -696,10 +696,6 @@ fn run_scenario(
         }
         SUBJECT_RUNTIME_EXECUTION
         | SUBJECT_RUNTIME_EVIDENCE
-        | SUBJECT_VISUAL_EVIDENCE
-        | SUBJECT_RUN_INTERACTION
-        | SUBJECT_QA_WORKFLOW
-        | SUBJECT_RUN_PROFILE
         | SUBJECT_COMPOSITION_PROFILE
         | SUBJECT_COMPOSITION_EFFECTIVE
         | SUBJECT_CONTEXT_CONTROLS
@@ -719,10 +715,6 @@ fn run_scenario(
             );
             let result = match scenario.subject.as_str() {
                 SUBJECT_RUNTIME_EXECUTION => runtime_execution_record(input)?,
-                SUBJECT_VISUAL_EVIDENCE => visual_evidence_record(input)?,
-                SUBJECT_RUN_INTERACTION => run_interaction_record(input)?,
-                SUBJECT_QA_WORKFLOW => qa_workflow_record(input)?,
-                SUBJECT_RUN_PROFILE => run_profile_record(input)?,
                 SUBJECT_COMPOSITION_PROFILE => {
                     composition_profile_record(input)?
                 }

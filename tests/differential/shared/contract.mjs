@@ -10,7 +10,7 @@ import { basename, dirname, isAbsolute, resolve } from "node:path";
 import { canonicalizeJson, sha256Hex } from "./canonical.mjs";
 
 export const CORPUS_SCHEMA_VERSION = 3;
-export const CORPUS_VERSION = 92;
+export const CORPUS_VERSION = 93;
 export const ALLOWED_SUBJECTS = new Set([
   "state-dir",
   "version-identity",
@@ -64,10 +64,6 @@ export const ALLOWED_SUBJECTS = new Set([
   "recovery-taxonomy",
   "runtime-execution",
   "runtime-evidence",
-  "visual-evidence",
-  "run-interaction",
-  "qa-workflow",
-  "run-profile",
   "composition-profile",
   "composition-effective",
   "context-controls",
@@ -97,7 +93,7 @@ export const ALLOWED_ENV_KEYS = new Set(["HOME", "HOMEDRIVE", "HOMEPATH", "USERP
 export const CONTRACT_LIMITS = Object.freeze({
   manifestBytes: 64 * 1024,
   scenarioBytes: 16 * 1024,
-  scenarios: 384,
+  scenarios: 340,
   identifierBytes: 128,
   fileNameBytes: 160,
   envEntries: 16,
@@ -1078,10 +1074,6 @@ function validateSubjectInputs(scenario, label) {
   const RUNTIME_SUBJECTS = new Set([
     "runtime-execution",
     "runtime-evidence",
-    "visual-evidence",
-    "run-interaction",
-    "qa-workflow",
-    "run-profile",
     "composition-profile",
     "composition-effective",
     "context-controls",
@@ -1282,10 +1274,6 @@ export function validateScenario(scenario, file) {
     "recovery-taxonomy",
     "runtime-execution",
     "runtime-evidence",
-    "visual-evidence",
-    "run-interaction",
-    "qa-workflow",
-    "run-profile",
     "composition-profile",
     "composition-effective",
     "context-controls",

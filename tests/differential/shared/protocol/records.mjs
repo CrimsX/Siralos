@@ -72,13 +72,9 @@ import {
   validateGodotRuntimeV34Result,
   validateIcmDependencyManifestsResult,
   validateIcmPhaseContractResult,
-  validateQaWorkflowV37Result,
   validateRecoveryTaxonomyResult,
-  validateRunInteractionV36Result,
-  validateRunProfileV38Result,
   validateRuntimeReadinessResult,
   validateRuntimeV32Result,
-  validateVisualEvidenceV35Result,
 } from "./runtime-records.mjs";
 import {
   validateApplyResult,
@@ -415,18 +411,6 @@ function validateCompletedResult(record, label) {
     validateGodotRuntimeV34Result(record.subject, record.result, label);
     return;
   }
-  if (record.subject === "visual-evidence") {
-    validateVisualEvidenceV35Result(record.result, label);
-    return;
-  }
-  if (record.subject === "run-interaction") {
-    validateRunInteractionV36Result(record.result, label);
-    return;
-  }
-  if (record.subject === "qa-workflow") {
-    validateQaWorkflowV37Result(record.result, label);
-    return;
-  }
   if (record.subject === "context-controls") {
     validateContextControlsV41Result(record.result, label);
     return;
@@ -481,10 +465,6 @@ function validateCompletedResult(record, label) {
   }
   if (record.subject === "composition-profile") {
     validateCompositionProfileV39Result(record.result, label);
-    return;
-  }
-  if (record.subject === "run-profile") {
-    validateRunProfileV38Result(record.result, label);
     return;
   }
   function validateEvolveCorpusV49Result(result, label) {

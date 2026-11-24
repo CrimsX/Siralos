@@ -1,7 +1,7 @@
 {
   "schemaVersion": 3,
-  "corpusVersion": 92,
-  "corpusSha256": "e05c85aef5ec14ef88e87be203fdfa0b385fa22b0ff85fc3d9dd634a801f74d0",
+  "corpusVersion": 93,
+  "corpusSha256": "f4da34bda82f6f26fdb142202c827e5afd99832df27cdc8b3522a90ecd0e3160",
   "scenarios": [
     {
       "file": "capability-doctor-injected.json",
@@ -848,22 +848,6 @@
       "sha256": "c996cf643692fd0b7c1eb6ab82d6590f85e4712da86976dfd68aba0033af94ac"
     },
     {
-      "file": "qa-workflow.cancelled.json",
-      "sha256": "afff6d7942d6cff3ddbcffadbd227a71209d20d426a4090500369027e0d2f6fb"
-    },
-    {
-      "file": "qa-workflow.pairing-refusal.json",
-      "sha256": "b42a6005ed57e204f41a70e2fe248f905384549e31326eae6103ea150e2ae52e"
-    },
-    {
-      "file": "qa-workflow.resource-exceeded.json",
-      "sha256": "57af439993edc200632b17f97566920b3d74908d37732a7c9e9da83d3ce745da"
-    },
-    {
-      "file": "qa-workflow.unavailable.json",
-      "sha256": "e2f818b29e2bb058e3b826c62033759e939881f53920327f4a92c5c63690146b"
-    },
-    {
       "file": "recovery-taxonomy.cancelled.json",
       "sha256": "f2dbc4d043277f370140b9840fec0ab5ed7decbc15c06cc5d1c9b242596d084d"
     },
@@ -914,38 +898,6 @@
     {
       "file": "research-policy-set.json",
       "sha256": "5955a69c564e7cc7f5155b094d72a6993be72c08fc53819712177af17a2e6ad0"
-    },
-    {
-      "file": "run-interaction.cancelled.json",
-      "sha256": "d9173f47064c482e21c0664e614faef026f3b72f7acd2802253e2e95f2d32b4c"
-    },
-    {
-      "file": "run-interaction.pairing-refusal.json",
-      "sha256": "8526473b4e91d5b7e003a641eb927300846f5813ad226bacd97b2a59982ee329"
-    },
-    {
-      "file": "run-interaction.resource-exceeded.json",
-      "sha256": "225f43aaf9ebc6d2c69a7fc07d73fc1f1a1759900e5239ba68144cce6cf793fe"
-    },
-    {
-      "file": "run-interaction.unavailable.json",
-      "sha256": "4d49a3c96db70ae60695d4e05ebf2bfce55802be7402814ace3a463df78d976c"
-    },
-    {
-      "file": "run-profile.cancelled.json",
-      "sha256": "408a6f84e92531c4326ceb939885102112bc9b4829dbe245f0898c555e43196d"
-    },
-    {
-      "file": "run-profile.pairing-refusal.json",
-      "sha256": "298a1e73f887f33508273f2e8aaa1e304d0cc7fffc7520b992eac22dda2cc0b5"
-    },
-    {
-      "file": "run-profile.resource-exceeded.json",
-      "sha256": "e31d7854f0b897929c27553dbafccbe8587e72219f2f0a1a328e1f973aa89bde"
-    },
-    {
-      "file": "run-profile.unavailable.json",
-      "sha256": "6b87ad2199389b3ba6b1acf5f26ccf1367df9687e5b67dff73691691bcb6d5c4"
     },
     {
       "file": "runtime-evidence.empty-run-id.json",
@@ -1334,22 +1286,6 @@
     {
       "file": "version.identity.json",
       "sha256": "0b4fc21ea2faa518e0b2cf5b73e8e5ca326f1187d69b75ecfa64e17526485158"
-    },
-    {
-      "file": "visual-evidence.cancelled.json",
-      "sha256": "184dfd52a66f3280074ece3a26a28d64231e9d1295bfa79a6af8bac2a30c5761"
-    },
-    {
-      "file": "visual-evidence.pairing-refusal.json",
-      "sha256": "3891c3bb772157b3c07bfb610c139c8a5c5f33954e05c2fa4751ce3910a4a808"
-    },
-    {
-      "file": "visual-evidence.resource-exceeded.json",
-      "sha256": "ecf517aec3be0fc5ab30c50fe872a4a77158dd7878b5fc23b3b2431ef3480106"
-    },
-    {
-      "file": "visual-evidence.unavailable.json",
-      "sha256": "543bb83b25445a1dc302815d1abb5e2ea95d095684c9310bfd0829905b67b484"
     },
     {
       "file": "workspace-apply.apply-unavailable.json",

@@ -952,11 +952,11 @@ documentation links, documentation truth, project context, identity,
 public hygiene, secret hygiene, the Rust architecture check, the reachability
 ratchet, the Rust format/clippy/test gates (siralos-core 588 library tests,
 siralos-adapters 539 library tests plus 28 domain-conformance tests,
-siralos-cli 524 library tests, differential harness 264: 1,943 passed,
-6 ignored, 0 failed; the Phase 8 extraction moved 20 tests from core to the
-harness, so the totals are unchanged), and `npm run check:differential` with
-**parity held on 351/351 applicable required scenarios** (4 explicit platform
-skips, 1 accepted informational deviation).
+siralos-cli 524 library tests, differential harness 244: 1,923 passed,
+6 ignored, 0 failed; the Phase 8 move and v93 retirement transferred 20 tests
+out of core and then removed the same 20 runtime_ops tests), and
+`npm run check:differential` with **parity held on 335/335 applicable required
+scenarios** (4 explicit platform skips, 1 accepted informational deviation).
 
 **Prebuilt-outline portability (Windows, 2026-11-23).** Two fresh workspaces
 carried byte-identical portable inputs — the 889,818-byte component (SHA-256
@@ -999,11 +999,11 @@ or quality claim. Confirmed differences prevent a byte-level comparison: the
 Phase 0 baseline registered seven tools (`workspace_list`, `workspace_read`,
 `workspace_search`, `read`, `write`, `edit`, `bash`), while the current surface
 advertises six (`workspace_read` was removed in Phase 1); the provider/model
-names differ; the system guidance differs (1,645 bytes current); the request
-framing differs (current keys include `prompt_cache_key` and
-`stream_options`); and the current tool schema is 3,325 bytes. The observed
-first request was 1,152 bytes smaller, which is not attributable to a
-controlled change.
+names differ; the system guidance differs (1,645 bytes current); the current
+request includes keys the Phase 0 record does not describe
+(`prompt_cache_key`, `stream_options`), so the framing cannot be compared; and
+the current tool schema is 3,325 bytes. The observed first request was 1,152
+bytes smaller, which is not attributable to a controlled change.
 
 In a scoped `--permissions` session, two reads of `note.txt` with an on-disk
 edit between them left the newest tool result carrying
@@ -1033,12 +1033,14 @@ deferred.
 first: outside the four modules themselves, the only references to
 `runtime::{visual,interaction,qa,profiling}` were the harness composition
 subjects and each module's own tests; no `crates/` product caller exists, so
-all four moved. They now live under `harness/src/harness/runtime_ops/` using
+all four moved. They lived under the harness `runtime_ops` module directory
+(since retired below) using
 the `legacy_context` ownership pattern (`#![allow(dead_code)]`, `pub(crate)`
 modules, direct submodule imports). `harness/src/harness/subjects/composition.rs`
-imports the moved contracts from there and keeps the core types that still
-have live consumers: `RuntimeBudgetInput`, `create_runtime_budget`,
-`RuntimeMode`, `RuntimeError`, and the execution/identity types. Core removed
+imported the moved contracts from there while they existed and keeps the core
+types that still have live consumers: `RuntimeBudgetInput`,
+`create_runtime_budget`, `RuntimeMode`, `RuntimeError`, and the
+execution/identity types. Core removed
 the four files (2,042 lines including their module-owned tests), their module
 declarations, and their root re-exports; `runtime::test_support` was removed
 because its only consumer moved. The typed `unavailable` outcomes, evidence
@@ -1063,13 +1065,52 @@ Reachability was refreshed with `node scripts/check-reachability.mjs --write`
 and formatted: 65 unreferenced product modules of 210 (was 69 of 214); the
 four moved modules left the product catalogue.
 
-Windows results: `npm run check` passes end to end (siralos-core 588, down
+Windows results before the retirement below: `npm run check` passes end to
+end (siralos-core 588, down
 from 608 by the 20 moved tests; siralos-harness 264, up from 244 by the same
 20; siralos-adapters 539 with 2 ignored; siralos-cli 524 with 1 ignored;
 domain-conformance 28; 1,943 passed, 6 ignored, 0 failed) and
 `npm run check:differential` holds **351/351 applicable required** parity with
 4 explicit platform skips and 1 accepted informational deviation. Linux
 verification remains deferred.
+
+**Phase 8 retirement (Windows, 2026-11-23).** Retired exactly four replay-only
+subjects — `visual-evidence`, `run-interaction`, `qa-workflow`, and
+`run-profile` — under ADR 0037 §7's post-freeze-only removal precedent. Each
+had four scenarios and four candidate-authored expectation records and zero
+frozen oracle records; no live product route or surviving subject used their
+implementations, and the live runtime, readiness, and doctor contracts are
+untouched. Removed 16 scenarios (corpus v92/356 → v93/340), 16 expectation
+records (151 → 135; every surviving record value is unchanged), the matching
+manifest entries, harness record builders, validation and dispatch arms, and
+the `runtime_ops` module directory including its 20 module tests. The corpus
+manifest was regenerated (`corpusSha256`
+`f4da34bda82f6f26fdb142202c827e5afd99832df27cdc8b3522a90ecd0e3160`), both
+`CORPUS_VERSION`/loader stamps and the 384 → 340 strict cap moved together,
+and the post-freeze retirements/supersessions documents were re-stamped to v93
+(retirements entries hash
+`6d118e368365f08dbfb6ec6dbec9aa010e69d5d5bf38f6761f36f013730b330f`;
+supersessions entries hash
+`fe57ea1a4781cd848c2fa125d78cc2fe25a4bf330ab45ab1918476b635cb71d4`).
+
+This is a retirement of coverage, not a silent deletion: **3,086 lines of
+code** were deleted (runtime_ops 2,077 — interaction 526, visual 521, qa 500,
+profiling 495, wrapper 35; record builders 458; protocol validators 259;
+scenario-input validation 234; records dispatch 20; contract lists 14 — 12
+subject-list lines plus the replaced version and cap lines; harness dispatch
+8; loader lists 8; harness version/cap/module constants 7; the strict-loader
+count assertion 1), alongside the 16 scenario files and 16 expectation
+records. The
+pinned v32 oracle bundle remains byte-identical, and the reachability report
+was refreshed by its generator (65 unreferenced product modules of 210; the
+four moved/removed modules left the product catalogue in the prior extraction,
+and this retirement added no product modules).
+
+Windows retirement results: `npm run check:differential` reports **335/335
+applicable required scenarios**, four explicit platform skips, and one
+accepted informational deviation; the full gate is **1,923 passed, 6 ignored,
+0 failed**, with siralos-core 588 and siralos-harness 244 (the 20 runtime_ops
+tests are gone). Linux verification remains deferred.
 
 The differential gate is no longer blocked. `harness/Cargo.lock` was stale
 against the product lock (it predated the adapters' `libc` target dependency),

@@ -163,15 +163,16 @@ product functionality.**
 
 These four files span 2,042 lines including tests:
 
-| Feature        | Direct evidence                                                                                 |
-| -------------- | ----------------------------------------------------------------------------------------------- |
-| Visual capture | [primitive predicate is always false](../../harness/src/harness/runtime_ops/visual.rs#L67)      |
-| Interaction    | [primitive predicate is always false](../../harness/src/harness/runtime_ops/interaction.rs#L61) |
-| QA workflows   | [primitive predicate is always false](../../harness/src/harness/runtime_ops/qa.rs#L62)          |
-| Profiling      | [primitive predicate is always false](../../harness/src/harness/runtime_ops/profiling.rs#L61)   |
+| Feature        | Direct evidence                                                        |
+| -------------- | ---------------------------------------------------------------------- |
+| Visual capture | primitive predicate was always false (module retired from the harness) |
+| Interaction    | primitive predicate was always false (module retired from the harness) |
+| QA workflows   | primitive predicate was always false (module retired from the harness) |
+| Profiling      | primitive predicate was always false (module retired from the harness) |
 
-Their public decision functions are called by historical harness subjects and
-tests. The related
+Their public decision functions were called only by the retired harness
+subjects and tests; the runtime evidence contracts were removed from the
+harness with those subjects in the later retirement. The related
 [generic runtime execution table](../../crates/siralos-core/src/runtime/execution.rs#L64)
 also has a permanently absent launch primitive, and its
 [adapter](../../crates/siralos-adapters/src/process/runtime_execution.rs#L47)
