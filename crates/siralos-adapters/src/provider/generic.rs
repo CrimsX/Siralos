@@ -1,5 +1,5 @@
-//! Generic provider adapter â€” accepts any `provider` string with an optional
-//! `endpoint` override (Stage 8, decision 67 C1, 68 Â§3, user direction
+//! Generic provider adapter — accepts any `provider` string with an optional
+//! `endpoint` override (Stage 8, decision 67 C1, 68 §3, user direction
 //! 2026-08-31 "make an all purpose provider diagnostic that can accept any";
 //! follow-up user direction: the generic default is a provider-neutral
 //! placeholder, never a real provider).
@@ -13,14 +13,14 @@
 //! used verbatim. Model listing stays `endpoint + "/models"`. The endpoint
 //! authority is host-configured (`https://`/`http://` per
 //! `ProfileRecord::validate`, no `file:`/`unix:`); otherwise the provider-neutral placeholder
-//! `https://generic.invalid/endpoint` is used â€” the RFC 6761 reserved
+//! `https://generic.invalid/endpoint` is used — the RFC 6761 reserved
 //! `.invalid` TLD is guaranteed unresolvable, so a missing configuration
 //! fails closed with a typed `ProviderEvent::Failed` and can never route a
 //! request or its credential header to a real provider. The default `model`
 //! is the neutral `generic-model` placeholder (`GENERIC_PLACEHOLDER_MODEL`).
 //! Response recording is implemented via the determinism ports with typed
 //! availability. Records never contain the credential or raw body text (only
-//! its `sha256`). No `UnknownProvider` â€” any bounded `provider` string that passed
+//! its `sha256`). No `UnknownProvider` — any bounded `provider` string that passed
 //! `ProfileRecord` validation is accepted.
 
 use crate::provider::credential::HostCredential;
@@ -45,7 +45,7 @@ use siralos_core::provider::{
 use std::cell::RefCell;
 use std::rc::Rc;
 
-/// Generic provider â€” holds the bounded `provider`/`model`/`endpoint` and a
+/// Generic provider — holds the bounded `provider`/`model`/`endpoint` and a
 /// redacted `HostCredential` (if any). `Debug`/`Display` redacted.
 ///
 /// The `model` is a shared live cell: a session-level `/model` switch
@@ -463,7 +463,7 @@ impl GenericProvider {
         // Host-observed, bounded HTTP call. The completions path is async so
         // a cancellation can end the response; the whole-body protocols stay
         // on `reqwest::blocking` with connect/read timeouts. No hidden
-        // retry â€” the `tool-loop` budget is the only retry.
+        // retry — the `tool-loop` budget is the only retry.
         let stream_redaction = credential.clone();
         match Self::call_generic(
             &provider,
@@ -1187,18 +1187,24 @@ fn read_bounded_async(
                 // Keep the in-memory bound identical to the blocking
                 // `take(MAX + 1)` path even if the transport hands back an
                 // oversized chunk.
-                let room = crate::provider::MAX_RESPONSE_BYTES
-                    .saturating_add(1)
-                    .saturating_sub(bytes.len());
-                let take = room.min(chunk.len());
-                bytes.extend_from_slice(&chunk[..take]);
-                if bytes.len() > crate::provider::MAX_RESPONSE_BYTES {
+                if append_bounded_chunk(&mut bytes, &chunk) {
                     break;
                 }
             }
         }
     }
     Ok(Some(super::pipeline::bounded_body_text_from_bytes(bytes, secret)))
+}
+
+/// Append at most the remaining `MAX_RESPONSE_BYTES + 1` room from one
+/// transport chunk. Returns true once the read should stop.
+fn append_bounded_chunk(bytes: &mut Vec<u8>, chunk: &[u8]) -> bool {
+    let room = crate::provider::MAX_RESPONSE_BYTES
+        .saturating_add(1)
+        .saturating_sub(bytes.len());
+    let take = room.min(chunk.len());
+    bytes.extend_from_slice(&chunk[..take]);
+    bytes.len() > crate::provider::MAX_RESPONSE_BYTES
 }
 
 /// What one generic call produced (S2 chunk 3).
@@ -1590,7 +1596,7 @@ pub const MAX_MODEL_ID_CHARS: usize = 256;
 
 /// Fetch available models from a provider's OpenAI-compatible `/models` endpoint.
 ///
-/// This is the I6 provider surface for `/models` â€” a blocking GET to
+/// This is the I6 provider surface for `/models` — a blocking GET to
 /// `{endpoint}/models` with Bearer auth (when a credential is present),
 /// bounded to 1 MiB and sanitized, parsing the OpenAI shape
 /// `{data: [{id: "..."}]}`. The interactive worker path uses a bounded
@@ -1600,7 +1606,7 @@ pub const MAX_MODEL_ID_CHARS: usize = 256;
 ///
 /// Uses the same bounded `reqwest` pattern as `GenericProvider::call_generic`
 /// and the same credential redaction / 1 MiB cap / recording-hygiene rules
-/// (no credential values in output). Not a tool â€” invoked from the `/models`
+/// (no credential values in output). Not a tool — invoked from the `/models`
 /// command dispatch.
 pub fn fetch_models(
     endpoint: &str,
@@ -2214,6 +2220,18 @@ mod tests {
         assert_eq!(records[0].identity.status, Some(400));
         assert!(records[0].body.ends_with("...[truncated]"));
         assert!(records[0].body.len() < body.len());
+    }
+
+    #[test]
+    fn async_response_chunk_append_stops_at_max_plus_one() {
+        // The shared text helper truncates after the fact, so an unbounded
+        // accumulator could still look correct in the end-to-end test. Pin
+        // the in-memory cap directly: one oversized transport chunk may add
+        // at most MAX_RESPONSE_BYTES + 1 bytes before the read stops.
+        let mut bytes = Vec::new();
+        let chunk = vec![b'e'; crate::provider::MAX_RESPONSE_BYTES + 1024];
+        assert!(super::append_bounded_chunk(&mut bytes, &chunk));
+        assert_eq!(bytes.len(), crate::provider::MAX_RESPONSE_BYTES + 1);
     }
 
     #[test]
@@ -2871,7 +2889,7 @@ mod tests {
     fn generic_without_endpoint_fails_closed_on_placeholder() {
         // Provider-neutral placeholder: the RFC 6761 `.invalid` host can
         // never resolve, so a missing configuration fails closed with a
-        // typed refusal naming the placeholder â€” never a real provider.
+        // typed refusal naming the placeholder — never a real provider.
         let cred = HostCredential::from_bytes_for_test(b"sk-test".to_vec());
         let provider = GenericProvider::new(
             "my-provider".to_owned(),
@@ -2899,7 +2917,7 @@ mod tests {
     #[test]
     fn generic_stream_fails_closed_on_unreachable_endpoint() {
         // Without a live endpoint the call will fail with a reqwest error,
-        // which is still Host-observed and bounded â€” not a panic.
+        // which is still Host-observed and bounded — not a panic.
         let cred = HostCredential::from_bytes_for_test(b"sk-test".to_vec());
         let provider = GenericProvider::new(
             "my-provider".to_owned(),
@@ -3128,7 +3146,7 @@ mod tests {
 
     #[test]
     fn fetch_models_error_is_bounded_and_has_url_status() {
-        // Force a 404 error via unreachable endpoint with body containing html â€” the error from fetch_models should be bounded
+        // Force a 404 error via unreachable endpoint with body containing html — the error from fetch_models should be bounded
         // We test the helper directly since live fetch would need a server; the shape is verified by error_truncation tests above.
         let html_body =
             "<html><head></head><body>Not Found</body></html>".repeat(500);

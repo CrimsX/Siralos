@@ -951,13 +951,13 @@ update. `npm run check` passes end to end in this working tree: format, lint,
 documentation links, documentation truth, project context, identity,
 public hygiene, secret hygiene, the Rust architecture check, the reachability
 ratchet, the Rust format/clippy/test gates (siralos-core 541 library tests,
-siralos-adapters 541 library tests plus 28 domain-conformance tests,
-siralos-cli 524 library tests, differential harness 95: 1,729 passed,
+siralos-adapters 542 library tests plus 28 domain-conformance tests,
+siralos-cli 524 library tests, differential harness 95: 1,730 passed,
 5 ignored, 0 failed; the Phase 8 move transferred 47 tests from core to the
 harness, the earlier v93 retirement removed 20 runtime_ops tests, the v95
 context retirement removed 196 passing and 1 ignored harness tests, and the
-Phase 2a/6 slice now adds two adapter regressions for stream cancellation and
-the bounded async error body), and
+Phase 2a/6 slice adds two adapter regressions for the bounded async error body
+and its read cap, and strengthens its stream-cancellation regression), and
 `npm run check:differential` with **parity held on 304/304 applicable required
 scenarios** (4 explicit platform skips, 1 accepted informational deviation).
 
@@ -2269,7 +2269,7 @@ old response was released; the next turn produced `FINAL-ANSWER`. Request 2
 (the held follow-up) carried the private marker and `old-read-1`; post-Apply
 requests 3 and 4 carried neither, and request 4 carried `new-read-2` and
 `Path is denied by the Host read policy.` The retired graph analysis is
-labelled historical in the audit. Full gate: **1,729 passed, 5 ignored, 0
+labelled historical in the audit. Full gate: **1,730 passed, 5 ignored, 0
 failed**; differential **304/304**, four platform skips, one informational;
 reachability **55/189**. Linux verification remains deferred.
 
