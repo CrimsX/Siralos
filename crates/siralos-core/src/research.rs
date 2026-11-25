@@ -9,8 +9,8 @@
 //! BEFORE any source port is invoked (`research.fetch` must evaluate to
 //! `allow`; there is no approval protocol for research, so `ask` is
 //! refused too), validates every request, and produces bounded evidence.
-//! Provider output is untrusted; research never becomes knowledge without
-//! an explicit propose call (owned by the knowledge coordinator).
+//! Provider output is untrusted; research remains evidence and is never
+//! promoted to knowledge, instruction, or security policy.
 
 use crate::identity::{CanonicalValue, compute_artifact_digest_hex};
 use crate::identity::{canonicalize_json, sha256_hex_str};

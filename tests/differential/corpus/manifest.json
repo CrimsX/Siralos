@@ -1,7 +1,7 @@
 {
   "schemaVersion": 3,
-  "corpusVersion": 93,
-  "corpusSha256": "f4da34bda82f6f26fdb142202c827e5afd99832df27cdc8b3522a90ecd0e3160",
+  "corpusVersion": 94,
+  "corpusSha256": "50d6897b0eff7ab93e026baabf671e42c8971799d675de203bd9f1e2595f50c6",
   "scenarios": [
     {
       "file": "capability-doctor-injected.json",
@@ -690,14 +690,6 @@
     {
       "file": "instructions-resolution-set.json",
       "sha256": "cd23764ff376b46ae6414653834c88027d0687095bcbb0d5dc3a720afc01af3f"
-    },
-    {
-      "file": "knowledge-revisions-state.json",
-      "sha256": "361191fe0f509fce2a11ba9a8e96a55cda5da275da1b5f139065565faa777e9e"
-    },
-    {
-      "file": "knowledge-seeding.json",
-      "sha256": "dcc81a058958269b697e70adb399776f3e5b2e2d4481ef21df7e6133d75b9dec"
     },
     {
       "file": "language-definition.bounded.json",

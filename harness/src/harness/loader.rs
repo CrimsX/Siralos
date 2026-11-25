@@ -196,7 +196,6 @@ pub(in crate::harness) fn validate_scenario(
             | SUBJECT_COMMAND_CATALOG
             | SUBJECT_CAPABILITY_DOCTOR
             | SUBJECT_INSTRUCTIONS_RESOLUTION
-            | SUBJECT_KNOWLEDGE_REVISIONS
             | SUBJECT_REFERENCE_IDENTITY
             | SUBJECT_RESEARCH_POLICY
             | SUBJECT_PLANNING_RUNTIME
@@ -351,7 +350,6 @@ pub(in crate::harness) fn validate_scenario(
         | SUBJECT_COMMAND_CATALOG
         | SUBJECT_CAPABILITY_DOCTOR
         | SUBJECT_INSTRUCTIONS_RESOLUTION
-        | SUBJECT_KNOWLEDGE_REVISIONS
         | SUBJECT_REFERENCE_IDENTITY
         | SUBJECT_RESEARCH_POLICY
         | SUBJECT_PLANNING_RUNTIME
@@ -487,10 +485,8 @@ pub(in crate::harness) fn validate_scenario(
                     input,
                 )?;
             }
-            let r13_guidance_subject = matches!(
-                scenario.subject.as_str(),
-                SUBJECT_INSTRUCTIONS_RESOLUTION | SUBJECT_KNOWLEDGE_REVISIONS
-            );
+            let r13_guidance_subject =
+                scenario.subject.as_str() == SUBJECT_INSTRUCTIONS_RESOLUTION;
             if r13_guidance_subject {
                 validate_r13_guidance_input(scenario.subject.as_str(), input)?;
             }

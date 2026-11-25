@@ -21,7 +21,6 @@ mod identifier;
 pub mod identity;
 pub mod instructions;
 mod js_string;
-pub mod knowledge;
 pub mod language;
 pub mod module;
 pub mod projection;

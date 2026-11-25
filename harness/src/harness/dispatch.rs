@@ -583,18 +583,6 @@ fn run_scenario(
                 "result": result,
             }))
         }
-        SUBJECT_KNOWLEDGE_REVISIONS => {
-            let input = scenario.input.as_ref().expect(
-                "knowledge-revisions input was validated while loading the corpus",
-            );
-            let result = knowledge_revisions_record(input)?;
-            Ok(json!({
-                "scenarioId": scenario.id,
-                "subject": scenario.subject,
-                "outcome": "COMPLETED",
-                "result": result,
-            }))
-        }
         SUBJECT_REFERENCE_IDENTITY => {
             let input = scenario.input.as_ref().expect(
                 "reference-identity input was validated while loading the corpus",

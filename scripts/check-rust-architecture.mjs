@@ -501,11 +501,11 @@ export function runChecks(root) {
       // fields): external capability-input names, not domain semantics
       // (decision 16). The exemption covers ONLY those two files;
       // every other src/runtime source still fails.
-      // R13 — security.rs, doctor.rs, instructions.rs and knowledge.rs
-      // mirror the oracle's authority/introspection vocabulary verbatim
-      // (`godot.*` capability ids, catalogue `/godot*` command ids, doctor
-      // areas): external input names frozen for byte parity, not domain
-      // semantics (decisions 22-23). Exemption covers ONLY those four files;
+      // R13 — security.rs, doctor.rs, and instructions.rs mirror the
+      // oracle's authority/introspection vocabulary verbatim (`godot.*`
+      // capability ids, catalogue `/godot*` command ids, doctor areas):
+      // external input names frozen for byte parity, not domain semantics
+      // (decisions 22-23). Exemption covers ONLY those three files;
       // the frozen command vocabulary itself moved to the harness
       // (`harness/src/replay_commands.rs`, Phase 1), so no core file earns
       // that exemption any more.
@@ -530,7 +530,6 @@ export function runChecks(root) {
         source.includes(join("src", "security.rs")) ||
         source.includes(join("src", "doctor.rs")) ||
         source.includes(join("src", "instructions.rs")) ||
-        source.includes(join("src", "knowledge.rs")) ||
         source.includes(join("src", "reference.rs")) ||
         source.includes(join("src", "research.rs")) ||
         source.includes(join("src", "executor", "context.rs")) ||

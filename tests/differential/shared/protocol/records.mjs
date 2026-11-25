@@ -774,6 +774,7 @@ export function validateOutcomeRecord(record, source, expectedScenario = undefin
     "godot-review-context",
     "godot-mutation-prepare",
     "godot-develop-plan",
+    "knowledge-revisions",
   ]);
   if (
     typeof record.subject !== "string" ||

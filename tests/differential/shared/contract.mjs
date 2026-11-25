@@ -10,7 +10,7 @@ import { basename, dirname, isAbsolute, resolve } from "node:path";
 import { canonicalizeJson, sha256Hex } from "./canonical.mjs";
 
 export const CORPUS_SCHEMA_VERSION = 3;
-export const CORPUS_VERSION = 93;
+export const CORPUS_VERSION = 94;
 export const ALLOWED_SUBJECTS = new Set([
   "state-dir",
   "version-identity",
@@ -44,7 +44,6 @@ export const ALLOWED_SUBJECTS = new Set([
   "security-permissions",
   "command-catalog",
   "instructions-resolution",
-  "knowledge-revisions",
   "reference-identity",
   "research-policy",
   "planning-runtime",
@@ -958,7 +957,7 @@ function validateSubjectInputs(scenario, label) {
     }
     return;
   }
-  const R13_GUIDANCE_SUBJECTS = new Set(["instructions-resolution", "knowledge-revisions"]);
+  const R13_GUIDANCE_SUBJECTS = new Set(["instructions-resolution"]);
   if (R13_GUIDANCE_SUBJECTS.has(scenario.subject)) {
     if (!Object.hasOwn(scenario, "input") || !isPlainRecord(scenario.input)) {
       throw new Error(`${label}.input must be a plain object`);
@@ -975,27 +974,6 @@ function validateSubjectInputs(scenario, label) {
     for (const entry of cases) {
       if (!isPlainRecord(entry) || typeof entry.name !== "string" || entry.name.length === 0) {
         throw new Error(`${label} ${scenario.subject} cases must carry a non-empty name`);
-      }
-    }
-    if (scenario.subject === "knowledge-revisions") {
-      const runtime = scenario.input;
-      if (
-        !Number.isSafeInteger(runtime.nowMs) ||
-        !Array.isArray(runtime.secrets) ||
-        runtime.secrets.some((secret) => typeof secret !== "string") ||
-        !Array.isArray(runtime.knownFiles) ||
-        runtime.knownFiles.some(
-          (entry) =>
-            !Array.isArray(entry) ||
-            entry.length !== 2 ||
-            typeof entry[0] !== "string" ||
-            typeof entry[1] !== "string",
-        ) ||
-        !Array.isArray(runtime.knownResearchEvidence)
-      ) {
-        throw new Error(
-          `${label} knowledge-revisions input must inject the clock, secrets, known files, and research evidence`,
-        );
       }
     }
     if (platforms.size !== 1 || !platforms.has("*") || envKeys.size !== 0) {
@@ -1255,7 +1233,6 @@ export function validateScenario(scenario, file) {
     "command-catalog",
     "capability-doctor",
     "instructions-resolution",
-    "knowledge-revisions",
     "reference-identity",
     "research-policy",
     "planning-runtime",

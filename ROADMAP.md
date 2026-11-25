@@ -950,12 +950,12 @@ The current working tree is green for the complete local gate as of this
 update. `npm run check` passes end to end in this working tree: format, lint,
 documentation links, documentation truth, project context, identity,
 public hygiene, secret hygiene, the Rust architecture check, the reachability
-ratchet, the Rust format/clippy/test gates (siralos-core 588 library tests,
+ratchet, the Rust format/clippy/test gates (siralos-core 541 library tests,
 siralos-adapters 539 library tests plus 28 domain-conformance tests,
-siralos-cli 524 library tests, differential harness 244: 1,923 passed,
-6 ignored, 0 failed; the Phase 8 move and v93 retirement transferred 20 tests
-out of core and then removed the same 20 runtime_ops tests), and
-`npm run check:differential` with **parity held on 335/335 applicable required
+siralos-cli 524 library tests, differential harness 291: 1,923 passed,
+6 ignored, 0 failed; the Phase 8 move transferred 47 tests from core to the
+harness, and the earlier v93 retirement removed 20 runtime_ops tests), and
+`npm run check:differential` with **parity held on 333/333 applicable required
 scenarios** (4 explicit platform skips, 1 accepted informational deviation).
 
 **Prebuilt-outline portability (Windows, 2026-11-23).** Two fresh workspaces
@@ -1088,23 +1088,24 @@ manifest was regenerated (`corpusSha256`
 `f4da34bda82f6f26fdb142202c827e5afd99832df27cdc8b3522a90ecd0e3160`), both
 `CORPUS_VERSION`/loader stamps moved to 93, the strict-loader assertion remains
 340, and the 384-scenario capacity that the retirement reduced to 340 was
-restored by the follow-up review, and the post-freeze
-retirements/supersessions documents were re-stamped to v93
-(retirements entries hash
-`6d118e368365f08dbfb6ec6dbec9aa010e69d5d5bf38f6761f36f013730b330f`;
+restored by the follow-up review. The post-freeze
+retirements/supersessions documents were re-stamped to v93 and then to v94
+with the knowledge retirement (retirements entries hash
+`ccd9f42488d0136f9f86b849b3a3d18748083075ae70b2a1902e4b4b118866d5`;
 supersessions entries hash
-`fe57ea1a4781cd848c2fa125d78cc2fe25a4bf330ab45ab1918476b635cb71d4`).
+`a4769c6f4a90ea49f6387b707dcefe4a14e4f9c7386f536f113adab4d816635c`).
 
-This is a retirement of coverage, not a silent deletion: **3,084 lines of
+This is a retirement of coverage, not a silent deletion: **3,086 lines of
 code** were deleted by the retirement commit (runtime_ops 2,077 —
 interaction 526, visual 521, qa 500, profiling 495, wrapper 35; record builders
 458; protocol validators 259; scenario-input validation 234; records dispatch
-20; contract subject-list lines 12; harness dispatch 8; loader lists 8;
-harness version/cap/module constants 7; the strict-loader count assertion 1),
-alongside the 16 scenario files and 16 expectation records. The retirement
-commit's own four added lines (composition +1, harness.rs +2, tests.rs +1)
-make the standing net code deletion **3,080**; the follow-up capacity
-restoration is a net-zero replacement. The
+20; contract lines 14 — 12 subject-list lines plus 2 replaced version/capacity
+lines; harness dispatch 8; loader lists 8; harness version/cap/module constants
+7; the strict-loader count assertion 1), alongside the 16 scenario files and 16
+expectation records. The retirement commit also added six lines (composition
++1, harness.rs +2, tests.rs +1, and the two replacement contract lines),
+leaving a net code deletion of **3,080**; the follow-up capacity restoration is
+a net-zero replacement. The
 pinned v32 oracle bundle remains byte-identical, and the reachability report
 was refreshed by its generator (65 unreferenced product modules of 210; the
 four moved/removed modules left the product catalogue in the prior extraction,
@@ -1136,9 +1137,10 @@ benchmark into `harness/src/task`, `harness/src/planning`, and `harness/src/exec
 existing public `compute_artifact_digest_hex`, the raw `artifact_digest_hex`
 helper stays `pub(crate)`, and only `is_element_id` is newly re-exported. The
 task-specific identity schema constant moved with the cluster. The harness
-reuses the root lock versions for its newly shared development dependencies
-(criterion 0.7.0, proptest 1.11.0, clap 4.6.6, zerocopy 0.8.56, walkdir
-2.5.0). The benchmark command is now
+keeps the intended development-dependency versions (criterion 0.7.0,
+proptest 1.11.0) and restores the unrelated Windows lock selections to the
+pre-downgrade lock (clap 4.6.9, zerocopy 0.8.64, walkdir 2.5.1). The benchmark
+command is now
 `cargo bench --manifest-path harness/Cargo.toml --locked --bench task_baseline`.
 
 This is a move, not a deletion: the 22 files and the benchmark left
@@ -1155,36 +1157,74 @@ corrected the core runtime comment about the retired subjects. Linux
 verification remains deferred.
 
 **Phase 8 Windows checkpoint (2026-11-24).** Comparing Phase 0 source
-`07ee812` with the final tree: product Rust went from 152,555 to 139,805 lines
-(250 to 212 files; net −12,750); developer-harness Rust went from 32,093 to
-59,397 (25 to 71 files; net +27,304); repository-wide tracked Rust/JavaScript
-changed by +22,215/−7,377 (net +14,838 across 146 files). Moved code is not
-deleted code: 14,306 lines (the 22-file cluster plus the 154-line benchmark)
-moved from product to harness, and the earlier runtime_ops retirement is
-reported separately at 3,084 gross / 3,080 net deletions. The Phase 0
-`note.txt` fixture ran at both revisions under the same 1.97.1 toolchain,
-provider `phase0-loopback`, model `echo`, `openai-completions`, profile name
+`07ee812` with the final Phase 8 commit `70222cc`: product Rust went from
+152,555 to 139,804 lines (250 to 212 files; net −12,751); developer-harness
+Rust went from 32,093 to 59,397 (25 to 71 files; net +27,304);
+repository-wide tracked Rust/JavaScript changed by +22,217/−7,380 (net
++14,837 across 147 files). Moved code is not deleted code: 14,306 lines (the
+22-file cluster plus the 154-line benchmark) moved from product to harness,
+and the earlier runtime_ops retirement is reported separately at 3,086 gross /
+3,080 net deletions. The Phase 0 `note.txt` fixture ran at both revisions
+under the same 1.97.1 toolchain (`x86_64-pc-windows-gnu`), provider
+`phase0-loopback`, model `echo`, `openai-completions`, profile name
 `phase0-compare`, selected `baseline` skill, and scripted provider: `07ee812`
 sent 6,373 → 6,808 bytes with seven tools including `workspace_read` and the
-selected skill body embedded; the final tree sent 5,212 → 5,647 bytes with six
+selected skill body embedded; `70222cc` sent 5,212 → 5,647 bytes with six
 tools (no `workspace_read`) and metadata only (`Selected skills: baseline`),
 while an explicit `/skill` turn carries the body; both returned `needle in
-hay`. The behavior difference is confirmed, and the observed size difference
-is not a controlled benchmark. Candidate for actual deletion:
-`crates/siralos-core/src/knowledge.rs` (1,325 lines, no product importer); its
-remaining replay obligations are the `knowledge-revisions` subject's two
-scenarios (`knowledge-seeding`, `knowledge-revisions-state`),
-`subjects/r13_authority.rs`, and the subject registration/validation in
-`harness.rs`, `loader.rs`, and `dispatch.rs`.
+hay`. The measured executables were the `dev`-profile
+`cargo build --locked --bin siralos` binaries: `07ee812` at 524,988,337 bytes,
+SHA-256 `95533ce37a762996c0d6c061c77ef41bb262bc8d7563ddb88371ec69ab267aed`;
+`70222cc` at 548,837,009 bytes, SHA-256
+`a27d7655c99f670f79454bc518c97903087f6917e16f38e0055ffc4c8f967cd5`. The
+behavior difference is confirmed, and the observed size difference is not a
+controlled benchmark. The next deletion candidate was the core knowledge
+module (1,325 lines, no product importer); it is retired in the next paragraph. Linux verification remains deferred.
+
+**Knowledge-revisions retirement (Windows, 2026-11-24).** `knowledge.rs` had
+no live product caller: `crates/siralos-core/src/lib.rs` declared it, the
+adapters and CLI imported none of it, and its only executor was the
+`knowledge-revisions` differential runner. The v93 gate ran before the
+deletion and held **335/335 applicable required** (four platform skips, one
+informational); the last candidate records for `knowledge-seeding` and
+`knowledge-revisions-state` hashed to
+`198ba5ab6df16c8f356c6f3560dc947f2332ee4251ce5169d1337eb73f6e2b34` and
+`2d9d3234fc4c0a47d4ffe994bc879c48f104a2ac5dab0a33dc99993681421f2a`, matching
+their frozen v32 records. Both scenario IDs are now digest-bound retirements
+(ADR 0037 §7 option A) in
+`tests/differential/evidence/post-freeze/retirements.json`; the frozen bundle
+is byte-identical and its knowledge record parser remains in
+`tests/differential/shared/protocol/records.mjs` and
+`tests/differential/shared/protocol/r13-authority.mjs`. Removed
+**1,657 Rust lines** (`knowledge.rs` 1,325, its `lib.rs` export 1, the
+knowledge-only runner/validation in `subjects/r13_authority.rs` 310, the
+dispatch arm 12, the subject constant and corpus-version line 2, the loader
+arms 6, and the strict-loader assertion 1), plus the two scenario files (45
+lines) and the JavaScript knowledge-only input validation and subject
+declarations (25 lines); the module had no unit tests, and six lines were added
+in the same edits (net −1,651 Rust lines). The separate `research.rs` comment
+rewrite is a net-zero 1/1 and is excluded from that count. Coverage retired: two of 340 scenarios (335 to 333
+applicable required), ten fixture cases, and the `knowledge-revisions`
+subject; the live context, instruction, research, reference, and doctor paths
+stay. The corpus advanced v93/340 to v94/338, the loader capacity stays 384,
+the strict assertion is 338, retirements/supersessions and their negative
+fixtures are re-stamped to 94, and the manifest and reachability catalogue
+were refreshed (55 unreferenced product modules of 189; manifest
+`corpusSha256` `50d6897b0eff7ab93e026baabf671e42c8971799d675de203bd9f1e2595f50c6`).
+The audit prints 36
+retired records; both new IDs are present. The full gate remains **1,923
+passed, 6 ignored, 0 failed** (core 541, harness 291), with differential
+**333/333**, four platform skips, and one accepted informational deviation.
 Linux verification remains deferred.
 
 The differential gate is no longer blocked. `harness/Cargo.lock` was stale
 against the product lock (it predated the adapters' `libc` target dependency),
 so `--locked` refused to build the harness and every differential result was
-unreproducible. The lock now carries that one dependency entry; at that time no
-other version changed, and the harness builds and runs. The later Phase 8
-dev-dependency alignment updated clap, zerocopy, and walkdir to the root lock
-versions.
+unreproducible. The lock now carries that one dependency entry; at that time no other version
+changed, and the harness builds and runs. The Phase 8 review restored the
+unrelated Windows lock selections: the harness lock is byte-identical to the
+pre-downgrade lock, while criterion 0.7.0 and proptest 1.11.0 stay aligned with
+the root lock.
 
 Six scenarios changed behavior during the security and lifecycle repair, each
 deliberately, and the evidence records say so rather than hiding it:
@@ -1310,9 +1350,9 @@ groups carry recorded dispositions in the
 [audit's Phase 1 section](docs/research/2026-11-03-harness-simplification-audit.md#phase-1-extraction-dispositions):
 the task/planning/executor cluster was extracted into the harness in Phase 8,
 the unavailable visual/interaction/QA/profiling workflows were retired at
-corpus v93, and the remaining knowledge/reference/research/doctor code and the
-historical security table are deferred with their live- and replay-caller
-evidence.
+corpus v93; the knowledge module was retired at corpus v94; and the remaining
+reference/research/doctor code and the historical security table are deferred
+with their live- and replay-caller evidence.
 
 _Verification._ `npm run check` passes end to end on this tree: format, lint,
 documentation links, documentation truth, project context, identity, public
