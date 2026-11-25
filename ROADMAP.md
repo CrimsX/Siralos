@@ -2376,8 +2376,47 @@ The test loads the artifact with an empty WASI context and explicit
 returned `truncated=true` with 128 entries (`f0` through `f127`). The package's
 locked tests pass (7 tests). This is a developer-only component invocation
 proof: product Wasm interface/activation, Linux build containment, and
-reproducibility remain deferred. The CI deferral is `c5c531b`; this proof is
-the companion commit in this slice.
+controlled build enforcement remain deferred; Windows developer-build
+repeatability under the exercised inputs is recorded below. The CI deferral is
+`c5c531b`; this proof is the companion commit in this slice.
+
+**Windows developer-build repeatability for the Rust outline plugin
+(2026-11-25).** The reference `examples/rust-source-outline` package was built
+twice from fresh source directories containing only `Cargo.toml`,
+`Cargo.lock`, `src/`, and `wit/`, each with a fresh target directory. Both
+builds used Rust 1.97.1
+(`rustup run 1.97.1-x86_64-pc-windows-gnu`) with `--locked --offline --release
+--target wasm32-wasip2`, explicit `--manifest-path` and `--target-dir`, and
+produced a byte-identical 889,818-byte artifact.
+
+```text
+rustup run 1.97.1-x86_64-pc-windows-gnu cargo build --locked --offline \
+  --release --target wasm32-wasip2 \
+  --manifest-path <copy>\Cargo.toml --target-dir <copy>\target
+cargo test --locked -p siralos-adapters --test rust_source_outline_component \
+  -- --ignored --nocapture
+```
+
+| Build  | Artifact SHA-256                                                   |
+| ------ | ------------------------------------------------------------------ |
+| case-a | `6b8953f666861f55ac1820b5d58b5c49677b27b8f06b4bd59716c27881def9ce` |
+| case-b | `6b8953f666861f55ac1820b5d58b5c49677b27b8f06b4bd59716c27881def9ce` |
+
+Both hashes were equal and matched the previously recorded in-tree artifact
+digest. The ignored component test loaded one rebuilt copy (copied to its
+fixed in-tree path and hash-verified) and passed: `1 passed; 0 failed`,
+artifact digest
+`6b8953f666861f55ac1820b5d58b5c49677b27b8f06b4bd59716c27881def9ce`, 23
+`Module` declarations in order (`composition` through `workspace`; the earlier
+proof recorded 27 against the then-current tree),
+`InvalidRust("cannot parse string into token stream")` for `fn broken( {`,
+and `truncated=true` with 128 declarations (`f0` through `f127`) for a
+129-function fixture. The full working recipe, observed commands, and input
+digests are in
+[examples/rust-source-outline/REBUILD.md](examples/rust-source-outline/REBUILD.md).
+This is **Windows developer-build repeatability under the exercised inputs**;
+the dependency cache and host remain developer-controlled, and controlled
+build enforcement remains pending. Linux remains deferred.
 
 Registered a developer test-only `rust_outline` tool through the existing
 coding loop. The tool is registered in a `ToolRegistry` with the existing
