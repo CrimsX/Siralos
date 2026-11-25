@@ -1,7 +1,7 @@
 //! Corpus-family subject record builders, split by protocol family.
 //!
 //! Mirrors the family split in `tests/differential/shared/protocol/`:
-//! workspace-ops, language-domain, provider-config, context-session,
+//! workspace-ops, language-domain, provider-config, context projection/TUI render,
 //! r13-authority, runtime records, and the shared scenario-input shape
 //! gate. (The Godot subject arms left with the siralos-godot decoupling,
 //! ADR 0037 option A, executed.)

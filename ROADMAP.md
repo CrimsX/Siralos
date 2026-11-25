@@ -952,10 +952,11 @@ documentation links, documentation truth, project context, identity,
 public hygiene, secret hygiene, the Rust architecture check, the reachability
 ratchet, the Rust format/clippy/test gates (siralos-core 541 library tests,
 siralos-adapters 539 library tests plus 28 domain-conformance tests,
-siralos-cli 524 library tests, differential harness 291: 1,923 passed,
-6 ignored, 0 failed; the Phase 8 move transferred 47 tests from core to the
-harness, and the earlier v93 retirement removed 20 runtime_ops tests), and
-`npm run check:differential` with **parity held on 333/333 applicable required
+siralos-cli 524 library tests, differential harness 95: 1,727 passed,
+5 ignored, 0 failed; the Phase 8 move transferred 47 tests from core to the
+harness, the earlier v93 retirement removed 20 runtime_ops tests, and the v95
+context retirement removed 196 passing and 1 ignored harness tests), and
+`npm run check:differential` with **parity held on 304/304 applicable required
 scenarios** (4 explicit platform skips, 1 accepted informational deviation).
 
 **Prebuilt-outline portability (Windows, 2026-11-23).** Two fresh workspaces
@@ -1034,9 +1035,8 @@ first: outside the four modules themselves, the only references to
 `runtime::{visual,interaction,qa,profiling}` were the harness composition
 subjects and each module's own tests; no `crates/` product caller exists, so
 all four moved. They lived under the harness `runtime_ops` module directory
-(since retired below) using
-the `legacy_context` ownership pattern (`#![allow(dead_code)]`, `pub(crate)`
-modules, direct submodule imports). `harness/src/harness/subjects/composition.rs`
+(since retired below) using a private harness module pattern
+(`#![allow(dead_code)]`, `pub(crate)` modules, direct submodule imports). `harness/src/harness/subjects/composition.rs`
 imported the moved contracts from there while they existed and keeps the core
 types that still have live consumers: `RuntimeBudgetInput`,
 `create_runtime_budget`, `RuntimeMode`, `RuntimeError`, and the
@@ -1138,9 +1138,11 @@ existing public `compute_artifact_digest_hex`, the raw `artifact_digest_hex`
 helper stays `pub(crate)`, and only `is_element_id` is newly re-exported. The
 task-specific identity schema constant moved with the cluster. The harness
 keeps the intended development-dependency versions (criterion 0.7.0,
-proptest 1.11.0) and restores the unrelated Windows lock selections to the
-pre-downgrade lock (clap 4.6.9, zerocopy 0.8.64, walkdir 2.5.1). The benchmark
-command is now
+proptest 1.11.0). The v95 context retirement applies only the five package
+changes from `70222cc` (clap and clap_builder 4.6.6, walkdir 2.5.0, zerocopy
+and zerocopy-derive 0.8.56) while retaining the current windows-sys
+selections; the exact combination passes offline locked metadata for
+x86_64-pc-windows-gnu. The benchmark command is now
 `cargo bench --manifest-path harness/Cargo.toml --locked --bench task_baseline`.
 
 This is a move, not a deletion: the 22 files and the benchmark left
@@ -1177,7 +1179,10 @@ hay`. The measured executables were the `dev`-profile
 SHA-256 `95533ce37a762996c0d6c061c77ef41bb262bc8d7563ddb88371ec69ab267aed`;
 `70222cc` at 548,837,009 bytes, SHA-256
 `a27d7655c99f670f79454bc518c97903087f6917e16f38e0055ffc4c8f967cd5`. The
-behavior difference is confirmed, and the observed size difference is not a
+measured root `Cargo.lock` SHA-256 values are `07ee812`
+`8af2aeab49b362637b8e62ec9f95efc5762cda871adcccdd2a28f34ad275ca88` and
+`70222cc` `eea54573618a017b682cad5c4201223b3d7cbdbfcf3a23273f65ecb4806af2cd`.
+The behavior difference is confirmed, and the observed size difference is not a
 controlled benchmark. The next deletion candidate was the core knowledge
 module (1,325 lines, no product importer); it is retired in the next paragraph. Linux verification remains deferred.
 
@@ -1217,14 +1222,46 @@ passed, 6 ignored, 0 failed** (core 541, harness 291), with differential
 **333/333**, four platform skips, and one accepted informational deviation.
 Linux verification remains deferred.
 
+**Context-family retirement (Windows, 2026-11-24).** The v94 baseline held
+**333/333 applicable required** with 29 post-freeze expectation records and
+zero frozen records for the seven archived context subjects (`context-graph`,
+`context-representation`, `context-scheduler`, `context-tool`, `context-scan`,
+`context-benchmark`, `context-session`). Under the post-freeze removal
+precedent, those 29 scenarios and 29 candidate expectations were removed
+without retirement entries; the frozen bundle stays byte-identical. Removed
+**20,480 code lines and added 24** across the archived family and its
+exclusive support (net −20,456): `context_benchmark.rs` 6,923, the
+`legacy_context` modules 10,562, the seven runners/validators in
+`subjects/context_session.rs` 1,781, the JS validators and subject
+declarations 1,066, and the remaining dispatch/loader/module wiring 148;
+the 29 scenario files remove 560 JSON lines. Coverage retired: 29 required
+scenarios (333→304), 29 of 135 expectation records (106 remain), and 196
+passing plus 1 ignored harness tests (291/2→95/1; the deleted files declare
+199 `#[test]` functions). `tui_render_record` now renders its ring from the
+fixture's existing `now`/`events` fields without the archived scheduler
+types; the 4 `tui-render`, 11 `context-projection`, and 4 `context-controls`
+records were compared byte-for-byte with v94 and are unchanged. The corpus
+advanced v94/338 to v95/309; the loader capacity stays 384; the strict
+assertion is 309; retirements/supersessions and negative fixtures are
+re-stamped to 95 (36 retirements, 6 supersessions; entries
+`0b567f7d985264c2ee025d4a44b0093ceea83b9bfc901f895bb8a8c310ce2620` and
+`b89dd1c64832d09ec4406e14c261c47ce5b2ac0e55e7b13c337cc5a97801c262`); manifest
+`corpusSha256` `f82a50c3d6ffc60c52e7d65830b766edbb76b2cb002e6ad4e0d306e5512e5030`;
+reachability remains 55 of 189. The full gate is **1,727 passed, 5 ignored,
+0 failed** (core 541, harness 95), with differential **304/304**, four
+platform skips, and one accepted informational deviation. Linux verification
+remains deferred.
+
 The differential gate is no longer blocked. `harness/Cargo.lock` was stale
 against the product lock (it predated the adapters' `libc` target dependency),
 so `--locked` refused to build the harness and every differential result was
 unreproducible. The lock now carries that one dependency entry; at that time no other version
-changed, and the harness builds and runs. The Phase 8 review restored the
-unrelated Windows lock selections: the harness lock is byte-identical to the
-pre-downgrade lock, while criterion 0.7.0 and proptest 1.11.0 stay aligned with
-the root lock.
+changed, and the harness builds and runs. The v95 context retirement then
+applied the five package changes from `70222cc` (clap and clap_builder 4.6.6,
+walkdir 2.5.0, zerocopy and zerocopy-derive 0.8.56) while keeping the current
+windows-sys selections; the exact combination passes offline locked metadata
+for x86_64-pc-windows-gnu, and criterion 0.7.0 and proptest 1.11.0 stay
+aligned with the root lock.
 
 Six scenarios changed behavior during the security and lifecycle repair, each
 deliberately, and the evidence records say so rather than hiding it:
@@ -1237,8 +1274,9 @@ deliberately, and the evidence records say so rather than hiding it:
   refreshed to the same rule: `provider-generic` (status-only transport error
   text, no request URL), `composition-effective.invalid-ignored` (no rejected
   field name), and the three `context-session` scenarios (the workspace profile
-  `siralos.toml` is protected from the model-visible context graph, so the
-  working set is one node smaller than the frozen record).
+  `siralos.toml` was protected from the model-visible context graph, so the
+  working set was one node smaller than the frozen record). The `context-session`
+  subject was later retired with the archived context family.
 
 Seventeen expectation records and two reference records changed vocabulary
 during the modules reconsolidation ([ADR 0037](docs/adr/0037-module-composition-and-godot-decoupling.md)),
@@ -2099,12 +2137,13 @@ pinned-stale, frozen-refused, blocked, uncomputed, and off. The default
 layout and all Live output are unchanged. The retired family (core
 `context_graph`, `context_metrics`, `context_representation`, and the
 `context_scheduler` directory; adapters `context_scan`, `context_session`,
-`tool::context`, and `tool::context_events`) now lives in
-`harness/src/harness/legacy_context/mod.rs`, with the harness supplying the
+`tool::context`, and `tool::context_events`) was moved into the harness's
+archived context module for pinned replay, with the harness supplying the
 historical pane lines and the legacy footer mapping; the product keeps the
 live projector, profile controls, explicit workspace tools, and shared
-filesystem checks, and the harness retains the pinned graph subjects and
-benchmark unchanged. `format_context_audit` and the legacy pane helpers were
+filesystem checks. The harness later retired that archived family, its pinned
+graph subjects, and its benchmark; `tui-render` now renders its ring from the
+fixture's `now`/`events`, and the live projection/controls paths remain. `format_context_audit` and the legacy pane helpers were
 deleted with their own tests. ARCHITECTURE.md and the profile
 `context_system` comments now describe the pane-only opt-in.
 

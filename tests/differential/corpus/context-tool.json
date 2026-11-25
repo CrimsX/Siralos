@@ -1,8 +1,0 @@
-{
-  "id": "context-tool",
-  "subject": "context-tool",
-  "platforms": ["*"],
-  "parity": "required",
-  "env": {},
-  "input": {}
-}

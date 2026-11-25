@@ -1,6 +1,6 @@
 {
-  "corpusVersion": 94,
-  "entriesSha256": "590c0443715a25dec787450c4d45a62f89e560a9eeda1f87cd3fc5eafcc7d7d1",
+  "corpusVersion": 95,
+  "entriesSha256": "7710c5eed2df959c705c977858e8afc5bdf5e8df86a4434e93d3a4fcdebe9f82",
   "schemaVersion": 1,
   "supersessions": [
     {
@@ -16,7 +16,7 @@
         "subject": "version-identity"
       },
       "scenarioId": "version.identity",
-      "supersededIn": 94
+      "supersededIn": 95
     },
     {
       "decision": "1.0 release: workspace version identity",
@@ -31,7 +31,7 @@
         "subject": "version-identity"
       },
       "scenarioId": "version.identity",
-      "supersededIn": 94
+      "supersededIn": 95
     }
   ]
 }

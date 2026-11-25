@@ -1,8 +1,0 @@
-{
-  "id": "context-scheduler.assembly-l1-default",
-  "subject": "context-scheduler",
-  "platforms": ["*"],
-  "parity": "required",
-  "env": {},
-  "input": {}
-}

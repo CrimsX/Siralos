@@ -1,8 +1,0 @@
-{
-  "id": "context-benchmark",
-  "subject": "context-benchmark",
-  "platforms": ["*"],
-  "parity": "required",
-  "env": {},
-  "input": {}
-}

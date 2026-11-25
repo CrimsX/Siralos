@@ -244,18 +244,6 @@ fn run_scenario(
                 "result": result,
             }))
         }
-        SUBJECT_CONTEXT_SCAN => {
-            let input = scenario.input.as_ref().expect(
-                "context-scan input was validated while loading the corpus",
-            );
-            let result = context_scan_record(&scenario.id, input)?;
-            Ok(json!({
-                "scenarioId": scenario.id,
-                "subject": scenario.subject,
-                "outcome": "COMPLETED",
-                "result": result,
-            }))
-        }
         SUBJECT_WORKSPACE_REVISION => {
             let input = scenario.input.as_ref().expect(
                 "workspace input was validated while loading the corpus",
@@ -408,78 +396,6 @@ fn run_scenario(
                 "replay-store input was validated while loading the corpus",
             );
             let result = replay_store_record(input)?;
-            Ok(json!({
-                "scenarioId": scenario.id,
-                "subject": scenario.subject,
-                "outcome": "COMPLETED",
-                "result": result,
-            }))
-        }
-        SUBJECT_CONTEXT_GRAPH => {
-            let input = scenario.input.as_ref().expect(
-                "context-graph input was validated while loading the corpus",
-            );
-            let result = context_graph_record(input)?;
-            Ok(json!({
-                "scenarioId": scenario.id,
-                "subject": scenario.subject,
-                "outcome": "COMPLETED",
-                "result": result,
-            }))
-        }
-        SUBJECT_CONTEXT_REPRESENTATION => {
-            let input = scenario.input.as_ref().expect(
-                "context-representation input was validated while loading the corpus",
-            );
-            let result = context_representation_record(input)?;
-            Ok(json!({
-                "scenarioId": scenario.id,
-                "subject": scenario.subject,
-                "outcome": "COMPLETED",
-                "result": result,
-            }))
-        }
-        SUBJECT_CONTEXT_SCHEDULER => {
-            let input = scenario.input.as_ref().expect(
-                "context-scheduler input was validated while loading the corpus",
-            );
-            let result = context_scheduler_record(input)?;
-            Ok(json!({
-                "scenarioId": scenario.id,
-                "subject": scenario.subject,
-                "outcome": "COMPLETED",
-                "result": result,
-            }))
-        }
-        SUBJECT_CONTEXT_TOOL => {
-            let input = scenario.input.as_ref().expect(
-                "context-tool input was validated while loading the corpus",
-            );
-            let result = context_tool_record(input)?;
-            Ok(json!({
-                "scenarioId": scenario.id,
-                "subject": scenario.subject,
-                "outcome": "COMPLETED",
-                "result": result,
-            }))
-        }
-        SUBJECT_CONTEXT_BENCHMARK => {
-            let input = scenario.input.as_ref().expect(
-                "context-benchmark input was validated while loading the corpus",
-            );
-            let result = context_benchmark_record(input)?;
-            Ok(json!({
-                "scenarioId": scenario.id,
-                "subject": scenario.subject,
-                "outcome": "COMPLETED",
-                "result": result,
-            }))
-        }
-        SUBJECT_CONTEXT_SESSION => {
-            let input = scenario.input.as_ref().expect(
-                "context-session input was validated while loading the corpus",
-            );
-            let result = context_session_record(&scenario.id, input)?;
             Ok(json!({
                 "scenarioId": scenario.id,
                 "subject": scenario.subject,

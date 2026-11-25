@@ -1,8 +1,0 @@
-{
-  "id": "context-scheduler.coalescing",
-  "subject": "context-scheduler",
-  "platforms": ["*"],
-  "parity": "required",
-  "env": {},
-  "input": {}
-}

@@ -86,11 +86,12 @@ sandbox-enforcement boundary.
 **`siralos-cli`** — the `siralos` binary and its frontends. It composes the
 coordination seams; it does not own host semantics.
 
-The developer harness (`harness/`, not a workspace member) owns the retired
-context graph family — graph, representation store, scheduler, workspace
-scan, context session, and context tools. Its pinned differential subjects
-and benchmark exercise those implementations directly; no product crate
-depends on them, and the live session reads `LastProjection` instead.
+The developer harness (`harness/`, not a workspace member) owns the pinned
+context-projection and TUI render records. The archived context graph family
+(graph, representation store, scheduler, workspace scan, context session,
+and context tools), its benchmark, and its replay cases were retired; no
+product crate depended on them, and the live session reads `LastProjection`
+instead.
 
 ## The model-facing surfaces
 

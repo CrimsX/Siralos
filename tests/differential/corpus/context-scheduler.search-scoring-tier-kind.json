@@ -1,8 +1,0 @@
-{
-  "id": "context-scheduler.search-scoring-tier-kind",
-  "subject": "context-scheduler",
-  "platforms": ["*"],
-  "parity": "required",
-  "env": {},
-  "input": {}
-}

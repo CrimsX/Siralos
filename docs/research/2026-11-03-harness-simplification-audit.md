@@ -290,7 +290,7 @@ explicitly rejects first-class ambient Memory and allows future persistent
 information as a provenance-bearing Context source. Review that intended model
 against the actual
 [conversation history](../../crates/siralos-core/src/tool/session.rs#L1084),
-[context session](../../harness/src/harness/legacy_context/context_session.rs), and
+context session (retired with the archived family), and
 [replay-store adapter](../../crates/siralos-adapters/src/replay_store.rs#L1).
 The target is a small, explicit, inspectable context path; this item does not
 assume a persistent learned-memory subsystem already exists.
@@ -304,10 +304,12 @@ control; creating a new memory manager would add another unproven layer.
 
 The graph, representations, scheduler, metrics, scan, session wiring, and
 context tool/event modules together span 10,493 source/test lines across 14 files.
-This is separate from the ordinary request projection implementation.
+This is separate from the ordinary request projection implementation. The
+archived family, its benchmark, and its replay cases were retired; the live
+projection, controls, and TUI paths remain.
 
 There is an immediate composition gap: the tools require `context.read`
-([capability](../../harness/src/harness/legacy_context/context_tools.rs)), but
+(capability, retired with the archived family), but
 [session_host_rules](../../crates/siralos-cli/src/interactive/config.rs#L485)
 grants only `workspace.read`, `workspace.write`, and `process.execute`.
 [Missing rules deny](../../crates/siralos-core/src/tool/permission.rs#L153),
@@ -321,23 +323,23 @@ no fresh executable reproduction was possible during the audit.
 Even putting that gap aside, the opt-in data path is narrower than its
 abstractions suggest:
 
-- [Startup scan binding](../../harness/src/harness/legacy_context/context_scan.rs)
+- Startup scan binding (retired with the archived family)
   creates Source/Decision nodes and an empty edge list. Six graph relationship
   kinds exist, but this producer supplies no relationships.
 - The same binding leaves each graph node's summary empty. L1 excerpts are
   written into a separate representation store, while
-  [context search](../../harness/src/harness/legacy_context/context_tools.rs)
+  context search (retired with the archived family)
   matches the graph node's summary/id. For these startup-produced nodes it
   therefore matches paths/ids, rather than the stored file excerpts.
-- [Workspace context construction](../../harness/src/harness/legacy_context/context_scan.rs)
+- Workspace context construction (retired with the archived family)
   creates identity and summary levels. The tool schema advertises five levels,
   while this producer populates only two.
-- [Tool registration](../../harness/src/harness/legacy_context/context_session.rs)
+- Tool registration (retired with the archived family)
   clones immutable startup snapshots. Later ticks update the session working
   set and metrics, but do not replace those registered snapshots.
 - [Demand driving](../../crates/siralos-cli/src/interactive/session.rs#L1276)
   observes context tool results after the turn and calls `drive_tick`.
-  [drive_tick](../../harness/src/harness/legacy_context/context_session.rs)
+  drive_tick (retired with the archived family)
   assembles context and records metrics. That assembled result is not inserted
   into the next provider projection on this path. If the tools were deliberately
   authorized, their content would reach the model through explicit tool results,
@@ -747,7 +749,7 @@ figures above because two groups have since moved.
 | Task/planning/executor cluster — 22 files, 13,531 lines (`task` 9/5,778, `planning` 5/3,178, `executor` 8/4,575)                                                             | **EXTRACTED** → harness/src/task, harness/src/planning, harness/src/executor (Phase 8) | None. Searching `crates/siralos-cli/src` and `crates/siralos-adapters/src` for `siralos_core::{task,planning,executor}` returns zero importers.                                                                                                                                                                                                                                                                                                                                                                 | Differential subjects over the task/planning/executor contracts, plus `harness/benches/task_baseline.rs`.                                                            | Every covering subject retired or re-homed; the external Godot module checked for use of these public interfaces; identity/revision bindings used by approval kept in core.                                                                                                  |
 | Unavailable visual/interaction/QA/profiling workflows — `runtime/{visual,interaction,qa,profiling}.rs` (2,042 lines at audit; `runtime/` now 15 files / 6,150 lines)         | **RETIRED (v93)** — modules and subjects removed                                       | None. No `crates/` importer of `runtime::visual`, `runtime::interaction`, `runtime::qa`, or `runtime::profiling`.                                                                                                                                                                                                                                                                                                                                                                                               | `visual-evidence`, `run-interaction`, `qa-workflow`, `run-profile` subjects pin the typed `unavailable` outcomes.                                                    | Each subject retired deliberately (they are the evidence that these paths refuse), and the generic runtime boundary that still serves live gating kept.                                                                                                                      |
 | Knowledge / reference / research / doctor / instructions — 5 files, 5,383 lines (`knowledge` 1,325, `reference` 1,348, `research` 1,181, `doctor` 1,161, `instructions` 368) | **SPLIT** — knowledge **RETIRED (v94)**; reference/research/doctor/instructions stay   | Yes, at two levels. Adapter-to-core edges: `siralos-adapters::reference` imports `siralos_core::reference`, and `siralos-adapters::research` imports `siralos_core::research`, so those core modules are live dependencies of shipped adapters and are not CLI-reachability findings. CLI reachability: `crates/siralos-cli` imports none of the four; `doctor` redaction is consumed inside core by `executor/brief.rs` and report rendering, and `instructions` has no importer outside core and the harness. | `instructions-resolution`, `reference-identity`, `research-policy`, `capability-doctor` subjects; `knowledge-revisions` retired with the knowledge module (two ids). | Separate each module's shared pure helper (identity, bounded text, redaction) from its contract before moving anything; a single sweep named `context` or `knowledge` is not safe, and the adapter-to-core edges above must be preserved rather than treated as unreachable. |
-| Historical security profile table — `crates/siralos-core/src/security.rs` (369 lines)                                                                                        | **DEFER** — replay table, no second authority system                                   | None. No `crates/` importer; live authority is `tool::permission`, one-time approvals, and profile narrowing.                                                                                                                                                                                                                                                                                                                                                                                                   | `security-permissions` subject, `subjects/r13_authority.rs`, plus the `harness.rs` re-exports.                                                                       | The covering subject retired and the live permission model confirmed unchanged; the table's own documentation already says it owns no second authority.                                                                                                                      |
+| Historical security profile table — `crates/siralos-core/src/security.rs` (369 lines)                                                                                        | **DEFER** — replay table, no second authority system                                   | `crates/siralos-core/src/research.rs` (`ResearchService`) imports `CapabilityPolicy`, `PermissionDecision`, `SandboxProfile`, and `evaluate_permission` for the `research.fetch` gate; live authority is also `tool::permission`, one-time approvals, and profile narrowing.                                                                                                                                                                                                                                    | `security-permissions` subject, `subjects/r13_authority.rs`, plus the `harness.rs` re-exports.                                                                       | The covering subject retired and the live permission model confirmed unchanged; the table's own documentation already says it owns no second authority.                                                                                                                      |
 
 Extraction changes product ownership, not total maintenance: the two moved
 groups reduce what the product crates carry, and the harness still carries them

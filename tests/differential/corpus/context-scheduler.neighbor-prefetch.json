@@ -1,8 +1,0 @@
-{
-  "id": "context-scheduler.neighbor-prefetch",
-  "subject": "context-scheduler",
-  "platforms": ["*"],
-  "parity": "required",
-  "env": {},
-  "input": {}
-}

@@ -7,7 +7,6 @@
 //! This crate is excluded from the root workspace (see `Cargo.toml`).
 
 mod context;
-pub mod context_benchmark;
 /// Executor contracts, briefs, and milestone/acceptance records.
 pub mod executor;
 pub mod harness;

@@ -1,8 +1,0 @@
-{
-  "id": "context-representation",
-  "subject": "context-representation",
-  "platforms": ["*"],
-  "parity": "required",
-  "env": {},
-  "input": {}
-}

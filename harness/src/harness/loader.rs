@@ -232,13 +232,6 @@ pub(in crate::harness) fn validate_scenario(
             | SUBJECT_PROVIDER_REPLAY
             | SUBJECT_SESSION_REPLAY
             | SUBJECT_REPLAY_STORE
-            | SUBJECT_CONTEXT_GRAPH
-            | SUBJECT_CONTEXT_REPRESENTATION
-            | SUBJECT_CONTEXT_SCHEDULER
-            | SUBJECT_CONTEXT_TOOL
-            | SUBJECT_CONTEXT_SCAN
-            | SUBJECT_CONTEXT_BENCHMARK
-            | SUBJECT_CONTEXT_SESSION
             | SUBJECT_TUI_RENDER
             | SUBJECT_CLI_SESSION
     ) {
@@ -335,13 +328,6 @@ pub(in crate::harness) fn validate_scenario(
         | SUBJECT_PROVIDER_REPLAY
         | SUBJECT_SESSION_REPLAY
         | SUBJECT_REPLAY_STORE
-        | SUBJECT_CONTEXT_GRAPH
-        | SUBJECT_CONTEXT_REPRESENTATION
-        | SUBJECT_CONTEXT_SCHEDULER
-        | SUBJECT_CONTEXT_TOOL
-        | SUBJECT_CONTEXT_SCAN
-        | SUBJECT_CONTEXT_BENCHMARK
-        | SUBJECT_CONTEXT_SESSION
         | SUBJECT_TUI_RENDER
         | SUBJECT_TOOL_LOOP
         | SUBJECT_CONTEXT_PROJECTION
@@ -416,36 +402,6 @@ pub(in crate::harness) fn validate_scenario(
             if replay_store_subject {
                 validate_replay_store_input(input)?;
             }
-            let context_graph_subject =
-                scenario.subject.as_str() == SUBJECT_CONTEXT_GRAPH;
-            if context_graph_subject {
-                validate_context_graph_input(input)?;
-            }
-            let context_representation_subject =
-                scenario.subject.as_str() == SUBJECT_CONTEXT_REPRESENTATION;
-            if context_representation_subject {
-                validate_context_representation_input(input)?;
-            }
-            let context_scheduler_subject =
-                scenario.subject.as_str() == SUBJECT_CONTEXT_SCHEDULER;
-            if context_scheduler_subject {
-                validate_context_scheduler_input(input)?;
-            }
-            let context_tool_subject =
-                scenario.subject.as_str() == SUBJECT_CONTEXT_TOOL;
-            if context_tool_subject {
-                validate_context_tool_input(input)?;
-            }
-            let context_benchmark_subject =
-                scenario.subject.as_str() == SUBJECT_CONTEXT_BENCHMARK;
-            if context_benchmark_subject {
-                validate_context_benchmark_input(input)?;
-            }
-            let context_session_subject =
-                scenario.subject.as_str() == SUBJECT_CONTEXT_SESSION;
-            if context_session_subject {
-                validate_context_session_input(input)?;
-            }
             let tui_render_subject =
                 scenario.subject.as_str() == SUBJECT_TUI_RENDER;
             if tui_render_subject {
@@ -519,12 +475,6 @@ pub(in crate::harness) fn validate_scenario(
                 || provider_generic_subject
                 || provider_replay_subject
                 || session_replay_subject
-                || context_graph_subject
-                || context_representation_subject
-                || context_scheduler_subject
-                || context_tool_subject
-                || context_benchmark_subject
-                || context_session_subject
                 || tui_render_subject
             {
                 MAX_PROVIDER_INPUT_BYTES

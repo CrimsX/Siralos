@@ -1,7 +1,7 @@
 {
   "schemaVersion": 3,
-  "corpusVersion": 94,
-  "corpusSha256": "50d6897b0eff7ab93e026baabf671e42c8971799d675de203bd9f1e2595f50c6",
+  "corpusVersion": 95,
+  "corpusSha256": "f82a50c3d6ffc60c52e7d65830b766edbb76b2cb002e6ad4e0d306e5512e5030",
   "scenarios": [
     {
       "file": "capability-doctor-injected.json",
@@ -228,10 +228,6 @@
       "sha256": "ac91ebf5b4749699e6cdb7d27cdf70fa0b193ccaba179cb8bdd30b6aab0244ac"
     },
     {
-      "file": "context-benchmark.json",
-      "sha256": "4f7a3374da0a5be6210416b9b763b3e204737b5af9c50e501086f34b2cf7a937"
-    },
-    {
       "file": "context-controls.frozen-stale.json",
       "sha256": "afd564ba0ccbb60c6b9ce3e47e1c1228f1d5673769937e02f0b2bee30855d98f"
     },
@@ -246,10 +242,6 @@
     {
       "file": "context-controls.pinned-stale.json",
       "sha256": "3acfa5fe2566949af992302f5752dd7e37eddd97c4d71d70efccffcb8f36d1ba"
-    },
-    {
-      "file": "context-graph.json",
-      "sha256": "43d2337c9922c3d1212cfcdb31e99f62d0c09779c4dbd15797af254a43ef6c04"
     },
     {
       "file": "context-projection.estimate.json",
@@ -294,114 +286,6 @@
     {
       "file": "context-projection.unsupported-tool-calling.json",
       "sha256": "5a0b47f68aa1f1091673bb3bb720d1d94a7439d3c358ce62dc1ddd3779283168"
-    },
-    {
-      "file": "context-representation.json",
-      "sha256": "02624548ed2c4b2c0f40414555ed17e4e6229619977445959091d11084fa4a3e"
-    },
-    {
-      "file": "context-scan.build-summaries-dedup.json",
-      "sha256": "1fe07bd4e1e64e3215d152588bef40e984a56c9eb070afbcc88edab30f4ffa9a"
-    },
-    {
-      "file": "context-scan.build-summaries-small.json",
-      "sha256": "790243776d6057bfd66cd75fb090a31feb75aad4cba4580a7f9d7dad27b4dc64"
-    },
-    {
-      "file": "context-scan.scan-bounds-truncation.json",
-      "sha256": "b9c3315029fd543d1ffdc5ad5eead9f5c3591e426ae34ec9e240e8d66ff11de9"
-    },
-    {
-      "file": "context-scan.scan-classification.json",
-      "sha256": "0136b39e07007cca90e23915a41210016630fc4c65269a409854f04486b54bc8"
-    },
-    {
-      "file": "context-scan.scan-oversized-skip.json",
-      "sha256": "34f41c1ba021d05d686d943deeffebff1d8fc346444cff7dd826bc7e6e31fb06"
-    },
-    {
-      "file": "context-scan.scan-protected-skip.json",
-      "sha256": "f518eb2249ef81d6caa1c0b9e69416d8d53eb3e24a52a6ca61a593b33247a916"
-    },
-    {
-      "file": "context-scan.scan-small.json",
-      "sha256": "e911db84c8c0c85693a0cb095d0c85c05458a390f48556db939acc217f1c1260"
-    },
-    {
-      "file": "context-scheduler.assembly-l1-default.json",
-      "sha256": "81f508d01480252d4bbd57a33a5d62fead5563539381a61a3a19a5694a273c15"
-    },
-    {
-      "file": "context-scheduler.coalescing.json",
-      "sha256": "ad31e89e4a005d35c8d2924db32cecd9260c8016378ff44dc54930d305016ec6"
-    },
-    {
-      "file": "context-scheduler.demand-edge.json",
-      "sha256": "2b6b4d16d292b37ce9ec9b527488d738548fb1f3c6f2fd8bcb5f6faf2ea08a09"
-    },
-    {
-      "file": "context-scheduler.digest-budget.json",
-      "sha256": "35436d1ad765fcf4ec3dcfdfb3bce33d30daeec563336df5765d810f648c5649"
-    },
-    {
-      "file": "context-scheduler.json",
-      "sha256": "2c12637f0f893d4a78cb02dbd65724fa2ad091398f9c537d3ec0b64289ae3ab8"
-    },
-    {
-      "file": "context-scheduler.metrics-counters.json",
-      "sha256": "95ac9af363f70453f943518bbe5c6735d3e1fc8cb82843912b8a531204a4d31b"
-    },
-    {
-      "file": "context-scheduler.metrics-ring-cap.json",
-      "sha256": "2480d62542df25d176f206f05d9197291c97e3b356ce47eb41cee1d3742449d8"
-    },
-    {
-      "file": "context-scheduler.neighbor-prefetch.json",
-      "sha256": "41e57d63e4dca93019e0269cfc3bd4544552c15748706df0bedfde31b475e511"
-    },
-    {
-      "file": "context-scheduler.pin-quota.json",
-      "sha256": "d23b6c15d6f166dc0d0197c774d6ae6d5a66dcbe6d18d761283ce231a4551429"
-    },
-    {
-      "file": "context-scheduler.search-score-retention.json",
-      "sha256": "74dd79285e8b9b79c2d790d6d8fc887b99c7afe6495c67c01fc0582df9ab649e"
-    },
-    {
-      "file": "context-scheduler.search-scoring-stopwords.json",
-      "sha256": "cb70ea6abdf0c3637273ae5f28097f5f3651b49b39a57d246cf64e2d4a712c53"
-    },
-    {
-      "file": "context-scheduler.search-scoring-tier-kind.json",
-      "sha256": "32314e61f35bce45d36f964381cce2b97d5db9504a5034ea3b21e75616e265ee"
-    },
-    {
-      "file": "context-session.session-audit-off-transparent.json",
-      "sha256": "d826378460d5e101d060465c1e824be4c40d8634fed6263e267658c7633710cf"
-    },
-    {
-      "file": "context-session.session-audit-render.json",
-      "sha256": "5651429f10895e19e0d527663d996a7c1a9dea0f726039316097ddf2c4f30436"
-    },
-    {
-      "file": "context-session.session-demand-loop.json",
-      "sha256": "bb178e2712ca553cca61529775260655e914b0fd676688a40a387e5e55f115e9"
-    },
-    {
-      "file": "context-session.session-malformed-key-refuses.json",
-      "sha256": "5609721173a0746486d8de08c048322b677e9ab7ebf624de05c454f5e8d7917a"
-    },
-    {
-      "file": "context-session.session-off-transparency.json",
-      "sha256": "13c03a798342f35a6e6efddeeb1202b3459ff8183f7cc840256a65837978390b"
-    },
-    {
-      "file": "context-session.session-optin-builds.json",
-      "sha256": "cca8baa7d8e27bf2557197d40e446ca11571d20b9bf7e4e3d0dee7343dbc7573"
-    },
-    {
-      "file": "context-tool.json",
-      "sha256": "5012c57af2c9eb68b390882ace6a9260c1c77d0fb4a349aacc0f8ede4274f4fc"
     },
     {
       "file": "default-tools.bash-executes.cancelled.json",

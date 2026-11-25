@@ -107,13 +107,6 @@ const SUBJECT_PROVIDER_GENERIC: &str = "provider-generic";
 const SUBJECT_PROVIDER_REPLAY: &str = "provider-replay";
 const SUBJECT_SESSION_REPLAY: &str = "session-replay";
 const SUBJECT_REPLAY_STORE: &str = "replay-store";
-const SUBJECT_CONTEXT_GRAPH: &str = "context-graph";
-const SUBJECT_CONTEXT_REPRESENTATION: &str = "context-representation";
-const SUBJECT_CONTEXT_SCHEDULER: &str = "context-scheduler";
-const SUBJECT_CONTEXT_TOOL: &str = "context-tool";
-const SUBJECT_CONTEXT_SCAN: &str = "context-scan";
-const SUBJECT_CONTEXT_BENCHMARK: &str = "context-benchmark";
-const SUBJECT_CONTEXT_SESSION: &str = "context-session";
 /// T4 (decision 108): the pinned TUI render-model subject — four
 /// `TestBackend` frame snapshots over the production draw path.
 const SUBJECT_TUI_RENDER: &str = "tui-render";
@@ -125,7 +118,7 @@ const HERMETIC_PROVIDER_ENDPOINT: &str = "http://127.0.0.1:1/invalid";
 const SUBJECT_EVOLVE_PACKAGING: &str = "evolve-packaging";
 const SUBJECT_CLI_SESSION: &str = "cli-session";
 const CORPUS_SCHEMA_VERSION: u64 = 3;
-const CORPUS_VERSION: u64 = 94;
+const CORPUS_VERSION: u64 = 95;
 const MAX_LANGUAGE_INPUT_BYTES: usize = 64 * 1024;
 const MAX_MODULE_INPUT_BYTES: usize = 64 * 1024;
 const MAX_PROVIDER_INPUT_BYTES: usize = 64 * 1024;
@@ -393,7 +386,6 @@ use siralos_core::module::package::{
 use std::path::PathBuf;
 
 mod dispatch;
-pub(crate) mod legacy_context;
 mod loader;
 mod subjects;
 

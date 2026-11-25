@@ -781,8 +781,6 @@ pub(in crate::harness) fn replay_store_record(
 }
 
 // ---------------------------------------------------------------------------
-// Hermetic subject: context-graph (decision 79, corpus v57).
-
 /// Strict provider-replay input shape validation (decisions 73/74, corpus v54).
 pub(in crate::harness) fn validate_provider_replay_input(
     input: &Value,

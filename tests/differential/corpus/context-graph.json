@@ -1,8 +1,0 @@
-{
-  "id": "context-graph",
-  "subject": "context-graph",
-  "platforms": ["*"],
-  "parity": "required",
-  "env": {},
-  "input": {}
-}

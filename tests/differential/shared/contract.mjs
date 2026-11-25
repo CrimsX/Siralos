@@ -10,7 +10,7 @@ import { basename, dirname, isAbsolute, resolve } from "node:path";
 import { canonicalizeJson, sha256Hex } from "./canonical.mjs";
 
 export const CORPUS_SCHEMA_VERSION = 3;
-export const CORPUS_VERSION = 94;
+export const CORPUS_VERSION = 95;
 export const ALLOWED_SUBJECTS = new Set([
   "state-dir",
   "version-identity",
@@ -36,8 +36,6 @@ export const ALLOWED_SUBJECTS = new Set([
   "provider-replay",
   "session-replay",
   "replay-store",
-  "context-graph",
-  "context-representation",
   "tool-loop",
   "context-projection",
   "user-config",
@@ -77,11 +75,6 @@ export const ALLOWED_SUBJECTS = new Set([
   "evolve-workflow",
   "evolve-proposal",
   "evolve-packaging",
-  "context-scheduler",
-  "context-tool",
-  "context-scan",
-  "context-benchmark",
-  "context-session",
   "tui-render",
   "cli-session",
 ]);
@@ -652,7 +645,6 @@ function validateSubjectInputs(scenario, label) {
     "checkpoint",
     "undo",
     "git-inspection",
-    "context-scan",
   ]);
   if (WORKSPACE_SUBJECTS.has(scenario.subject)) {
     if (platforms.size !== 1 || !platforms.has("*") || envKeys.size !== 0) {
@@ -766,90 +758,6 @@ function validateSubjectInputs(scenario, label) {
       throw new Error(`${label}.input exceeds ${CONTRACT_LIMITS.providerInputBytes} UTF-8 bytes`);
     }
     // Minimal: any bounded plain object accepted.
-    return;
-  }
-  if (scenario.subject === "context-graph") {
-    if (platforms.size !== 1 || !platforms.has("*") || envKeys.size !== 0) {
-      throw new Error(`${label} context-graph inputs must use platforms ["*"] and an empty env`);
-    }
-    if (!Object.hasOwn(scenario, "input") || !isPlainRecord(scenario.input)) {
-      throw new Error(`${label}.input must be a plain object`);
-    }
-    if (byteLength(canonicalizeJson(scenario.input)) > CONTRACT_LIMITS.providerInputBytes) {
-      throw new Error(`${label}.input exceeds ${CONTRACT_LIMITS.providerInputBytes} UTF-8 bytes`);
-    }
-    // Minimal: any bounded plain object accepted.
-    return;
-  }
-  if (scenario.subject === "context-representation") {
-    if (platforms.size !== 1 || !platforms.has("*") || envKeys.size !== 0) {
-      throw new Error(
-        `${label} context-representation inputs must use platforms ["*"] and an empty env`,
-      );
-    }
-    if (!Object.hasOwn(scenario, "input") || !isPlainRecord(scenario.input)) {
-      throw new Error(`${label}.input must be a plain object`);
-    }
-    if (byteLength(canonicalizeJson(scenario.input)) > CONTRACT_LIMITS.providerInputBytes) {
-      throw new Error(`${label}.input exceeds ${CONTRACT_LIMITS.providerInputBytes} UTF-8 bytes`);
-    }
-    // Minimal: any bounded plain object accepted.
-    return;
-  }
-  if (scenario.subject === "context-scheduler") {
-    if (platforms.size !== 1 || !platforms.has("*") || envKeys.size !== 0) {
-      throw new Error(
-        `${label} context-scheduler inputs must use platforms ["*"] and an empty env`,
-      );
-    }
-    if (!Object.hasOwn(scenario, "input") || !isPlainRecord(scenario.input)) {
-      throw new Error(`${label}.input must be a plain object`);
-    }
-    if (byteLength(canonicalizeJson(scenario.input)) > CONTRACT_LIMITS.providerInputBytes) {
-      throw new Error(`${label}.input exceeds ${CONTRACT_LIMITS.providerInputBytes} UTF-8 bytes`);
-    }
-    // Minimal: any bounded plain object accepted.
-    return;
-  }
-  if (scenario.subject === "context-tool") {
-    if (platforms.size !== 1 || !platforms.has("*") || envKeys.size !== 0) {
-      throw new Error(`${label} context-tool inputs must use platforms ["*"] and an empty env`);
-    }
-    if (!Object.hasOwn(scenario, "input") || !isPlainRecord(scenario.input)) {
-      throw new Error(`${label}.input must be a plain object`);
-    }
-    if (byteLength(canonicalizeJson(scenario.input)) > CONTRACT_LIMITS.providerInputBytes) {
-      throw new Error(`${label}.input exceeds ${CONTRACT_LIMITS.providerInputBytes} UTF-8 bytes`);
-    }
-    // Minimal: any bounded plain object accepted.
-    return;
-  }
-  if (scenario.subject === "context-benchmark") {
-    if (platforms.size !== 1 || !platforms.has("*") || envKeys.size !== 0) {
-      throw new Error(
-        `${label} context-benchmark inputs must use platforms ["*"] and an empty env`,
-      );
-    }
-    if (!Object.hasOwn(scenario, "input") || !isPlainRecord(scenario.input)) {
-      throw new Error(`${label}.input must be a plain object`);
-    }
-    if (byteLength(canonicalizeJson(scenario.input)) > CONTRACT_LIMITS.providerInputBytes) {
-      throw new Error(`${label}.input exceeds ${CONTRACT_LIMITS.providerInputBytes} UTF-8 bytes`);
-    }
-    // Minimal: any bounded plain object accepted ({}).
-    return;
-  }
-  if (scenario.subject === "context-session") {
-    if (platforms.size !== 1 || !platforms.has("*") || envKeys.size !== 0) {
-      throw new Error(`${label} context-session inputs must use platforms ["*"] and an empty env`);
-    }
-    if (!Object.hasOwn(scenario, "input") || !isPlainRecord(scenario.input)) {
-      throw new Error(`${label}.input must be a plain object`);
-    }
-    if (byteLength(canonicalizeJson(scenario.input)) > CONTRACT_LIMITS.providerInputBytes) {
-      throw new Error(`${label}.input exceeds ${CONTRACT_LIMITS.providerInputBytes} UTF-8 bytes`);
-    }
-    // Minimal: fixture files + optional profile + optional rounds.
     return;
   }
   if (scenario.subject === "tui-render") {
@@ -1219,12 +1127,6 @@ export function validateScenario(scenario, file) {
     "provider-replay",
     "session-replay",
     "replay-store",
-    "context-graph",
-    "context-representation",
-    "context-scheduler",
-    "context-tool",
-    "context-benchmark",
-    "context-session",
     "tui-render",
     "tool-loop",
     "context-projection",
@@ -1265,7 +1167,6 @@ export function validateScenario(scenario, file) {
     "evolve-workflow",
     "evolve-proposal",
     "evolve-packaging",
-    "context-scan",
     "cli-session",
   ]);
   const expectedKeys = withInput.has(scenario.subject)
