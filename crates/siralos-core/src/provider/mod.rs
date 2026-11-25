@@ -41,9 +41,9 @@ pub use conversation::{
 };
 pub use event::{
     CancellationSignal, CancellationToken, LimitClass, ModelEvent,
-    ModelProvider, ModelRequest, ProtocolFailure, ProviderEvent,
-    ProviderTurnLimits, ToolCallInput, ToolDefinition, TurnFailure,
-    validate_external_event,
+    ModelProvider, ModelRequest, OwnedCancellationSignal, ProtocolFailure,
+    ProviderEvent, ProviderTurnLimits, ToolCallInput, ToolDefinition,
+    TurnFailure, validate_external_event,
 };
 pub use result::{
     DetachFailure, ToolExecutionResult, detach_bounded_tool_result,

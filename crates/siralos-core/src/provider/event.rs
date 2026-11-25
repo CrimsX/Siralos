@@ -201,8 +201,8 @@ impl CancellationToken {
 
     /// A token that also observes a shared frontend cancellation flag.
     ///
-    /// The frontend sets the flag; the worker thread reads it from the
-    /// provider's bounded read loop. The token's own `cancel` remains the
+    /// The frontend sets the flag; the provider transport observes it while
+    /// waiting on a response read. The token's own `cancel` remains the
     /// host's single-threaded control.
     pub fn with_external(
         external: std::sync::Arc<std::sync::atomic::AtomicBool>,
@@ -251,6 +251,28 @@ impl CancellationSignal<'_> {
     /// Whether the Host has cancelled the turn.
     pub fn is_cancelled(&self) -> bool {
         self.token.is_cancelled()
+    }
+}
+
+/// Owned read-only observation of a shared frontend cancellation flag.
+///
+/// Unlike [`CancellationSignal`], this handle is not borrowed from the Host
+/// token, so a transport read operation can own it and poll it from another
+/// thread or an async task. It exposes observation only.
+#[derive(Debug, Clone)]
+pub struct OwnedCancellationSignal {
+    flag: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl OwnedCancellationSignal {
+    /// Wrap one shared flag.
+    pub fn new(flag: std::sync::Arc<std::sync::atomic::AtomicBool>) -> Self {
+        Self { flag }
+    }
+
+    /// Whether the frontend has requested cancellation.
+    pub fn is_cancelled(&self) -> bool {
+        self.flag.load(std::sync::atomic::Ordering::Acquire)
     }
 }
 
@@ -521,12 +543,12 @@ pub trait ModelProvider {
     ///
     /// The default preserves the existing eager `open_stream` behavior. A
     /// provider that reads a response incrementally overrides this so the
-    /// flag can interrupt a blocked transport read. The owned `Arc` avoids
+    /// flag can interrupt a blocked transport read. The owned signal avoids
     /// tying the returned stream to the Host token's borrow.
     fn open_stream_with_cancel_flag<'a>(
         &'a self,
         request: ModelRequest,
-        _cancel_flag: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+        _cancel_flag: Option<OwnedCancellationSignal>,
     ) -> Box<dyn Iterator<Item = ProviderEvent> + 'a> {
         self.open_stream(request)
     }

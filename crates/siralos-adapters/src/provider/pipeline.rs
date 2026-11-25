@@ -47,13 +47,17 @@ pub(crate) fn bounded_body_text_raw(
     Ok(bounded_body_text_from_bytes(bytes, secret))
 }
 
-/// Build the HTTP client the three model-endpoint clients share.
+/// Build the blocking HTTP client shared by the typed clients and the
+/// whole-body generic protocols.
 ///
-/// The openai, anthropic and generic `call_*` paths configure `reqwest`
-/// identically — a 60-second request timeout and a 10-second connect timeout —
-/// and differ only in the error prefix each puts on a build failure, which its
-/// caller supplies. The model-listing probe in `generic` deliberately uses
-/// tighter timeouts and does not call this helper.
+/// The openai, anthropic and generic responses/messages paths configure
+/// `reqwest::blocking` identically — a 60-second request timeout and a
+/// 10-second connect timeout — and differ only in the error prefix each puts
+/// on a build failure, which its caller supplies. The generic completions
+/// path uses an async client so cancellation can end a held response, and
+/// mirrors these timeouts (60 seconds per read, 10 seconds to connect) without
+/// calling this helper. The model-listing probe in `generic` deliberately uses
+/// tighter timeouts and also does not call this helper.
 ///
 /// # Errors
 ///

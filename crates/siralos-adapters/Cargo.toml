@@ -49,6 +49,11 @@ reqwest = { version = "0.12", default-features = false, features = [
     "json",
     "rustls-tls",
 ] }
+# The generic completions read is async so dropping the response on
+# cancellation closes the peer before the fixture releases it. The runtime is
+# current-thread and per streaming turn; the other protocols keep the blocking
+# transport and its 60-second request timeout.
+tokio = { version = "1", features = ["rt", "time", "net"] }
 
 [target.'cfg(unix)'.dependencies]
 # Component bytes are opened with O_NOFOLLOW/O_NONBLOCK so a link or FIFO

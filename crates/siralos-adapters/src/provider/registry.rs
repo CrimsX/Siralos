@@ -624,7 +624,7 @@ impl ModelProvider for HostProvider {
     fn open_stream_with_cancel_flag<'a>(
         &'a self,
         request: siralos_core::provider::ModelRequest,
-        cancel_flag: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+        cancel_flag: Option<siralos_core::provider::OwnedCancellationSignal>,
     ) -> Box<dyn Iterator<Item = ProviderEvent> + 'a> {
         match self {
             Self::Fake(provider) => {

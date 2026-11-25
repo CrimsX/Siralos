@@ -408,7 +408,7 @@ impl siralos_core::provider::ModelProvider for SessionProvider {
     fn open_stream_with_cancel_flag<'a>(
         &'a self,
         request: siralos_core::provider::ModelRequest,
-        cancel_flag: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+        cancel_flag: Option<siralos_core::provider::OwnedCancellationSignal>,
     ) -> Box<dyn Iterator<Item = siralos_core::provider::ProviderEvent> + 'a>
     {
         match self {

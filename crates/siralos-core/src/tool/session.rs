@@ -882,8 +882,8 @@ pub struct SiralosApplication<'a, P: ModelProvider> {
     /// denied without asking (headless, harness, evaluation).
     approval_resolver: Option<SharedApprovalResolver>,
     /// Shared frontend cancel flag observed by each new response machine.
-    /// The worker sets this once at composition; the provider's bounded
-    /// read loop polls the token between reads.
+    /// The worker sets this once at composition; the provider's streaming
+    /// read observes it while the response body is blocked.
     external_cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
 }
 

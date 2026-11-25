@@ -1,5 +1,5 @@
-//! Generic provider adapter — accepts any `provider` string with an optional
-//! `endpoint` override (Stage 8, decision 67 C1, 68 §3, user direction
+//! Generic provider adapter â€” accepts any `provider` string with an optional
+//! `endpoint` override (Stage 8, decision 67 C1, 68 Â§3, user direction
 //! 2026-08-31 "make an all purpose provider diagnostic that can accept any";
 //! follow-up user direction: the generic default is a provider-neutral
 //! placeholder, never a real provider).
@@ -13,14 +13,14 @@
 //! used verbatim. Model listing stays `endpoint + "/models"`. The endpoint
 //! authority is host-configured (`https://`/`http://` per
 //! `ProfileRecord::validate`, no `file:`/`unix:`); otherwise the provider-neutral placeholder
-//! `https://generic.invalid/endpoint` is used — the RFC 6761 reserved
+//! `https://generic.invalid/endpoint` is used â€” the RFC 6761 reserved
 //! `.invalid` TLD is guaranteed unresolvable, so a missing configuration
 //! fails closed with a typed `ProviderEvent::Failed` and can never route a
 //! request or its credential header to a real provider. The default `model`
 //! is the neutral `generic-model` placeholder (`GENERIC_PLACEHOLDER_MODEL`).
 //! Response recording is implemented via the determinism ports with typed
 //! availability. Records never contain the credential or raw body text (only
-//! its `sha256`). No `UnknownProvider` — any bounded `provider` string that passed
+//! its `sha256`). No `UnknownProvider` â€” any bounded `provider` string that passed
 //! `ProfileRecord` validation is accepted.
 
 use crate::provider::credential::HostCredential;
@@ -39,12 +39,13 @@ use siralos_core::determinism::{
     Clock, ProviderReplayAvailability, ReplayRecorder,
 };
 use siralos_core::provider::{
-    CancellationSignal, ModelProvider, ModelRequest, ProviderEvent,
+    CancellationSignal, ModelProvider, ModelRequest, OwnedCancellationSignal,
+    ProviderEvent,
 };
 use std::cell::RefCell;
 use std::rc::Rc;
 
-/// Generic provider — holds the bounded `provider`/`model`/`endpoint` and a
+/// Generic provider â€” holds the bounded `provider`/`model`/`endpoint` and a
 /// redacted `HostCredential` (if any). `Debug`/`Display` redacted.
 ///
 /// The `model` is a shared live cell: a session-level `/model` switch
@@ -409,10 +410,10 @@ impl ModelProvider for GenericProvider {
     fn open_stream_with_cancel_flag<'a>(
         &'a self,
         request: ModelRequest,
-        cancel_flag: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+        cancel_flag: Option<OwnedCancellationSignal>,
     ) -> Box<dyn Iterator<Item = ProviderEvent> + 'a> {
-        // The session's shared flag is owned by the stream, so the reader
-        // can poll it while the response body is blocked.
+        // The owned signal is held by the stream, so the read can poll it
+        // while the response body is blocked.
         self.open(request, None, cancel_flag)
     }
 }
@@ -424,7 +425,7 @@ impl GenericProvider {
         &'a self,
         request: ModelRequest,
         cancellation: Option<CancellationSignal<'a>>,
-        external_cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+        external_cancel: Option<OwnedCancellationSignal>,
     ) -> Box<dyn Iterator<Item = ProviderEvent> + 'a> {
         *self.last_replay.borrow_mut() =
             ProviderReplayAvailability::Unavailable {
@@ -459,9 +460,10 @@ impl GenericProvider {
             protocol.as_str(),
         );
         *self.hooks.request_sha256.borrow_mut() = Some(request_sha256.clone());
-        // Host-observed, bounded HTTP call via `reqwest::blocking` with
-        // connect/read timeouts. No hidden retry — the `tool-loop` budget
-        // is the only retry.
+        // Host-observed, bounded HTTP call. The completions path is async so
+        // a cancellation can end the response; the whole-body protocols stay
+        // on `reqwest::blocking` with connect/read timeouts. No hidden
+        // retry â€” the `tool-loop` budget is the only retry.
         let stream_redaction = credential.clone();
         match Self::call_generic(
             &provider,
@@ -471,6 +473,7 @@ impl GenericProvider {
             credential,
             &request,
             cancellation,
+            external_cancel.clone(),
             &self.hooks,
             &self.last_replay,
         ) {
@@ -489,9 +492,9 @@ impl GenericProvider {
                 };
                 Box::new(events.into_iter())
             }
-            CallOutcome::Streaming { response, status, tool_names } => {
+            CallOutcome::Streaming { transport, status, tool_names } => {
                 Box::new(StreamingTurn::new(
-                    response,
+                    transport,
                     status,
                     provider,
                     model,
@@ -522,6 +525,7 @@ impl GenericProvider {
         credential: Option<String>,
         request: &ModelRequest,
         cancellation: Option<CancellationSignal<'_>>,
+        external_cancel: Option<OwnedCancellationSignal>,
         hooks: &ReplayHooks,
         last_replay: &RefCell<ProviderReplayAvailability>,
     ) -> CallOutcome {
@@ -537,19 +541,6 @@ impl GenericProvider {
         // Display-only round timer: the terminal record of this call
         // consumes it unconditionally.
         hooks.begin_round();
-        let client = match crate::provider::build_http_client() {
-            Ok(client) => client,
-            Err(_err) => {
-                // Status-only: a client-build failure is reported by its class,
-                // never by the transport's own text (which can carry a proxy
-                // URL or other environment detail).
-                let events = vec![ProviderEvent::Failed(format!(
-                    "{provider} client build failed"
-                ))];
-                record_outcome(hooks, last_replay, provider, model, None, "");
-                return CallOutcome::Events(events);
-            }
-        };
         // Owner bug 2026-09-12: the provider validator rejects the dot in
         // `workspace.read`, so the boundary translates every name -- the
         // definitions below, the replayed calls, and the inbound calls.
@@ -755,6 +746,49 @@ impl GenericProvider {
             }]);
         }
         let url = chat_url(endpoint, protocol);
+        if protocol == Protocol::OpenAiCompletions {
+            // The streaming path owns the external signal too: a cancel that
+            // landed before the send must not open a response only to close
+            // it. The buffered protocols keep their pre-existing behavior.
+            if external_cancel
+                .as_ref()
+                .is_some_and(OwnedCancellationSignal::is_cancelled)
+            {
+                *last_replay.borrow_mut() =
+                    ProviderReplayAvailability::Unavailable {
+                        reason: "call cancelled before HTTP request"
+                            .to_owned(),
+                    };
+                return CallOutcome::Events(vec![ProviderEvent::Cancelled {
+                    message: CANCELLED_BEFORE_HTTP_CALL.to_owned(),
+                }]);
+            }
+            return Self::stream_completions_async(
+                provider,
+                model,
+                &url,
+                &body,
+                credential.as_deref(),
+                cancellation,
+                external_cancel,
+                hooks,
+                last_replay,
+                tool_names,
+            );
+        }
+        let client = match crate::provider::build_http_client() {
+            Ok(client) => client,
+            Err(_err) => {
+                // Status-only: a client-build failure is reported by its class,
+                // never by the transport's own text (which can carry a proxy
+                // URL or other environment detail).
+                let events = vec![ProviderEvent::Failed(format!(
+                    "{provider} client build failed"
+                ))];
+                record_outcome(hooks, last_replay, provider, model, None, "");
+                return CallOutcome::Events(events);
+            }
+        };
         let mut req =
             client.post(&url).header("Content-Type", "application/json");
         if let Some(cred) = credential.as_deref() {
@@ -818,27 +852,15 @@ impl GenericProvider {
                     return CallOutcome::Events(events);
                 }
             };
-            let mut message = http_error_message_with_secret(
+            let message = http_error_message_with_secret(
                 status.as_u16(),
                 &url,
                 &text,
                 credential.as_deref(),
             );
-            // Owner repair 2026-10-18: only the completions request sends
-            // `stream_options.include_usage`, so only a completions refusal
-            // whose bounded body names the option earns the typed category
-            // the footer's token accounting depends on. The body is sniffed,
-            // never reflected (the refusal-language boundary is unchanged);
-            // every other failure keeps its plain class.
-            if protocol == Protocol::OpenAiCompletions
-                && status.is_client_error()
-                && text.to_ascii_lowercase().contains("stream_options")
-            {
-                message.push_str(
-                    " -- gateway rejected stream_options.include_usage; \
-                     token usage stays unobserved",
-                );
-            }
+            // Owner repair 2026-10-18: the completions refusal category is
+            // handled on the async completions path; this branch only serves
+            // the two whole-body protocols, which send no `stream_options`.
             let events = vec![ProviderEvent::Failed(message)];
             record_outcome_with_secret(
                 hooks,
@@ -945,14 +967,238 @@ impl GenericProvider {
             }
             return CallOutcome::Events(events);
         }
-        // 2xx on the OpenAI-compatible chat path: hand the OPEN response
-        // back so the caller iterates events as they arrive.
+        // Streamed completions return from the async branch above; the
+        // blocking branch only carries the two whole-body protocols.
+        unreachable!("streamed completions are handled by the async branch")
+    }
+
+    /// Send one OpenAI-compatible completions request and return its async
+    /// body. The streaming turn drops the response and its runtime on
+    /// cancellation, closing the HTTP peer while it is still withholding
+    /// data.
+    #[allow(clippy::too_many_arguments)]
+    fn stream_completions_async(
+        provider: &str,
+        model: &str,
+        url: &str,
+        body: &Value,
+        credential: Option<&str>,
+        cancellation: Option<CancellationSignal<'_>>,
+        external_cancel: Option<OwnedCancellationSignal>,
+        hooks: &ReplayHooks,
+        last_replay: &RefCell<ProviderReplayAvailability>,
+        tool_names: ToolNames,
+    ) -> CallOutcome {
+        let runtime = match tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+        {
+            Ok(runtime) => runtime,
+            Err(_) => {
+                let events = vec![ProviderEvent::Failed(format!(
+                    "{provider} transport runtime unavailable"
+                ))];
+                record_outcome(hooks, last_replay, provider, model, None, "");
+                return CallOutcome::Events(events);
+            }
+        };
+        let client = match reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            // The blocking transport timed out each body read, not the whole
+            // response. `read_timeout` is the async equivalent; a total
+            // timeout here would cut off a healthy long stream.
+            .read_timeout(std::time::Duration::from_secs(60))
+            .connect_timeout(std::time::Duration::from_secs(10))
+            .build()
+        {
+            Ok(client) => client,
+            Err(_) => {
+                let events = vec![ProviderEvent::Failed(format!(
+                    "{provider} client build failed"
+                ))];
+                record_outcome(hooks, last_replay, provider, model, None, "");
+                return CallOutcome::Events(events);
+            }
+        };
+        let mut request =
+            client.post(url).header("Content-Type", "application/json");
+        if let Some(cred) = credential {
+            if provider_uses_anthropic_auth(provider) {
+                request = request
+                    .header("x-api-key", cred)
+                    .header("anthropic-version", ANTHROPIC_VERSION);
+            } else {
+                request =
+                    request.header("Authorization", format!("Bearer {cred}"));
+            }
+        }
+        // `send()` builds its timeout sleep eagerly, so the whole call must
+        // run inside the runtime context. The blocking client bounded the wait
+        // for response headers at 60 seconds; do the same here while leaving
+        // the body on the per-read timeout above.
+        let response = runtime.block_on(async {
+            tokio::time::timeout(
+                std::time::Duration::from_secs(60),
+                request.json(body).send(),
+            )
+            .await
+        });
+        let mut response = match response {
+            Ok(Ok(response)) => response,
+            Ok(Err(_)) | Err(_) => {
+                let events = vec![ProviderEvent::Failed(
+                    crate::provider::redact_sensitive(
+                        &format!(
+                            "{provider} request failed: transport unavailable at {}",
+                            crate::provider::safe_endpoint_for_output(url)
+                        ),
+                        credential,
+                    ),
+                )];
+                record_outcome(hooks, last_replay, provider, model, None, "");
+                return CallOutcome::Events(events);
+            }
+        };
+        if cancel_requested(cancellation, external_cancel.as_ref()) {
+            *last_replay.borrow_mut() =
+                ProviderReplayAvailability::Unavailable {
+                    reason: "call cancelled after HTTP response".to_owned(),
+                };
+            return CallOutcome::Events(vec![ProviderEvent::Cancelled {
+                message: CANCELLED_AFTER_HTTP_RESPONSE.to_owned(),
+            }]);
+        }
+        let status = response.status();
+        if !status.is_success() {
+            let text = match read_bounded_async(
+                &runtime,
+                &mut response,
+                cancellation,
+                external_cancel.as_ref(),
+                credential,
+            ) {
+                Ok(Some(text)) => text,
+                Ok(None) => {
+                    *last_replay.borrow_mut() =
+                        ProviderReplayAvailability::Unavailable {
+                            reason: "call cancelled after HTTP response"
+                                .to_owned(),
+                        };
+                    return CallOutcome::Events(vec![
+                        ProviderEvent::Cancelled {
+                            message: CANCELLED_AFTER_HTTP_RESPONSE.to_owned(),
+                        },
+                    ]);
+                }
+                Err(()) => {
+                    let events = vec![ProviderEvent::Failed(format!(
+                        "{provider} response read failed before completion"
+                    ))];
+                    record_outcome(
+                        hooks,
+                        last_replay,
+                        provider,
+                        model,
+                        Some(status.as_u16()),
+                        "",
+                    );
+                    return CallOutcome::Events(events);
+                }
+            };
+            let mut message = http_error_message_with_secret(
+                status.as_u16(),
+                url,
+                &text,
+                credential,
+            );
+            if status.is_client_error()
+                && text.to_ascii_lowercase().contains("stream_options")
+            {
+                message.push_str(
+                    " -- gateway rejected stream_options.include_usage; \
+                     token usage stays unobserved",
+                );
+            }
+            let events = vec![ProviderEvent::Failed(message)];
+            record_outcome_with_secret(
+                hooks,
+                last_replay,
+                provider,
+                model,
+                Some(status.as_u16()),
+                &text,
+                credential,
+            );
+            return CallOutcome::Events(events);
+        }
         CallOutcome::Streaming {
-            response,
+            transport: Box::new(StreamTransport { response, runtime }),
             status: status.as_u16(),
             tool_names,
         }
     }
+}
+
+fn cancel_requested(
+    cancellation: Option<CancellationSignal<'_>>,
+    external: Option<&OwnedCancellationSignal>,
+) -> bool {
+    external.is_some_and(OwnedCancellationSignal::is_cancelled)
+        || cancellation.is_some_and(|signal| signal.is_cancelled())
+}
+
+fn read_bounded_async(
+    runtime: &tokio::runtime::Runtime,
+    response: &mut reqwest::Response,
+    cancellation: Option<CancellationSignal<'_>>,
+    external: Option<&OwnedCancellationSignal>,
+    secret: Option<&str>,
+) -> Result<Option<String>, ()> {
+    let mut bytes = Vec::new();
+    loop {
+        if cancel_requested(cancellation, external) {
+            return Ok(None);
+        }
+        let read = runtime.block_on(async {
+            tokio::time::timeout(
+                std::time::Duration::from_millis(50),
+                response.chunk(),
+            )
+            .await
+        });
+        match read {
+            Err(_elapsed) => continue,
+            Ok(Err(_error)) => {
+                if cancel_requested(cancellation, external) {
+                    return Ok(None);
+                }
+                return Err(());
+            }
+            Ok(Ok(None)) => {
+                if cancel_requested(cancellation, external) {
+                    return Ok(None);
+                }
+                break;
+            }
+            Ok(Ok(Some(chunk))) => {
+                if cancel_requested(cancellation, external) {
+                    return Ok(None);
+                }
+                // Keep the in-memory bound identical to the blocking
+                // `take(MAX + 1)` path even if the transport hands back an
+                // oversized chunk.
+                let room = crate::provider::MAX_RESPONSE_BYTES
+                    .saturating_add(1)
+                    .saturating_sub(bytes.len());
+                let take = room.min(chunk.len());
+                bytes.extend_from_slice(&chunk[..take]);
+                if bytes.len() > crate::provider::MAX_RESPONSE_BYTES {
+                    break;
+                }
+            }
+        }
+    }
+    Ok(Some(super::pipeline::bounded_body_text_from_bytes(bytes, secret)))
 }
 
 /// What one generic call produced (S2 chunk 3).
@@ -961,18 +1207,24 @@ enum CallOutcome {
     Events(Vec<ProviderEvent>),
     /// A 2xx response the caller iterates incrementally.
     Streaming {
-        response: reqwest::blocking::Response,
+        transport: Box<StreamTransport>,
         status: u16,
         tool_names: ToolNames,
     },
+}
+
+/// The open response and the runtime that drives its connection.
+struct StreamTransport {
+    response: reqwest::Response,
+    runtime: tokio::runtime::Runtime,
 }
 
 /// One streamed provider turn: reads the response in bounded chunks, parses
 /// SSE frames as they complete, and records the assembled body once at the
 /// end so a recording still replays through the shared body converter.
 struct StreamingTurn<'a> {
-    read_rx: std::sync::mpsc::Receiver<ReadOutcome>,
-    _reader: std::thread::JoinHandle<()>,
+    response: Option<reqwest::Response>,
+    runtime: Option<tokio::runtime::Runtime>,
     status: u16,
     provider: String,
     model: String,
@@ -980,7 +1232,7 @@ struct StreamingTurn<'a> {
     hooks: &'a ReplayHooks,
     last_replay: &'a RefCell<ProviderReplayAvailability>,
     cancellation: Option<CancellationSignal<'a>>,
-    external_cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    external_cancel: Option<OwnedCancellationSignal>,
     tool_names: ToolNames,
     redaction: Option<String>,
     redactor: crate::provider::StreamingSecretRedactor,
@@ -999,16 +1251,10 @@ enum StreamState {
     Done,
 }
 
-enum ReadOutcome {
-    Chunk(Vec<u8>),
-    Eof,
-    Error,
-}
-
 impl<'a> StreamingTurn<'a> {
     #[allow(clippy::too_many_arguments)]
     fn new(
-        response: reqwest::blocking::Response,
+        transport: Box<StreamTransport>,
         status: u16,
         provider: String,
         model: String,
@@ -1016,47 +1262,17 @@ impl<'a> StreamingTurn<'a> {
         hooks: &'a ReplayHooks,
         last_replay: &'a RefCell<ProviderReplayAvailability>,
         cancellation: Option<CancellationSignal<'a>>,
-        external_cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+        external_cancel: Option<OwnedCancellationSignal>,
         tool_names: ToolNames,
         redaction: Option<String>,
     ) -> Self {
         let redactor = crate::provider::StreamingSecretRedactor::new(
             redaction.as_deref(),
         );
-        // The response read runs on its own thread so the iterator can poll
-        // cancellation while the provider holds the socket open. The bounded
-        // channel applies backpressure; dropping the iterator closes the
-        // receiver, but a read already blocked on the socket stays until the
-        // provider closes it or the client timeout. The channel is bounded,
-        // so a cancelled turn cannot buffer ahead.
-        let (read_tx, read_rx) = std::sync::mpsc::sync_channel(1);
-        let reader = std::thread::spawn(move || {
-            let mut response = response;
-            let mut buf = [0u8; 8192];
-            loop {
-                match std::io::Read::read(&mut response, &mut buf) {
-                    Ok(0) => {
-                        let _ = read_tx.send(ReadOutcome::Eof);
-                        break;
-                    }
-                    Ok(n) => {
-                        if read_tx
-                            .send(ReadOutcome::Chunk(buf[..n].to_vec()))
-                            .is_err()
-                        {
-                            break;
-                        }
-                    }
-                    Err(_) => {
-                        let _ = read_tx.send(ReadOutcome::Error);
-                        break;
-                    }
-                }
-            }
-        });
+        let StreamTransport { response, runtime } = *transport;
         Self {
-            read_rx,
-            _reader: reader,
+            response: Some(response),
+            runtime: Some(runtime),
             status,
             provider,
             model,
@@ -1226,6 +1442,28 @@ impl<'a> StreamingTurn<'a> {
             }
         }
     }
+
+    fn cancelled(&self) -> bool {
+        self.external_cancel
+            .as_ref()
+            .is_some_and(OwnedCancellationSignal::is_cancelled)
+            || self.cancellation.is_some_and(|signal| signal.is_cancelled())
+    }
+
+    /// End the response and close the peer before returning the cancel event.
+    fn cancel_event(&mut self) -> ProviderEvent {
+        self.response = None;
+        // The current-thread runtime owns the connection task. Dropping it
+        // shuts that task down and closes the socket synchronously, so the
+        // peer observes the client end before the cancel event is returned.
+        self.runtime = None;
+        self.mark_unavailable("stream cancelled");
+        self.state = StreamState::Done;
+        self.queued.clear();
+        ProviderEvent::Cancelled {
+            message: "Host cancelled during the streamed response".to_owned(),
+        }
+    }
 }
 
 impl Iterator for StreamingTurn<'_> {
@@ -1243,23 +1481,8 @@ impl Iterator for StreamingTurn<'_> {
             if matches!(&self.state, StreamState::Done) {
                 return None;
             }
-            let external_cancelled =
-                self.external_cancel.as_ref().is_some_and(|flag| {
-                    flag.load(std::sync::atomic::Ordering::Acquire)
-                });
-            if !self.assembler.is_completed()
-                && (external_cancelled
-                    || self
-                        .cancellation
-                        .is_some_and(|signal| signal.is_cancelled()))
-            {
-                self.mark_unavailable("stream cancelled");
-                self.state = StreamState::Done;
-                self.queued.clear();
-                return Some(ProviderEvent::Cancelled {
-                    message: "Host cancelled during the streamed response"
-                        .to_owned(),
-                });
+            if !self.assembler.is_completed() && self.cancelled() {
+                return Some(self.cancel_event());
             }
             if let Some(event) = self.queued.pop_front() {
                 return Some(event);
@@ -1272,12 +1495,15 @@ impl Iterator for StreamingTurn<'_> {
                 }
                 StreamState::Reading => {}
             }
-            match self
-                .read_rx
-                .recv_timeout(std::time::Duration::from_millis(50))
-            {
-                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
-                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+            let read = match (self.response.as_mut(), self.runtime.as_ref()) {
+                (Some(response), Some(runtime)) => runtime.block_on(async {
+                    tokio::time::timeout(
+                        std::time::Duration::from_millis(50),
+                        response.chunk(),
+                    )
+                    .await
+                }),
+                _ => {
                     let message = format!(
                         "{} response read failed before completion",
                         self.provider
@@ -1288,7 +1514,32 @@ impl Iterator for StreamingTurn<'_> {
                     self.state = StreamState::Done;
                     return Some(ProviderEvent::Failed(message));
                 }
-                Ok(ReadOutcome::Eof) => {
+            };
+            match read {
+                Err(_elapsed) => continue,
+                Ok(Err(_error)) => {
+                    if self.cancelled() && !self.assembler.is_completed() {
+                        return Some(self.cancel_event());
+                    }
+                    self.response = None;
+                    let message = format!(
+                        "{} response read failed before completion",
+                        self.provider
+                    );
+                    self.record_evidence_unavailable(
+                        "response read failed before completion",
+                    );
+                    self.state = StreamState::Done;
+                    return Some(ProviderEvent::Failed(message));
+                }
+                Ok(Ok(None)) => {
+                    // A cancel that lands with EOF wins before a plain-body
+                    // completion is accepted; only a completion accepted on
+                    // an earlier pull is preserved.
+                    if self.cancelled() && !self.assembler.is_completed() {
+                        return Some(self.cancel_event());
+                    }
+                    self.response = None;
                     let mut events = match self.assembler.plain_body() {
                         Some(body) => crate::provider::replay::completion_events_from_body(body),
                         None => self.assembler.finish(),
@@ -1304,7 +1555,13 @@ impl Iterator for StreamingTurn<'_> {
                     self.record_once();
                     self.state = StreamState::Draining;
                 }
-                Ok(ReadOutcome::Chunk(bytes)) => {
+                Ok(Ok(Some(bytes))) => {
+                    // A cancel that lands with the chunk wins before its new
+                    // completion data is accepted, even if that chunk would
+                    // have completed the turn.
+                    if self.cancelled() && !self.assembler.is_completed() {
+                        return Some(self.cancel_event());
+                    }
                     self.pending_bytes.extend_from_slice(&bytes);
                     let text = self.take_text();
                     let events = self.assembler.push_chunk(&text);
@@ -1318,17 +1575,6 @@ impl Iterator for StreamingTurn<'_> {
                         self.record_once();
                         self.state = StreamState::Draining;
                     }
-                }
-                Ok(ReadOutcome::Error) => {
-                    let message = format!(
-                        "{} response read failed before completion",
-                        self.provider
-                    );
-                    self.record_evidence_unavailable(
-                        "response read failed before completion",
-                    );
-                    self.state = StreamState::Done;
-                    return Some(ProviderEvent::Failed(message));
                 }
             }
         }
@@ -1344,7 +1590,7 @@ pub const MAX_MODEL_ID_CHARS: usize = 256;
 
 /// Fetch available models from a provider's OpenAI-compatible `/models` endpoint.
 ///
-/// This is the I6 provider surface for `/models` — a blocking GET to
+/// This is the I6 provider surface for `/models` â€” a blocking GET to
 /// `{endpoint}/models` with Bearer auth (when a credential is present),
 /// bounded to 1 MiB and sanitized, parsing the OpenAI shape
 /// `{data: [{id: "..."}]}`. The interactive worker path uses a bounded
@@ -1354,7 +1600,7 @@ pub const MAX_MODEL_ID_CHARS: usize = 256;
 ///
 /// Uses the same bounded `reqwest` pattern as `GenericProvider::call_generic`
 /// and the same credential redaction / 1 MiB cap / recording-hygiene rules
-/// (no credential values in output). Not a tool — invoked from the `/models`
+/// (no credential values in output). Not a tool â€” invoked from the `/models`
 /// command dispatch.
 pub fn fetch_models(
     endpoint: &str,
@@ -1770,7 +2016,7 @@ mod tests {
     use siralos_core::determinism::ProviderReplayAvailability;
     use siralos_core::provider::{
         CancellationSignal, CancellationToken, ConversationItem, ModelEvent,
-        ModelProvider, ModelRequest, ProviderEvent,
+        ModelProvider, ModelRequest, OwnedCancellationSignal, ProviderEvent,
     };
 
     /// A request that carries nothing workspace-specific.
@@ -1815,6 +2061,7 @@ mod tests {
             Some("test-cred".to_owned()),
             request,
             None,
+            None,
             &ReplayHooks::default(),
             &probe_replay(),
         );
@@ -1849,6 +2096,7 @@ mod tests {
             Some("test-cred".to_owned()),
             &probe_request(),
             cancellation,
+            None,
             hooks,
             &probe_replay(),
         ) {
@@ -1937,6 +2185,35 @@ mod tests {
             ),
             "{message}"
         );
+    }
+
+    #[test]
+    fn completions_error_body_is_bounded_and_recorded_on_the_async_path() {
+        // The async completions transport owns its own non-2xx body read.
+        // Pin that it still caps the body at MAX_RESPONSE_BYTES + 1 and
+        // records the bounded, truncated text, not the full response.
+        let (hooks, recorder) = retaining_hooks();
+        let body = format!(
+            "{}{}",
+            "e".repeat(crate::provider::MAX_RESPONSE_BYTES + 64),
+            "tail"
+        );
+        let server = serve(Fixture { status: 400, body: body.clone() });
+        let events = drive_named_with(
+            "probe-vendor",
+            &server.base_url,
+            Protocol::OpenAiCompletions,
+            None,
+            &hooks,
+        );
+        let _ = server.recorded();
+        let message = failed_message(&events);
+        assert!(message.starts_with("response failed: 400 at "), "{message}");
+        let records = recorder.records_snapshot();
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].identity.status, Some(400));
+        assert!(records[0].body.ends_with("...[truncated]"));
+        assert!(records[0].body.len() < body.len());
     }
 
     #[test]
@@ -2078,6 +2355,7 @@ mod tests {
             Some("test-cred".to_owned()),
             &probe_request(),
             None,
+            None,
             &ReplayHooks::default(),
             &probe_replay(),
         );
@@ -2096,6 +2374,7 @@ mod tests {
             Some("test-cred".to_owned()),
             &probe_request(),
             None,
+            None,
             &ReplayHooks::default(),
             &probe_replay(),
         );
@@ -2111,7 +2390,6 @@ mod tests {
                 "data: {{\"choices\":[{{\"delta\":{{\"content\":\"chunk-{index}\"}}}}]}}\n\n"
             ));
         }
-        body.push_str("data: [DONE]\n\n");
         let server = serve(Fixture { status: 200, body });
         let provider = GenericProvider::new(
             "probe-vendor".to_owned(),
@@ -2149,6 +2427,7 @@ mod tests {
             TcpListener::bind("127.0.0.1:0").expect("bind loopback");
         let port = listener.local_addr().expect("loopback addr").port();
         let (release, released) = mpsc::channel::<()>();
+        let (client_closed, peer_observed_close) = mpsc::channel::<bool>();
         let server = std::thread::spawn(move || {
             let (mut stream, _) = listener.accept().expect("accept");
             let mut request = [0u8; 4096];
@@ -2161,33 +2440,48 @@ mod tests {
                 )
                 .expect("write response");
             stream.flush().expect("flush");
-            let _ = released.recv_timeout(HOLD);
+            stream
+                .set_read_timeout(Some(Duration::from_millis(100)))
+                .expect("read timeout");
+            let deadline = Instant::now() + HOLD;
+            let mut closed = false;
+            while Instant::now() < deadline {
+                if released.try_recv().is_ok() {
+                    break;
+                }
+                match stream.read(&mut request) {
+                    Ok(0) => {
+                        closed = true;
+                        break;
+                    }
+                    Ok(_) => {}
+                    Err(error)
+                        if matches!(
+                            error.kind(),
+                            std::io::ErrorKind::WouldBlock
+                                | std::io::ErrorKind::TimedOut
+                        ) => {}
+                    Err(_) => {
+                        closed = true;
+                        break;
+                    }
+                }
+            }
+            let _ = client_closed.send(closed);
+            if !closed {
+                let _ = released.recv_timeout(HOLD);
+            }
         });
-        let client = reqwest::blocking::Client::builder()
-            .timeout(Duration::from_secs(10))
-            .build()
-            .expect("client");
-        let response = client
-            .get(format!("http://127.0.0.1:{port}"))
-            .send()
-            .expect("response");
-        let external = Arc::new(AtomicBool::new(false));
-        let hooks = ReplayHooks::default();
-        let replay = probe_replay();
-        let mut stream = super::StreamingTurn::new(
-            response,
-            200,
+        let provider = GenericProvider::new(
             "probe-vendor".to_owned(),
             "probe-model".to_owned(),
+            Some(format!("http://127.0.0.1:{port}")),
             None,
-            &hooks,
-            &replay,
-            None,
-            Some(Arc::clone(&external)),
-            crate::provider::tool_names::ToolNames::new(std::iter::empty::<
-                &str,
-            >()),
-            None,
+        );
+        let external = Arc::new(AtomicBool::new(false));
+        let mut stream = provider.open_stream_with_cancel_flag(
+            probe_request(),
+            Some(OwnedCancellationSignal::new(Arc::clone(&external))),
         );
         let first = stream.next().expect("first event");
         assert!(matches!(
@@ -2208,6 +2502,14 @@ mod tests {
         );
         assert!(matches!(next, ProviderEvent::Cancelled { .. }));
         assert!(stream.next().is_none());
+        let peer_closed = peer_observed_close
+            .recv_timeout(HOLD + Duration::from_secs(1))
+            .expect("loopback peer reported its close observation");
+        assert!(
+            peer_closed,
+            "the cancelled stream must end the response before the fixture \
+             releases it"
+        );
         let _ = canceller.join();
         drop(stream);
         let _ = release.send(());
@@ -2227,6 +2529,7 @@ mod tests {
             Protocol::OpenAiCompletions,
             Some("test-cred".to_owned()),
             &probe_request(),
+            None,
             None,
             &ReplayHooks::default(),
             &probe_replay(),
@@ -2568,7 +2871,7 @@ mod tests {
     fn generic_without_endpoint_fails_closed_on_placeholder() {
         // Provider-neutral placeholder: the RFC 6761 `.invalid` host can
         // never resolve, so a missing configuration fails closed with a
-        // typed refusal naming the placeholder — never a real provider.
+        // typed refusal naming the placeholder â€” never a real provider.
         let cred = HostCredential::from_bytes_for_test(b"sk-test".to_vec());
         let provider = GenericProvider::new(
             "my-provider".to_owned(),
@@ -2596,7 +2899,7 @@ mod tests {
     #[test]
     fn generic_stream_fails_closed_on_unreachable_endpoint() {
         // Without a live endpoint the call will fail with a reqwest error,
-        // which is still Host-observed and bounded — not a panic.
+        // which is still Host-observed and bounded â€” not a panic.
         let cred = HostCredential::from_bytes_for_test(b"sk-test".to_vec());
         let provider = GenericProvider::new(
             "my-provider".to_owned(),
@@ -2825,7 +3128,7 @@ mod tests {
 
     #[test]
     fn fetch_models_error_is_bounded_and_has_url_status() {
-        // Force a 404 error via unreachable endpoint with body containing html — the error from fetch_models should be bounded
+        // Force a 404 error via unreachable endpoint with body containing html â€” the error from fetch_models should be bounded
         // We test the helper directly since live fetch would need a server; the shape is verified by error_truncation tests above.
         let html_body =
             "<html><head></head><body>Not Found</body></html>".repeat(500);

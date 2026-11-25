@@ -951,12 +951,13 @@ update. `npm run check` passes end to end in this working tree: format, lint,
 documentation links, documentation truth, project context, identity,
 public hygiene, secret hygiene, the Rust architecture check, the reachability
 ratchet, the Rust format/clippy/test gates (siralos-core 541 library tests,
-siralos-adapters 540 library tests plus 28 domain-conformance tests,
-siralos-cli 524 library tests, differential harness 95: 1,728 passed,
+siralos-adapters 541 library tests plus 28 domain-conformance tests,
+siralos-cli 524 library tests, differential harness 95: 1,729 passed,
 5 ignored, 0 failed; the Phase 8 move transferred 47 tests from core to the
 harness, the earlier v93 retirement removed 20 runtime_ops tests, the v95
 context retirement removed 196 passing and 1 ignored harness tests, and the
-Phase 2a/6 slice adds one adapter cancellation regression), and
+Phase 2a/6 slice now adds two adapter regressions for stream cancellation and
+the bounded async error body), and
 `npm run check:differential` with **parity held on 304/304 applicable required
 scenarios** (4 explicit platform skips, 1 accepted informational deviation).
 
@@ -2237,30 +2238,40 @@ only `private.txt` rendered `[-] src/`; Apply left `private.txt` denied and
 matched the Host decisions in every run.
 
 **Phase 2a/6 slice (Windows, 2026-11-24): active Read cancellation and scoped
-Read denial.** The provider's blocked SSE read was the gap: `StreamingTurn::next`
-checked cancellation only between reads, and the session's lazy stream was
-opened with a fresh token. On the generic streaming path, a held loopback
-response now cancels through the worker's shared `CancelFlag`: `CancellationToken` observes it,
-`ModelProvider::open_stream_with_cancel_flag` carries the owned flag through
-`ResponseMachine`/`open_provider_turn`, and `StreamingTurn` reads on a bounded
-channel and polls every 50 ms. A direct `StreamingTurn::next` regression holds
-the response open for 2 seconds and cancels from another thread; the fixed
-call returns `Cancelled` in 0.12 s, while the held read would otherwise block.
-For that generic streaming path, active-turn Ctrl+C now settles the turn
-without exiting; an idle Ctrl+C still exits. The typed OpenAI/Anthropic
-buffered paths retain their transport timeout; this slice does not claim
-cross-provider cancellation. Observed in a plain 80x24 Windows TUI against a loopback SSE fixture:
-the first Read succeeded, the follow-up sent `HELD-FRAGMENT` and held the
-response open; Ctrl+C produced `Response cancelled.` while the fixture still
-held it; `/permissions` opened, denying `note.txt` and Apply produced
-`Read permissions applied: 1 item(s) denied`; the old response was released;
-the next turn produced `FINAL-ANSWER`. Request 2 (the held follow-up) carried
-the private marker and `old-read-1`; post-Apply requests 3 and 4 carried
-neither, and request 4 carried `Path is denied by the Host read policy.` The
-retired graph analysis is labelled historical in the audit. Full gate:
-**1,728 passed, 5 ignored, 0 failed**; differential **304/304**, four platform
-skips, one informational; reachability **55/189**. Linux verification remains
-deferred.
+Read denial.** The original gap was a detached blocking reader:
+`StreamingTurn::next` checked cancellation only between reads, so a held
+response stayed open after the turn reported the cancel. The generic
+completions transport is now an async body on a current-thread Tokio runtime
+owned by the streaming turn, so dropping the response and its runtime on
+cancellation ends the HTTP response instead of leaving a detached reader
+blocked on the socket. The
+worker's shared `CancelFlag` reaches `StreamingTurn` as an owned read-only
+signal through `ModelProvider::open_stream_with_cancel_flag`,
+`ResponseMachine`, and `open_provider_turn`; the read waits in 50 ms slices,
+re-checks cancellation after each data or EOF return before accepting new
+completion data, and preserves a completion the assembler already accepted.
+The 60-second response-read timeouts, the 10-second connect timeout, the SSE
+assembler, and replay recording are retained. A provider-wired regression
+drives `GenericProvider::open_stream_with_cancel_flag` into a turn whose
+response is held open for 2 seconds while cancelling from another thread, and
+its loopback peer watches for the client's EOF: the call returns `Cancelled`
+within the one-second bound and the peer observes the client close **before**
+the fixture releases the response. For that generic streaming path,
+active-turn Ctrl+C settles the turn without exiting; an idle Ctrl+C still
+exits. The typed OpenAI/Anthropic buffered paths retain their transport
+timeout; this slice does not claim cross-provider cancellation. Observed in a
+plain 80x24 Windows TUI against a loopback SSE fixture: the first Read
+succeeded, the follow-up sent `HELD-FRAGMENT` and held the response open; Ctrl+C
+produced `Response cancelled.` while the fixture still held it and the fixture
+observed the client-side EOF before release; `/permissions` opened, denying
+`note.txt` and Apply produced `Read permissions applied: 1 item(s) denied`; the
+old response was released; the next turn produced `FINAL-ANSWER`. Request 2
+(the held follow-up) carried the private marker and `old-read-1`; post-Apply
+requests 3 and 4 carried neither, and request 4 carried `new-read-2` and
+`Path is denied by the Host read policy.` The retired graph analysis is
+labelled historical in the audit. Full gate: **1,729 passed, 5 ignored, 0
+failed**; differential **304/304**, four platform skips, one informational;
+reachability **55/189**. Linux verification remains deferred.
 
 Fixed Read inheritance composition (`a6087db`). `compose_policy` now removes a
 touched path's old exact rule, compares the requested decision against

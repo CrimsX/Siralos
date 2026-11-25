@@ -503,8 +503,10 @@ pub fn open_provider_turn<'a, P: ModelProvider>(
     // keeps the controller and all cancellation authority. The owned flag
     // lets an incremental transport observe a frontend cancel while its
     // body read is blocked.
-    let stream =
-        provider.open_stream_with_cancel_flag(request, external_cancel);
+    let stream = provider.open_stream_with_cancel_flag(
+        request,
+        external_cancel.map(crate::provider::OwnedCancellationSignal::new),
+    );
     Ok((stream, ProviderTurnCollector::new()))
 }
 
