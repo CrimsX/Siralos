@@ -450,7 +450,7 @@ Status: complete and **Verified** at `e2c3540` — four slices across decisions 
 
 Stage 7 — Godot externalization (lean vision, ADR 0036): the Godot domain and its host adapters move to the standalone siralos-godot repository, pinned in the monorepo as an external path dependency, keeping the core domain-neutral and adapters core-only.
 
-Status: complete per decisions 60–65 — the plugin is fully self-contained; the current clean external revision is `c8777b1bc5abc214e5092a489aef62ad1f0b9b41`, and the monorepo pins it as siralos-godot = { path = "../siralos-godot" } (3-member workspace, shim removed at 87bfd35). The plugin repository is pushed to GitHub and managed independently.
+Status: complete per decisions 60–65 — the plugin is fully self-contained; the last recorded clean external revision was `c8777b1bc5abc214e5092a489aef62ad1f0b9b41` (historical; see the §10 checkpoint caveat), and the old external path dependency was later removed (ADR 0037 option A). The plugin repository is managed independently.
 
 ## 8. Real Model/Provider
 
@@ -1095,16 +1095,16 @@ retirements/supersessions documents were re-stamped to v93
 supersessions entries hash
 `fe57ea1a4781cd848c2fa125d78cc2fe25a4bf330ab45ab1918476b635cb71d4`).
 
-This is a retirement of coverage, not a silent deletion: **3,086 lines of
+This is a retirement of coverage, not a silent deletion: **3,084 lines of
 code** were deleted by the retirement commit (runtime_ops 2,077 —
 interaction 526, visual 521, qa 500, profiling 495, wrapper 35; record builders
 458; protocol validators 259; scenario-input validation 234; records dispatch
-20; contract lists 14 — 12 subject-list lines plus the replaced version and
-capacity lines; harness dispatch 8; loader lists 8; harness version/cap/module
-constants 7; the strict-loader count assertion 1), alongside the 16 scenario
-files and 16 expectation records. The follow-up review restored the
-384-scenario capacity in two constants, so the standing net code deletion is
-**3,084**. The
+20; contract subject-list lines 12; harness dispatch 8; loader lists 8;
+harness version/cap/module constants 7; the strict-loader count assertion 1),
+alongside the 16 scenario files and 16 expectation records. The retirement
+commit's own four added lines (composition +1, harness.rs +2, tests.rs +1)
+make the standing net code deletion **3,080**; the follow-up capacity
+restoration is a net-zero replacement. The
 pinned v32 oracle bundle remains byte-identical, and the reachability report
 was refreshed by its generator (65 unreferenced product modules of 210; the
 four moved/removed modules left the product catalogue in the prior extraction,
@@ -1120,20 +1120,25 @@ tests are gone). Linux verification remains deferred.
 came first. No product crate imports `siralos_core::{task,planning,executor}`;
 the in-repo consumers are the differential harness (`harness_r134`, the
 `task-contract` and runtime-record subjects) and
-`harness/benches/task_baseline.rs`. The standalone
-`siralos-godot` repository was checked at its supported revision
-`c8777b1bc5abc214e5092a489aef62ad1f0b9b41`; it imports only
+`harness/benches/task_baseline.rs`. The standalone `siralos-godot` repository
+was scanned at the former Godot CI pin
+`c8777b1bc5abc214e5092a489aef62ad1f0b9b41`, checked out from the public
+repository into a disposable worktree. That is a recorded historical scan, not
+a verified current downstream revision; at that pin it imports only
 `siralos_core::{identity,workspace,language,runtime,tool}` and nothing from the
-cluster, so the downstream check cleared. Moved the 22-file cluster
+cluster, so the recorded downstream check cleared. Moved the 22-file cluster
 (14,152 lines: task 6,062, planning 3,308, executor 4,782) and its 154-line
 benchmark into `harness/src/task`, `harness/src/planning`, and `harness/src/executor` and
 `harness/benches/task_baseline.rs`. The harness consumes it as `crate::task`,
 `crate::planning`, and `crate::executor`; the benchmark uses
 `siralos_harness::task`. Core keeps the shared identity and approval code
-(`identity`, `identifier`, `doctor`, `security`), exposing only the shared
-identity primitives `artifact_digest_hex` and `is_element_id`; the
-task-specific identity schema constant moved with the cluster.
-The benchmark command is now
+(`identity`, `identifier`, `doctor`, `security`); the moved contract uses the
+existing public `compute_artifact_digest_hex`, the raw `artifact_digest_hex`
+helper stays `pub(crate)`, and only `is_element_id` is newly re-exported. The
+task-specific identity schema constant moved with the cluster. The harness
+reuses the root lock versions for its newly shared development dependencies
+(criterion 0.7.0, proptest 1.11.0, clap 4.6.6, zerocopy 0.8.56, walkdir
+2.5.0). The benchmark command is now
 `cargo bench --manifest-path harness/Cargo.toml --locked --bench task_baseline`.
 
 This is a move, not a deletion: the 22 files and the benchmark left
@@ -1149,11 +1154,37 @@ while keeping the strict-loader assertion at 340 and the corpus at v93, and
 corrected the core runtime comment about the retired subjects. Linux
 verification remains deferred.
 
+**Phase 8 Windows checkpoint (2026-11-24).** Comparing Phase 0 source
+`07ee812` with the final tree: product Rust went from 152,555 to 139,805 lines
+(250 to 212 files; net −12,750); developer-harness Rust went from 32,093 to
+59,397 (25 to 71 files; net +27,304); repository-wide tracked Rust/JavaScript
+changed by +22,215/−7,377 (net +14,838 across 146 files). Moved code is not
+deleted code: 14,306 lines (the 22-file cluster plus the 154-line benchmark)
+moved from product to harness, and the earlier runtime_ops retirement is
+reported separately at 3,084 gross / 3,080 net deletions. The Phase 0
+`note.txt` fixture ran at both revisions under the same 1.97.1 toolchain,
+provider `phase0-loopback`, model `echo`, `openai-completions`, profile name
+`phase0-compare`, selected `baseline` skill, and scripted provider: `07ee812`
+sent 6,373 → 6,808 bytes with seven tools including `workspace_read` and the
+selected skill body embedded; the final tree sent 5,212 → 5,647 bytes with six
+tools (no `workspace_read`) and metadata only (`Selected skills: baseline`),
+while an explicit `/skill` turn carries the body; both returned `needle in
+hay`. The behavior difference is confirmed, and the observed size difference
+is not a controlled benchmark. Candidate for actual deletion:
+`crates/siralos-core/src/knowledge.rs` (1,325 lines, no product importer); its
+remaining replay obligations are the `knowledge-revisions` subject's two
+scenarios (`knowledge-seeding`, `knowledge-revisions-state`),
+`subjects/r13_authority.rs`, and the subject registration/validation in
+`harness.rs`, `loader.rs`, and `dispatch.rs`.
+Linux verification remains deferred.
+
 The differential gate is no longer blocked. `harness/Cargo.lock` was stale
 against the product lock (it predated the adapters' `libc` target dependency),
 so `--locked` refused to build the harness and every differential result was
-unreproducible. The lock now carries that one dependency entry; no other
-version changed, and the harness builds and runs.
+unreproducible. The lock now carries that one dependency entry; at that time no
+other version changed, and the harness builds and runs. The later Phase 8
+dev-dependency alignment updated clap, zerocopy, and walkdir to the root lock
+versions.
 
 Six scenarios changed behavior during the security and lifecycle repair, each
 deliberately, and the evidence records say so rather than hiding it:

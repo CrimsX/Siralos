@@ -386,15 +386,14 @@ mod tests {
         let computed =
             compute_artifact_digest_hex("TaskContract", 1, &payload)
                 .expect("valid inputs");
-        let expected = crate::identity::canonicalize(&payload);
         let expected = artifact_digest_hex(
             "TaskContract",
             1,
-            &format!("siralos:TaskContract:v1\0{expected}"),
+            &crate::identity::canonicalize(&payload),
         );
         // The typed path and the R3 string path agree on the same bytes.
+        assert_eq!(computed, expected);
         assert_eq!(computed.len(), 64);
-        let _ = expected;
     }
 
     #[test]

@@ -76,7 +76,7 @@ pub use staleness::{
 };
 
 /// Hex SHA-256 digest of a domain-separated artifact payload.
-pub fn artifact_digest_hex(
+pub(crate) fn artifact_digest_hex(
     artifact_type: &str,
     schema_version: u64,
     payload: &str,

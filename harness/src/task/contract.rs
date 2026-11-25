@@ -17,7 +17,7 @@
 use std::collections::BTreeMap;
 
 use super::identity::TASK_CONTRACT_IDENTITY_SCHEMA;
-use siralos_core::identity::{CanonicalValue, artifact_digest_hex};
+use siralos_core::identity::{CanonicalValue, compute_artifact_digest_hex};
 
 /// How a criterion's satisfaction is established.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -666,11 +666,12 @@ fn validate_shape(
         &criteria,
         pause_policy,
     );
-    let digest = artifact_digest_hex(
+    let digest = compute_artifact_digest_hex(
         "TaskContract",
         TASK_CONTRACT_IDENTITY_SCHEMA,
-        &payload.to_canonical(),
-    );
+        &payload,
+    )
+    .expect("TaskContract identity domain is valid");
 
     Ok(TaskContract {
         id,
