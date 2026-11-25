@@ -271,6 +271,10 @@ regression evidence; no frozen record should be silently edited.
 
 **8. Review the memory-like context system, including its broader data lifecycle.**
 
+> **Historical analysis.** The archived graph/scheduler family assessed in this
+> section has been retired. The section remains the reasoning trail; the live
+> projection, controls, and TUI render paths are current.
+
 The memory/context review should cover more than the graph scheduler. Inventory the
 host-owned conversation history, working-set snapshots, summaries, projected
 evidence caches, Skills/instruction inputs, knowledge/reference contracts, and
@@ -337,7 +341,7 @@ abstractions suggest:
 - Tool registration (retired with the archived family)
   clones immutable startup snapshots. Later ticks update the session working
   set and metrics, but do not replace those registered snapshots.
-- [Demand driving](../../crates/siralos-cli/src/interactive/session.rs#L1276)
+- [Demand driving](../../crates/siralos-cli/src/interactive/session.rs)
   observes context tool results after the turn and calls `drive_tick`.
   drive_tick (retired with the archived family)
   assembles context and records metrics. That assembled result is not inserted
@@ -345,7 +349,7 @@ abstractions suggest:
   authorized, their content would reach the model through explicit tool results,
   rather than this assembled working set.
 - The ordinary
-  [projection configuration](../../crates/siralos-cli/src/interactive/session.rs#L1173)
+  [projection configuration](../../crates/siralos-cli/src/interactive/session.rs)
   provides system instructions and selected Skills. It is the implementation
   responsible for bounding and inspecting actual provider requests.
 

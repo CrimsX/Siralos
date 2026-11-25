@@ -394,7 +394,7 @@ impl ModelProvider for GenericProvider {
     ) -> Self::Stream<'a> {
         // The borrowing entry point keeps its meaning; the streaming work
         // lives in `open`, which owns the request.
-        self.open(request.clone(), Some(cancellation))
+        self.open(request.clone(), Some(cancellation), None)
     }
 
     fn open_stream<'a>(
@@ -403,7 +403,17 @@ impl ModelProvider for GenericProvider {
     ) -> Box<dyn Iterator<Item = ProviderEvent> + 'a> {
         // No signal: the session that owns this stream checks its own
         // cancellation token between pulls (the read loop stays bounded).
-        self.open(request, None)
+        self.open(request, None, None)
+    }
+
+    fn open_stream_with_cancel_flag<'a>(
+        &'a self,
+        request: ModelRequest,
+        cancel_flag: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    ) -> Box<dyn Iterator<Item = ProviderEvent> + 'a> {
+        // The session's shared flag is owned by the stream, so the reader
+        // can poll it while the response body is blocked.
+        self.open(request, None, cancel_flag)
     }
 }
 
@@ -414,6 +424,7 @@ impl GenericProvider {
         &'a self,
         request: ModelRequest,
         cancellation: Option<CancellationSignal<'a>>,
+        external_cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     ) -> Box<dyn Iterator<Item = ProviderEvent> + 'a> {
         *self.last_replay.borrow_mut() =
             ProviderReplayAvailability::Unavailable {
@@ -488,6 +499,7 @@ impl GenericProvider {
                     &self.hooks,
                     &self.last_replay,
                     cancellation,
+                    external_cancel,
                     tool_names,
                     stream_redaction,
                 ))
@@ -959,7 +971,8 @@ enum CallOutcome {
 /// SSE frames as they complete, and records the assembled body once at the
 /// end so a recording still replays through the shared body converter.
 struct StreamingTurn<'a> {
-    response: reqwest::blocking::Response,
+    read_rx: std::sync::mpsc::Receiver<ReadOutcome>,
+    _reader: std::thread::JoinHandle<()>,
     status: u16,
     provider: String,
     model: String,
@@ -967,6 +980,7 @@ struct StreamingTurn<'a> {
     hooks: &'a ReplayHooks,
     last_replay: &'a RefCell<ProviderReplayAvailability>,
     cancellation: Option<CancellationSignal<'a>>,
+    external_cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     tool_names: ToolNames,
     redaction: Option<String>,
     redactor: crate::provider::StreamingSecretRedactor,
@@ -985,6 +999,12 @@ enum StreamState {
     Done,
 }
 
+enum ReadOutcome {
+    Chunk(Vec<u8>),
+    Eof,
+    Error,
+}
+
 impl<'a> StreamingTurn<'a> {
     #[allow(clippy::too_many_arguments)]
     fn new(
@@ -996,14 +1016,47 @@ impl<'a> StreamingTurn<'a> {
         hooks: &'a ReplayHooks,
         last_replay: &'a RefCell<ProviderReplayAvailability>,
         cancellation: Option<CancellationSignal<'a>>,
+        external_cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
         tool_names: ToolNames,
         redaction: Option<String>,
     ) -> Self {
         let redactor = crate::provider::StreamingSecretRedactor::new(
             redaction.as_deref(),
         );
+        // The response read runs on its own thread so the iterator can poll
+        // cancellation while the provider holds the socket open. The bounded
+        // channel applies backpressure; dropping the iterator closes the
+        // receiver, but a read already blocked on the socket stays until the
+        // provider closes it or the client timeout. The channel is bounded,
+        // so a cancelled turn cannot buffer ahead.
+        let (read_tx, read_rx) = std::sync::mpsc::sync_channel(1);
+        let reader = std::thread::spawn(move || {
+            let mut response = response;
+            let mut buf = [0u8; 8192];
+            loop {
+                match std::io::Read::read(&mut response, &mut buf) {
+                    Ok(0) => {
+                        let _ = read_tx.send(ReadOutcome::Eof);
+                        break;
+                    }
+                    Ok(n) => {
+                        if read_tx
+                            .send(ReadOutcome::Chunk(buf[..n].to_vec()))
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                    Err(_) => {
+                        let _ = read_tx.send(ReadOutcome::Error);
+                        break;
+                    }
+                }
+            }
+        });
         Self {
-            response,
+            read_rx,
+            _reader: reader,
             status,
             provider,
             model,
@@ -1011,6 +1064,7 @@ impl<'a> StreamingTurn<'a> {
             hooks,
             last_replay,
             cancellation,
+            external_cancel,
             tool_names,
             redaction,
             redactor,
@@ -1189,10 +1243,15 @@ impl Iterator for StreamingTurn<'_> {
             if matches!(&self.state, StreamState::Done) {
                 return None;
             }
+            let external_cancelled =
+                self.external_cancel.as_ref().is_some_and(|flag| {
+                    flag.load(std::sync::atomic::Ordering::Acquire)
+                });
             if !self.assembler.is_completed()
-                && self
-                    .cancellation
-                    .is_some_and(|signal| signal.is_cancelled())
+                && (external_cancelled
+                    || self
+                        .cancellation
+                        .is_some_and(|signal| signal.is_cancelled()))
             {
                 self.mark_unavailable("stream cancelled");
                 self.state = StreamState::Done;
@@ -1213,9 +1272,23 @@ impl Iterator for StreamingTurn<'_> {
                 }
                 StreamState::Reading => {}
             }
-            let mut buf = [0u8; 8192];
-            match std::io::Read::read(&mut self.response, &mut buf) {
-                Ok(0) => {
+            match self
+                .read_rx
+                .recv_timeout(std::time::Duration::from_millis(50))
+            {
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                    let message = format!(
+                        "{} response read failed before completion",
+                        self.provider
+                    );
+                    self.record_evidence_unavailable(
+                        "response read failed before completion",
+                    );
+                    self.state = StreamState::Done;
+                    return Some(ProviderEvent::Failed(message));
+                }
+                Ok(ReadOutcome::Eof) => {
                     let mut events = match self.assembler.plain_body() {
                         Some(body) => crate::provider::replay::completion_events_from_body(body),
                         None => self.assembler.finish(),
@@ -1231,8 +1304,8 @@ impl Iterator for StreamingTurn<'_> {
                     self.record_once();
                     self.state = StreamState::Draining;
                 }
-                Ok(n) => {
-                    self.pending_bytes.extend_from_slice(&buf[..n]);
+                Ok(ReadOutcome::Chunk(bytes)) => {
+                    self.pending_bytes.extend_from_slice(&bytes);
                     let text = self.take_text();
                     let events = self.assembler.push_chunk(&text);
                     let failed = self.assembler.is_failed()
@@ -1246,7 +1319,7 @@ impl Iterator for StreamingTurn<'_> {
                         self.state = StreamState::Draining;
                     }
                 }
-                Err(_err) => {
+                Ok(ReadOutcome::Error) => {
                     let message = format!(
                         "{} response read failed before completion",
                         self.provider
@@ -2060,6 +2133,85 @@ mod tests {
         assert!(stream.next().is_none());
         drop(stream);
         let _ = server.recorded();
+    }
+
+    #[test]
+    fn held_stream_response_returns_cancelled_at_next() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::mpsc;
+        use std::time::{Duration, Instant};
+
+        const HOLD: Duration = Duration::from_secs(2);
+        let listener =
+            TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        let port = listener.local_addr().expect("loopback addr").port();
+        let (release, released) = mpsc::channel::<()>();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept");
+            let mut request = [0u8; 4096];
+            let _ = stream.read(&mut request);
+            stream
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\
+                      Connection: close\r\n\r\n\
+                      data: {\"choices\":[{\"delta\":{\"content\":\"held\"}}]}\n\n",
+                )
+                .expect("write response");
+            stream.flush().expect("flush");
+            let _ = released.recv_timeout(HOLD);
+        });
+        let client = reqwest::blocking::Client::builder()
+            .timeout(Duration::from_secs(10))
+            .build()
+            .expect("client");
+        let response = client
+            .get(format!("http://127.0.0.1:{port}"))
+            .send()
+            .expect("response");
+        let external = Arc::new(AtomicBool::new(false));
+        let hooks = ReplayHooks::default();
+        let replay = probe_replay();
+        let mut stream = super::StreamingTurn::new(
+            response,
+            200,
+            "probe-vendor".to_owned(),
+            "probe-model".to_owned(),
+            None,
+            &hooks,
+            &replay,
+            None,
+            Some(Arc::clone(&external)),
+            crate::provider::tool_names::ToolNames::new(std::iter::empty::<
+                &str,
+            >()),
+            None,
+        );
+        let first = stream.next().expect("first event");
+        assert!(matches!(
+            first,
+            ProviderEvent::Event(ModelEvent::TextDelta { .. })
+        ));
+        let flag = Arc::clone(&external);
+        let canceller = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            flag.store(true, Ordering::SeqCst);
+        });
+        let started = Instant::now();
+        let next = stream.next().expect("cancellation event");
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed < Duration::from_secs(1),
+            "held stream blocked {elapsed:?} after cancellation"
+        );
+        assert!(matches!(next, ProviderEvent::Cancelled { .. }));
+        assert!(stream.next().is_none());
+        let _ = canceller.join();
+        drop(stream);
+        let _ = release.send(());
+        let _ = server.join();
     }
 
     #[test]

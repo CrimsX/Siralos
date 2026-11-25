@@ -375,6 +375,17 @@ where
 }
 
 impl<'a> SessionComposition<'a> {
+    /// Share the worker's frontend cancel flag with the application token.
+    ///
+    /// Called once before the worker loop starts, so the provider's bounded
+    /// read loop can observe Ctrl+C while the worker is blocked.
+    pub(crate) fn set_external_cancel_flag(
+        &mut self,
+        flag: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    ) {
+        self.application.set_external_cancel_flag(flag);
+    }
+
     /// Poll one application event and harvest any provider facts the step
     /// completed.
     ///

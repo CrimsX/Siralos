@@ -1449,6 +1449,7 @@ pub fn spawn_worker_with_scope(
             options,
             scope,
             |mut session| {
+                session.set_external_cancel_flag(thread_cancel.flag());
                 session.enable_progress_ticks();
                 #[cfg(windows)]
                 {

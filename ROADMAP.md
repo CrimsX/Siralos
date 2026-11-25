@@ -951,11 +951,12 @@ update. `npm run check` passes end to end in this working tree: format, lint,
 documentation links, documentation truth, project context, identity,
 public hygiene, secret hygiene, the Rust architecture check, the reachability
 ratchet, the Rust format/clippy/test gates (siralos-core 541 library tests,
-siralos-adapters 539 library tests plus 28 domain-conformance tests,
-siralos-cli 524 library tests, differential harness 95: 1,727 passed,
+siralos-adapters 540 library tests plus 28 domain-conformance tests,
+siralos-cli 524 library tests, differential harness 95: 1,728 passed,
 5 ignored, 0 failed; the Phase 8 move transferred 47 tests from core to the
-harness, the earlier v93 retirement removed 20 runtime_ops tests, and the v95
-context retirement removed 196 passing and 1 ignored harness tests), and
+harness, the earlier v93 retirement removed 20 runtime_ops tests, the v95
+context retirement removed 196 passing and 1 ignored harness tests, and the
+Phase 2a/6 slice adds one adapter cancellation regression), and
 `npm run check:differential` with **parity held on 304/304 applicable required
 scenarios** (4 explicit platform skips, 1 accepted informational deviation).
 
@@ -1798,9 +1799,10 @@ The revoked `allowed/secret.txt` read is a typed denial from the file rule
 (`Path is denied by the Host read policy.`), and the allowed sibling
 `allowed/note.txt` read succeeds with `needle in note` in the typed follow-up
 result. The result covers replacement of an idle Windows application and
-registry; Phase 2a stays open. This is not live explorer control, active-turn
-cancellation, child-process revocation, persisted context, or recall of
-already transmitted bytes.
+registry; Phase 2a stays open. At that milestone this was not live explorer
+control, active-turn cancellation, child-process revocation, persisted
+context, or recall of already transmitted bytes; a later Phase 2a/6 slice adds
+active-turn cancellation for the generic streaming path.
 
 **The first Windows Read permission control is available through
 `siralos --permissions`.** The opt-in entry runs a pre-worker screen titled
@@ -2233,6 +2235,32 @@ only `private.txt` rendered `[-] src/`; Apply left `private.txt` denied and
 `[-] src/` with `[ ] private.txt` / `[x] public.txt`, and re-enabling
 `private.txt` restored `[x] src/`. The displayed checkboxes and mixed markers
 matched the Host decisions in every run.
+
+**Phase 2a/6 slice (Windows, 2026-11-24): active Read cancellation and scoped
+Read denial.** The provider's blocked SSE read was the gap: `StreamingTurn::next`
+checked cancellation only between reads, and the session's lazy stream was
+opened with a fresh token. On the generic streaming path, a held loopback
+response now cancels through the worker's shared `CancelFlag`: `CancellationToken` observes it,
+`ModelProvider::open_stream_with_cancel_flag` carries the owned flag through
+`ResponseMachine`/`open_provider_turn`, and `StreamingTurn` reads on a bounded
+channel and polls every 50 ms. A direct `StreamingTurn::next` regression holds
+the response open for 2 seconds and cancels from another thread; the fixed
+call returns `Cancelled` in 0.12 s, while the held read would otherwise block.
+For that generic streaming path, active-turn Ctrl+C now settles the turn
+without exiting; an idle Ctrl+C still exits. The typed OpenAI/Anthropic
+buffered paths retain their transport timeout; this slice does not claim
+cross-provider cancellation. Observed in a plain 80x24 Windows TUI against a loopback SSE fixture:
+the first Read succeeded, the follow-up sent `HELD-FRAGMENT` and held the
+response open; Ctrl+C produced `Response cancelled.` while the fixture still
+held it; `/permissions` opened, denying `note.txt` and Apply produced
+`Read permissions applied: 1 item(s) denied`; the old response was released;
+the next turn produced `FINAL-ANSWER`. Request 2 (the held follow-up) carried
+the private marker and `old-read-1`; post-Apply requests 3 and 4 carried
+neither, and request 4 carried `Path is denied by the Host read policy.` The
+retired graph analysis is labelled historical in the audit. Full gate:
+**1,728 passed, 5 ignored, 0 failed**; differential **304/304**, four platform
+skips, one informational; reachability **55/189**. Linux verification remains
+deferred.
 
 Fixed Read inheritance composition (`a6087db`). `compose_policy` now removes a
 touched path's old exact rule, compares the requested decision against

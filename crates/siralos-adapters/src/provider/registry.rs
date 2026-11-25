@@ -620,6 +620,27 @@ impl ModelProvider for HostProvider {
             Self::Generic(provider) => provider.open_stream(request),
         }
     }
+
+    fn open_stream_with_cancel_flag<'a>(
+        &'a self,
+        request: siralos_core::provider::ModelRequest,
+        cancel_flag: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    ) -> Box<dyn Iterator<Item = ProviderEvent> + 'a> {
+        match self {
+            Self::Fake(provider) => {
+                provider.open_stream_with_cancel_flag(request, cancel_flag)
+            }
+            Self::OpenAi(provider) => {
+                provider.open_stream_with_cancel_flag(request, cancel_flag)
+            }
+            Self::Anthropic(provider) => {
+                provider.open_stream_with_cancel_flag(request, cancel_flag)
+            }
+            Self::Generic(provider) => {
+                provider.open_stream_with_cancel_flag(request, cancel_flag)
+            }
+        }
+    }
 }
 
 #[cfg(test)]

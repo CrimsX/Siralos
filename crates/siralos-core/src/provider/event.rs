@@ -187,6 +187,10 @@ pub struct ModelRequest {
 #[derive(Debug, Default)]
 pub struct CancellationToken {
     cancelled: Cell<bool>,
+    /// A shared flag the frontend may set while the provider read is
+    /// blocked. The worker observes the same value; `Cell` remains the
+    /// single-threaded host control for the token itself.
+    external: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
 }
 
 impl CancellationToken {
@@ -195,14 +199,28 @@ impl CancellationToken {
         Self::default()
     }
 
+    /// A token that also observes a shared frontend cancellation flag.
+    ///
+    /// The frontend sets the flag; the worker thread reads it from the
+    /// provider's bounded read loop. The token's own `cancel` remains the
+    /// host's single-threaded control.
+    pub fn with_external(
+        external: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    ) -> Self {
+        Self { cancelled: Cell::new(false), external: Some(external) }
+    }
+
     /// Mark the token cancelled (idempotent). Host control only.
     pub fn cancel(&self) {
         self.cancelled.set(true);
     }
 
-    /// Whether the token is cancelled.
+    /// Whether the token is cancelled, including the shared frontend flag.
     pub fn is_cancelled(&self) -> bool {
         self.cancelled.get()
+            || self.external.as_ref().is_some_and(|flag| {
+                flag.load(std::sync::atomic::Ordering::Acquire)
+            })
     }
 
     /// The read-only observation view handed to providers.
@@ -497,6 +515,20 @@ pub trait ModelProvider {
         let events: Vec<ProviderEvent> =
             self.stream(&request, token.signal()).collect();
         Box::new(events.into_iter())
+    }
+
+    /// Open a lazy turn while observing an owned shared cancel flag.
+    ///
+    /// The default preserves the existing eager `open_stream` behavior. A
+    /// provider that reads a response incrementally overrides this so the
+    /// flag can interrupt a blocked transport read. The owned `Arc` avoids
+    /// tying the returned stream to the Host token's borrow.
+    fn open_stream_with_cancel_flag<'a>(
+        &'a self,
+        request: ModelRequest,
+        _cancel_flag: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    ) -> Box<dyn Iterator<Item = ProviderEvent> + 'a> {
+        self.open_stream(request)
     }
 }
 

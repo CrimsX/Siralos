@@ -91,7 +91,8 @@ pub fn toggle_mouse_capture(state: &mut TuiState) -> &'static str {
 /// expand and collapse the thinking block (so thinking is readable MID
 /// FLIGHT, not only after the turn), and Esc asks for an interrupt.
 ///
-/// Returns true only for Esc -- the caller owns cancellation.
+/// Returns true for Esc or Ctrl+C -- the caller owns cancellation. An idle
+/// Ctrl+C remains the loop's exit key.
 #[must_use]
 pub fn apply_turn_key(
     state: &mut TuiState,
@@ -101,9 +102,9 @@ pub fn apply_turn_key(
     if key.kind != crossterm::event::KeyEventKind::Press {
         return false;
     }
-    // A chorded key belongs to the loop, not to the type-ahead: Ctrl+C is
-    // the exit key, and folding it into the prompt would kill it for the
-    // whole turn.
+    // A chorded key belongs to the loop, not to the type-ahead: Ctrl+C
+    // interrupts an active turn, and folding it into the prompt would kill
+    // it for the whole turn.
     if key.code == KeyCode::Char('c')
         && key.modifiers.contains(KeyModifiers::CONTROL)
     {

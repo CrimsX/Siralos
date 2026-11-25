@@ -1099,11 +1099,9 @@ fn run_interactive_tui_inner(
         // keep what the user typed while the model works, and read the
         // interrupt key. Returns true when the user asked to cancel.
         let interrupt = Rc::new(std::cell::Cell::new(false));
-        let exit_requested = Rc::new(std::cell::Cell::new(false));
         let mut progress = {
             let tui_state = Rc::clone(&tui_state);
             let interrupt = Rc::clone(&interrupt);
-            let exit_requested = Rc::clone(&exit_requested);
             let draw_now = draw_now.clone();
             let draw_throttled = draw_throttled.clone();
             let progress_error = Rc::clone(&progress_error);
@@ -1130,19 +1128,11 @@ fn run_interactive_tui_inner(
                                 continue;
                             }
                             handled_key = true;
-                            let is_ctrl_c = key.code
-                                == crossterm::event::KeyCode::Char('c')
-                                && key.modifiers.contains(
-                                    crossterm::event::KeyModifiers::CONTROL,
-                                );
                             if crate::tui::apply_turn_key(
                                 &mut tui_state.borrow_mut(),
                                 key,
                             ) {
                                 interrupt.set(true);
-                                if is_ctrl_c {
-                                    exit_requested.set(true);
-                                }
                             }
                         }
                         Ok(_) => {}
@@ -1828,9 +1818,6 @@ fn run_interactive_tui_inner(
                         &selected,
                     )?;
                 }
-            }
-            if exit_requested.get() {
-                break;
             }
             // C3: every frame drains the channel first. Anything the worker has
             // already produced -- a pane snapshot, a header the composition moved

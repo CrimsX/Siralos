@@ -417,6 +417,7 @@ struct ResponseMachine<'a, P: ModelProvider> {
     provider: &'a P,
     host: HostToolExecutor<'a>,
     token: CancellationToken,
+    external_cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     max_tool_rounds: RoundBudget,
     history: Vec<ConversationItem>,
     attempted_tool_rounds: u32,
@@ -435,11 +436,16 @@ impl<'a, P: ModelProvider> ResponseMachine<'a, P> {
         provider: &'a P,
         host: HostToolExecutor<'a>,
         max_tool_rounds: RoundBudget,
+        external_cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     ) -> Self {
         Self {
             provider,
             host,
-            token: CancellationToken::new(),
+            token: external_cancel.clone().map_or_else(
+                CancellationToken::new,
+                CancellationToken::with_external,
+            ),
+            external_cancel,
             max_tool_rounds,
             history: Vec::new(),
             attempted_tool_rounds: 0,
@@ -548,6 +554,7 @@ impl<'a, P: ModelProvider> ResponseMachine<'a, P> {
                                 &definitions,
                                 None,
                                 &self.token,
+                                self.external_cancel.clone(),
                             )
                         }
                         ProviderRequest::Projected(projected) => {
@@ -558,6 +565,7 @@ impl<'a, P: ModelProvider> ResponseMachine<'a, P> {
                                 &projected.tools,
                                 projected.system,
                                 &self.token,
+                                self.external_cancel.clone(),
                             )
                         }
                     };
@@ -578,8 +586,9 @@ impl<'a, P: ModelProvider> ResponseMachine<'a, P> {
                     }
                 }
                 Phase::StreamTurn { mut stream, mut collector } => {
-                    // The stream holds no cancellation signal; the Host is
-                    // the authority and checks its own token between pulls.
+                    // The generic stream holds the frontend's shared cancel
+                    // flag; the Host is still the authority and checks its
+                    // own token between pulls.
                     if self.token.is_cancelled() {
                         self.phase = Phase::Terminal {
                             event: ToolLoopEvent::ResponseCancelled,
@@ -872,6 +881,10 @@ pub struct SiralosApplication<'a, P: ModelProvider> {
     /// `None` everywhere else: without it, approval-gated calls are
     /// denied without asking (headless, harness, evaluation).
     approval_resolver: Option<SharedApprovalResolver>,
+    /// Shared frontend cancel flag observed by each new response machine.
+    /// The worker sets this once at composition; the provider's bounded
+    /// read loop polls the token between reads.
+    external_cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
 }
 
 impl<'a, P: ModelProvider> SiralosApplication<'a, P> {
@@ -901,7 +914,19 @@ impl<'a, P: ModelProvider> SiralosApplication<'a, P> {
             progress_ticks: false,
             approvals: SharedApprovals::new(),
             approval_resolver: None,
+            external_cancel: None,
         }
+    }
+
+    /// Observe the frontend's shared cancel flag on the next prompt.
+    ///
+    /// The worker calls this once before its loop starts. An already-active
+    /// response machine keeps its token; the next prompt reads the flag.
+    pub fn set_external_cancel_flag(
+        &mut self,
+        flag: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    ) {
+        self.external_cancel = Some(flag);
     }
 
     /// Seed the host-owned one-time per-action approval ledger.
@@ -1038,8 +1063,12 @@ impl<'a, P: ModelProvider> SiralosApplication<'a, P> {
             task_revision: self.projection_config.task_revision,
             resolver: self.approval_resolver.clone(),
         };
-        let mut machine =
-            ResponseMachine::new(self.provider, host, self.max_tool_rounds);
+        let mut machine = ResponseMachine::new(
+            self.provider,
+            host,
+            self.max_tool_rounds,
+            self.external_cancel.clone(),
+        );
         machine.history = history;
         // Session configuration, not per-machine: a frontend that asked for
         // the keep-alive tick gets it on EVERY turn it starts.

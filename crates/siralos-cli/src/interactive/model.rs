@@ -404,6 +404,26 @@ impl siralos_core::provider::ModelProvider for SessionProvider {
             Self::Test(p) => p.open_stream(request),
         }
     }
+
+    fn open_stream_with_cancel_flag<'a>(
+        &'a self,
+        request: siralos_core::provider::ModelRequest,
+        cancel_flag: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    ) -> Box<dyn Iterator<Item = siralos_core::provider::ProviderEvent> + 'a>
+    {
+        match self {
+            Self::Host(p) => {
+                p.open_stream_with_cancel_flag(request, cancel_flag)
+            }
+            Self::Replay(p) => {
+                p.open_stream_with_cancel_flag(request, cancel_flag)
+            }
+            #[cfg(test)]
+            Self::Test(p) => {
+                p.open_stream_with_cancel_flag(request, cancel_flag)
+            }
+        }
+    }
 }
 
 /// The stable product-neutral segment supplied by the CLI composition root.

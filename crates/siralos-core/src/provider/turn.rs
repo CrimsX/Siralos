@@ -479,6 +479,9 @@ pub fn open_provider_turn<'a, P: ModelProvider>(
     // Deliberately NOT tied to `'a`: the token is only read here, and the
     // stream must stay storable by a caller that keeps mutating itself.
     cancellation: &CancellationToken,
+    // Owned so the stream can poll the frontend's shared flag while a
+    // transport read is blocked.
+    external_cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
 ) -> Result<
     (Box<dyn Iterator<Item = ProviderEvent> + 'a>, ProviderTurnCollector),
     TurnOutcome,
@@ -497,10 +500,11 @@ pub fn open_provider_turn<'a, P: ModelProvider>(
         return Err(TurnOutcome::Cancelled);
     }
     // The provider receives only the read-only observation view; the Host
-    // keeps the controller and all cancellation authority. The stream
-    // deliberately holds no signal: the caller checks the token between
-    // pulls, which is also what keeps the stream storable across steps.
-    let stream = provider.open_stream(request);
+    // keeps the controller and all cancellation authority. The owned flag
+    // lets an incremental transport observe a frontend cancel while its
+    // body read is blocked.
+    let stream =
+        provider.open_stream_with_cancel_flag(request, external_cancel);
     Ok((stream, ProviderTurnCollector::new()))
 }
 
@@ -529,6 +533,7 @@ pub fn collect_provider_turn<P: ModelProvider>(
         tools,
         system,
         cancellation,
+        None,
     ) {
         Ok(opened) => opened,
         Err(outcome) => return outcome,
