@@ -952,8 +952,8 @@ documentation links, documentation truth, project context, identity,
 public hygiene, secret hygiene, the Rust architecture check, the reachability
 ratchet, the Rust format/clippy/test gates (siralos-core 541 library tests,
 siralos-adapters 542 library tests plus 28 domain-conformance tests,
-siralos-cli 526 library tests, differential harness 95: 1,732 passed,
-5 ignored, 0 failed; the Phase 8 move transferred 47 tests from core to the
+siralos-cli 527 library tests, differential harness 95: 1,733 passed,
+4 ignored, 0 failed; the Phase 8 move transferred 47 tests from core to the
 harness, the earlier v93 retirement removed 20 runtime_ops tests, the v95
 context retirement removed 196 passing and 1 ignored harness tests, and the
 Phase 2a/6 slice adds two adapter regressions for the bounded async error body
@@ -2623,6 +2623,27 @@ stayed `1b8fe923b041d19d18d9fd9c606e10b4ccbee874c61711c86a92ce78535e41b2`. A
 fresh-workspace before/after file snapshot showed `siralos.lock` as the only
 added or changed file. The lock format is the existing advisory format; no
 new schema or persistent registry was added. Linux remains deferred.
+
+**Scoped lock reporting without an active module (Windows, 2026-11-25).**
+Scoped startup now calls `verify_session_lock` with the actual active module
+record set, including the empty set. `/modules` renders the advisory outcome
+even when no module loaded; only the no-module/no-lock case keeps the existing
+simple message. The ignored `stage_portable_workspace_lock` helper is removed;
+the explicit `siralos profile lock` command remains the writer, and the earlier
+dated portability evidence above is retained. Observed on Windows with the real
+CLI/TUI in one workspace and its trusted config: with `moduleApproval` present,
+`siralos profile lock` wrote the lock and `/modules` reported `Modules active
+(session): rust-outline (digest 6b8953f6, path plugins/rust-outline)` with
+`lock: current (advisory)`; `/tools` listed `rust_outline`. Removing only
+`moduleApproval` and restarting left the tool absent and made `/modules` report
+`read-scope session: no modules are loaded` plus `lock: stale (advisory)` (the
+on-disk lock did not match the recomputed empty-record lock). Restoring the
+approval and restarting listed `rust_outline` again and restored `lock: current
+(advisory)`. The lock bytes and SHA-256
+`1b8fe923b041d19d18d9fd9c606e10b4ccbee874c61711c86a92ce78535e41b2` stayed
+unchanged through all three restarts, and `/rebuild` was refused (`read-scope
+session: module rebuild is disabled for this run`) without a write. The lock
+format and Host approval rules are unchanged; Linux remains deferred.
 
 _Verification (before the Phase 8 extraction)._ `npm run check` passes end to
 end on this tree (siralos-adapters 539 with 2 ignored, domain-conformance 28,

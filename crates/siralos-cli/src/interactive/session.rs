@@ -1719,15 +1719,17 @@ fn compose_session_with_scope_inner<R>(
     }
     // A scoped session applies no generic modules, but an approved prebuilt
     // plugin still contributes its resolved record to the same advisory lock
-    // check. The decision is retained for `/modules`, so the display cannot
-    // drift with an edited declaration or lock file.
-    let scoped_lock = scoped_module.as_ref().map(|record| {
-        verify_session_lock(
-            &workspace_root,
-            &effective,
-            std::slice::from_ref(record),
-        )
-    });
+    // check. Verify with the actual active record set, including the empty
+    // set when approval is absent, so `/modules` can report a stale or
+    // invalid lock instead of hiding it. The decision is retained for
+    // `/modules`, so the display cannot drift with an edited declaration or
+    // lock file.
+    let scoped_lock = if scoped {
+        let records: Vec<_> = scoped_module.iter().cloned().collect();
+        Some(verify_session_lock(&workspace_root, &effective, &records))
+    } else {
+        None
+    };
     if let Some(decision) = &scoped_lock {
         if let Some(reason) = &decision.reason {
             eprintln!("siralos: lock not trusted: {reason}");

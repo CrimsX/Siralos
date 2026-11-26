@@ -8718,6 +8718,75 @@ mod scoped_read_permissions {
 
     #[cfg(windows)]
     #[test]
+    fn scoped_startup_reports_stale_lock_without_active_module() {
+        use siralos_core::composition::LockVerificationOutcome;
+        use siralos_core::composition::lock::{
+            LockModuleIdentity, create_workspace_lock,
+        };
+
+        let root = fixture("scoped-stale-lock");
+        write(root.join("siralos.toml"), "[profile]\nname = \"lock\"\n")
+            .expect("profile");
+        let stored = create_workspace_lock(
+            None,
+            &[LockModuleIdentity {
+                id: "rust-outline".to_owned(),
+                path: "plugins/rust-outline".to_owned(),
+                digest: "a".repeat(64),
+            }],
+        )
+        .expect("stored lock");
+        siralos_adapters::lockfile::write_workspace_lock(&root, &stored)
+            .expect("write lock");
+        let config = root.join("config.json");
+        write(&config, "{}").expect("config");
+
+        super::super::session::compose_session_with_scope_for_test(
+            InteractiveOptions {
+                workspace_root: Some(&root),
+                config_path: Some(&config),
+            },
+            Some(super::super::SessionReadScope {
+                denied_items: 0,
+                policy: siralos_core::tool::permission::ReadPolicy::allow_all(
+                ),
+            }),
+            super::super::model::ScriptedProvider::new(Vec::new()),
+            |session| {
+                assert!(
+                    session.scoped_module.is_none(),
+                    "no module approval means no active module"
+                );
+                let decision =
+                    session.scoped_lock.as_ref().expect("lock decision");
+                assert_eq!(
+                    decision.outcome,
+                    LockVerificationOutcome::Stale,
+                    "{decision:?}"
+                );
+                let rendered = super::super::modules_report(
+                    true,
+                    &root,
+                    session.scoped_module.as_ref(),
+                    session.scoped_lock.as_ref(),
+                );
+                assert!(
+                    rendered
+                        .contains("read-scope session: no modules are loaded"),
+                    "{rendered}"
+                );
+                assert!(
+                    rendered.contains("lock: stale (advisory)"),
+                    "{rendered}"
+                );
+            },
+        )
+        .expect("scoped composition");
+        let _ = remove_dir_all(root);
+    }
+
+    #[cfg(windows)]
+    #[test]
     fn scoped_modules_render_from_session_state() {
         use siralos_core::composition::{
             LockVerificationDecision, LockVerificationOutcome,
@@ -8746,6 +8815,55 @@ mod scoped_read_permissions {
             super::super::modules_report(true, Path::new("."), None, None);
         assert_eq!(empty, "read-scope session: no modules are loaded\n");
 
+        let missing = LockVerificationDecision {
+            outcome: LockVerificationOutcome::Missing,
+            reason: None,
+        };
+        let empty_missing = super::super::modules_report(
+            true,
+            Path::new("."),
+            None,
+            Some(&missing),
+        );
+        assert_eq!(
+            empty_missing,
+            "read-scope session: no modules are loaded\n"
+        );
+
+        let stale = LockVerificationDecision {
+            outcome: LockVerificationOutcome::Stale,
+            reason: Some("the on-disk lock does not match".to_owned()),
+        };
+        let empty_stale = super::super::modules_report(
+            true,
+            Path::new("."),
+            None,
+            Some(&stale),
+        );
+        assert!(
+            empty_stale.contains("read-scope session: no modules are loaded"),
+            "{empty_stale}"
+        );
+        assert!(
+            empty_stale.contains("lock: stale (advisory)"),
+            "{empty_stale}"
+        );
+
+        let invalid = LockVerificationDecision {
+            outcome: LockVerificationOutcome::Invalid,
+            reason: Some("the on-disk lock could not be trusted".to_owned()),
+        };
+        let empty_invalid = super::super::modules_report(
+            true,
+            Path::new("."),
+            None,
+            Some(&invalid),
+        );
+        assert!(
+            empty_invalid.contains("lock: invalid (advisory)"),
+            "{empty_invalid}"
+        );
+
         let sensitive = siralos_adapters::module::ModuleRecord {
             id: "token-outline".to_owned(),
             path: "secret/plugins".to_owned(),
@@ -8765,54 +8883,6 @@ mod scoped_read_permissions {
         let ordinary = super::super::modules_report(false, &root, None, None);
         assert!(ordinary.contains("No modules declared."), "{ordinary}");
         let _ = remove_dir_all(root);
-    }
-
-    #[cfg(windows)]
-    #[test]
-    #[ignore = "developer-only: writes siralos.lock for a staged workspace (SIRALOS_LOCK_ROOT)"]
-    fn stage_portable_workspace_lock() {
-        let root = PathBuf::from(
-            std::env::var("SIRALOS_LOCK_ROOT")
-                .expect("SIRALOS_LOCK_ROOT must name the staged workspace"),
-        );
-        let snapshot = super::super::load_workspace_profile_snapshot(&root);
-        let approval =
-            super::super::profile_approval_digest_for_workspace(&root).ok();
-        let loaded = super::super::approve_workspace_profile(
-            &snapshot,
-            approval.as_deref(),
-        );
-        let effective = super::super::declare_and_compose_profile(
-            &loaded,
-            &super::super::session::composed_host_rules(true),
-        );
-        let loaded_declarations =
-            siralos_adapters::module::load_module_declarations(&root)
-                .expect("declarations");
-        let records: Vec<_> = loaded_declarations
-            .declarations
-            .iter()
-            .map(|declaration| {
-                siralos_adapters::module::resolve_module_declaration(
-                    &root,
-                    declaration,
-                )
-                .expect("resolved declaration")
-                .record
-            })
-            .collect();
-        let lock =
-            super::super::profile::current_session_lock(&effective, &records)
-                .expect("current lock");
-        siralos_adapters::lockfile::write_workspace_lock(&root, &lock)
-            .expect("write lock");
-        let decision =
-            super::super::verify_session_lock(&root, &effective, &records);
-        assert_eq!(
-            decision.outcome,
-            siralos_core::composition::LockVerificationOutcome::Current,
-            "{decision:?}"
-        );
     }
 
     #[cfg(windows)]

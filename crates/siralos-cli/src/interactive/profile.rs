@@ -105,8 +105,8 @@ pub(super) fn verify_session_lock(
 
 /// Compute the lock the current authority and module records describe.
 ///
-/// Kept separate from verification so the developer-only portability staging
-/// helper can write exactly the lock the verifier recomputes.
+/// Kept separate from verification so the explicit `siralos profile lock`
+/// command can write exactly the lock the verifier recomputes.
 pub(super) fn current_session_lock(
     effective: &EffectiveRunPolicy,
     records: &[siralos_adapters::module::ModuleRecord],

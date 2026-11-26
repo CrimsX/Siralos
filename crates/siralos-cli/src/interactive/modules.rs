@@ -12,7 +12,9 @@ use super::{
     format_modules, load_module_declarations, resolve_module_declaration,
     sanitize_for_display,
 };
-use siralos_core::composition::LockVerificationDecision;
+use siralos_core::composition::{
+    LockVerificationDecision, LockVerificationOutcome,
+};
 
 /// One declarative apply pass. Lines are user-facing success/change
 /// observations; failures are startup notices or `/rebuild` diagnostics.
@@ -89,6 +91,17 @@ pub(super) fn render_modules(workspace_root: &Path) -> String {
     }
 }
 
+/// Render the advisory lock line shared by active and empty scoped views.
+fn render_lock_status(lock: &LockVerificationDecision) -> String {
+    let mut rendered = format!("lock: {} (advisory)", lock.outcome.as_str());
+    if let Some(reason) = &lock.reason {
+        rendered.push_str(": ");
+        rendered.push_str(&sanitize_for_display(reason));
+    }
+    rendered.push('\n');
+    rendered
+}
+
 /// Render the scoped session's active module from session state.
 ///
 /// The declaration on disk is never re-read here, so an edited
@@ -107,19 +120,27 @@ pub(super) fn render_scoped_modules(
         short,
         crate::output::safe_module_label(&record.path),
     );
-    rendered.push_str(&format!("lock: {} (advisory)", lock.outcome.as_str()));
-    if let Some(reason) = &lock.reason {
-        rendered.push_str(": ");
-        rendered.push_str(&sanitize_for_display(reason));
-    }
-    rendered.push('\n');
+    rendered.push_str(&render_lock_status(lock));
+    rendered
+}
+
+/// Render a scoped session with no active module but an on-disk lock.
+///
+/// The lock decision is the one startup computed from the active record set
+/// (empty here), so a removed approval or inactive module reports drift
+/// instead of hiding the advisory outcome.
+fn render_scoped_without_module(lock: &LockVerificationDecision) -> String {
+    let mut rendered =
+        "read-scope session: no modules are loaded\n".to_owned();
+    rendered.push_str(&render_lock_status(lock));
     rendered
 }
 
 /// Render `/modules` from the session's own state.
 ///
-/// A scoped session with an activated record reports that record and its
-/// startup lock decision; a scoped session without one reports no modules.
+/// A scoped session reports the active module and its startup lock decision.
+/// With no active module it still reports a non-missing lock outcome; only a
+/// session with neither a module nor an on-disk lock keeps the simple message.
 /// Only an ordinary session re-reads the declarations on disk.
 pub(super) fn modules_report(
     scoped: bool,
@@ -130,6 +151,11 @@ pub(super) fn modules_report(
     if scoped {
         match (scoped_module, scoped_lock) {
             (Some(record), Some(lock)) => render_scoped_modules(record, lock),
+            (None, Some(lock))
+                if lock.outcome != LockVerificationOutcome::Missing =>
+            {
+                render_scoped_without_module(lock)
+            }
             _ => "read-scope session: no modules are loaded\n".to_owned(),
         }
     } else {
