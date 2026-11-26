@@ -2086,6 +2086,38 @@ following small turn still completes. The credential-resolution adapter tests
 now pick a bounded host environment variable instead of `PATH`, whose length
 on this host exceeds the 4096-byte credential bound under the npm gate.
 
+**Phase 5 history-continuity acceptance (Windows, 2026-11-25).** A real
+`--stdio` session against a loopback OpenAI-compatible provider started with
+the user decision `EARLY-DECISION: function zeta_key returns 4242`, then made
+five ordinary exact reads of distinct real Rust source files (66,059-82,165
+bytes) followed by a decision check. Twelve provider requests were captured.
+The first request was 5,200 bytes; read-phase requests 2-10 were 72,926-74,979
+bytes; the final decision request was 75,118 bytes and the restated-remedy
+request 75,320 bytes. Per-request bytes 1-12 were 5,200; 72,926; 73,033;
+73,899; 74,006; 74,840; 74,947; 72,974; 73,081; 74,979; 75,118; 75,320.
+Trimming first occurred on request 4 (the second read's result): request 3
+retained complete turn 1 (the decision plus read 1) and active turn 2; request
+4 dropped turn 1 and every earlier turn, keeping only active turn 2. Later
+read starts retained one complete prior turn each (request 5 turn 2, request 7
+turn 3, request 9 turn 4); the decision request (11) retained turn 5 but not
+turn 1. Request size is not continuity evidence: the first trim's body rose
+from 73,033 to 73,899 bytes because the newly retained src2 result was larger
+than the dropped turn-1 content (the src1 result and its surrounding
+messages). All twelve requests kept every tool call
+paired with its matching tool result; no orphan call or result appeared. The
+final decision request contained no `EARLY-DECISION` text, and the scripted
+provider (which answers from the captured request) returned `MISSING: early
+decision not in request`. Restating the decision in the next active prompt
+produced a request that retained the restated text and the provider returned
+`RETAINED: zeta_key returns 4242`. This is a concrete continuity failure under
+the current budget; the smallest user-invoked remedy is restating the decision
+in the active turn (or pinning it in stable project instructions), and the
+restatement was verified. The read tool's bounded output means this proves
+request-level history continuity for a read-driven coding task, not full-file
+readback or code-generation continuity. No compaction implementation is added
+in this slice; the result is recorded so compaction can be a separate scope
+decision. Linux remains deferred.
+
 Removed the duplicated reload decision from the `--stdio` dispatcher. Both
 frontends now call the same session-owned `SessionComposition::reload`, which
 validates the approved profile, applies the live route, refreshes the
