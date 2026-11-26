@@ -17,6 +17,51 @@ use siralos_core::workspace::path::WorkspaceRelativePath;
 
 use crate::sanitize::sanitize_for_display;
 
+/// Source label for one stable system-guidance segment.
+fn guidance_source(id: &str) -> &'static str {
+    match id {
+        "siralos-core-instructions" => "built-in",
+        "siralos-personal-prompt" => "prompt.md",
+        "workspace-skill-catalog" => "skills",
+        _ => "stable",
+    }
+}
+
+/// One bounded, sanitized preview of a stable guidance segment.
+fn guidance_preview(content: &str) -> String {
+    let safe = sanitize_for_display(content);
+    let collapsed = safe.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut chars = collapsed.chars();
+    let preview: String = chars.by_ref().take(160).collect();
+    if chars.next().is_some() {
+        format!("{preview}...")
+    } else if preview.is_empty() {
+        "(empty)".to_owned()
+    } else {
+        preview
+    }
+}
+
+/// Render the stable system-guidance sources carried by the projection.
+fn format_context_guidance(
+    context: &siralos_core::projection::segments::ContextProjection,
+) -> String {
+    if context.stable_segments.is_empty() {
+        return String::new();
+    }
+    let mut rendered = "  System guidance:\n".to_owned();
+    for segment in &context.stable_segments {
+        rendered.push_str(&format!(
+            "    {} [{}] ({} B): {}\n",
+            guidance_source(&segment.id),
+            segment.title,
+            segment.bytes,
+            guidance_preview(&segment.content),
+        ));
+    }
+    rendered
+}
+
 /// Render the current detached projection using the frozen `/context`
 /// vocabulary.
 pub fn format_context_status(last: Option<&LastProjection>) -> String {
@@ -44,10 +89,11 @@ pub fn format_context_status(last: Option<&LastProjection>) -> String {
     let tool = &last.request.tool_projection;
     let pressure_percent = (pressure.ratio * 100.0).round() as i64;
     format!(
-        "Context projection (mode {})\n  Stable: {} B (fingerprint {})\n  Contextual: {} B\n  Volatile: {} B\n  Estimated: {} tokens / {} working\n  Pressure: {} ({}%)\n  Tool ABI: {} ({} available, {} gated, {} hidden)\n\n",
+        "Context projection (mode {})\n  Stable: {} B (fingerprint {})\n{}  Contextual: {} B\n  Volatile: {} B\n  Estimated: {} tokens / {} working\n  Pressure: {} ({}%)\n  Tool ABI: {} ({} available, {} gated, {} hidden)\n\n",
         last.request.mode.as_str(),
         stable_bytes,
         fingerprint_prefix(&context.stable_fingerprint),
+        format_context_guidance(context),
         contextual_bytes,
         volatile_bytes,
         last.request.estimated_tokens,
@@ -640,6 +686,45 @@ mod tests {
         assert_eq!(
             format_tools(&[], &PermissionPolicy::default()),
             "Available tools:\n  (none)\n"
+        );
+    }
+
+    #[test]
+    fn context_guidance_shows_effective_source_and_prompt_preview() {
+        let tools = registry();
+        let policy = allow_policy();
+        let registered = tools.definitions();
+        let last = last_projection(
+            vec![
+                SegmentInput {
+                    id: "siralos-core-instructions".to_owned(),
+                    stability: Stability::Stable,
+                    title: "Siralos instructions".to_owned(),
+                    content: "built-in guidance".to_owned(),
+                },
+                SegmentInput {
+                    id: "siralos-personal-prompt".to_owned(),
+                    stability: Stability::Stable,
+                    title: "Personal prompt".to_owned(),
+                    content: "PROMPT-B".to_owned(),
+                },
+            ],
+            ContextCapacity::default(),
+            &registered,
+            &policy,
+            None,
+        );
+        let context = format_context_status(Some(&last));
+        assert!(context.contains("  System guidance:\n"), "{context}");
+        assert!(
+            context.contains(
+                "built-in [Siralos instructions] (17 B): built-in guidance"
+            ),
+            "{context}"
+        );
+        assert!(
+            context.contains("prompt.md [Personal prompt] (8 B): PROMPT-B"),
+            "{context}"
         );
     }
 

@@ -2159,6 +2159,29 @@ fn prompt_then_context_and_tools_render_the_current_projection() {
 }
 
 #[test]
+fn personal_prompt_reaches_context_guidance_and_invalid_is_reported() {
+    let root = temporary_directory("personal-prompt");
+    let config = root.join("config.json");
+    write(&config, "{}").expect("config");
+    write(root.join("prompt.md"), "PROMPT-A").expect("prompt");
+    let output = run("hello\n/context\n/exit\n", &root, Some(&config));
+    assert!(
+        output.contains("prompt.md [Personal prompt] (8 B): PROMPT-A"),
+        "{output}"
+    );
+    assert!(output.contains("  System guidance:\n"), "{output}");
+
+    write(root.join("prompt.md"), [0xff_u8, 0xfe]).expect("invalid prompt");
+    let output = run("/exit\n", &root, Some(&config));
+    assert!(
+        output.contains("siralos: personal prompt not applied:"),
+        "{output}"
+    );
+    assert!(output.contains("UTF-8"), "{output}");
+    let _ = remove_dir_all(root);
+}
+
+#[test]
 fn ordinary_context_reports_sources_and_history_reduction() {
     let root = temporary_directory("context-inspector");
     write(root.join("README.md"), "# Siralos\n").expect("readme");

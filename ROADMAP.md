@@ -952,7 +952,7 @@ documentation links, documentation truth, project context, identity,
 public hygiene, secret hygiene, the Rust architecture check, the reachability
 ratchet, the Rust format/clippy/test gates (siralos-core 541 library tests,
 siralos-adapters 542 library tests plus 28 domain-conformance tests,
-siralos-cli 527 library tests, differential harness 95: 1,733 passed,
+siralos-cli 530 library tests, differential harness 95: 1,736 passed,
 4 ignored, 0 failed; the Phase 8 move transferred 47 tests from core to the
 harness, the earlier v93 retirement removed 20 runtime_ops tests, the v95
 context retirement removed 196 passing and 1 ignored harness tests, and the
@@ -1318,6 +1318,97 @@ current in-flight tree, so this observation neither corroborates nor
 contradicts it.
 
 ## 11. Harness overhaul
+
+### Realigned delivery order
+
+The existing Siralos Host is the minimal baseline for both the TUI and the
+desktop. It runs one bounded model and tool loop, dispatches tool requests
+through one Host authority boundary, and keeps calls and results paired in
+bounded conversation state. The Host validates arguments and checks permission
+before an effect. Each client shows the same run and decisions.
+
+The first desktop milestone uses built-in Views. The first editable system
+prompt is one optional personal Markdown file shared by all Profiles.
+This delivery order was adopted on 2026-11-25. The original phase numbers
+locate work and evidence.
+
+1. **Minimal Host and personal prompt** (Phases 0, 1, and 5). Keep the
+   verified loop as the starting point. Read `~/.siralos/prompt.md` beside
+   the trusted user configuration when a new session starts. Include it as
+   editable guidance alongside the built-in instructions for the available
+   tools. With no file, use the built-in guidance. The context inspector
+   shows the effective prompt and where it came from. A text editor is
+   enough for the first version. Desktop settings can edit the same file.
+   Verify a captured provider request before and after a prompt edit and
+   exercise an allowed read, a denied read, and the bounded stop through
+   the existing Host. Keep the Phase 5 continuity evidence for the separate
+   question of carrying task decisions across trimmed turns.
+2. **Built-in Windows desktop** (Phase 6). Connect chat, one built-in
+   failure View, the Read explorer, and outside-file approval to the shared
+   Host. Keep layout with the Profile and show data from the open project and
+   run. Verify two projects can use the same Profile layout with different
+   live data. Move or resize a built-in panel and verify the layout
+   survives reopening. Built-in Views can ship on the verified Read path
+   while Linux verification is deferred.
+3. **Scoped Edit and controlled builds** (Phases 2a and 2b). Prove the Windows
+   scoped mutation effect before enabling Edit. Resume the selected live
+   Linux build proof when that verification is available. Host file
+   permissions govern Host tools. Commands and builds require an enforcing
+   backend with verified limits on the claimed platform.
+4. **Reproducible packages and composition** (Phases 3 and 4). Use the Rust
+   outline module to prove one controlled build from pinned source, toolchain,
+   and dependencies. Compare output digests and reconstruct the composition
+   in two roots. Extend the lock once it can bind those inputs and outputs,
+   the selected Host and Profile, stable shared guidance, and the declared
+   desktop layout, renderer, and modules. Personal guidance and approvals
+   remain local to each machine.
+5. **Generated Views and module recovery** (Phases 6 and 7). Prove that the
+   known-good artifact can run from its stored inputs before trying an
+   update. Stage the exact candidate source separately, including any local
+   edits. A child started from the known-good version builds, tests, and
+   launches the candidate while the parent keeps the conversation. Record
+   the first failed step outside the child's build directory. Allow up to
+   two repair attempts when there is new evidence. Use the generated failure
+   explorer as the acceptance workflow. Preview it, Keep the exact verified
+   artifact, and restore an earlier Profile generation offline. Verify
+   direct and requested layout edits use the same operation.
+6. **Installation recovery and final verification** (Phase 8). Once module
+   recovery works, trial a shell or Host update on copied state. Activate
+   it after a startup health check. Verify a failed or interrupted launch
+   restores the previously healthy installation and preserves the
+   conversation. Run the integrated acceptance checks before retiring
+   superseded paths.
+
+**Personal prompt acceptance (Windows, 2026-11-25).** `prompt.md` beside the
+trusted user configuration (default `~/.siralos/prompt.md`) is read once at
+session startup through the bounded complete-read primitive at 64 KiB. An
+absent or blank file uses the built-in guidance; an unreadable, oversized, or
+non-UTF-8 file is reported through the existing startup-notice path as
+`siralos: personal prompt not applied: ...`. The text is one labeled stable
+segment (`siralos-personal-prompt`, title `Personal prompt`) after the built-in
+instructions and before SessionSkills and `ApplicationProjectionConfig`, so the
+TUI, stdio, and scoped paths share the same projection; it is guidance only and
+does not change Host permission checks. `/context` now renders `System
+guidance:` entries from the projection with source, title, bytes, and a bounded
+sanitized preview; the existing terminal sanitizer remains the output boundary.
+Observed with the real Windows CLI and a loopback provider: with no file, the
+first request was 5,136 bytes with no `[Personal prompt]`, and `/context`
+showed only the built-in guidance. A new session with prompt A produced a
+5,180-byte request with exactly one `[Personal prompt]` carrying
+`PROMPT-A: alpha guidance`, and `/context` showed `prompt.md [Personal prompt]`
+with that preview. Editing the file to prompt B in that active session left the
+next 5,259-byte request carrying exactly one A and no B, and `/context` still
+showed A. A restarted session produced a 5,178-byte request with exactly one B,
+and `/context` showed B. In a scoped `--permissions` TUI run, all four provider
+requests carried the personal prompt once; the allowed read returned
+`SCOPED-NOTE-MARKER`, while the denied read returned
+`Path is denied by the Host read policy.` after the picker applied
+`1 item(s) denied`. Focused tests cover the absent/loaded/invalid loader
+states, the `/context` guidance source and preview, and the startup notice.
+Full gate: **1,736 passed, 4 ignored**; differential **304/304**; reachability
+**54/189**. Linux remains deferred.
+
+### Evidence by original phase
 
 **Phase 0 is complete.** The standard harness contract, platform scope, and
 Windows executable baseline are recorded together. The first reference plugin
@@ -2111,8 +2202,7 @@ decision not in request`. Restating the decision in the next active prompt
 produced a request that retained the restated text and the provider returned
 `RETAINED: zeta_key returns 4242`. This is a concrete continuity failure under
 the current budget; the smallest user-invoked remedy is restating the decision
-in the active turn (or pinning it in stable project instructions), and the
-restatement was verified. The read tool's bounded output means this proves
+in the active turn, and the restatement was verified. The read tool's bounded output means this proves
 request-level history continuity for a read-driven coding task, not full-file
 readback or code-generation continuity. No compaction implementation is added
 in this slice; the result is recorded so compaction can be a separate scope

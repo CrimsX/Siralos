@@ -13,9 +13,87 @@ use siralos_adapters::config::{
     default_user_config_path, load_user_config,
     read_configuration_diagnostics, reference_configuration_error,
 };
+use siralos_adapters::workspace::fs::{
+    BoundedFileRead, read_complete_file_bounded,
+};
 
 /// The only provider profile registered by the R7.4 composition.
 pub const DEFAULT_REVIEW_PROVIDER_ID: &str = "deterministic-fake";
+
+/// Maximum accepted personal prompt size in bytes.
+pub const MAX_USER_PROMPT_BYTES: usize = 64 * 1024;
+
+/// Outcome of loading the optional personal prompt beside the user config.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UserPromptLoad {
+    /// No `prompt.md` exists; use the built-in guidance.
+    Absent,
+    /// A complete, valid UTF-8 prompt.
+    Loaded(String),
+    /// A prompt exists but is unreadable, oversized, or not valid UTF-8.
+    Invalid(String),
+}
+
+/// Load `prompt.md` beside the trusted user configuration.
+///
+/// The file is read once at session startup through the existing bounded
+/// complete-read primitive. A missing or blank file is the built-in fallback; a
+/// non-regular, unreadable, oversized, or non-UTF-8 file returns a bounded
+/// diagnostic for the existing startup-notice path. No directory or file is
+/// created.
+#[must_use]
+pub fn load_user_prompt(config_path: &Path) -> UserPromptLoad {
+    #[cfg(test)]
+    if default_user_config_path()
+        .is_ok_and(|default_path| default_path == config_path)
+    {
+        // Unit tests must not consume a developer's real personal prompt.
+        return UserPromptLoad::Absent;
+    }
+    let parent = config_path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let path = parent.join("prompt.md");
+    match read_complete_file_bounded(&path, MAX_USER_PROMPT_BYTES) {
+        BoundedFileRead::Complete(bytes) => match String::from_utf8(bytes) {
+            Ok(content) if content.trim().is_empty() => UserPromptLoad::Absent,
+            Ok(content) => UserPromptLoad::Loaded(content),
+            Err(_) => UserPromptLoad::Invalid(
+                "prompt.md is not valid UTF-8".to_owned(),
+            ),
+        },
+        BoundedFileRead::TooLarge => UserPromptLoad::Invalid(format!(
+            "prompt.md exceeds the {MAX_USER_PROMPT_BYTES}-byte bound"
+        )),
+        BoundedFileRead::NotReadable => {
+            match std::fs::symlink_metadata(&path) {
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    UserPromptLoad::Absent
+                }
+                Ok(metadata)
+                    if metadata.file_type().is_symlink()
+                        || !metadata.is_file() =>
+                {
+                    UserPromptLoad::Invalid(
+                        "prompt.md must be a regular file".to_owned(),
+                    )
+                }
+                _ => UserPromptLoad::Invalid(
+                    "prompt.md could not be read".to_owned(),
+                ),
+            }
+        }
+        BoundedFileRead::IoError(error)
+            if error.kind() == std::io::ErrorKind::NotFound =>
+        {
+            UserPromptLoad::Absent
+        }
+        BoundedFileRead::IoError(_) => {
+            UserPromptLoad::Invalid("prompt.md could not be read".to_owned())
+        }
+    }
+}
 
 /// Configuration loaded and composed for the CLI bootstrap boundary.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -131,8 +209,9 @@ pub const fn config_error_category(
 #[cfg(test)]
 mod tests {
     use super::{
-        ConfigurationError, DEFAULT_REVIEW_PROVIDER_ID,
-        load_user_configuration,
+        ConfigurationError, DEFAULT_REVIEW_PROVIDER_ID, MAX_USER_PROMPT_BYTES,
+        UserPromptLoad, default_user_config_path, load_user_configuration,
+        load_user_prompt,
     };
     use std::fs::{create_dir, write};
     use std::path::PathBuf;
@@ -172,6 +251,50 @@ mod tests {
         assert_eq!(composed.review_provider_id, DEFAULT_REVIEW_PROVIDER_ID);
         assert!(composed.reference_config_error.is_some());
         let _ = std::fs::remove_file(path);
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[test]
+    fn personal_prompt_is_absent_loaded_and_rejected_beside_the_config() {
+        let directory = temp_path("prompt");
+        create_dir(&directory).expect("directory");
+        let config = directory.join("config.json");
+        let prompt = directory.join("prompt.md");
+
+        assert_eq!(load_user_prompt(&config), UserPromptLoad::Absent);
+        write(&prompt, "PROMPT-A").expect("prompt A");
+        assert_eq!(
+            load_user_prompt(&config),
+            UserPromptLoad::Loaded("PROMPT-A".to_owned())
+        );
+        write(&prompt, " \n\t").expect("blank prompt");
+        assert_eq!(load_user_prompt(&config), UserPromptLoad::Absent);
+        std::fs::remove_file(&prompt).expect("remove prompt");
+        create_dir(&prompt).expect("prompt directory");
+        assert!(matches!(
+            load_user_prompt(&config),
+            UserPromptLoad::Invalid(reason)
+                if reason.contains("regular file")
+        ));
+        std::fs::remove_dir(&prompt).expect("remove prompt directory");
+        write(&prompt, [0xff_u8, 0xfe]).expect("invalid UTF-8");
+        assert!(matches!(
+            load_user_prompt(&config),
+            UserPromptLoad::Invalid(reason) if reason.contains("UTF-8")
+        ));
+        write(&prompt, vec![b'a'; MAX_USER_PROMPT_BYTES + 1])
+            .expect("oversized prompt");
+        assert!(matches!(
+            load_user_prompt(&config),
+            UserPromptLoad::Invalid(reason) if reason.contains("byte bound")
+        ));
+        if let Ok(default_config) = default_user_config_path() {
+            assert_eq!(
+                load_user_prompt(&default_config),
+                UserPromptLoad::Absent,
+                "tests must not read the developer's real personal prompt"
+            );
+        }
         let _ = std::fs::remove_dir_all(directory);
     }
 

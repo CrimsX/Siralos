@@ -32,6 +32,8 @@ use super::{
 #[cfg(test)]
 use super::model::ScriptedProvider;
 
+use crate::configuration::{UserPromptLoad, load_user_prompt};
+
 /// Flush the retaining record-replay recorder at session exit — the SINGLE
 /// function both loops call (T4 consolidation; decision 78 B2).
 pub(super) fn flush_record_replay(
@@ -1262,6 +1264,11 @@ fn compose_session_with_scope_inner<R>(
     #[cfg(not(windows))]
     let scoped_module: Option<siralos_adapters::module::ModuleRecord> = None;
     let mut startup_notices = Vec::new();
+    let user_prompt = load_user_prompt(&composed.path);
+    if let UserPromptLoad::Invalid(reason) = &user_prompt {
+        startup_notices
+            .push(format!("siralos: personal prompt not applied: {reason}"));
+    }
     let mut tools: Vec<Box<dyn siralos_core::tool::Tool>> =
         if let Some(scope) = &scope {
             #[cfg(windows)]
@@ -1766,6 +1773,14 @@ fn compose_session_with_scope_inner<R>(
         }
         .to_owned(),
     }];
+    if let UserPromptLoad::Loaded(content) = &user_prompt {
+        segments.push(SegmentInput {
+            id: "siralos-personal-prompt".to_owned(),
+            stability: Stability::Stable,
+            title: "Personal prompt".to_owned(),
+            content: content.clone(),
+        });
+    }
     if let Some(segment) = composed_skills.segment.clone() {
         segments.push(segment);
     }
