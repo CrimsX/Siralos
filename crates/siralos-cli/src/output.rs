@@ -43,10 +43,18 @@ fn guidance_preview(content: &str) -> String {
 }
 
 /// Render the stable system-guidance sources carried by the projection.
+///
+/// The section is an addition for a loaded personal prompt. Without one the
+/// inspector claim stays byte-identical to its pre-prompt form, so a saved
+/// `Pinned`/`Frozen` digest over the same session remains fresh.
 fn format_context_guidance(
     context: &siralos_core::projection::segments::ContextProjection,
 ) -> String {
-    if context.stable_segments.is_empty() {
+    let has_personal_prompt = context
+        .stable_segments
+        .iter()
+        .any(|segment| segment.id == "siralos-personal-prompt");
+    if !has_personal_prompt {
         return String::new();
     }
     let mut rendered = "  System guidance:\n".to_owned();

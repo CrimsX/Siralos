@@ -952,7 +952,7 @@ documentation links, documentation truth, project context, identity,
 public hygiene, secret hygiene, the Rust architecture check, the reachability
 ratchet, the Rust format/clippy/test gates (siralos-core 541 library tests,
 siralos-adapters 542 library tests plus 28 domain-conformance tests,
-siralos-cli 530 library tests, differential harness 95: 1,736 passed,
+siralos-cli 531 library tests, differential harness 95: 1,737 passed,
 4 ignored, 0 failed; the Phase 8 move transferred 47 tests from core to the
 harness, the earlier v93 retirement removed 20 runtime_ops tests, the v95
 context retirement removed 196 passing and 1 ignored harness tests, and the
@@ -1388,25 +1388,37 @@ non-UTF-8 file is reported through the existing startup-notice path as
 segment (`siralos-personal-prompt`, title `Personal prompt`) after the built-in
 instructions and before SessionSkills and `ApplicationProjectionConfig`, so the
 TUI, stdio, and scoped paths share the same projection; it is guidance only and
-does not change Host permission checks. `/context` now renders `System
-guidance:` entries from the projection with source, title, bytes, and a bounded
-sanitized preview; the existing terminal sanitizer remains the output boundary.
-Observed with the real Windows CLI and a loopback provider: with no file, the
-first request was 5,136 bytes with no `[Personal prompt]`, and `/context`
-showed only the built-in guidance. A new session with prompt A produced a
-5,180-byte request with exactly one `[Personal prompt]` carrying
-`PROMPT-A: alpha guidance`, and `/context` showed `prompt.md [Personal prompt]`
-with that preview. Editing the file to prompt B in that active session left the
-next 5,259-byte request carrying exactly one A and no B, and `/context` still
-showed A. A restarted session produced a 5,178-byte request with exactly one B,
-and `/context` showed B. In a scoped `--permissions` TUI run, all four provider
-requests carried the personal prompt once; the allowed read returned
-`SCOPED-NOTE-MARKER`, while the denied read returned
+does not change Host permission checks. `/context` renders `System guidance:`
+entries from the projection with source, title, bytes, and a bounded sanitized
+preview, but only when the personal prompt segment is present; the existing
+terminal sanitizer remains the output boundary. Without a personal prompt the
+inspector claim is byte-identical to dcd6cad, so saved Pinned/Frozen bindings
+stay fresh. Observed with the real Windows CLI and a loopback provider: with no
+file, the first request was 5,136 bytes with no `[Personal prompt]`. A new
+session with prompt A produced a 5,180-byte request with exactly one
+`[Personal prompt]` carrying `PROMPT-A: alpha guidance`, and `/context` showed
+`prompt.md [Personal prompt]` with that preview. Editing the file to prompt B in
+that active session left the next 5,259-byte request carrying exactly one A and
+no B, and `/context` still showed A. A restarted session produced a 5,178-byte
+request with exactly one B, and `/context` showed B. In a scoped `--permissions`
+TUI run, all four provider requests carried the personal prompt once; the
+allowed read returned `SCOPED-NOTE-MARKER`, while the denied read returned
 `Path is denied by the Host read policy.` after the picker applied
 `1 item(s) denied`. Focused tests cover the absent/loaded/invalid loader
 states, the `/context` guidance source and preview, and the startup notice.
-Full gate: **1,736 passed, 4 ignored**; differential **304/304**; reachability
+Full gate: **1,737 passed, 4 ignored**; differential **304/304**; reachability
 **54/189**. Linux remains deferred.
+
+**Personal prompt upgrade compatibility (Windows, 2026-11-26).** The guidance
+section is rendered only when the projection carries the
+`siralos-personal-prompt` segment. A frozen profile bound to the no-file claim
+digest recorded at dcd6cad
+(`85f6506e3e2dea90ce48221ced03904c847ba1dd6420ef18733284118d05c973`) reports
+`Context control: context claim fresh (bound ...)`, and the same inspector
+output has no `System guidance:` section. A loaded `prompt.md` still adds the
+`System guidance:` section with its source and bounded preview. The regression
+test `pre_prompt_context_digest_stays_fresh_and_a_loaded_prompt_is_visible`
+observes both behaviors; it fails against the 4138341 output and passes here.
 
 ### Evidence by original phase
 

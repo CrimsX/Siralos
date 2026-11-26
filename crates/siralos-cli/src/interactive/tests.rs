@@ -2182,6 +2182,42 @@ fn personal_prompt_reaches_context_guidance_and_invalid_is_reported() {
 }
 
 #[test]
+fn pre_prompt_context_digest_stays_fresh_and_a_loaded_prompt_is_visible() {
+    // The no-prompt inspector claim is pinned to the digest observed at
+    // dcd6cad, before personal prompts existed. The guidance section is an
+    // addition for a loaded prompt, so this saved binding must stay fresh.
+    const PRE_PROMPT_CLAIM: &str =
+        "85f6506e3e2dea90ce48221ced03904c847ba1dd6420ef18733284118d05c973";
+    let root = temporary_directory("personal-prompt-claim-compat");
+    write(
+        root.join("siralos.toml"),
+        format!(
+            "\n[profile]\nname = \"dev\"\n\n[profile.context]\nkind = \"frozen\"\ndigest = \"{PRE_PROMPT_CLAIM}\"\n"
+        ),
+    )
+    .expect("profile");
+    let output = run("hello\n/context\n/exit\n", &root, None);
+    assert!(
+        output.contains("Context control: context claim fresh (bound "),
+        "{output}"
+    );
+    assert!(!output.contains("Context projection refused"), "{output}");
+    assert!(!output.contains("System guidance:"), "{output}");
+
+    // A loaded personal prompt still adds its source and bounded preview.
+    write(root.join("siralos.toml"), "\n[profile]\nname = \"dev\"\n")
+        .expect("live profile");
+    write(root.join("prompt.md"), "COMPAT-PROMPT").expect("prompt");
+    let output = run("hello\n/context\n/exit\n", &root, None);
+    assert!(output.contains("  System guidance:\n"), "{output}");
+    assert!(
+        output.contains("prompt.md [Personal prompt] (13 B): COMPAT-PROMPT"),
+        "{output}"
+    );
+    let _ = remove_dir_all(root);
+}
+
+#[test]
 fn ordinary_context_reports_sources_and_history_reduction() {
     let root = temporary_directory("context-inspector");
     write(root.join("README.md"), "# Siralos\n").expect("readme");
