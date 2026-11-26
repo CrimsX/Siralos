@@ -57,18 +57,17 @@ builds each copy with its manifest and target directory explicit, and compares
 the two artifacts.
 
 ```powershell
-$root = Join-Path $env:TEMP "siralos-rust-outline-rebuild"
-if (Test-Path $root) { Remove-Item -Recurse -Force $root }
+$root = Join-Path $env:TEMP ("siralos-rust-outline-rebuild-" + [guid]::NewGuid().ToString("N"))
 
 foreach ($case in "case-a", "case-b") {
     $source = Join-Path $root "$case\source"
     $target = Join-Path $root "$case\target"
-    New-Item -ItemType Directory -Path $source, $target -Force | Out-Null
+    New-Item -ItemType Directory -Path $source, $target -Force -ErrorAction Stop | Out-Null
 
-    Copy-Item "examples\rust-source-outline\Cargo.toml" "$source"
-    Copy-Item "examples\rust-source-outline\Cargo.lock" "$source"
-    Copy-Item "examples\rust-source-outline\src" "$source" -Recurse
-    Copy-Item "examples\rust-source-outline\wit" "$source" -Recurse
+    Copy-Item "examples\rust-source-outline\Cargo.toml" "$source" -ErrorAction Stop
+    Copy-Item "examples\rust-source-outline\Cargo.lock" "$source" -ErrorAction Stop
+    Copy-Item "examples\rust-source-outline\src" "$source" -Recurse -ErrorAction Stop
+    Copy-Item "examples\rust-source-outline\wit" "$source" -Recurse -ErrorAction Stop
 
     rustup run 1.97.1-x86_64-pc-windows-gnu cargo build `
         --locked --offline --release --target wasm32-wasip2 `
@@ -86,15 +85,17 @@ $hashB = (Get-FileHash $artifactB -Algorithm SHA256).Hash.ToLowerInvariant()
 if ($hashA -ne $hashB) { throw "artifact hashes differ" }
 ```
 
-The ignored adapter test reads a fixed in-tree artifact path. Copy one rebuilt
+The ignored adapter test reads a fixed in-tree artifact path. Using the
+`$artifactA` produced above in the same PowerShell session, copy one rebuilt
 artifact there, verify the copied bytes, and run the test from the repository
 root:
 
 ```powershell
-$artifactA = Join-Path $env:TEMP "siralos-rust-outline-rebuild\case-a\target\wasm32-wasip2\release\siralos_rust_source_outline.wasm"
+$dest = "examples\rust-source-outline\target\wasm32-wasip2\release\siralos_rust_source_outline.wasm"
 $expected = "6b8953f666861f55ac1820b5d58b5c49677b27b8f06b4bd59716c27881def9ce"
-Copy-Item "$artifactA" "examples\rust-source-outline\target\wasm32-wasip2\release\siralos_rust_source_outline.wasm" -Force
-$copied = (Get-FileHash "examples\rust-source-outline\target\wasm32-wasip2\release\siralos_rust_source_outline.wasm" -Algorithm SHA256).Hash.ToLowerInvariant()
+New-Item -ItemType Directory -Force (Split-Path $dest) -ErrorAction Stop | Out-Null
+Copy-Item "$artifactA" "$dest" -Force -ErrorAction Stop
+$copied = (Get-FileHash "$dest" -Algorithm SHA256).Hash.ToLowerInvariant()
 "copied $copied"
 if ($copied -ne $expected) { throw "copied artifact digest mismatch" }
 cargo test --locked -p siralos-adapters --test rust_source_outline_component -- --ignored --nocapture

@@ -43,6 +43,9 @@ pub enum Command {
     /// Print the canonical `[profile]` approval digest for a workspace and
     /// exit (`--profile-digest <dir>`).
     ProfileDigest(PathBuf),
+    /// Write the advisory `siralos.lock` for the current workspace
+    /// (`profile lock`).
+    ProfileLock,
 }
 
 /// Arguments of the headless (`--print`) invocation.
@@ -85,7 +88,12 @@ impl HeadlessArgs {
 /// siralos --permissions
 /// siralos --print <prompt> [--json] [--cwd <dir>]
 /// siralos --profile-digest <dir>
+/// siralos profile lock
 /// ```
+///
+/// `profile lock` takes no arguments and uses the current working directory
+/// as the workspace root. It writes only the advisory `siralos.lock` on
+/// Windows.
 ///
 /// `--print` takes the following argument verbatim as its prompt, so a flag
 /// written after a completed prompt is still a flag. Repeating `--print`,
@@ -110,7 +118,26 @@ where
     let mut workspace_root: Option<PathBuf> = None;
     let mut profile_digest: Option<PathBuf> = None;
     let mut terminated = false;
-    let mut args = args.into_iter();
+    let mut args = args.into_iter().peekable();
+
+    // `profile lock` is the one two-word subcommand. It is recognized before
+    // flag parsing so the flag grammar below stays unchanged.
+    if args.peek().and_then(|raw| raw.to_str()) == Some("profile") {
+        let _ = args.next();
+        let subcommand = args.next().ok_or_else(|| {
+            UsageError::new("`profile` requires the `lock` subcommand")
+        })?;
+        let subcommand = subcommand
+            .to_str()
+            .ok_or_else(|| UsageError::new("argument is not valid UTF-8"))?;
+        if subcommand != "lock" {
+            return Err(UsageError::new("unknown profile subcommand"));
+        }
+        if args.next().is_some() {
+            return Err(UsageError::new("`profile lock` takes no arguments"));
+        }
+        return Ok(Command::ProfileLock);
+    }
 
     while let Some(raw) = args.next() {
         let text = raw
@@ -342,6 +369,22 @@ mod tests {
             vec!["--profile-digest", "x", "--json"],
             vec!["--profile-digest", "x", "--cwd", "y"],
             vec!["--profile-digest", "x", "--print", "prompt"],
+        ] {
+            assert!(parse_args(args(&input)).is_err(), "{input:?}");
+        }
+    }
+
+    #[test]
+    fn profile_lock_is_a_two_word_subcommand() {
+        assert_eq!(
+            parse_args(args(&["profile", "lock"])).expect("valid"),
+            Command::ProfileLock
+        );
+        for input in [
+            vec!["profile"],
+            vec!["profile", "other"],
+            vec!["profile", "lock", "extra"],
+            vec!["profile", "lock", "--json"],
         ] {
             assert!(parse_args(args(&input)).is_err(), "{input:?}");
         }

@@ -137,6 +137,57 @@ pub(super) fn current_session_lock(
         .map_err(|error| error.message)
 }
 
+/// Write the advisory `siralos.lock` for the current scoped composition.
+///
+/// The effective profile is the same profile and scoped Host rules the
+/// Windows scoped startup composes. The one module record is the record a
+/// successful prebuilt-outline activation returns: the workspace declaration
+/// and manifest are resolved, and the trusted local `moduleApproval` must
+/// match the module id, outline ABI, and component digest before the lock is
+/// written. Missing or mismatched approval refuses before any write. The
+/// command writes only `siralos.lock`; startup and `/rebuild` remain
+/// verify-only.
+#[cfg(windows)]
+pub(super) fn lock_workspace_profile_at(
+    workspace_root: &Path,
+    config_path: Option<&Path>,
+) -> Result<(), String> {
+    use siralos_core::tool::permission::{PermissionRule, ReadPolicy};
+
+    let composed = super::load_user_configuration(config_path)
+        .map_err(|error| error.to_string())?;
+    let host_rules = super::session::composed_host_rules(true);
+    let snapshot = super::load_workspace_profile_snapshot(workspace_root);
+    let loaded = super::approve_workspace_profile(
+        &snapshot,
+        composed.config.profile_approval.as_deref(),
+    );
+    let effective = super::declare_and_compose_profile(&loaded, &host_rules);
+    if let Some(reason) =
+        super::session::scoped_profile_refusal(&loaded, &effective)
+    {
+        return Err(reason);
+    }
+    if let Some(diagnostic) = &effective.diagnostic {
+        return Err(format!(
+            "profile not applied: {}",
+            super::safe_profile_diagnostic(diagnostic)
+        ));
+    }
+    let activation = siralos_adapters::tool::activate_prebuilt_outline(
+        workspace_root,
+        composed.config.module_approval.as_ref(),
+        ReadPolicy::new(PermissionRule::Deny, Vec::new()),
+    )?;
+    let Some((_tool, record)) = activation else {
+        return Err("no rust_outline module is declared".to_owned());
+    };
+    let lock =
+        current_session_lock(&effective, std::slice::from_ref(&record))?;
+    siralos_adapters::lockfile::write_workspace_lock(workspace_root, &lock)
+        .map_err(|failure| failure.message)
+}
+
 #[cfg(test)]
 static SCRATCH_SEQUENCE: std::sync::atomic::AtomicU64 =
     std::sync::atomic::AtomicU64::new(0);

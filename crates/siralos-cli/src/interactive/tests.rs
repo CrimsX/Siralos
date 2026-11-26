@@ -8642,6 +8642,82 @@ mod scoped_read_permissions {
 
     #[cfg(windows)]
     #[test]
+    fn profile_lock_refuses_without_matching_module_approval_and_keeps_lock() {
+        let root = temporary_directory("profile-lock-refusal");
+        let plugin = root.join("plugins/rust-outline");
+        create_dir_all(&plugin).expect("plugin folder");
+        let bytes = b"not a component";
+        let digest = siralos_core::identity::sha256_hex(bytes);
+        write(
+            plugin.join("module-manifest.toml"),
+            format!(
+                "id = \"rust-outline\"\ndigest = \"{digest}\"\nabi = \"siralos:rust-source-outline@0.1.0\"\ncomponent = \"rust-outline.component.wasm\"\n"
+            ),
+        )
+        .expect("manifest");
+        write(plugin.join("rust-outline.component.wasm"), bytes)
+            .expect("component");
+        write(
+            root.join("siralos.toml"),
+            format!(
+                "[profile]\nname = \"lock\"\n\n[modules.rust-outline]\npath = \"plugins/rust-outline\"\ndigest = \"sha256:{digest}\"\n"
+            ),
+        )
+        .expect("declarations");
+        let lock_path = root.join("siralos.lock");
+        write(&lock_path, "sentinel").expect("existing lock");
+        let config = root.join("config.json");
+
+        write(&config, "{}").expect("unapproved config");
+        let error = super::super::profile::lock_workspace_profile_at(
+            &root,
+            Some(&config),
+        )
+        .expect_err("missing module approval must refuse");
+        assert!(error.contains("requires Host approval"), "{error}");
+        assert_eq!(read(&lock_path).expect("lock"), b"sentinel".to_vec());
+
+        write(
+            &config,
+            format!(
+                "{{\"moduleApproval\":{{\"id\":\"rust-outline\",\"abi\":\"siralos:rust-source-outline@0.1.0\",\"digest\":\"sha256:{digest}\"}}}}"
+            ),
+        )
+        .expect("approved module config");
+        write(
+            root.join("siralos.toml"),
+            format!(
+                "[profile]\nname = \"lock\"\ncredential = \"env:SIRALOS_PROFILE_LOCK_TEST_MISSING\"\n\n[modules.rust-outline]\npath = \"plugins/rust-outline\"\ndigest = \"sha256:{digest}\"\n"
+            ),
+        )
+        .expect("unapproved profile");
+        let error = super::super::profile::lock_workspace_profile_at(
+            &root,
+            Some(&config),
+        )
+        .expect_err("an unapplied profile must refuse");
+        assert!(error.contains("profile not applied"), "{error}");
+        assert_eq!(read(&lock_path).expect("lock"), b"sentinel".to_vec());
+
+        write(
+            root.join("siralos.toml"),
+            format!(
+                "[profile]\nname = \"lock\"\n\n[modules.rust-outline]\npath = \"plugins/rust-outline\"\ndigest = \"sha256:{digest}\"\n"
+            ),
+        )
+        .expect("declarations");
+        let error = super::super::profile::lock_workspace_profile_at(
+            &root,
+            Some(&config),
+        )
+        .expect_err("invalid artifact must refuse");
+        assert!(error.contains("artifact invalid"), "{error}");
+        assert_eq!(read(&lock_path).expect("lock"), b"sentinel".to_vec());
+        let _ = remove_dir_all(root);
+    }
+
+    #[cfg(windows)]
+    #[test]
     fn scoped_modules_render_from_session_state() {
         use siralos_core::composition::{
             LockVerificationDecision, LockVerificationOutcome,

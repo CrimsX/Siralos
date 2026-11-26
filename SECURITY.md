@@ -291,8 +291,11 @@ covers parsed `[profile]` semantics and deliberately excludes
 
 `/rebuild` applies module declarations only. It never re-reads or applies
 `[profile]`, never writes `siralos.toml`, and never creates or updates
-`siralos.lock`; existing lock files remain verify-only. `[profile] modules` is
-accepted for compatibility but ignored with a startup notice.
+`siralos.lock`; startup and `/rebuild` treat existing lock files as verify-only.
+The explicit Windows `siralos profile lock` command is the one writer; it
+recomputes the advisory lock from the approved scoped profile and prebuilt
+outline record. `[profile] modules` is accepted for compatibility but ignored
+with a startup notice.
 
 ## Git inspection and recovery checkpoints
 

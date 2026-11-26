@@ -121,6 +121,33 @@ fn main() -> ExitCode {
         Ok(Command::ProfileDigest(workspace_root)) => {
             print_profile_digest(&workspace_root)
         }
+        Ok(Command::ProfileLock) => {
+            #[cfg(not(windows))]
+            {
+                eprintln!(
+                    "siralos: profile lock is available only on Windows; no lock was written"
+                );
+                ExitCode::from(1)
+            }
+            #[cfg(windows)]
+            {
+                match siralos_cli::interactive::run_profile_lock() {
+                    Ok(()) => {
+                        println!("siralos.lock written (advisory)");
+                        ExitCode::SUCCESS
+                    }
+                    Err(error) => {
+                        eprintln!(
+                            "siralos: {}",
+                            siralos_cli::sanitize::sanitize_for_display(
+                                &error
+                            )
+                        );
+                        ExitCode::from(1)
+                    }
+                }
+            }
+        }
         Ok(Command::Version) => print_version(),
         Ok(Command::Help) => {
             print_usage();
@@ -184,6 +211,7 @@ fn print_usage() -> ExitCode {
          \x20   siralos --permissions\n\
          \x20   siralos --print <prompt> [--json] [--cwd <dir>]\n\
          \x20   siralos --profile-digest <dir>\n\
+         \x20   siralos profile lock\n\
          \n\
          OPTIONS:\n\
          \x20   -h, --help      Print this usage information\n\
@@ -197,6 +225,8 @@ fn print_usage() -> ExitCode {
          \x20       --cwd <dir> With --print, use <dir> as the workspace root (default: the working directory)\n\
          \x20       --profile-digest <dir>\n\
          \x20                   Print the canonical [profile] approval digest for <dir> and exit\n\
+         \x20       profile lock\n\
+         \x20                   On Windows, write the advisory siralos.lock for the current workspace's approved profile and prebuilt rust_outline plugin\n\
          \n\
          With no arguments, start the interactive terminal session.\n\
          Interactive command: /skill <name> <task> loads one selected skill for the next turn (also accepted by --stdio and --print).\n\

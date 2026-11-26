@@ -529,15 +529,15 @@ later session needs must appear here or in a commit.
   exposes the canonical digest without composing a session. The frozen core
   command catalog and differential corpus are untouched.
 
-- **W5.3 — lock honesty: verify-only.** Siralos verifies `siralos.lock` on the
-  composition path and never writes one on any production path; the module doc of
-  `crates/siralos-adapters/src/lockfile.rs` now records that. Its writer stays as
-  the prepared implementation of `siralos profile lock`, one of the two explicit
-  lock operations ADR 0036 §12 freezes the semantics of while deliberately leaving
-  them unimplemented — "Normal execution must not silently modify `siralos.lock`."
-  The absent production caller is that decision, not dead code: the writer is one
-  of the six production `stage_atomic` call sites, and its tests exercise the
-  write / load / verify roundtrip through the atomic path.
+- **W5.3 — lock honesty: verify-only startup, explicit lock command.**
+  Siralos verifies `siralos.lock` on the composition path and never writes one
+  there; the module doc of
+  `crates/siralos-adapters/src/lockfile.rs` records that. The explicit Windows
+  `siralos profile lock` command is the one writer: it recomputes the current
+  lock from the scoped effective profile and the approved prebuilt outline
+  record, then writes only the advisory `siralos.lock` through the existing
+  atomic writer. Startup and `/rebuild` remain verify-only, and normal
+  execution still never silently modifies `siralos.lock`.
 
 - **One secret-redaction owner in `siralos-core`.** `crates/siralos-core/src/doctor.rs`
   now owns the six ordered passes — `redact_secrets`, the ASCII `\b` boundary, the
@@ -952,7 +952,7 @@ documentation links, documentation truth, project context, identity,
 public hygiene, secret hygiene, the Rust architecture check, the reachability
 ratchet, the Rust format/clippy/test gates (siralos-core 541 library tests,
 siralos-adapters 542 library tests plus 28 domain-conformance tests,
-siralos-cli 524 library tests, differential harness 95: 1,730 passed,
+siralos-cli 526 library tests, differential harness 95: 1,732 passed,
 5 ignored, 0 failed; the Phase 8 move transferred 47 tests from core to the
 harness, the earlier v93 retirement removed 20 runtime_ops tests, the v95
 context retirement removed 196 passing and 1 ignored harness tests, and the
@@ -2589,6 +2589,40 @@ for each workspace by the ignored developer-only
 `current_session_lock` and lock writer, not by a second digest implementation.
 Controlled source builds and any lock-format migration remain separate
 milestones; Linux verification remains deferred.
+
+**Explicit `siralos profile lock` command (Windows, 2026-11-25).** The explicit
+Windows `siralos profile lock` command now writes the advisory `siralos.lock`
+from the same scoped composition startup uses: the trusted profile approval
+composes the effective policy over the scoped Host rules, and the validated
+module record comes from the Host-approved prebuilt outline activation. The
+command reuses `current_session_lock` and `write_workspace_lock`; it writes no
+file other than `siralos.lock`, and startup and `/rebuild` remain verify-only.
+A declared profile that does not apply (for example, one awaiting explicit
+approval) is refused instead of writing a module-only lock. An applied replay
+profile is refused by the same shared scoped-profile check before any write.
+Observed in two fresh workspaces with identical profile, declaration,
+manifest, component, and trusted `moduleApproval`: running
+`siralos profile lock` from each workspace root exited 0 with
+`siralos.lock written (advisory)`.
+Both 302-byte lock files were byte-identical at SHA-256
+`1b8fe923b041d19d18d9fd9c606e10b4ccbee874c61711c86a92ce78535e41b2`; the
+`lockDigest` was
+`ed4fd698eee89b18246fd15b293b292e5e64d2dfef36aa87aefaa827d8f22060`, the
+`profileDigest` was
+`9af6e04a48e31efd4797450ebc1bd7840c5aec07f9d6e5fcbc802da26521e834`, and the
+single module entry was `rust-outline` at component digest
+`6b8953f666861f55ac1820b5d58b5c49677b27b8f06b4bd59716c27881def9ce`. Scoped
+startup (`siralos --permissions`) then reported `Modules active (session):
+rust-outline (digest 6b8953f6, path plugins/rust-outline)` with
+`lock: current (advisory)` in both workspaces. A `/rebuild` attempt in the
+scoped session was refused (`read-scope session: module rebuild is disabled
+for this run`) and left the lock hash unchanged. Removing only
+`moduleApproval` from one trusted config made the command exit 1 with
+`siralos: rust_outline requires Host approval`, and that workspace's lock hash
+stayed `1b8fe923b041d19d18d9fd9c606e10b4ccbee874c61711c86a92ce78535e41b2`. A
+fresh-workspace before/after file snapshot showed `siralos.lock` as the only
+added or changed file. The lock format is the existing advisory format; no
+new schema or persistent registry was added. Linux remains deferred.
 
 _Verification (before the Phase 8 extraction)._ `npm run check` passes end to
 end on this tree (siralos-adapters 539 with 2 ignored, domain-conformance 28,

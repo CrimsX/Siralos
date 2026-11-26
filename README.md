@@ -278,10 +278,12 @@ an empty Host authority, so a module cannot grant itself a capability.
 
 `/rebuild` applies module declarations only. It never re-applies `[profile]`,
 never edits `siralos.toml`, and never writes `siralos.lock`. Lock files, when
-present, are verified only. The old `/modules-add`, `/modules-enable`, and
-`/modules-activate` commands are removed. `[profile] modules` is accepted for
-compatibility but ignored with a startup notice; move that selection to
-`[modules.<id>]`.
+present, are verified at startup and on `/rebuild`; the explicit Windows
+`siralos profile lock` command is the one writer, and it recomputes the
+advisory lock from the approved scoped profile and prebuilt outline record.
+The old `/modules-add`, `/modules-enable`, and `/modules-activate` commands are
+removed. `[profile] modules` is accepted for compatibility but ignored with a
+startup notice; move that selection to `[modules.<id>]`.
 
 ## Run it
 

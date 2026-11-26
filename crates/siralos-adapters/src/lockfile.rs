@@ -1,16 +1,16 @@
 //! The workspace `siralos.lock` adapter (Stage 5.4, decision 50).
 //!
-//! Siralos verifies `siralos.lock` and never writes one on any production
-//! path. Normal execution must not silently modify the lock (ADR 0036 §12), so
-//! no product code calls `write_workspace_lock`. That writer is the prepared
-//! implementation of `siralos profile lock` — the operation §12 freezes the
-//! semantics of and deliberately leaves unimplemented — and it stages its bytes
-//! with [`crate::atomic::stage_atomic`] and swaps them with
+//! Siralos verifies `siralos.lock` on the composition path and never writes
+//! one there; normal execution must not silently modify the lock (ADR 0036
+//! §12). The explicit Windows `siralos profile lock` command is the one
+//! writer: it recomputes the current lock from the scoped effective profile
+//! and the approved prebuilt outline record, then stages its bytes with
+//! [`crate::atomic::stage_atomic`] and swaps them with
 //! [`crate::atomic::StagedWrite::commit`], which owns the exclusive temporary
 //! file, the regular-file check on the target, the symlink and special-target
-//! refusals, and the cleanup on any failure, for when that operation lands.
-//! Loading re-derives the lock digest from the parsed identities, so a
-//! hand-edited or corrupt lock is typed invalid rather than trusted.
+//! refusals, and the cleanup on any failure. Loading re-derives the lock digest
+//! from the parsed identities, so a hand-edited or corrupt lock is typed
+//! invalid rather than trusted.
 
 use std::path::Path;
 

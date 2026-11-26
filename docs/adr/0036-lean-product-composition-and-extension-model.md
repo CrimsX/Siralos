@@ -279,6 +279,10 @@ siralos profile lock
 siralos profile update <input>
 ```
 
+Implementation note (2026-11-25): the Windows-only `siralos profile lock`
+command now implements the first operation for the approved scoped prebuilt
+outline composition. `siralos profile update <input>` remains unimplemented.
+
 ## 13. Truthful model reproducibility
 
 Do not claim that a hosted model is cryptographically immutable unless

@@ -1211,6 +1211,27 @@ pub(super) fn composed_host_rules(scoped: bool) -> Vec<PolicyRule> {
     host_rules
 }
 
+/// Why a scoped session must refuse this loaded profile, if anything.
+///
+/// The explicit `siralos profile lock` command and scoped startup both call
+/// this so the lock describes a configuration startup would actually accept.
+pub(super) fn scoped_profile_refusal(
+    loaded_profile: &WorkspaceProfileLoad,
+    effective: &EffectiveRunPolicy,
+) -> Option<String> {
+    match loaded_profile {
+        WorkspaceProfileLoad::Record(record)
+            if effective.applied_profile.is_some() && record.replay =>
+        {
+            Some(
+                "read-scope session: replay is not available for this run; remove replay = true from the approved profile or start without --permissions"
+                    .to_owned(),
+            )
+        }
+        _ => None,
+    }
+}
+
 fn compose_session_with_scope_inner<R>(
     options: InteractiveOptions<'_>,
     scope: Option<SessionReadScope>,
@@ -1371,15 +1392,10 @@ fn compose_session_with_scope_inner<R>(
         // the approved profile asked for replay. Refuse before any credential
         // is resolved, any provider is constructed, or readiness is
         // announced. `record-replay` alone remains disabled as before.
-        if matches!(
-            &loaded_profile,
-            WorkspaceProfileLoad::Record(record)
-                if effective.applied_profile.is_some() && record.replay
-        ) {
-            return Err(InteractiveError::Permissions(
-                "read-scope session: replay is not available for this run; remove replay = true from the approved profile or start without --permissions"
-                    .to_owned(),
-            ));
+        if let Some(reason) =
+            scoped_profile_refusal(&loaded_profile, &effective)
+        {
+            return Err(InteractiveError::Permissions(reason));
         }
         (false, false)
     } else {

@@ -189,6 +189,20 @@ pub(crate) use session::compose_session_with_scope;
 pub use stdio::run_interactive_session;
 pub use stdio::run_interactive_session_with_options;
 pub use stdio::run_interactive_stdio;
+
+/// Write the advisory `siralos.lock` for the current working directory.
+///
+/// Windows only: the reference prebuilt outline plugin is Windows-only, and
+/// this command reuses the scoped startup's effective profile and validated
+/// module record. The workspace root is the current directory.
+#[cfg(windows)]
+pub fn run_profile_lock() -> Result<(), String> {
+    let current =
+        std::env::current_dir().map_err(|error| error.to_string())?;
+    let root =
+        resolve_workspace_root(&current).map_err(|error| error.to_string())?;
+    profile::lock_workspace_profile_at(&root, None)
+}
 #[cfg(test)]
 use tui_loop::deliver_tool_approval_verdict;
 #[cfg(test)]
