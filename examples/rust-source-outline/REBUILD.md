@@ -4,10 +4,11 @@ Developer-build repeatability procedure for the reference
 `rust-source-outline` component.
 
 Scope: Windows x86-64, Rust 1.97.1, `wasm32-wasip2`, and an offline Cargo
-cache. This is a developer build, not a controlled build environment: the
-dependency cache, filesystem, host, and process environment remain
-developer-controlled. **Controlled build enforcement remains pending.**
-Linux and macOS are not covered.
+cache. This is a developer build, not a controlled build environment. The
+host, filesystem, and process environment remain developer-controlled. The
+ambient recipe uses the local Cargo cache. The vendored variant carries the
+locked dependency source with the inputs. **Controlled build enforcement
+remains pending.** Linux and macOS are not covered.
 
 ## Prerequisites
 
@@ -121,9 +122,77 @@ through `workspace`), returned
 and returned `truncated=true` with 128 declarations (`f0` through `f127`) for
 a 129-function fixture.
 
+## Vendored dependency source
+
+The ambient recipe uses the local Cargo cache. This variant carries the locked
+dependency source with the package inputs. It uses the pinned host and target
+from [Prerequisites](#prerequisites). The one-time `cargo vendor` step needs
+the locked crates in the local cache. Each build root then uses only its copied
+vendor tree and an initially empty `CARGO_HOME`.
+
+```powershell
+$root = Join-Path $env:TEMP ("siralos-rust-outline-vendor-" + [guid]::NewGuid().ToString("N"))
+$vendorStage = Join-Path $root "vendor-stage"
+New-Item -ItemType Directory -Path $vendorStage -Force | Out-Null
+Copy-Item "examples\rust-source-outline\Cargo.toml" $vendorStage
+Copy-Item "examples\rust-source-outline\Cargo.lock" $vendorStage
+Copy-Item "examples\rust-source-outline\src" $vendorStage -Recurse
+Copy-Item "examples\rust-source-outline\wit" $vendorStage -Recurse
+
+Push-Location $vendorStage
+try {
+    rustup run 1.97.1-x86_64-pc-windows-gnu cargo vendor `
+        --versioned-dirs --locked --offline vendor
+    if ($LASTEXITCODE -ne 0) { throw "vendor failed" }
+}
+finally { Pop-Location }
+
+$source = "examples\rust-source-outline"
+$vendor = Join-Path $vendorStage "vendor"
+& ".\examples\rust-source-outline\rebuild-vendored.ps1" `
+    -SourceRoot $source -VendorDirectory $vendor -StageRoot (Join-Path $root "case-a")
+& ".\examples\rust-source-outline\rebuild-vendored.ps1" `
+    -SourceRoot $source -VendorDirectory $vendor -StageRoot (Join-Path $root "case-b")
+
+fc.exe /b "$root\case-a\target\wasm32-wasip2\release\siralos_rust_source_outline.wasm" `
+    "$root\case-b\target\wasm32-wasip2\release\siralos_rust_source_outline.wasm"
+```
+
+The helper copies the current `Cargo.toml`, `Cargo.lock`, `src/`, and `wit/`
+from `-SourceRoot` without consulting Git, so local working edits travel with
+the build. It copies `-VendorDirectory` to `vendor/`, writes a relative
+`.cargo/config.toml` source replacement (`directory = "vendor"`, offline), and
+refuses an existing `-StageRoot` instead of reusing it. Inside the stage it
+creates `cargo-home/` and an explicit `target/`, sets
+`CARGO_HOME`, `CARGO_NET_OFFLINE`, and one `CARGO_ENCODED_RUSTFLAGS` remap for
+the build only, restores those variables, and prints the Wasm path and SHA-256.
+The stage is left in place. Passing the remap as one encoded flag keeps a stage
+path containing spaces intact.
+
+The independently checked proof summary verified 36 locked registry crates,
+2,535 file digests and no unlisted files. Both roots used the same relative
+vendor config and an initially empty `CARGO_HOME`. Both offline locked releases
+exited 0 with `/build` source remapping, produced 888,410-byte artifacts with
+SHA-256 `bb0e9c62aac8b57816bdcf2a398084b0de79966a657e556ffb8ae74bb78db1a7`,
+and `fc.exe /b` reported no differences. A control with the older registry-path
+remap reproduced the preserved 889,818-byte known-good artifact
+`6b8953f666861f55ac1820b5d58b5c49677b27b8f06b4bd59716c27881def9ce`, so the
+portable remap's different digest is expected. The proof summary is
+`%TEMP%\siralos-rust-outline-vendor-47f38ba6d7654f5384b64da6ce62ed8e\proof-summary.txt`.
+
+On 2026-11-26 the helper was exercised against that prepared vendor tree and
+the checked-in inputs; a fresh stage reproduced the same 888,410-byte artifact
+and `bb0e9c62aac8b57816bdcf2a398084b0de79966a657e556ffb8ae74bb78db1a7` digest.
+A second fresh stage whose path contained a space built a disposable source copy
+with `MAX_DECLARATIONS = 2`; the staged `src/lib.rs` matched the edited input,
+the checked-in source and lock digests stayed unchanged, and the artifact digest
+changed with the edit.
+
 ## Scope boundary
 
 This establishes **Windows developer-build repeatability under the exercised
-inputs**. It does not establish a hermetic dependency source, controlled build
-enforcement, a production package format, or Linux/macOS repeatability.
+inputs** and **repeatable Windows offline dependency sourcing from a local
+vendor tree**. It does not establish OS-enforced controlled build verification,
+whole-host hermeticity, a production package format, or Linux/macOS
+repeatability. The current installed artifact and approval stay as-is.
 Controlled build enforcement remains pending.
