@@ -57,16 +57,20 @@ const FORBIDDEN_CORE_LANGUAGE_SEMANTIC_PATTERN =
 const UNSAFE_PATTERN = /\bunsafe\s+(fn|impl|trait|extern|\{)/;
 
 /**
- * ADR 0041: the single file allowed to contain unsafe Rust.
+ * ADR 0041: the exact files allowed to contain unsafe Rust.
  *
  * The workspace keeps `unsafe_code = "forbid"`. `siralos-adapters` opts down to
- * `deny` so this one audited, Windows-only module can host the Win32 directory
- * enumeration call that has no safe wrapper on the pinned toolchain. Everything
- * about the exception is enforced here: the crate, the value, the exact path,
- * the Windows gate, and a `SAFETY:` note per unsafe block.
+ * `deny` so these audited, Windows-only modules can host the Win32 calls that
+ * have no safe wrapper on the pinned toolchain: handle-based directory
+ * enumeration and handle-relative rename/link primitives. Everything about the
+ * exception is enforced here: the crate, the value, the exact paths, the
+ * Windows gate, and a `SAFETY:` note per unsafe block.
  */
 const UNSAFE_WAIVER_CRATE = "crates/siralos-adapters";
-const UNSAFE_WAIVER_FILE = "crates/siralos-adapters/src/workspace/handle_dir.rs";
+const UNSAFE_WAIVER_FILES = [
+  "crates/siralos-adapters/src/workspace/handle_dir.rs",
+  "crates/siralos-adapters/src/workspace/handle_mutation.rs",
+];
 const UNSAFE_WAIVER_ALLOW_PATTERN = /#!?\[allow\(unsafe_code\)\]/;
 const SAFETY_COMMENT_PATTERN = /\/\/\s*SAFETY:/g;
 const UNSAFE_BLOCK_PATTERN = /\bunsafe\s*\{/g;
@@ -561,16 +565,19 @@ export function runChecks(root) {
         );
       }
       const waiverSource = relative(root, source).split(/[\\/]/).join("/");
-      if (UNSAFE_PATTERN.test(content) && waiverSource !== UNSAFE_WAIVER_FILE) {
+      const isUnsafeWaiver = UNSAFE_WAIVER_FILES.includes(waiverSource);
+      if (UNSAFE_PATTERN.test(content) && !isUnsafeWaiver) {
         errors.push(`${source}: unsafe Rust is forbidden in the Siralos foundation`);
       }
-      // ADR 0041: the waiver is one exact file, Windows-only, with a SAFETY
-      // note per unsafe block. A second file carrying the attribute, a waiver
+      // ADR 0041: the waiver is two exact files, Windows-only, with a SAFETY
+      // note per unsafe block. A third file carrying the attribute, a waiver
       // outside Windows, or an unannotated unsafe block all fail here.
-      if (UNSAFE_WAIVER_ALLOW_PATTERN.test(content) && waiverSource !== UNSAFE_WAIVER_FILE) {
-        errors.push(`${source}: only ${UNSAFE_WAIVER_FILE} may allow unsafe_code (ADR 0041)`);
+      if (UNSAFE_WAIVER_ALLOW_PATTERN.test(content) && !isUnsafeWaiver) {
+        errors.push(
+          `${source}: only ${UNSAFE_WAIVER_FILES.join(" or ")} may allow unsafe_code (ADR 0041)`,
+        );
       }
-      if (waiverSource === UNSAFE_WAIVER_FILE) {
+      if (isUnsafeWaiver) {
         if (!UNSAFE_WAIVER_ALLOW_PATTERN.test(content)) {
           errors.push(`${source}: the ADR 0041 waiver file must declare #[allow(unsafe_code)]`);
         }

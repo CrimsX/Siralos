@@ -8,6 +8,7 @@ paths:
   - crates/siralos-adapters/Cargo.toml
   - crates/siralos-adapters/src/lib.rs
   - crates/siralos-adapters/src/workspace/handle_dir.rs
+  - crates/siralos-adapters/src/workspace/handle_mutation.rs
   - crates/siralos-adapters/src/workspace/mod.rs
   - crates/siralos-adapters/src/tool/workspace_tools.rs
   - scripts/check-rust-architecture.mjs
@@ -66,18 +67,22 @@ dbg_macro = "deny"
 todo = "deny"
 ```
 
-Exactly one file may then carry `#[allow(unsafe_code)]`:
-`crates/siralos-adapters/src/workspace/handle_dir.rs`, Windows-only. It exposes
-a **safe, private** surface that enumerates a directory from an
-already-authorized `cap_std::fs::Dir`. Everything above it — the walk, the
-gates, the projection — stays safe code.
+Exactly two files may then carry `#[allow(unsafe_code)]`:
+`crates/siralos-adapters/src/workspace/handle_dir.rs`, Windows-only, which
+exposes a **safe, private** surface that enumerates a directory from an
+already-authorized `cap_std::fs::Dir`; and
+`crates/siralos-adapters/src/workspace/handle_mutation.rs`, Windows-only, which
+exposes a **safe, private** surface for handle-relative rename-to-quarantine
+and exclusive hard-link install/restore over retained file and directory
+handles. Everything above them — the walk, the gates, the projection, and the
+caller's authority checks — stays safe code.
 
 The architecture check is extended with a stricter rule rather than a
 relaxation: it keeps requiring workspace-lint inheritance from every crate,
-then permits this one override only in `siralos-adapters`, only with the value
-`deny`, and only one `allow(unsafe_code)` file, at that exact path, gated to
+then permits these overrides only in `siralos-adapters`, only with the value
+`deny`, and only two `allow(unsafe_code)` files, at those exact paths, gated to
 Windows, with a `SAFETY:` comment on every `unsafe` block. Any other crate that
-overrides `unsafe_code`, or any second waiver file, fails the check.
+overrides `unsafe_code`, or any third waiver file, fails the check.
 
 ### The wrapper's contract
 
@@ -118,8 +123,8 @@ overrides `unsafe_code`, or any second waiver file, fails the check.
 
 - Scoped listing becomes provable on Windows without a pathname route, and the
   same primitive is what recursive search will need.
-- The workspace keeps a single forbid posture; the exception is one audited
-  file, enforced mechanically by the architecture check.
+- The workspace keeps a single forbid posture; the exceptions are two audited
+  files, enforced mechanically by the architecture check.
 - The proof begins fixture-only; the later scoped production route is recorded
   in the amendment below.
 - If a vetted crate later accepts an existing directory handle and supports the
@@ -131,6 +136,28 @@ overrides `unsafe_code`, or any second waiver file, fails the check.
 
 The handle-bound read, listing, and search adapters are now Windows production
 code for the one-run `siralos --permissions` session. The waiver is unchanged:
-the same file carries the same Windows gate and `SAFETY:` notes, and the
-architecture check still enforces exactly one exception. Ordinary launches keep
-the name-based routes; no new unsafe surface is added.
+the same file carries the same Windows gate and `SAFETY:` notes, and at that
+time the architecture check enforced exactly one exception. Ordinary launches
+keep the name-based routes; no new unsafe surface is added.
+
+## Amendment 2026-11-26: audited native mutation primitive
+
+The owner approved one additional Windows-only audited adapter file,
+`crates/siralos-adapters/src/workspace/handle_mutation.rs`, for the tested
+native rename and no-clobber hard-link operations. It exposes private safe
+functions over `NtSetInformationFile` for ordinary `FileRenameInformation`
+(move to quarantine) and ordinary `FileLinkInformation` (class 11, exclusive
+install or restore), both with replacement disabled. The caller supplies the
+retained source and authorized parent directory handles plus one validated
+relative leaf; raw handles and the variable-length records stay internal.
+
+The existing pinned `windows-sys` version gains only the
+`Wdk_Storage_FileSystem` and `Win32_System_IO` features needed by those
+declarations. There is no bypass-access-check class, no other information
+class, no unrelated call surface, no new dependency version, and no workspace
+lint relaxation. The module is declared for Windows tests only until a scoped
+caller is integrated; the production scoped Edit route remains unavailable
+pending real Host path-grant, exact-approval, checkpoint, and recovery
+verification. The architecture check permits exactly `handle_dir.rs` and
+`handle_mutation.rs`, both Windows-only, with the existing crate lint limit,
+exact path checks, and a `SAFETY:` note per unsafe block.

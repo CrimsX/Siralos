@@ -157,18 +157,24 @@ reconciliation file-state reads resolve the canonical parent inside the
 workspace and fail closed (`sha256: null`) on any escape, exactly like a
 linked target.
 
-One exception to the workspace-wide unsafe prohibition is accepted for the
-same guarantee: [ADR 0041](docs/adr/0041-adapter-scoped-unsafe-waiver.md)
-permits a single audited, Windows-only file in `siralos-adapters` to call
-`GetFileInformationByHandleEx`, so a directory listing can be enumerated from
-an already-authorized handle instead of a reconstructed pathname. The workspace
-lint stays `forbid`, the exception is one file at `deny`, and the architecture
-check enforces the crate, the value, the path, the Windows gate, and a `SAFETY:`
-note per unsafe block. The handle-bound read, listing, and search adapters are
-the Windows production surface for the one-run scoped session started by
+Two audited exceptions to the workspace-wide unsafe prohibition are accepted
+for the same guarantee: [ADR 0041](docs/adr/0041-adapter-scoped-unsafe-waiver.md)
+permits exactly two Windows-only files in `siralos-adapters`.
+`workspace/handle_dir.rs` calls `GetFileInformationByHandleEx`, so a directory
+listing can be enumerated from an already-authorized handle instead of a
+reconstructed pathname. The Windows-test-gated `workspace/handle_mutation.rs`
+calls `NtSetInformationFile` with ordinary `FileRenameInformation` and
+`FileLinkInformation` (replacement disabled) for the tested held-file
+rename-to-quarantine and no-clobber link primitives. The workspace lint stays
+`forbid`, each file is at `deny`, and the architecture check enforces the
+crate, the value, the exact paths, the Windows gate, and a `SAFETY:` note per
+unsafe block. The handle-bound read, listing, and search adapters are the
+Windows production surface for the one-run scoped session started by
 `siralos --permissions` or by `/permissions` inside the interactive TUI;
 ordinary launches keep the name-based read routes and the limits described
-above.
+above. The mutation adapter has no production scoped Edit caller yet, so
+product scoped Edit remains unavailable pending Host path-grant,
+exact-approval, checkpoint, and recovery integration.
 
 ## Instructions, knowledge, and security authority (ADR 0017)
 
@@ -497,16 +503,20 @@ No general shell, arbitrary executable runner, writable command execution, packa
 The Rust candidate implementation inherits the security contract of this
 document. Its foundation additionally enforces, mechanically:
 
-- **Unsafe Rust is forbidden, with one accepted exception.** The workspace lint
+- **Unsafe Rust is forbidden, with two accepted exceptions.** The workspace lint
   (`unsafe_code = "forbid"`) and the architecture check
   (`npm run check:rust`) reject `unsafe` code. `siralos-adapters` restates the
-  workspace lint table with `unsafe_code = "deny"`, and exactly one Windows-only
-  file (`workspace/handle_dir.rs`) may carry
-  `#[allow(unsafe_code)]` for the `GetFileInformationByHandleEx` enumeration
-  call — see [ADR 0041](docs/adr/0041-adapter-scoped-unsafe-waiver.md). The check
-  enforces the crate, the value, the exact path, the Windows gate, a `SAFETY:`
-  note per unsafe block, and that no other crate weakens the workspace posture.
-  Any further exception requires an evidenced requirement and the isolation/
+  workspace lint table with `unsafe_code = "deny"`, and exactly two Windows-only
+  files may carry `#[allow(unsafe_code)]`: `workspace/handle_dir.rs` for the
+  `GetFileInformationByHandleEx` enumeration call, and the Windows-test-gated
+  `workspace/handle_mutation.rs` for the ordinary `FileRenameInformation` and
+  `FileLinkInformation` rename/link primitives with replacement disabled — see
+  [ADR 0041](docs/adr/0041-adapter-scoped-unsafe-waiver.md). The check enforces
+  the crate, the value, the exact paths, the Windows gate, a `SAFETY:` note per
+  unsafe block, and that no other crate weakens the workspace posture. The
+  product scoped Edit route remains unavailable pending Host path-grant,
+  exact-approval, checkpoint, and recovery integration. Any further exception
+  requires an evidenced requirement and the isolation/
   documentation/testing/benchmarking protocol in
   `docs/development/RUST_STYLE.md`.
 - **No UTF-8 assumption for filesystem identity.** Paths stay in

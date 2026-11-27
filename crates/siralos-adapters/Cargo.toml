@@ -69,11 +69,14 @@ cap-fs-ext = "=4.0.2"
 cap-primitives = "=4.0.2"
 # Handle-to-name query for the name verification the scoped tools perform.
 winx = "=0.36.4"
-# The one Win32 enumeration call ADR 0041 permits in the waiver file
-# (`workspace/handle_dir.rs`).
+# The two audited ADR 0041 Windows adapter files: handle-based directory
+# enumeration (`workspace/handle_dir.rs`) and the tested native rename/link
+# primitive (`workspace/handle_mutation.rs`).
 windows-sys = { version = "=0.61.2", features = [
     "Win32_Foundation",
     "Win32_Storage_FileSystem",
+    "Win32_System_IO",
+    "Wdk_Storage_FileSystem",
 ] }
 
 [features]
@@ -85,9 +88,12 @@ differential-harness = []
 [lints.rust]
 # ADR 0041: Cargo cannot mix `lints.workspace = true` with an override, so this
 # crate restates the workspace lint table by hand and lowers `unsafe_code` from
-# the workspace's `forbid` to `deny` for the one audited Windows-only file
-# (`workspace/handle_dir.rs`). The architecture check compares this table to the
-# workspace one and refuses both drift and any extra lint.
+# the workspace's `forbid` to `deny` for the two audited Windows-only files:
+# `workspace/handle_dir.rs` (enumeration) and the Windows-test-gated
+# `workspace/handle_mutation.rs` (ordinary rename/link primitives). The
+# architecture check compares this table to the workspace one, refuses both
+# drift and any extra lint, and enforces those exact paths. Product scoped Edit
+# remains unavailable pending Host integration.
 missing_docs = "deny"
 unsafe_code = "deny"
 
