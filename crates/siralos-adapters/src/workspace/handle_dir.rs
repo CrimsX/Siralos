@@ -8,10 +8,10 @@
 //! (`cap-primitives-4.0.2/src/windows/fs/read_dir_inner.rs:21-30`; 4.0.3 is
 //! identical). That is a name route, not a handle route.
 //!
-//! This module is the one audited unsafe file ADR 0041 permits. It exposes a
-//! SAFE, private surface: it enumerates the directory a caller already opened
-//! and returns owned entry records. No pathname is reconstructed, reopened, or
-//! re-checked here.
+//! This module is the enumeration half of ADR 0041's two audited unsafe files.
+//! It exposes a SAFE, private surface: it enumerates the directory a caller
+//! already opened and returns owned entry records. No pathname is
+//! reconstructed, reopened, or re-checked here.
 //!
 //! The only unsafe operation is the Win32 query itself; the record bytes are
 //! copied into a plain byte buffer and every field is decoded with safe
