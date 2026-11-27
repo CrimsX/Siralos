@@ -31,6 +31,7 @@ use std::rc::Rc;
 use serde_json::Value;
 
 use crate::identity::sha256_hex;
+use crate::provider::{CancellationSignal, ToolExecutionResult};
 
 /// One validated 64-character hexadecimal SHA-256 action digest.
 ///
@@ -168,6 +169,33 @@ pub fn action_digest(
     };
     let hex = sha256_hex(
         format!("{tool_name}\n{revision}\n{canonical_input}").as_bytes(),
+    );
+    ActionDigest::parse(&hex)
+        .expect("sha256_hex always yields 64 lowercase hex characters")
+}
+
+/// Compute the digest a prepared action approval binds.
+///
+/// The preimage is domain-separated from [`action_digest`] and adds
+/// the exact [`PreparedAction::binding`] text. A legacy approval for
+/// the same tool name, input, and revision therefore never matches a
+/// prepared action, and two different preparations of the same input
+/// produce different digests.
+pub fn prepared_action_digest(
+    tool_name: &str,
+    canonical_input: &str,
+    task_revision: Option<u64>,
+    prepared_binding: &str,
+) -> ActionDigest {
+    let revision = match task_revision {
+        Some(revision) => revision.to_string(),
+        None => "none".to_owned(),
+    };
+    let hex = sha256_hex(
+        format!(
+            "siralos.tool.prepared-approval.v1\n{tool_name}\n{revision}\n{canonical_input}\n{prepared_binding}"
+        )
+        .as_bytes(),
     );
     ActionDigest::parse(&hex)
         .expect("sha256_hex always yields 64 lowercase hex characters")
@@ -346,6 +374,51 @@ pub enum ApprovalVerdict {
     Deny,
 }
 
+/// One immutable action prepared by a Tool for exact approval.
+///
+/// A Tool opts into prepared approval by returning this value from
+/// [`Tool::prepare_approval`]. The Host owns the value from
+/// preparation until execution. If the call is denied, cancelled,
+/// fails a review recheck, or panics, dropping the value releases
+/// whatever it holds; implementations that retain handles or staging
+/// state must release it in `Drop`.
+///
+/// [`Tool::prepare_approval`]:
+///     crate::tool::registry::Tool::prepare_approval
+pub trait PreparedAction {
+    /// The exact reviewable preview for this prepared state.
+    fn preview(&self) -> ApprovalPreview;
+
+    /// Canonical immutable binding material for the action digest.
+    ///
+    /// The value must describe the exact prepared state, including
+    /// the resource identity and its before/after content digests
+    /// where applicable. It must stay stable for the value's lifetime.
+    fn binding(&self) -> String;
+
+    /// Execute exactly once, consuming the preparation.
+    fn execute(
+        self: Box<Self>,
+        cancellation: CancellationSignal<'_>,
+    ) -> ToolExecutionResult;
+}
+
+/// What a Tool's opt-in preparation hook returned.
+#[derive(Default)]
+pub enum ApprovalPreparation {
+    /// This call uses the Tool's legacy
+    /// [`approval_preview`](crate::tool::registry::Tool::approval_preview)
+    /// path and legacy action digest.
+    #[default]
+    Unprepared,
+    /// This call prepared an immutable action that must be bound into
+    /// its one-time approval digest before any approval lookup.
+    Prepared(Box<dyn PreparedAction>),
+    /// Preparation was attempted and refused. The Host denies the call
+    /// without falling back to the legacy preview and without execution.
+    Refused(String),
+}
+
 /// Shared resolver behavior: prompt synchronously for one request,
 /// return its verdict.
 type ResolverFn = dyn FnMut(&ApprovalRequest) -> ApprovalVerdict;
@@ -391,7 +464,7 @@ impl std::fmt::Debug for SharedApprovalResolver {
 mod tests {
     use super::{
         ActionApproval, ActionApprovals, ActionDigest, action_digest,
-        canonical_input_json,
+        canonical_input_json, prepared_action_digest,
     };
     use serde_json::json;
 
@@ -452,6 +525,45 @@ mod tests {
         assert_ne!(
             digest,
             digest_for("write", &json!({"path": "a.txt", "content": "y"}))
+        );
+        assert_eq!(
+            digest.as_str(),
+            "fc28d8c9e1394c8e5f894a14acf1e010dd3f44890094c0f16da0203a91618033",
+            "the legacy digest preimage and value stay unchanged"
+        );
+    }
+
+    #[test]
+    fn prepared_digest_binds_the_exact_preparation_and_not_the_legacy_input() {
+        let input = json!({"path": "a.txt", "content": "x"});
+        let canonical = canonical_input_json(&input);
+        let legacy = action_digest("edit", &canonical, Some(7));
+        let first = prepared_action_digest(
+            "edit",
+            &canonical,
+            Some(7),
+            "identity=file-1\nbefore=aa\nafter=bb",
+        );
+        let second = prepared_action_digest(
+            "edit",
+            &canonical,
+            Some(7),
+            "identity=file-1\nbefore=aa\nafter=cc",
+        );
+        assert_ne!(first, legacy);
+        assert_ne!(first, second);
+        assert_eq!(
+            first,
+            prepared_action_digest(
+                "edit",
+                &canonical,
+                Some(7),
+                "identity=file-1\nbefore=aa\nafter=bb",
+            )
+        );
+        assert_ne!(
+            first,
+            prepared_action_digest("edit", &canonical, Some(8), "")
         );
     }
 

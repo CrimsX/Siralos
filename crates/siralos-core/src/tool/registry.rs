@@ -16,7 +16,7 @@ use serde_json::Value;
 use crate::provider::{
     CancellationSignal, ToolDefinition, ToolExecutionResult,
 };
-use crate::tool::approval::ApprovalPreview;
+use crate::tool::approval::{ApprovalPreparation, ApprovalPreview};
 use crate::tool::capability::CapabilityId;
 
 /// One generic callable Tool.
@@ -54,6 +54,25 @@ pub trait Tool {
     /// `None` (plain tools are never approval-gated).
     fn approval_preview(&self, _input: &Value) -> Option<ApprovalPreview> {
         None
+    }
+
+    /// Prepare one immutable action for exact approval.
+    ///
+    /// The default is [`ApprovalPreparation::Unprepared`]: the call
+    /// keeps the legacy preview and action digest. A trusted Tool that
+    /// needs to bind exact prepared state (for example a scoped Edit
+    /// with a held file identity and before/after digests) returns
+    /// [`ApprovalPreparation::Prepared`] instead. Preparation runs once
+    /// after capability permission and before any approval lookup; the
+    /// prepared binding is included in the one-time action digest.
+    /// [`ApprovalPreparation::Refused`] denies the call without falling
+    /// back to the legacy preview or executing the Tool.
+    fn prepare_approval(
+        &self,
+        _input: &Value,
+        _cancellation: CancellationSignal<'_>,
+    ) -> ApprovalPreparation {
+        ApprovalPreparation::Unprepared
     }
 
     /// Execute one call under the current Host authorization.

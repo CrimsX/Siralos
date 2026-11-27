@@ -5,18 +5,21 @@
 //! Exact message/order assertions are intentional: the frozen contract
 //! is observable behavior, not `is_ok()` shape.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::collections::VecDeque;
 use std::rc::Rc;
 
 use serde_json::{Value, json};
 
 use crate::provider::{
-    ConversationItem, ModelEvent, ModelProvider, ModelRequest, ProviderEvent,
-    ToolCallInput, ToolDefinition, ToolExecutionResult,
+    CancellationSignal, ConversationItem, ModelEvent, ModelProvider,
+    ModelRequest, ProviderEvent, ToolCallInput, ToolDefinition,
+    ToolExecutionResult,
 };
 use crate::tool::approval::{
-    ActionApproval, ActionApprovals, ApprovalPreview, ApprovalVerdict,
-    SharedApprovalResolver, action_digest, canonical_input_json,
+    ActionApproval, ActionApprovals, ApprovalPreparation, ApprovalPreview,
+    ApprovalRequest, ApprovalVerdict, PreparedAction, SharedApprovalResolver,
+    action_digest, canonical_input_json, prepared_action_digest,
 };
 use crate::tool::capability::CapabilityId;
 use crate::tool::events::ToolLoopEvent;
@@ -1271,4 +1274,596 @@ fn hook_approval_is_one_time_per_dispatch() {
     run_to_end(&mut app);
     assert_eq!(calls.get(), 2, "each dispatch executes on its own approval");
     assert_eq!(prompts.get(), 2, "each dispatch prompts exactly once");
+}
+
+#[derive(Clone, Default)]
+struct PreparedStubState {
+    prepares: Rc<Cell<usize>>,
+    executions: Rc<Cell<usize>>,
+    releases: Rc<Cell<usize>>,
+    unprepared_executions: Rc<Cell<usize>>,
+    bindings: Rc<RefCell<VecDeque<String>>>,
+    active_binding: Rc<RefCell<String>>,
+    fail_prepare: Rc<Cell<bool>>,
+    panic_preview: Rc<Cell<bool>>,
+}
+
+impl PreparedStubState {
+    fn with_bindings(
+        bindings: impl IntoIterator<Item = &'static str>,
+    ) -> Self {
+        let state = Self::default();
+        state
+            .bindings
+            .borrow_mut()
+            .extend(bindings.into_iter().map(str::to_owned));
+        state
+    }
+
+    fn advance_binding(&self) {
+        let next = self.bindings.borrow_mut().pop_front();
+        let mut active = self.active_binding.borrow_mut();
+        if let Some(next) = next {
+            *active = next;
+        } else if active.is_empty() {
+            *active = "binding-default".to_owned();
+        }
+    }
+}
+
+struct PreparedReleaseGuard {
+    releases: Rc<Cell<usize>>,
+}
+
+impl Drop for PreparedReleaseGuard {
+    fn drop(&mut self) {
+        self.releases.set(self.releases.get() + 1);
+    }
+}
+
+struct PreparedStubAction {
+    state: PreparedStubState,
+    binding: Rc<RefCell<String>>,
+    _release: PreparedReleaseGuard,
+}
+
+impl PreparedAction for PreparedStubAction {
+    fn preview(&self) -> ApprovalPreview {
+        if self.state.panic_preview.get() {
+            panic!("prepared fixture preview panic");
+        }
+        ApprovalPreview {
+            title: "prepared.tool preview".to_owned(),
+            lines: vec![format!("binding: {}", self.binding.borrow())],
+        }
+    }
+
+    fn binding(&self) -> String {
+        self.binding.borrow().clone()
+    }
+
+    fn execute(
+        self: Box<Self>,
+        _cancellation: CancellationSignal<'_>,
+    ) -> ToolExecutionResult {
+        self.state.executions.set(self.state.executions.get() + 1);
+        success_result()
+    }
+}
+
+struct PreparedStubTool {
+    state: PreparedStubState,
+}
+
+impl PreparedStubTool {
+    fn new(state: PreparedStubState) -> Self {
+        Self { state }
+    }
+}
+
+impl Tool for PreparedStubTool {
+    fn definition(&self) -> ToolDefinition {
+        ToolDefinition {
+            name: "prepared.tool".to_owned(),
+            description: "prepared approval stub".to_owned(),
+            input_schema: json!({}),
+        }
+    }
+
+    fn capability(&self) -> &CapabilityId {
+        static_workspace_read()
+    }
+
+    fn requires_approval(&self) -> bool {
+        true
+    }
+
+    fn approval_preview(&self, _input: &Value) -> Option<ApprovalPreview> {
+        Some(ApprovalPreview {
+            title: "legacy preview must not be used".to_owned(),
+            lines: vec!["legacy preview line".to_owned()],
+        })
+    }
+
+    fn prepare_approval(
+        &self,
+        _input: &Value,
+        _cancellation: CancellationSignal<'_>,
+    ) -> ApprovalPreparation {
+        self.state.prepares.set(self.state.prepares.get() + 1);
+        if self.state.fail_prepare.get() {
+            let release =
+                PreparedReleaseGuard { releases: self.state.releases.clone() };
+            drop(release);
+            return ApprovalPreparation::Refused(
+                "prepared fixture could not hold its target".to_owned(),
+            );
+        }
+        self.state.advance_binding();
+        ApprovalPreparation::Prepared(Box::new(PreparedStubAction {
+            state: self.state.clone(),
+            binding: self.state.active_binding.clone(),
+            _release: PreparedReleaseGuard {
+                releases: self.state.releases.clone(),
+            },
+        }))
+    }
+
+    fn execute(
+        &self,
+        _input: &Value,
+        _cancellation: CancellationSignal<'_>,
+    ) -> ToolExecutionResult {
+        self.state
+            .unprepared_executions
+            .set(self.state.unprepared_executions.get() + 1);
+        success_result()
+    }
+}
+
+fn prepared_turns(input: Value, call_ids: &[&str]) -> Vec<Vec<ProviderEvent>> {
+    let mut turns: Vec<Vec<ProviderEvent>> = call_ids
+        .iter()
+        .map(|call_id| {
+            vec![
+                tool_call(call_id, "prepared.tool", input.clone()),
+                completed(),
+            ]
+        })
+        .collect();
+    turns.push(vec![text("done"), completed()]);
+    turns
+}
+
+#[test]
+fn prepared_permission_denial_precedes_preparation() {
+    let state = PreparedStubState::with_bindings(["binding-a"]);
+    let tool = PreparedStubTool::new(state.clone());
+    let registry = registry(vec![boxed(tool)]);
+    let provider = TurnScriptProvider::new(prepared_turns(
+        json!({"path": "a.txt"}),
+        &["c1"],
+    ));
+    let policy = PermissionPolicy::from_rules([PolicyRule {
+        capability: capability("workspace.read"),
+        rule: PermissionRule::Deny,
+    }]);
+    let mut app =
+        SiralosApplication::new(&provider, &registry, policy, None, None);
+    let prompts = Rc::new(Cell::new(0));
+    let prompts_moved = prompts.clone();
+    app.set_approval_resolver(SharedApprovalResolver::new(move |_| {
+        prompts_moved.set(prompts_moved.get() + 1);
+        ApprovalVerdict::Approve
+    }))
+    .unwrap();
+    app.send_prompt("hello".to_owned()).unwrap();
+    run_to_end(&mut app);
+
+    assert_eq!(state.prepares.get(), 0);
+    assert_eq!(state.executions.get(), 0);
+    assert_eq!(state.releases.get(), 0);
+    assert_eq!(state.unprepared_executions.get(), 0);
+    assert_eq!(prompts.get(), 0);
+    assert!(matches!(
+        result_in_history(app.history(), "c1"),
+        Some(ToolExecutionResult::Denied { message })
+            if message.contains("denied by policy")
+    ));
+}
+
+#[test]
+fn prepared_same_input_with_different_bindings_never_cross_authorizes() {
+    // B runs first while A's pregrant is still live: B must refuse and
+    // leave the ledger untouched. A then accepts that exact pregrant.
+    let state = PreparedStubState::with_bindings(["binding-b", "binding-a"]);
+    let input = json!({"path": "a.txt"});
+    let canonical = canonical_input_json(&input);
+    let digest_a =
+        prepared_action_digest("prepared.tool", &canonical, None, "binding-a");
+    let digest_b =
+        prepared_action_digest("prepared.tool", &canonical, None, "binding-b");
+    assert_ne!(digest_a, digest_b);
+    let approvals = ActionApprovals::new().into_shared();
+    approvals.approve(
+        ActionApproval::new("prepared.tool", digest_a, None).unwrap(),
+    );
+    let tool = PreparedStubTool::new(state.clone());
+    let registry = registry(vec![boxed(tool)]);
+    let provider =
+        TurnScriptProvider::new(prepared_turns(input, &["c1", "c2"]));
+    let mut app = SiralosApplication::new(
+        &provider,
+        &registry,
+        ask_policy(),
+        None,
+        None,
+    )
+    .with_action_approvals(approvals.clone());
+    app.send_prompt("hello".to_owned()).unwrap();
+    run_to_end(&mut app);
+
+    assert_eq!(state.prepares.get(), 2);
+    assert_eq!(state.executions.get(), 1);
+    assert_eq!(state.releases.get(), 2);
+    assert_eq!(state.unprepared_executions.get(), 0);
+    assert!(matches!(
+        result_in_history(app.history(), "c1"),
+        Some(ToolExecutionResult::Denied { message })
+            if message.contains("no matching approval was recorded")
+    ));
+    assert!(matches!(
+        result_in_history(app.history(), "c2"),
+        Some(ToolExecutionResult::Success { .. })
+    ));
+    assert!(approvals.is_empty(), "A's grant was consumed by A");
+}
+
+#[test]
+fn prepared_legacy_approval_does_not_authorize_prepared_state() {
+    let state = PreparedStubState::with_bindings(["binding-a"]);
+    let input = json!({"path": "a.txt"});
+    let legacy =
+        action_digest("prepared.tool", &canonical_input_json(&input), None);
+    let approvals = ActionApprovals::new().into_shared();
+    approvals
+        .approve(ActionApproval::new("prepared.tool", legacy, None).unwrap());
+    let tool = PreparedStubTool::new(state.clone());
+    let registry = registry(vec![boxed(tool)]);
+    let provider = TurnScriptProvider::new(prepared_turns(input, &["c1"]));
+    let mut app = SiralosApplication::new(
+        &provider,
+        &registry,
+        ask_policy(),
+        None,
+        None,
+    )
+    .with_action_approvals(approvals.clone());
+    app.send_prompt("hello".to_owned()).unwrap();
+    run_to_end(&mut app);
+
+    assert_eq!(state.prepares.get(), 1);
+    assert_eq!(state.executions.get(), 0);
+    assert_eq!(state.releases.get(), 1);
+    assert_eq!(state.unprepared_executions.get(), 0);
+    assert!(matches!(
+        result_in_history(app.history(), "c1"),
+        Some(ToolExecutionResult::Denied { message })
+            if message.contains("no matching approval was recorded")
+    ));
+    assert_eq!(approvals.len(), 1, "the legacy record was not consumed");
+}
+
+#[test]
+fn prepared_reviewer_denial_releases_without_effect() {
+    let state = PreparedStubState::with_bindings(["binding-a"]);
+    let tool = PreparedStubTool::new(state.clone());
+    let registry = registry(vec![boxed(tool)]);
+    let provider = TurnScriptProvider::new(prepared_turns(
+        json!({"path": "a.txt"}),
+        &["c1"],
+    ));
+    let approvals = ActionApprovals::new().into_shared();
+    let mut app = SiralosApplication::new(
+        &provider,
+        &registry,
+        ask_policy(),
+        None,
+        None,
+    )
+    .with_action_approvals(approvals.clone());
+    let prompts = Rc::new(Cell::new(0));
+    let prompts_moved = prompts.clone();
+    app.set_approval_resolver(SharedApprovalResolver::new(move |_| {
+        prompts_moved.set(prompts_moved.get() + 1);
+        ApprovalVerdict::Deny
+    }))
+    .unwrap();
+    app.send_prompt("hello".to_owned()).unwrap();
+    run_to_end(&mut app);
+
+    assert_eq!(state.prepares.get(), 1);
+    assert_eq!(state.executions.get(), 0);
+    assert_eq!(state.releases.get(), 1);
+    assert_eq!(state.unprepared_executions.get(), 0);
+    assert_eq!(prompts.get(), 1);
+    assert!(matches!(
+        result_in_history(app.history(), "c1"),
+        Some(ToolExecutionResult::Denied { message })
+            if message.contains("the host denied the request")
+    ));
+    assert!(approvals.is_empty());
+}
+
+#[test]
+fn prepared_failure_denies_without_prompt_or_effect() {
+    let state = PreparedStubState::with_bindings(["binding-a"]);
+    state.fail_prepare.set(true);
+    let tool = PreparedStubTool::new(state.clone());
+    let registry = registry(vec![boxed(tool)]);
+    let provider = TurnScriptProvider::new(prepared_turns(
+        json!({"path": "a.txt"}),
+        &["c1"],
+    ));
+    let approvals = ActionApprovals::new().into_shared();
+    let mut app = SiralosApplication::new(
+        &provider,
+        &registry,
+        ask_policy(),
+        None,
+        None,
+    )
+    .with_action_approvals(approvals.clone());
+    let prompts = Rc::new(Cell::new(0));
+    let prompts_moved = prompts.clone();
+    app.set_approval_resolver(SharedApprovalResolver::new(move |_| {
+        prompts_moved.set(prompts_moved.get() + 1);
+        ApprovalVerdict::Approve
+    }))
+    .unwrap();
+    app.send_prompt("hello".to_owned()).unwrap();
+    run_to_end(&mut app);
+
+    assert_eq!(state.prepares.get(), 1);
+    assert_eq!(state.executions.get(), 0);
+    assert_eq!(state.releases.get(), 1);
+    assert_eq!(state.unprepared_executions.get(), 0);
+    assert_eq!(prompts.get(), 0, "failed preparation never prompts");
+    assert!(matches!(
+        result_in_history(app.history(), "c1"),
+        Some(ToolExecutionResult::Denied { message })
+            if message.contains("could not prepare an exact action")
+    ));
+    assert!(approvals.is_empty());
+}
+
+#[test]
+fn prepared_changed_during_review_denies_and_releases() {
+    let state = PreparedStubState::with_bindings(["binding-a"]);
+    let tool = PreparedStubTool::new(state.clone());
+    let registry = registry(vec![boxed(tool)]);
+    let provider = TurnScriptProvider::new(prepared_turns(
+        json!({"path": "a.txt"}),
+        &["c1"],
+    ));
+    let approvals = ActionApprovals::new().into_shared();
+    let mut app = SiralosApplication::new(
+        &provider,
+        &registry,
+        ask_policy(),
+        None,
+        None,
+    )
+    .with_action_approvals(approvals.clone());
+    let prompts = Rc::new(Cell::new(0));
+    let prompts_moved = prompts.clone();
+    let resolver_state = state.clone();
+    app.set_approval_resolver(SharedApprovalResolver::new(move |_| {
+        prompts_moved.set(prompts_moved.get() + 1);
+        *resolver_state.active_binding.borrow_mut() = "binding-b".to_owned();
+        ApprovalVerdict::Approve
+    }))
+    .unwrap();
+    app.send_prompt("hello".to_owned()).unwrap();
+    run_to_end(&mut app);
+
+    assert_eq!(state.prepares.get(), 1);
+    assert_eq!(state.executions.get(), 0);
+    assert_eq!(state.releases.get(), 1);
+    assert_eq!(state.unprepared_executions.get(), 0);
+    assert_eq!(prompts.get(), 1);
+    assert!(matches!(
+        result_in_history(app.history(), "c1"),
+        Some(ToolExecutionResult::Denied { message })
+            if message.contains("prepared action changed before execution")
+    ));
+    assert!(approvals.is_empty());
+}
+
+#[test]
+fn prepared_resolver_approval_executes_exactly_once() {
+    let state = PreparedStubState::with_bindings(["binding-a"]);
+    let tool = PreparedStubTool::new(state.clone());
+    let registry = registry(vec![boxed(tool)]);
+    let provider = TurnScriptProvider::new(prepared_turns(
+        json!({"path": "a.txt"}),
+        &["c1"],
+    ));
+    let approvals = ActionApprovals::new().into_shared();
+    let mut app = SiralosApplication::new(
+        &provider,
+        &registry,
+        ask_policy(),
+        None,
+        None,
+    )
+    .with_action_approvals(approvals.clone());
+    let prompts = Rc::new(Cell::new(0));
+    let prompts_moved = prompts.clone();
+    let seen: Rc<RefCell<Vec<ApprovalRequest>>> =
+        Rc::new(RefCell::new(Vec::new()));
+    let seen_moved = seen.clone();
+    app.set_approval_resolver(SharedApprovalResolver::new(move |request| {
+        prompts_moved.set(prompts_moved.get() + 1);
+        seen_moved.borrow_mut().push(request.clone());
+        ApprovalVerdict::Approve
+    }))
+    .unwrap();
+    app.send_prompt("hello".to_owned()).unwrap();
+    run_to_end(&mut app);
+
+    assert_eq!(state.prepares.get(), 1);
+    assert_eq!(state.executions.get(), 1);
+    assert_eq!(state.releases.get(), 1);
+    assert_eq!(state.unprepared_executions.get(), 0);
+    assert_eq!(prompts.get(), 1);
+    let seen = seen.borrow();
+    assert_eq!(seen.len(), 1);
+    assert_eq!(seen[0].tool_name, "prepared.tool");
+    assert_eq!(
+        seen[0].preview,
+        ApprovalPreview {
+            title: "prepared.tool preview".to_owned(),
+            lines: vec!["binding: binding-a".to_owned()],
+        },
+        "the reviewer sees the prepared preview, not the legacy one"
+    );
+    assert!(matches!(
+        result_in_history(app.history(), "c1"),
+        Some(ToolExecutionResult::Success { .. })
+    ));
+    assert!(approvals.is_empty(), "the grant was consumed");
+}
+
+#[test]
+fn prepared_missing_binding_denies_without_prompt_or_effect() {
+    let state = PreparedStubState::with_bindings([""]);
+    let tool = PreparedStubTool::new(state.clone());
+    let registry = registry(vec![boxed(tool)]);
+    let provider = TurnScriptProvider::new(prepared_turns(
+        json!({"path": "a.txt"}),
+        &["c1"],
+    ));
+    let approvals = ActionApprovals::new().into_shared();
+    let mut app = SiralosApplication::new(
+        &provider,
+        &registry,
+        ask_policy(),
+        None,
+        None,
+    )
+    .with_action_approvals(approvals.clone());
+    let prompts = Rc::new(Cell::new(0));
+    let prompts_moved = prompts.clone();
+    app.set_approval_resolver(SharedApprovalResolver::new(move |_| {
+        prompts_moved.set(prompts_moved.get() + 1);
+        ApprovalVerdict::Approve
+    }))
+    .unwrap();
+    app.send_prompt("hello".to_owned()).unwrap();
+    run_to_end(&mut app);
+
+    assert_eq!(state.prepares.get(), 1);
+    assert_eq!(state.executions.get(), 0);
+    assert_eq!(state.releases.get(), 1);
+    assert_eq!(state.unprepared_executions.get(), 0);
+    assert_eq!(prompts.get(), 0, "an unbound preparation never prompts");
+    assert!(matches!(
+        result_in_history(app.history(), "c1"),
+        Some(ToolExecutionResult::Denied { message })
+            if message.contains("did not provide an exact binding")
+    ));
+    assert!(approvals.is_empty());
+}
+
+#[test]
+fn prepared_cancellation_during_review_releases_without_effect() {
+    let state = PreparedStubState::with_bindings(["binding-a"]);
+    let tool = PreparedStubTool::new(state.clone());
+    let registry = registry(vec![boxed(tool)]);
+    let provider = TurnScriptProvider::new(prepared_turns(
+        json!({"path": "a.txt"}),
+        &["c1"],
+    ));
+    let approvals = ActionApprovals::new().into_shared();
+    let mut app = SiralosApplication::new(
+        &provider,
+        &registry,
+        ask_policy(),
+        None,
+        None,
+    )
+    .with_action_approvals(approvals.clone());
+    let cancel_flag =
+        std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    app.set_external_cancel_flag(cancel_flag.clone());
+    let resolver_flag = cancel_flag;
+    app.set_approval_resolver(SharedApprovalResolver::new(move |_| {
+        resolver_flag.store(true, std::sync::atomic::Ordering::Release);
+        // The real TUI resolver returns Deny when cancellation is set.
+        ApprovalVerdict::Deny
+    }))
+    .unwrap();
+    app.send_prompt("hello".to_owned()).unwrap();
+    let events = run_to_end(&mut app);
+
+    assert_eq!(state.prepares.get(), 1);
+    assert_eq!(state.executions.get(), 0);
+    assert_eq!(state.releases.get(), 1);
+    assert_eq!(state.unprepared_executions.get(), 0);
+    assert!(events.iter().any(|event| matches!(
+        event,
+        ToolLoopEvent::ToolCancelled { call_id, .. } if call_id == "c1"
+    )));
+    assert!(matches!(
+        result_in_history(app.history(), "c1"),
+        Some(ToolExecutionResult::Cancelled { message })
+            if message == "The prepared action was cancelled before execution."
+    ));
+    assert!(approvals.is_empty());
+}
+
+#[test]
+fn prepared_review_read_panic_pairs_generic_failed_result_without_execution() {
+    let state = PreparedStubState::with_bindings(["binding-a"]);
+    state.panic_preview.set(true);
+    let tool = PreparedStubTool::new(state.clone());
+    let registry = registry(vec![boxed(tool)]);
+    let provider = TurnScriptProvider::new(prepared_turns(
+        json!({"path": "a.txt"}),
+        &["c1"],
+    ));
+    let mut app = SiralosApplication::new(
+        &provider,
+        &registry,
+        ask_policy(),
+        None,
+        None,
+    );
+    let prompts = Rc::new(Cell::new(0));
+    let prompts_moved = prompts.clone();
+    app.set_approval_resolver(SharedApprovalResolver::new(move |_| {
+        prompts_moved.set(prompts_moved.get() + 1);
+        ApprovalVerdict::Approve
+    }))
+    .unwrap();
+    app.send_prompt("hello".to_owned()).unwrap();
+    let events = run_to_end(&mut app);
+
+    assert_eq!(state.prepares.get(), 1);
+    assert_eq!(state.executions.get(), 0);
+    assert_eq!(state.releases.get(), 1);
+    assert_eq!(state.unprepared_executions.get(), 0);
+    assert_eq!(prompts.get(), 0);
+    assert!(events.iter().any(|event| matches!(
+        event,
+        ToolLoopEvent::ToolFailed { call_id, message, .. }
+            if call_id == "c1"
+                && message == "The provider failed with an unknown error."
+    )));
+    assert!(matches!(
+        result_in_history(app.history(), "c1"),
+        Some(ToolExecutionResult::Failed { message })
+            if message == "The provider failed with an unknown error."
+    ));
 }

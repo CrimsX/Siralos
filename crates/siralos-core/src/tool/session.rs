@@ -25,8 +25,10 @@ use crate::provider::{
     open_provider_turn,
 };
 use crate::tool::approval::{
-    ActionApproval, ApprovalRequest, ApprovalVerdict, SharedApprovalResolver,
+    ActionApproval, ActionDigest, ApprovalPreparation, ApprovalPreview,
+    ApprovalRequest, ApprovalVerdict, PreparedAction, SharedApprovalResolver,
     SharedApprovals, action_digest, canonical_input_json,
+    prepared_action_digest,
 };
 use crate::tool::budget::RoundBudget;
 use crate::tool::capability::CapabilityId;
@@ -85,6 +87,94 @@ fn unreviewable_denial(capability: &CapabilityId) -> String {
     )
 }
 
+/// Denial text for an approval-gated call whose exact action has no
+/// matching one-time grant.
+fn missing_approval_denial(capability: &CapabilityId) -> String {
+    format!(
+        "Capability {capability} requires a one-time host approval for this exact action; no matching approval was recorded, so the call was denied without execution."
+    )
+}
+
+/// Denial text for an approval-gated call the host reviewer declined.
+fn host_denied_denial(capability: &CapabilityId) -> String {
+    format!(
+        "Capability {capability} requires a one-time host approval for this exact action; the host denied the request, so the call was denied without execution."
+    )
+}
+
+/// Denial text for a prepared action whose preparation failed.
+fn preparation_refused_denial(
+    capability: &CapabilityId,
+    reason: &str,
+) -> String {
+    let reason = reason.trim();
+    if reason.is_empty() {
+        return format!(
+            "Capability {capability} could not prepare an exact action for approval; the call was denied without execution."
+        );
+    }
+    format!(
+        "Capability {capability} could not prepare an exact action for approval: {reason} The call was denied without execution."
+    )
+}
+
+/// Denial text for a prepared action that changed while under review.
+fn prepared_review_mismatch_denial(capability: &CapabilityId) -> String {
+    format!(
+        "Capability {capability} prepared action changed before execution; the call was denied without execution."
+    )
+}
+
+/// Denial text for a prepared action without an exact binding.
+fn prepared_missing_binding_denial(capability: &CapabilityId) -> String {
+    format!(
+        "Capability {capability} prepared action did not provide an exact binding; the call was denied without execution."
+    )
+}
+
+/// Exact cancellation text for an approved-or-pending prepared action.
+const PREPARED_CANCELLED_MESSAGE: &str =
+    "The prepared action was cancelled before execution.";
+
+/// The existing generic failed-tool outcome used for guarded panics.
+const GENERIC_TOOL_FAILURE_MESSAGE: &str =
+    "The provider failed with an unknown error.";
+
+/// Build the existing generic failed-tool outcome.
+fn generic_tool_failure() -> ToolExecutionResult {
+    ToolExecutionResult::Failed {
+        message: GENERIC_TOOL_FAILURE_MESSAGE.to_owned(),
+    }
+}
+
+/// Read both review-state fields under the same panic guard.
+///
+/// A panic in either new read becomes `Err(())`; the caller returns the
+/// generic failed outcome and drops the prepared value it still owns.
+fn read_prepared_review_state(
+    prepared: &dyn PreparedAction,
+) -> Result<(ApprovalPreview, String), ()> {
+    let preview = catch_unwind(AssertUnwindSafe(|| prepared.preview()))
+        .map_err(|_| ())?;
+    let binding = catch_unwind(AssertUnwindSafe(|| prepared.binding()))
+        .map_err(|_| ())?;
+    Ok((preview, binding))
+}
+
+/// Outcome of the per-action approval gate for one dispatch.
+enum ApprovalGate {
+    /// Legacy path: invoke the Tool's normal `execute`.
+    Execute,
+    /// Exact prepared action: invoke the preparation instead.
+    Prepared(Box<dyn PreparedAction>),
+    /// Deny with the exact Host message.
+    Denied(String),
+    /// Stop with the exact Host cancellation message.
+    Cancelled(String),
+    /// Stop with the existing generic failed-tool outcome.
+    Failed,
+}
+
 /// Host Tool-call executor: the exact per-call authorization gate order
 /// plus guarded `Tool::execute`.
 #[derive(Clone)]
@@ -126,24 +216,52 @@ impl HostToolExecutor<'_> {
 
     /// The per-action approval gate for one `requires_approval` call.
     ///
-    /// Returns `None` when execution may proceed, or the exact denial
-    /// message when it may not (the caller pairs it with the already
-    /// emitted `ToolStarted`). Order: recorded approval first, then
-    /// the synchronous resolver (which mints at most one approval for
-    /// the exact computed digest), then denial. A tool without a
-    /// reviewable preview cannot be presented and is denied without
-    /// consulting any resolver.
-    ///
-    /// Denial wording distinguishes the three refusals: nothing was
-    /// recorded and nobody was asked (`missing`), the host was asked
-    /// and denied (`denied`), and the action could not be presented
-    /// at all (`unreviewable`).
+    /// The Tool's opt-in preparation hook decides which path runs. The
+    /// default `Unprepared` path keeps the legacy order: recorded
+    /// approval first, then the synchronous resolver, then denial.
+    /// A `Prepared` path prepares once before any approval lookup, binds
+    /// the exact preparation into the digest, and fails closed without
+    /// executing when preparation is refused, the reviewer declines, a
+    /// recheck changes, or cancellation arrives. Dropping the prepared
+    /// value on every refusal releases whatever it holds.
     fn approval_gate(
         &mut self,
         tool: &dyn Tool,
         capability: &CapabilityId,
         call: ExecutableToolCall<'_>,
-    ) -> Option<String> {
+        cancellation: crate::provider::CancellationSignal<'_>,
+    ) -> ApprovalGate {
+        let preparation = match catch_unwind(AssertUnwindSafe(|| {
+            tool.prepare_approval(call.input, cancellation)
+        })) {
+            Ok(preparation) => preparation,
+            Err(_) => return ApprovalGate::Failed,
+        };
+        match preparation {
+            ApprovalPreparation::Unprepared => {
+                self.legacy_approval_gate(tool, capability, call)
+            }
+            ApprovalPreparation::Prepared(prepared) => self
+                .prepared_approval_gate(
+                    capability,
+                    call,
+                    prepared,
+                    cancellation,
+                ),
+            ApprovalPreparation::Refused(reason) => ApprovalGate::Denied(
+                preparation_refused_denial(capability, &reason),
+            ),
+        }
+    }
+
+    /// The unchanged legacy approval path for tools without prepared
+    /// state.
+    fn legacy_approval_gate(
+        &mut self,
+        tool: &dyn Tool,
+        capability: &CapabilityId,
+        call: ExecutableToolCall<'_>,
+    ) -> ApprovalGate {
         let digest = action_digest(
             call.tool_name,
             &canonical_input_json(call.input),
@@ -154,50 +272,134 @@ impl HostToolExecutor<'_> {
             .take(call.tool_name, &digest, self.task_revision)
             .is_some()
         {
-            return None;
+            return ApprovalGate::Execute;
         }
-        let missing = || {
-            format!(
-                "Capability {capability} requires a one-time host approval for this exact action; no matching approval was recorded, so the call was denied without execution."
-            )
-        };
-        let denied = || {
-            format!(
-                "Capability {capability} requires a one-time host approval for this exact action; the host denied the request, so the call was denied without execution."
-            )
-        };
-        let unreviewable = || unreviewable_denial(capability);
         let Some(preview) = tool.approval_preview(call.input) else {
-            return Some(unreviewable());
+            return ApprovalGate::Denied(unreviewable_denial(capability));
         };
+        match self.resolve_and_mint_approval(
+            capability,
+            call.tool_name,
+            &digest,
+            preview,
+        ) {
+            Ok(_) => ApprovalGate::Execute,
+            Err(message) => ApprovalGate::Denied(message),
+        }
+    }
+
+    /// Resolve one request and mint/consume its exact one-time grant.
+    ///
+    /// The preview is moved into the request and returned on success, so
+    /// prepared callers can run their post-grant recheck without cloning.
+    fn resolve_and_mint_approval(
+        &mut self,
+        capability: &CapabilityId,
+        tool_name: &str,
+        digest: &ActionDigest,
+        preview: ApprovalPreview,
+    ) -> Result<ApprovalPreview, String> {
         let Some(resolver) = &self.resolver else {
-            return Some(missing());
+            return Err(missing_approval_denial(capability));
         };
-        match resolver.resolve(&ApprovalRequest {
-            tool_name: call.tool_name.to_owned(),
+        let request = ApprovalRequest {
+            tool_name: tool_name.to_owned(),
             task_revision: self.task_revision,
             preview,
-        }) {
-            ApprovalVerdict::Deny => Some(denied()),
+        };
+        match resolver.resolve(&request) {
+            ApprovalVerdict::Deny => Err(host_denied_denial(capability)),
             ApprovalVerdict::Approve => {
                 let Ok(approval) = ActionApproval::new(
-                    call.tool_name,
+                    tool_name,
                     digest.clone(),
                     self.task_revision,
                 ) else {
-                    return Some(unreviewable());
+                    return Err(unreviewable_denial(capability));
                 };
                 self.approvals.approve(approval);
                 if self
                     .approvals
-                    .take(call.tool_name, &digest, self.task_revision)
+                    .take(tool_name, digest, self.task_revision)
                     .is_none()
                 {
-                    return Some(missing());
+                    return Err(missing_approval_denial(capability));
                 }
-                None
+                Ok(request.preview)
             }
         }
+    }
+
+    /// The exact prepared approval path.
+    ///
+    /// Preparation already succeeded and the value is owned by this
+    /// gate. The preview and binding are captured, the prepared digest
+    /// is computed, and only then is the ledger consulted. Every exit
+    /// other than `Prepared` drops the value, which is the cleanup seam.
+    /// New preparation and review-state reads are panic-contained and
+    /// produce the existing generic failed outcome.
+    fn prepared_approval_gate(
+        &mut self,
+        capability: &CapabilityId,
+        call: ExecutableToolCall<'_>,
+        prepared: Box<dyn PreparedAction>,
+        cancellation: crate::provider::CancellationSignal<'_>,
+    ) -> ApprovalGate {
+        if cancellation.is_cancelled() {
+            return ApprovalGate::Cancelled(
+                PREPARED_CANCELLED_MESSAGE.to_owned(),
+            );
+        }
+        let (preview, binding) =
+            match read_prepared_review_state(prepared.as_ref()) {
+                Ok(state) => state,
+                Err(()) => return ApprovalGate::Failed,
+            };
+        if binding.trim().is_empty() {
+            return ApprovalGate::Denied(prepared_missing_binding_denial(
+                capability,
+            ));
+        }
+        let digest = prepared_action_digest(
+            call.tool_name,
+            &canonical_input_json(call.input),
+            self.task_revision,
+            &binding,
+        );
+        let grant = if self
+            .approvals
+            .take(call.tool_name, &digest, self.task_revision)
+            .is_some()
+        {
+            Ok(preview)
+        } else {
+            self.resolve_and_mint_approval(
+                capability,
+                call.tool_name,
+                &digest,
+                preview,
+            )
+        };
+        if cancellation.is_cancelled() {
+            return ApprovalGate::Cancelled(
+                PREPARED_CANCELLED_MESSAGE.to_owned(),
+            );
+        }
+        let preview = match grant {
+            Ok(preview) => preview,
+            Err(message) => return ApprovalGate::Denied(message),
+        };
+        let (current_preview, current_binding) =
+            match read_prepared_review_state(prepared.as_ref()) {
+                Ok(state) => state,
+                Err(()) => return ApprovalGate::Failed,
+            };
+        if current_binding != binding || current_preview != preview {
+            return ApprovalGate::Denied(prepared_review_mismatch_denial(
+                capability,
+            ));
+        }
+        ApprovalGate::Prepared(prepared)
     }
 }
 
@@ -238,7 +440,7 @@ impl ToolCallExecutor for HostToolExecutor<'_> {
             }
         }
         let capability = tool.capability();
-        match evaluate_permission(capability, &self.policy) {
+        let gate = match evaluate_permission(capability, &self.policy) {
             PermissionDecision::Deny { reason } => {
                 let message = format!(
                     "Capability {capability} is denied by policy: {reason}"
@@ -255,19 +457,7 @@ impl ToolCallExecutor for HostToolExecutor<'_> {
             }
             PermissionDecision::Ask { .. } => {
                 if tool.requires_approval() {
-                    if let Some(message) =
-                        self.approval_gate(tool, capability, call)
-                    {
-                        events.push(failure_event(
-                            call.call_id,
-                            call.tool_name,
-                            &message,
-                        ));
-                        return ToolCallExecution {
-                            events,
-                            result: ToolExecutionResult::Denied { message },
-                        };
-                    }
+                    self.approval_gate(tool, capability, call, cancellation)
                 } else {
                     // A plain tool can never present its action, so the
                     // ledger is never consulted for it: denial is by
@@ -290,23 +480,50 @@ impl ToolCallExecutor for HostToolExecutor<'_> {
                 // require per-action approval never execute on a
                 // permission rule alone.
                 if tool.requires_approval() {
-                    if let Some(message) =
-                        self.approval_gate(tool, capability, call)
-                    {
-                        events.push(failure_event(
-                            call.call_id,
-                            call.tool_name,
-                            &message,
-                        ));
-                        return ToolCallExecution {
-                            events,
-                            result: ToolExecutionResult::Denied { message },
-                        };
-                    }
+                    self.approval_gate(tool, capability, call, cancellation)
+                } else {
+                    ApprovalGate::Execute
                 }
             }
-        }
-        let result = execute_guarded(tool, call.input, cancellation);
+        };
+        let prepared = match gate {
+            ApprovalGate::Execute => None,
+            ApprovalGate::Prepared(prepared) => Some(prepared),
+            ApprovalGate::Denied(message) => {
+                events.push(failure_event(
+                    call.call_id,
+                    call.tool_name,
+                    &message,
+                ));
+                return ToolCallExecution {
+                    events,
+                    result: ToolExecutionResult::Denied { message },
+                };
+            }
+            ApprovalGate::Cancelled(message) => {
+                events.push(ToolLoopEvent::ToolCancelled {
+                    call_id: call.call_id.to_owned(),
+                    tool_name: call.tool_name.to_owned(),
+                });
+                return ToolCallExecution {
+                    events,
+                    result: ToolExecutionResult::Cancelled { message },
+                };
+            }
+            ApprovalGate::Failed => {
+                let result = generic_tool_failure();
+                events.push(outcome_event(
+                    call.call_id,
+                    call.tool_name,
+                    &result,
+                ));
+                return ToolCallExecution { events, result };
+            }
+        };
+        let result = match prepared {
+            Some(prepared) => execute_prepared_guarded(prepared, cancellation),
+            None => execute_guarded(tool, call.input, cancellation),
+        };
         events.push(outcome_event(call.call_id, call.tool_name, &result));
         ToolCallExecution { events, result }
     }
@@ -324,9 +541,25 @@ fn execute_guarded(
     match catch_unwind(AssertUnwindSafe(|| tool.execute(input, cancellation)))
     {
         Ok(result) => result,
-        Err(_) => ToolExecutionResult::Failed {
-            message: "The provider failed with an unknown error.".to_owned(),
-        },
+        Err(_) => generic_tool_failure(),
+    }
+}
+
+/// Invoke one prepared action exactly once. Cancellation before the
+/// call drops the preparation without executing it; a panic is contained
+/// the same way as the plain Tool boundary and also drops the preparation.
+fn execute_prepared_guarded(
+    prepared: Box<dyn PreparedAction>,
+    cancellation: crate::provider::CancellationSignal<'_>,
+) -> ToolExecutionResult {
+    if cancellation.is_cancelled() {
+        return ToolExecutionResult::Cancelled {
+            message: PREPARED_CANCELLED_MESSAGE.to_owned(),
+        };
+    }
+    match catch_unwind(AssertUnwindSafe(|| prepared.execute(cancellation))) {
+        Ok(result) => result,
+        Err(_) => generic_tool_failure(),
     }
 }
 

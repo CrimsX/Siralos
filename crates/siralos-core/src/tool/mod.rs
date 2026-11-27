@@ -33,10 +33,10 @@ mod tests;
 
 pub use approval::{
     ActionApproval, ActionApprovals, ActionDigest, ApprovalError,
-    ApprovalPreview, ApprovalRequest, ApprovalVerdict,
+    ApprovalPreparation, ApprovalPreview, ApprovalRequest, ApprovalVerdict,
     MAX_APPROVAL_PREVIEW_LINE_CHARS, MAX_APPROVAL_PREVIEW_LINES,
-    SharedApprovalResolver, SharedApprovals, action_digest,
-    canonical_input_json,
+    PreparedAction, SharedApprovalResolver, SharedApprovals, action_digest,
+    canonical_input_json, prepared_action_digest,
 };
 pub use budget::{DEFAULT_MAX_TOOL_ROUNDS, MAX_TOOL_ROUNDS, RoundBudget};
 pub use capability::{
