@@ -1354,7 +1354,15 @@ locate work and evidence.
    scoped mutation effect before enabling Edit. Resume the selected live
    Linux build proof when that verification is available. Host file
    permissions govern Host tools. Commands and builds require an enforcing
-   backend with verified limits on the claimed platform.
+   backend with verified limits on the claimed platform. The owner parked
+   production Windows scoped Edit at the recorded Windows full gate (1,773
+   total Rust tests passed, 4 ignored, 304/304 applicable differential) and moved
+   independent package and known-good module recovery evidence forward in
+   parallel. The test-only native, checkpoint, and Host proof remains recorded
+   below. Product scoped Edit remains unavailable and Phase 2 remains open.
+   The product Host path grant, exact approval integration, real frontend,
+   production cleanup owner approval, real recovery, the release gate, and
+   Linux remain unfinished.
 4. **Reproducible packages and composition** (Phases 3 and 4). Use the Rust
    outline module to prove one controlled build from pinned source, toolchain,
    and dependencies. Compare output digests and reconstruct the composition
@@ -1364,14 +1372,16 @@ locate work and evidence.
    remain local to each machine.
 5. **Generated Views and module recovery** (Phases 6 and 7). Prove that the
    known-good artifact can run from its stored inputs before trying an
-   update. Stage the exact candidate source separately, including any local
-   edits. A child started from the known-good version builds, tests, and
-   launches the candidate while the parent keeps the conversation. Record
-   the first failed step outside the child's build directory. Allow up to
-   two repair attempts when there is new evidence. Use the generated failure
-   explorer as the acceptance workflow. Preview it, Keep the exact verified
-   artifact, and restore an earlier Profile generation offline. Verify
-   direct and requested layout edits use the same operation.
+   update. The first manual restore criterion is proved in the 2026-11-26
+   module recovery note below. The rest of this item remains open. Stage the
+   exact candidate source separately, including any local edits. A child
+   started from the known-good version builds, tests, and launches the
+   candidate while the parent keeps the conversation. Record the first failed
+   step outside the child's build directory. Allow up to two repair attempts
+   when there is new evidence. Use the generated failure explorer as the
+   acceptance workflow. Preview it, Keep the exact verified artifact, and
+   restore an earlier Profile generation offline. Verify direct and requested
+   layout edits use the same operation.
 6. **Installation recovery and final verification** (Phase 8). Once module
    recovery works, trial a shell or Host update on copied state. Activate
    it after a startup health check. Verify a failed or interrupted launch
@@ -1419,6 +1429,256 @@ output has no `System guidance:` section. A loaded `prompt.md` still adds the
 `System guidance:` section with its source and bounded preview. The regression
 test `pre_prompt_context_digest_stays_fresh_and_a_loaded_prompt_is_visible`
 observes both behaviors; it fails against the 4138341 output and passes here.
+
+**Built-in Windows desktop proof (2026-11-26).** The opt-in
+`siralos --desktop` opens a native conversation and Tool Failures view over
+the same scoped Host worker as the terminal. The combined binary was built
+with `cargo build --locked --bin siralos`, then exercised through the real
+native controls against a synthetic loopback provider and isolated
+`%TEMP%\opencode\siralos-desktop-combined-verify` fixtures. The startup
+picker uses native CheckBox rows: a real click unchecked `private.txt`,
+`public.txt` stayed checked, `nested/` opened through its Open button, Up
+returned to `Workspace root`, and Apply reported
+`read scope active: 1 item(s) denied; Edit off for this run`. The chat showed
+the assistant reply with `PUBLIC-MARKER-COMBINED-91BC` and `FIXTURE-DONE`,
+and Tool Failures showed
+`read: Path is denied by the Host read policy.` Across the three captured
+provider requests, the allowed `public.txt` bytes appeared once and no
+`private.txt` bytes appeared. All four runs exited with code 0. They used
+the same driver, one mode per run:
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$env:TEMP\opencode\siralos-desktop-combined-verify\drive.ps1" -Mode read
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$env:TEMP\opencode\siralos-desktop-combined-verify\drive.ps1" -Mode picker-cancel
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$env:TEMP\opencode\siralos-desktop-combined-verify\drive.ps1" -Mode outside-allow
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$env:TEMP\opencode\siralos-desktop-combined-verify\drive.ps1" -Mode outside-cancel
+```
+
+The same picker's Cancel exited with code 0 before any worker window appeared
+and with zero provider requests. The outside-file flow reached the native
+`Select one outside file` dialog and the real approval popup (`Tool:
+outside.read`, the verified `\\?\` target, `Operation: Read`, `Scope: Once`,
+`Size: 28 bytes`). Allow Once produced exactly one provider request carrying
+the allowed outside bytes and a model reply; Cancel closed the popup,
+returned the Host denial to the model, and left the outside bytes out of all
+three provider requests.
+
+**Phase 6 integrated desktop candidate (2026-11-26).** The finished
+ampersand/prompt-delivery and per-Profile layout lanes were merged into this
+checkout. The Read picker keeps literal ampersands visible: the Win32 caption
+carries `R&&D.txt`, so the label shows `R&D.txt`, while `RD.txt` stays
+distinct. Prompt delivery keeps the single worker byte limit; an oversize
+prompt shows `Prompt is too long. Shorten it and send again.`, reaches no
+provider request, and the next normal prompt still runs. The prompt
+`TextInput` now sets the native limit to `MAX_COMMAND_STRING_BYTES + 1`
+(65,537). On the primary binary the real edit control reported
+`EM_GETLIMITTEXT=30000` before and `65537` after. A `WM_SETTEXT` payload probe
+then carried a 40,000-character ASCII prompt ending in `END-LIMIT-40K` to the
+provider with `userLength=40000`; a 65,537-character prompt kept the request
+count at 1, showed `Prompt is too long. Shorten it and send again.`, and a
+21-character follow-up made request 2. The direct control measurement covers
+the native limit; the `WM_SETTEXT` payload covers the existing worker handling.
+Evidence: `%TEMP%\opencode\siralos-desktop-limit-verify\evidence-before.txt`
+and `evidence-after.txt`. The Tool Failures
+pane has two widths, and the chosen width is stored per effective Profile as
+one bounded token beside the trusted user configuration. Root A was widened,
+root B opened with the same saved wide choice, and reopening root A kept it;
+each launch read its own `NOTE-A`/`NOTE-B` marker through the Host. A third
+root with the same display name but a different effective policy digest kept a
+separate narrow token. The native drivers
+`%TEMP%\opencode\siralos-desktop-amp-prompt-verify\drive.ps1` and
+`%TEMP%\opencode\siralos-layout-verify.ps1` passed against the integrated
+`target\debug\siralos.exe`, including five layout launches, the two saved
+tokens, and the actual project markers; the layout result log is
+`%TEMP%\opencode\siralos-layout-e2e-integrated-result.log`.
+
+Focused checks: `cargo test --locked -p siralos-cli --lib desktop` passed 17
+tests, `... --lib layout` passed 9, `... --lib prompt_delivery` passed 2, and
+`... --lib native_caption` passed 1. The full Windows gate,
+`npm.cmd run check`, exited 0 on this integrated tree after the native limit
+fix: 1,756 Rust tests
+passed, 0 failed, 4 ignored; differential parity 304/304 applicable required
+scenarios with 4 explicit platform skips and 1 accepted informational
+deviation; reachability 54/192; formatting and clippy passed. Documentation
+truth passed with only three absent `node_modules/@siralos/*` warnings. The
+promised Phase 6 desktop slice is complete for chat, Tool Failures, the Read
+explorer, outside-file approval, and the two-width per-Profile layout; Linux
+remains deferred. Generated views, installation, and recovery remain later
+delivery-order work.
+
+**Scoped Edit experiment handoff (2026-11-26).** The independent Windows
+scoped Edit experiment, in its detached proof checkout, completed six focused
+synthetic Windows tests and 304/304 applicable pinned differential cases. The
+experiment stages bytes, relocates the current pathname into quarantine,
+checks the displaced file ID, and uses a no-clobber link. The first
+displacement and the parent/root were not bound to authorized handles, so it
+does not meet the scoped effect boundary. Scoped Edit remains unavailable,
+and no proof code moved into this integration. The detached full gate hit
+disk exhaustion, so the claim is limited to the completed probes; controlled
+builds remain gated.
+
+A separate disposable Windows 10 x64 build 19045 fixture then passed a
+retained source handle, a non-null authorized parent `RootDirectory`, and the
+relative leaf to `SetFileInformationByHandle(FileRenameInfo)` with replacement
+disabled; the call returned `FALSE` / `ERROR_INVALID_PARAMETER` (87) at the
+first displacement. The fixture recorded no successful move, install, or
+rollback. This covers Win32's documented `FileRenameInfo` shape only; other
+alternative native routes remain unverified here, and the existing
+no-clobber/checkpoint contract and unavailable scoped Edit are unchanged.
+
+The independent temporary proof (`%TEMP%\opencode\siralos-filerename-ntset-proof.ps1`)
+then exercised `NtSetInformationFile(FileRenameInformation)` on Windows 10 x64
+build 19045 with retained source and directory handles and replacement
+disabled. Directly observed: success moved the same file ID to the held
+directory while the different cwd's same-named control stayed unchanged;
+collision returned `STATUS_OBJECT_NAME_COLLISION` (`0xC0000035`) and preserved
+both file IDs and contents; the fixture restored the original file with its
+same ID. This is a measured primitive result, not a release claim. Approval,
+checkpoints, crash recovery, path traversal, and complete scoped mutation
+remain unverified. Product scoped Edit remains unavailable, the current
+hard-link contract is unchanged, and a production raw native adapter would
+require the owner to approve an ADR 0041 scope change and the necessary
+existing `windows-sys` features.
+
+A separate disposable Windows 10 x64 build 19045 fixture ran
+`NtSetInformationFile(FileRenameInformation)` for the held original, then
+ordinary `FileLinkInformation` (11, replacement disabled) for the staged
+install and restore link. It installed the held staged object in the held
+destination directory with the same file ID and bytes, left the same-named cwd
+control intact, refused the occupied leaf with `STATUS_OBJECT_NAME_COLLISION`
+(`0xC0000035`, Win32 183) while keeping both files and IDs, and restored the
+held original's bytes and ID through an exclusive link. The cross-directory
+stage/destination/restore arrangement exercised the supplied directory handle
+while cwd was elsewhere. Proof: `%TEMP%\opencode\siralos-filelink-result.log`,
+`RESULT=PASS`, `fixture_exit=0`.
+
+A same-directory Windows 10 x64 build 19045 fixture
+(`%TEMP%\opencode\siralos-samedir-result.log`, `RESULT=PASS`,
+`fixture_exit=0`) held original and staged files with `GENERIC_READ | DELETE`
+and `FILE_SHARE_READ` only; a separate test-owned `GENERIC_WRITE | DELETE`
+open on the original returned `ERROR_SHARING_VIOLATION` (32). The retained
+original moved to the sibling quarantine, an exclusive hard link from the
+retained staged file published at the actual original leaf with the staged ID
+and bytes, and the original's IDs/bytes survived in quarantine; a second
+simple case restored the vacated original leaf with its prior ID and bytes.
+The audited Rust adapter is Windows-test-gated;
+`cargo test --locked -p siralos-adapters --lib handle_mutation` passed 4 tests
+covering the held-file sharing refusal, same-folder quarantine, occupied-leaf
+collision with bytes preserved, cross-directory exclusive install, restore link
+from the held original, and single-unit rename/link destination leaves. Durable staging and full Host permission, exact
+approval, checkpoint and recovery proof, and actual scoped edit remain pending.
+The proven hard-link contract is preserved. The owner-approved ADR 0041
+amendment accepts the audited native mutation adapter in addition to
+enumeration; Host path grant, exact approval, checkpoint integration, and
+recovery remain pending. Scoped Edit remains unavailable, and Phase 2 remains
+open.
+
+The current `SessionReadScope` holds Read rules only, and
+`compose_session_with_scope_inner` registers `EditTool` only outside a scoped
+session, so a scoped Edit route needs an explicit per-path Edit grant. The
+existing Host approval digest binds tool, canonical input, and task revision,
+while the current Edit preview reads by pathname and `execute_edit` obtains the
+preimage after approval; the scoped route must bind the prepared file identity
+and before/after bytes before checkpoint creation and the irreversible effect,
+within the existing exact-approval contract; the recorded Windows rename/link
+probes and the owner-approved audited adapter are now accepted primitive
+evidence, while the per-path grant, exact approval, checkpoint, and recovery
+integration remain pending. The existing checkpoint format/workflow can be
+reused where it covers the operation, and an interruption between quarantine
+and install must leave the original recoverable.
+
+Interop follow-up (2026-11-26): the detached `windows-scoped-edit-proof`
+worktree's test-only `held_edit_preparation` addition to `handle_read.rs`
+passed two Windows Rust tests plus fmt, clippy, and architecture. It used the
+existing `cap` no-follow route, retained parent and original handles under
+`GENERIC_READ | DELETE` with `FILE_SHARE_READ`, read the exact bounded
+preimage, exclusively staged and synced bytes through the retained parent with
+read sharing, and kept an occupied stage file unchanged; this is preparation
+evidence only. A disposable cleanup fixture
+(`%TEMP%\opencode\siralos-cleanup-result.log`) passed: `ReOpenFile` for
+delete-on-close under the verified hold was refused with error 32, while native
+`FileDispositionInformation` on the held staged and quarantined handles removed
+those two temporary names on close, preserving the published hard link's file
+ID and bytes and the unrelated fixture. The production cleanup extension remains
+a pending owner decision under the exact two-operation ADR; scoped Edit remains
+unavailable pending Host verification.
+
+Combined held-edit checkpoint proof (2026-11-26). One Windows-only Rust test
+in the adapter workspace test module (`handle_mutation.rs`,
+`held_preparation_checkpoint_quarantine_and_link_join`) joined the previously
+separate preparation and mutation evidence using only existing boundaries. It
+walked to the leaf with no-follow `cap` opens, held the original with
+`GENERIC_READ | DELETE` and `FILE_SHARE_READ`, read the exact bounded preimage
+from that handle, staged and synced replacement bytes exclusively through the
+retained parent, and created a prepared checkpoint with the exact preimage
+through the existing `CheckpointStore`/`create_checkpoint` API before
+displacement. The two approved native calls then moved the held original to a
+distinct sibling quarantine leaf and linked the staged object to the original
+leaf without replacement. The test verified the published file ID and bytes,
+the quarantined original ID and bytes, an unrelated control file, and the
+stored preimage; it finalized with `mark_state(Applied)` and reopened a fresh
+`open_checkpoint_store` instance to reload the record and preimage. In the same
+fixture, a second installation was intentionally declined after quarantine; its
+prepared record and original quarantine remained reloadable and byte-exact
+while a newer file at the original leaf stayed unchanged. All effects were
+test-owned temporary files and synthetic checkpoint inputs; no crash was
+simulated and no recovery machinery was added. Focused evidence:
+`cargo test --locked -p siralos-adapters --lib handle_mutation` passed 5 tests
+(the new test plus the prior four);
+`cargo clippy --locked -p siralos-adapters --lib --tests -- -D warnings`,
+`cargo fmt --all --check`, `npm.cmd run check:rust`, and `git diff --check`
+passed. This is test-only
+integration evidence: product scoped Edit remains unavailable, and the Host
+path grant, exact approval, real recovery, and cleanup remain pending, with
+cleanup still the owner decision under the exact two-operation ADR.
+
+Prepared-approval core and Host route (2026-11-26). Primary
+`crates/siralos-core` was verified clean at `cd36911` before the copy; the
+reviewed five-file integration from the detached `desktop-ui-polish` tree is
+now the only core change: the five files under
+`crates/siralos-core/src/tool/` (approval.rs, registry.rs, session.rs,
+mod.rs, tests.rs).
+`prepared_approval_gate` samples cancellation before matching either resolver
+result, `prepared_action_digest` is domain-separated from the legacy action
+digest, and the pinned legacy digest value remains unchanged. `cargo test
+--locked -p siralos-core --lib` passed 552 tests, including the focused
+prepared-approval tests and the legacy digest assertion. No other detached
+core, desktop overlay, lock, or unrelated tree change moved.
+
+One new Windows-only adapter Host test
+(`handle_mutation.rs::scoped_host::prepared_host_route_edits_one_exact_file_and_denies_the_edit_scope`)
+drives a private `ScopedEditTool` through `ToolRegistry` and
+`SiralosApplication`. Its test-only exact-file scopes use the existing
+component path evaluator: Read allows `allowed/note.txt` and
+`allowed/other.txt`, while Edit is root-denied except `allowed/note.txt`. The
+tool checks both scopes before preparation. A denied edit of
+`allowed/other.txt` returned the prepared-action refusal with no checkpoint and
+no byte or identity change. The allowed edit held the regular non-link
+original, read the exact bounded preimage, presented a preview and binding
+carrying the held file identity and before/after hashes to the test reviewer,
+took one exact resolver approval, staged and synced the replacement through the
+retained parent, created the checkpoint with the exact preimage before
+displacement, moved the held original to quarantine, published the staged
+object at the original leaf, verified published identity/bytes and quarantine
+identity/preimage, finalized the checkpoint as applied, and reopened the store.
+The test-only route is off product. The earlier combined proof's skipped
+install remains preimage evidence only; no crash recovery is claimed.
+
+Focused checks: `cargo test --locked -p siralos-core --lib` (552 passed),
+`cargo test --locked -p siralos-adapters --lib handle_mutation` (6 passed, the
+new Host test plus the prior five),
+`cargo test --locked -p siralos-adapters --lib mutation_tools` (35 passed),
+`cargo clippy --locked -p siralos-core -p siralos-adapters --lib --tests -- -D warnings`,
+`cargo fmt --all --check`, `npm.cmd run check:rust`, and `git diff --check`
+passed. Product scoped Edit remains unavailable. Still pending: the product
+Host path grant and exact approval integration, a real frontend, the production
+cleanup extension (owner approval for `FileDispositionInformation`), real
+recovery, the release gate, and Linux. Full Windows gate after this integration
+(2026-11-26): `npm.cmd run check` exited 0 with 1,678 workspace and 95 harness
+Rust tests passed (4 ignored total), differential 304/304 applicable required
+with 4 explicit platform skips and 1 accepted informational deviation, and
+reachability 54/192; product scoped Edit, production cleanup owner approval, and
+native UI integration remain unfinished.
 
 ### Evidence by original phase
 
@@ -1618,13 +1878,13 @@ The pinned primitives cannot do this: `cap_std::fs::Dir::entries()` reaches
 `concatenate` and calls `std::fs::read_dir(full_path)`
 (`cap-primitives-4.0.2/src/windows/fs/read_dir_inner.rs:21-30`; 4.0.3 is
 identical). No locked crate enumerates a directory from a handle, so
-[ADR 0041](docs/adr/0041-adapter-scoped-unsafe-waiver.md) authorizes one
-audited file: the workspace keeps `unsafe_code = "forbid"`,
+[ADR 0041](docs/adr/0041-adapter-scoped-unsafe-waiver.md) authorizes audited
+handle-based primitives: the workspace keeps `unsafe_code = "forbid"`,
 `siralos-adapters` restates the workspace lint table with `unsafe_code = "deny"`
-(Cargo cannot mix inheritance with an override), and exactly one Windows-only
-file may carry the waiver. The architecture check enforces the crate, the
-value, the drift from the workspace table, the exact path, the Windows gate, and
-a `SAFETY:` note per unsafe block.
+(Cargo cannot mix inheritance with an override), and only the exact audited
+Windows-only files may carry the waiver. The architecture check enforces the
+crate, the value, the drift from the workspace table, the exact paths, the
+Windows gate, and a `SAFETY:` note per unsafe block.
 
 The receiving call is
 `GetFileInformationByHandleEx(handle, FileIdBothDirectoryRestartInfo, …)` on the
@@ -1729,16 +1989,19 @@ the staged identity is length plus modified time, and the preimage check is
 content. All of that is advisory with respect to the replacement itself. The
 fixture exercised `std::fs::rename` end to end, and no retained check names the
 object occupying the destination when the rename runs. Rust may reach
-`FileRenameInfoEx` internally (this toolchain is 1.97.1), and a direct candidate
-driven with caller-held handles remains untested; the blocker below is
-therefore scoped to the assessed primitives and the missing destination
-condition, not to which internal Win32 call this toolchain emits.
+`FileRenameInfoEx` internally (this toolchain is 1.97.1). A later detached
+probe drove the documented direct `SetFileInformationByHandle(FileRenameInfo)`
+shape with caller-held handles; it was rejected at the first displacement and
+is recorded in the Edit handoff below. Other alternative native routes remain
+unverified here, and the blocker below stays the missing destination condition,
+not which internal Win32 call this toolchain emits.
 
-The candidate assessed was `FILE_RENAME_INFO` through
+The assessed candidate is `FILE_RENAME_INFO` through
 `SetFileInformationByHandle` (`FileRenameInfo`, and `FileRenameInfoEx` with its
-flags), judged from Microsoft's contract and the pinned `windows-sys` binding;
-the evidence below drives the live `std::fs::rename` route, not that API. Its
-contract binds the staged source by handle, the destination parent by
+flags), judged from Microsoft's contract and the pinned `windows-sys` binding.
+The live commit evidence below drives the `std::fs::rename` route; the detached
+follow-up drove this direct API once and was rejected at the first displacement.
+Its contract binds the staged source by handle, the destination parent by
 `RootDirectory` handle, the destination name, and replace-if-exists. It has no
 field for the identity or revision expected at the destination, so it cannot
 express "replace only if the current entry is still the approved object"; the
@@ -1763,21 +2026,28 @@ refused as `ReplaceFailed` (observed `os error 5`, access denied, preimage
 intact) and then succeeds once the handle is dropped, so the refusal is the
 exclusion and not a fixture defect.
 
-Decision required: this is not reachable with the pinned production
-dependencies — `windows-sys` is a Windows dev-dependency, so production would
-need it promoted to a target dependency and a second audited unsafe site, which
-requires amending [ADR 0041](docs/adr/0041-adapter-scoped-unsafe-waiver.md) and
-its architecture check — and even then the Windows contract offers no
-destination-identity condition, so the race would only narrow. Accepting a
-content-bound commit (documented as such) or authorizing that
-dependency-and-unsafe change are the owner's decisions, and both are outside
-this slice. The next Phase 2a slice was the one-time outside-folder read grant,
-recorded below: it applies the proven handle-bound read route to a grant the
-user approves and stayed on the existing cap and winx dev-dependencies, with
-no new package or unsafe site. Unverified: no Unix run, so the same question is
-open there; the candidate itself was not exercised in-repo; no concurrent
-process interleaving beyond the deterministic substitution and hold cases; and
-edit approval and checkpoint integration was not exercised.
+Status: the Windows adapters already depend on `windows-sys` as a target
+dependency, pinned with `Win32_Foundation`, `Win32_Storage_FileSystem`,
+`Wdk_Storage_FileSystem`, and `Win32_System_IO` for ADR 0041's audited
+handle-based enumeration and native rename/link adapter; it is not a
+dev-dependency awaiting promotion. The owner accepted the one audited native
+mutation adapter on 2026-11-26, and its focused Windows Rust tests cover the
+tested same-folder rename, exclusive link/install, collision, and restore
+primitives. The Windows rename contract still offers no destination-identity or
+revision condition, so direct replacement remains content-bound and the race
+would only narrow; Host path grant, exact approval, checkpoint integration,
+recovery, and a production scoped Edit route remain pending, and Phase 2
+remains open. Accepting a content-bound commit remains an owner decision
+outside this slice, and no additional implementation proposal is recorded here.
+The next Phase 2a slice was the one-time outside-folder read grant, recorded
+below: it applies the proven handle-bound read route to a grant the user
+approves and reuses the existing Windows target dependencies with no new
+package or unsafe site. Unverified: no Unix run, so the same question is open
+there; the `SetFileInformationByHandle(FileRenameInfo)` shape was rejected at
+the first displacement; the audited `NtSetInformationFile` adapter is covered
+by the focused tests and handoff above; no concurrent process interleaving
+beyond the deterministic substitution and hold cases; and edit approval and
+checkpoint integration was not exercised.
 
 **A one-time outside-folder read is now available in the Windows
 `--permissions` scoped session, promoted from the fixture.** The scoped session
@@ -1926,7 +2196,8 @@ to clones of that handle and the policy, and registers those three workspace
 tools plus the opt-in `outside.request` and `outside.read` tools. The
 outside path prompt and one-time Read are described below. The handle-bound
 adapters and their cap/winx/windows-sys dependencies are now Windows production
-code; ADR 0041 still permits exactly one unsafe-waiver file. The scoped composition starts with fresh history and built-in read-only
+code; ADR 0041 permits only the exact audited Windows-only unsafe-waiver
+files. The scoped composition starts with fresh history and built-in read-only
 guidance and omits workspace skill bodies, context scanning, module
 declarations/feeds, and replay content. An applied profile that requests
 `replay = true` is refused before a credential is resolved or a provider is
@@ -2552,6 +2823,39 @@ This is **Windows developer-build repeatability under the exercised inputs**;
 the dependency cache and host remain developer-controlled, and controlled
 build enforcement remains pending. Linux remains deferred.
 
+**Windows vendored package proof (2026-11-26).** The reference
+`examples/rust-source-outline` package now documents a vendored-dependency
+recipe in
+[examples/rust-source-outline/REBUILD.md](examples/rust-source-outline/REBUILD.md).
+Verified is the Windows offline dependency source and two-root release
+repeatability under the pinned toolchain. The run verified 36 locked registry
+crates, 2,535 file digests and no unlisted files, with the same relative vendor
+config and an initially empty isolated `CARGO_HOME` per root. Two offline
+locked releases with a stable `/build` source remap were both 888,410 bytes and
+SHA-256
+`bb0e9c62aac8b57816bdcf2a398084b0de79966a657e556ffb8ae74bb78db1a7`, and
+`fc.exe /b` compared them equal. A control with the older registry-path remap
+reproduced the preserved 889,818-byte known-good
+`6b8953f666861f55ac1820b5d58b5c49677b27b8f06b4bd59716c27881def9ce`, so the
+portable remap's different digest is expected. The current installed artifact
+and approval stay as-is. Still pending are OS-enforced controlled build
+verification, whole-host hermeticity, a production package format, and
+Linux/macOS reproducibility. The independently checked proof summary is
+`%TEMP%\siralos-rust-outline-vendor-47f38ba6d7654f5384b64da6ce62ed8e\proof-summary.txt`.
+The reviewed helper runs the two-root staged build in that recipe. A Windows PowerShell 5.1 run from
+another directory with the documented relative source and a fresh stage
+containing a space produced 888,410 bytes and
+`bb0e9c62aac8b57816bdcf2a398084b0de79966a657e556ffb8ae74bb78db1a7`.
+The prior local-edit proof retained the exact `MAX_DECLARATIONS = 2` working
+source and produced 888,409 bytes and
+`de80025159c461f811bb5a798a86efa118a1c0e49385e899e9db67a8703fed04`.
+The helper resolves relative paths against the current PowerShell location,
+hashes with built-in `Get-FileHash`, and refuses a populated stage. Independent
+checks rehashed both artifacts, and source and lock stayed intact. Library
+dependencies are offline and OS-enforced build verification remains open. The
+recipe is in
+[examples/rust-source-outline/REBUILD.md](examples/rust-source-outline/REBUILD.md).
+
 Registered a developer test-only `rust_outline` tool through the existing
 coding loop. The tool is registered in a `ToolRegistry` with the existing
 `workspace.read` capability and driven by `SiralosApplication` with a scripted
@@ -2778,6 +3082,41 @@ approval and restarting listed `rust_outline` again and restored `lock: current
 unchanged through all three restarts, and `/rebuild` was refused (`read-scope
 session: module rebuild is disabled for this run`) without a write. The lock
 format and Host approval rules are unchanged; Linux remains deferred.
+
+**Windows manual module recovery proof (2026-11-26).** The independently
+reviewed temp-only recovery lane exercised the first Phase 7 manual restore
+criterion and passed. The real
+Windows `--permissions` TUI projected six tools including `rust_outline`,
+called it once, and returned the three expected declarations. The retained copy
+held the `6b8953f6...` component, module manifest, Profile/declaration, the
+product-written advisory lock, and a small source fixture. A separate local
+Host approval stayed outside the copy. Missing or wrong-digest components made
+the same Host expose five tools, withhold `rust_outline` with
+`COMPONENT_UNUSABLE` or `COMPONENT_DIGEST_MISMATCH`, and report the lock stale.
+After the original test root was removed, a fresh root restored only from the
+retained files plus the separate approval returned the same tool result
+byte-for-byte, with component/manifest/Profile/lock hashes matching and the lock
+current. No module source or build directory was needed. The driver's
+restored-screen wait timed out while captured output and the provider
+transcript showed a complete turn, a test-driver timing note rather than a
+restore failure. This proves only the first Phase 7 manual restore criterion.
+Staged update builds, repair, Keep, generation rollback, installation recovery,
+OS-enforced controlled build verification, and the Linux live proof remain
+open or deferred as planned. Phase 7 is not complete.
+
+**Windows side-by-side staged module preview (2026-11-26).** The known-good
+parent process stayed live across two separate preview launches, and its
+continuation request retained the earlier user turn, tool call/result, and
+current prompt. Parent component, Profile, manifest, and advisory-lock hashes
+matched before and after. The old local module approval withheld `rust_outline`
+from a five-tool schema with an approval-mismatch notice. A separate test-owned
+exact candidate approval exposed and invoked `rust_outline` with the
+`bb0e9c62...` candidate active, the advisory lock current, and the same exercised
+output as the parent. The candidate is a different-byte existing build from the
+same source, not the `de800251...` edited artifact. A footer repaint split the
+full rendered final marker, while the raw tail and provider transcript show
+completion. This advances the Phase 7 preview criterion only. Production child
+build/test orchestration, the generated View, and Keep/rollback remain open.
 
 _Verification (before the Phase 8 extraction)._ `npm run check` passes end to
 end on this tree (siralos-adapters 539 with 2 ignored, domain-conformance 28,
