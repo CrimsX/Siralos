@@ -1190,6 +1190,7 @@ mod tests {
                 model: None,
                 endpoint: None,
                 protocol: String::new(),
+                effective_profile_identity: None,
                 credential_display: None,
                 credential_resolved: false,
                 live_model_switchable: true,

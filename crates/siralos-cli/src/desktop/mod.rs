@@ -1,0 +1,1221 @@
+//! Opt-in Windows desktop over the shared Host worker.
+//!
+//! The desktop is presentation only. It sends [`WorkerCommand::Prompt`] and
+//! renders real [`WorkerEvent::Session`] outcomes; the worker thread composes
+//! the same read-only scoped session the terminal frontend uses, so the active
+//! Read policy, tool effects, cancellation, and shutdown stay Host-owned.
+//!
+//! The window is intentionally small: one conversation transcript, one
+//! built-in Tool Failures view, the existing worker's cancellation and
+//! shutdown, a native single-file picker for one exact outside path, and an
+//! Allow Once / Cancel confirmation for the Host's outside-read request.
+//! Other pending approvals are still refused through the existing exchange.
+//! The Tool Failures pane has two widths, and the single width choice is saved
+//! per effective Profile beside the trusted user configuration. The one
+//! explicit local `/ui-preview <id>` command shares the TUI grammar and
+//! dispatches the worker's existing preview report; it never becomes a prompt.
+//! Generated views, installation, and recovery remain later milestones.
+
+mod layout;
+mod read_picker;
+
+use std::cell::{Cell, RefCell};
+use std::rc::{Rc, Weak};
+use std::time::Duration;
+
+use layout::{FailuresWidth, LayoutStore, WINDOW_WIDTH, geometry};
+use native_windows_gui as nwg;
+use siralos_core::tool::{ApprovalVerdict, ToolLoopEvent};
+
+use crate::interactive::{
+    SessionReadScope, denied_rule_count, desktop_ui_preview_argument,
+    render_startup_notices,
+};
+use crate::sanitize::{TerminalSanitizer, sanitize_for_display};
+use crate::session_worker::{
+    HOST_DEFAULT_PROFILE_IDENTITY, MAX_COMMAND_STRING_BYTES, PromptDelivery,
+    WorkerCommand, WorkerEvent, WorkerHandle, spawn_worker_with_scope,
+};
+
+const WINDOW_TITLE: &str = "Siralos Desktop Proof";
+const MAX_CHAT_BYTES: usize = 256 * 1024;
+const MAX_FAILURES: usize = 64;
+const FAILURE_BYTES: usize = 512;
+const POLL_INTERVAL_MILLIS: u32 = 50;
+const PROMPT_TOO_LONG: &str = "Prompt is too long. Shorten it and send again.";
+const WORKER_UNAVAILABLE: &str =
+    "Worker is unavailable; the prompt was not applied.";
+/// The local notice for a preview command that did not enter the worker queue.
+const PREVIEW_UNAVAILABLE: &str =
+    "Worker is unavailable; the preview was not applied.";
+/// The one approval the desktop can grant: the Host's prepared outside read.
+const OUTSIDE_READ_TOOL: &str = "outside.read";
+
+/// One side effect a rendered worker event asks the window to perform.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum DesktopAction {
+    /// Refuse one pending tool approval through the existing exchange.
+    DenyApproval(u64),
+    /// Open the native single-file picker and deliver its path or `None`.
+    ChooseOutsidePath(u64),
+    /// Show the explicit Allow Once / Cancel confirmation for this exact
+    /// Host-supplied outside-read request.
+    ConfirmOutsideRead {
+        /// Exchange id the verdict delivery references.
+        id: u64,
+        /// Sanitized Host request lines for the confirmation.
+        lines: Vec<String>,
+    },
+}
+
+/// The presentation state derived only from worker events.
+///
+/// Keeping this separate from the native controls makes the event-to-view
+/// mapping testable without opening a window, while the real worker still owns
+/// every decision that produced the event.
+#[derive(Debug, Default)]
+pub(crate) struct DesktopView {
+    chat: String,
+    failures: Vec<String>,
+    status: String,
+    revision: u64,
+    sanitizer: TerminalSanitizer,
+    assistant_open: bool,
+    busy: bool,
+    startup_notices_rendered: bool,
+    effective_profile_identity: Option<String>,
+    profile_known: bool,
+}
+
+impl DesktopView {
+    /// A view that reports the worker is still starting.
+    pub(crate) fn new() -> Self {
+        Self {
+            status: "Starting worker...".to_owned(),
+            revision: 1,
+            ..Self::default()
+        }
+    }
+
+    /// The bounded conversation transcript.
+    pub(crate) fn chat(&self) -> &str {
+        &self.chat
+    }
+
+    /// The built-in Tool Failures view contents.
+    pub(crate) fn failures(&self) -> String {
+        let mut text = String::new();
+        for failure in &self.failures {
+            text.push_str(failure);
+            text.push('\n');
+        }
+        text
+    }
+
+    /// The current Host status line.
+    pub(crate) fn status(&self) -> &str {
+        &self.status
+    }
+
+    /// A monotonically increasing visible-state counter.
+    pub(crate) fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    /// The Host's effective Profile identity, when the worker is ready.
+    pub(crate) fn effective_profile_identity(&self) -> Option<&str> {
+        self.effective_profile_identity.as_deref()
+    }
+
+    /// Whether the worker has reported the effective Profile identity.
+    pub(crate) fn profile_known(&self) -> bool {
+        self.profile_known
+    }
+
+    /// Record that the Tool Failures width was saved for this Profile.
+    pub(crate) fn note_layout_saved(
+        &mut self,
+        width: FailuresWidth,
+        identity: &str,
+    ) {
+        let target = if identity == HOST_DEFAULT_PROFILE_IDENTITY {
+            "the Host default Profile"
+        } else {
+            "the effective Profile"
+        };
+        self.append_chat(&format!(
+            "[layout] Tool Failures width {}; saved for {target}.\n",
+            width.description()
+        ));
+    }
+
+    /// Record that the width changed but the choice could not be saved.
+    pub(crate) fn note_layout_save_failed(
+        &mut self,
+        width: FailuresWidth,
+        message: &str,
+    ) {
+        self.append_chat(&format!(
+            "[layout] Tool Failures width {}; not saved: {}.\n",
+            width.description(),
+            sanitize_for_display(message)
+        ));
+    }
+
+    /// Record that an existing layout document was refused.
+    pub(crate) fn note_layout_problem(&mut self, message: &str) {
+        self.append_chat(&format!(
+            "[layout] saved width not applied: {}.\n",
+            sanitize_for_display(message)
+        ));
+    }
+
+    /// Whether a turn is currently in flight.
+    pub(crate) fn busy(&self) -> bool {
+        self.busy
+    }
+
+    /// Record the user's prompt before the worker starts the turn.
+    pub(crate) fn note_prompt(&mut self, prompt: &str) {
+        self.close_assistant();
+        self.append_chat(&format!("You: {prompt}\n"));
+        self.busy = true;
+    }
+
+    /// Record a local refusal without claiming the turn ran.
+    pub(crate) fn note_local(&mut self, message: &str) {
+        self.append_chat(&format!("{message}\n"));
+    }
+
+    /// Record that the user asked the Host to cancel.
+    pub(crate) fn note_cancel_requested(&mut self) {
+        self.append_chat("[cancel requested]\n");
+    }
+
+    /// Record the picker outcome without ever echoing the selected path.
+    pub(crate) fn note_outside_path_delivered(&mut self, selected: bool) {
+        if selected {
+            self.append_chat(
+                "[outside] file selected for one-time preparation.\n",
+            );
+        } else {
+            self.append_chat("[outside] file selection cancelled.\n");
+        }
+    }
+
+    /// Record the outside-read verdict that was actually delivered.
+    pub(crate) fn note_outside_read_verdict(
+        &mut self,
+        approved: bool,
+        delivered: bool,
+    ) {
+        if !delivered {
+            self.append_chat(
+                "[outside] approval is no longer pending; no verdict was delivered.\n",
+            );
+        } else if approved {
+            self.append_chat("Outside read allowed once.\n");
+        } else {
+            self.append_chat("Outside read approval cancelled.\n");
+        }
+    }
+
+    /// Apply one worker event and return the action it requires.
+    pub(crate) fn apply(
+        &mut self,
+        event: WorkerEvent,
+    ) -> Option<DesktopAction> {
+        match event {
+            WorkerEvent::Session(event) => {
+                self.apply_session(event);
+                None
+            }
+            WorkerEvent::Ready(status) => {
+                self.status = sanitize_for_display(&status.status);
+                self.effective_profile_identity =
+                    status.effective_profile_identity.clone();
+                self.profile_known = true;
+                if !self.startup_notices_rendered {
+                    self.startup_notices_rendered = true;
+                    self.append_chat(&render_startup_notices(
+                        &status.startup_notices,
+                    ));
+                }
+                self.bump();
+                None
+            }
+            WorkerEvent::Failed(message) => {
+                self.close_assistant();
+                self.append_chat(&format!(
+                    "Worker: {}\n",
+                    sanitize_for_display(&message)
+                ));
+                self.busy = false;
+                None
+            }
+            WorkerEvent::Stopped => {
+                self.close_assistant();
+                self.append_chat("Worker stopped.\n");
+                self.busy = false;
+                None
+            }
+            WorkerEvent::Report(text) => {
+                self.close_assistant();
+                self.append_chat(&sanitize_for_display(&text));
+                None
+            }
+            WorkerEvent::ApprovalRequest { id, tool_name, lines } => {
+                self.close_assistant();
+                if tool_name == OUTSIDE_READ_TOOL {
+                    let lines = lines
+                        .iter()
+                        .map(|line| sanitize_for_display(line))
+                        .collect();
+                    self.append_chat(
+                        "Choose Allow Once or Cancel for the outside read.\n",
+                    );
+                    Some(DesktopAction::ConfirmOutsideRead { id, lines })
+                } else {
+                    self.append_chat(&format!(
+                        "Desktop denied approval for {}.\n",
+                        sanitize_for_display(&tool_name)
+                    ));
+                    Some(DesktopAction::DenyApproval(id))
+                }
+            }
+            WorkerEvent::OutsidePathRequest { id, tool_name } => {
+                self.close_assistant();
+                self.append_chat(&format!(
+                    "Choose one file for the {} request.\n",
+                    sanitize_for_display(&tool_name)
+                ));
+                Some(DesktopAction::ChooseOutsidePath(id))
+            }
+            WorkerEvent::TurnFinished => {
+                self.busy = false;
+                self.bump();
+                None
+            }
+            WorkerEvent::Pane(_)
+            | WorkerEvent::Panels(_)
+            | WorkerEvent::Models(_) => None,
+        }
+    }
+
+    fn apply_session(&mut self, event: ToolLoopEvent) {
+        match event {
+            ToolLoopEvent::ResponseStarted
+            | ToolLoopEvent::ProviderPending => {}
+            ToolLoopEvent::TextDelta { text } => {
+                let safe = self.sanitizer.push(&text);
+                if !safe.is_empty() {
+                    if !self.assistant_open {
+                        self.assistant_open = true;
+                        self.append_chat("Assistant: ");
+                    }
+                    self.append_chat(&safe);
+                }
+            }
+            ToolLoopEvent::ResponseCompleted => {
+                let tail = self.sanitizer.flush();
+                if !tail.is_empty() {
+                    self.append_chat(&tail);
+                }
+                self.close_assistant();
+            }
+            ToolLoopEvent::ResponseCancelled => {
+                let tail = self.sanitizer.flush();
+                if !tail.is_empty() {
+                    self.append_chat(&tail);
+                }
+                self.close_assistant();
+                self.append_chat("[response cancelled]\n");
+                self.busy = false;
+            }
+            ToolLoopEvent::ResponseFailed { message } => {
+                let tail = self.sanitizer.flush();
+                if !tail.is_empty() {
+                    self.append_chat(&tail);
+                }
+                self.close_assistant();
+                self.append_chat(&format!(
+                    "Response failed: {}\n",
+                    sanitize_for_display(&message)
+                ));
+                self.busy = false;
+            }
+            ToolLoopEvent::ToolStarted { tool_name, .. } => {
+                self.close_assistant();
+                self.append_chat(&format!(
+                    "[tool] {} started\n",
+                    sanitize_for_display(&tool_name)
+                ));
+            }
+            ToolLoopEvent::ToolCompleted { tool_name, summary, .. } => {
+                self.close_assistant();
+                self.append_chat(&format!(
+                    "[tool] {}: {}\n",
+                    sanitize_for_display(&tool_name),
+                    single_line(&summary)
+                ));
+            }
+            ToolLoopEvent::ToolFailed { tool_name, message, .. } => {
+                self.close_assistant();
+                let tool_name = sanitize_for_display(&tool_name);
+                let message = single_line(&message);
+                self.append_chat(&format!(
+                    "[tool] {tool_name} failed: {message}\n"
+                ));
+                self.push_failure(format!("{tool_name}: {message}"));
+            }
+            ToolLoopEvent::ToolCancelled { tool_name, .. } => {
+                self.close_assistant();
+                self.append_chat(&format!(
+                    "[tool] {} cancelled\n",
+                    sanitize_for_display(&tool_name)
+                ));
+            }
+            ToolLoopEvent::ReasoningDelta { .. } => {}
+            ToolLoopEvent::ContextPressure { state, .. } => {
+                self.append_chat(&format!(
+                    "[context] {}\n",
+                    sanitize_for_display(&state)
+                ));
+            }
+        }
+    }
+
+    fn close_assistant(&mut self) {
+        if self.assistant_open {
+            self.append_chat("\n");
+            self.assistant_open = false;
+        }
+    }
+
+    fn append_chat(&mut self, text: &str) {
+        if text.is_empty() {
+            return;
+        }
+        self.chat.push_str(text);
+        if self.chat.len() > MAX_CHAT_BYTES {
+            let drain_to = self.chat.len() - MAX_CHAT_BYTES;
+            let boundary = (drain_to..self.chat.len())
+                .find(|index| self.chat.is_char_boundary(*index))
+                .unwrap_or(self.chat.len());
+            self.chat.drain(..boundary);
+        }
+        self.bump();
+    }
+
+    fn push_failure(&mut self, failure: String) {
+        if self.failures.len() >= MAX_FAILURES {
+            self.failures.remove(0);
+        }
+        self.failures.push(siralos_core::language::truncate_utf8_bytes(
+            &failure,
+            FAILURE_BYTES,
+        ));
+        self.bump();
+    }
+
+    fn bump(&mut self) {
+        self.revision = self.revision.wrapping_add(1);
+    }
+}
+
+/// Flatten untrusted tool text for one line of the failure view.
+fn single_line(text: &str) -> String {
+    let safe = sanitize_for_display(text);
+    let flattened: String = safe
+        .chars()
+        .map(|character| match character {
+            '\n' | '\r' | '\t' => ' ',
+            other => other,
+        })
+        .collect();
+    siralos_core::language::truncate_utf8_bytes(
+        flattened.trim(),
+        FAILURE_BYTES,
+    )
+}
+
+/// The local notice for a prompt that did not enter the worker queue.
+fn prompt_delivery_notice(delivery: PromptDelivery) -> Option<&'static str> {
+    match delivery {
+        PromptDelivery::Sent => None,
+        PromptDelivery::TooLong => Some(PROMPT_TOO_LONG),
+        PromptDelivery::Unavailable => Some(WORKER_UNAVAILABLE),
+    }
+}
+
+struct DesktopApp {
+    window: nwg::Window,
+    chat_label: nwg::Label,
+    failure_label: nwg::Label,
+    chat: nwg::TextBox,
+    failures: nwg::TextBox,
+    failures_toggle: nwg::Button,
+    input: nwg::TextInput,
+    send: nwg::Button,
+    cancel: nwg::Button,
+    status: nwg::Label,
+    timer: nwg::AnimationTimer,
+    picker: nwg::FileDialog,
+    approval_popup: nwg::Window,
+    approval_text: nwg::TextBox,
+    approval_allow: nwg::Button,
+    approval_cancel: nwg::Button,
+    worker: RefCell<WorkerHandle>,
+    view: RefCell<DesktopView>,
+    layout: LayoutStore,
+    failures_width: Cell<FailuresWidth>,
+    active_identity: RefCell<Option<String>>,
+    identity_known: Cell<bool>,
+    layout_problem_noted: Cell<bool>,
+    last_revision: Cell<u64>,
+    pending_approval: Cell<Option<u64>>,
+    handler: RefCell<Option<nwg::EventHandler>>,
+    popup_handler: RefCell<Option<nwg::EventHandler>>,
+}
+
+impl DesktopApp {
+    fn build(
+        worker: WorkerHandle,
+        layout: LayoutStore,
+    ) -> Result<Self, String> {
+        let initial = geometry(FailuresWidth::Narrow);
+        let mut window = nwg::Window::default();
+        nwg::Window::builder()
+            .title(WINDOW_TITLE)
+            .size((WINDOW_WIDTH, 620))
+            .position((120, 90))
+            .build(&mut window)
+            .map_err(|error| error.to_string())?;
+
+        let mut chat_label = nwg::Label::default();
+        nwg::Label::builder()
+            .parent(&window)
+            .text("Conversation")
+            .position((12, 10))
+            .size((initial.chat_width, 20))
+            .build(&mut chat_label)
+            .map_err(|error| error.to_string())?;
+
+        let mut failure_label = nwg::Label::default();
+        nwg::Label::builder()
+            .parent(&window)
+            .text("Tool Failures")
+            .position((initial.failures_x, 10))
+            .size((initial.failures_width.saturating_sub(92), 20))
+            .build(&mut failure_label)
+            .map_err(|error| error.to_string())?;
+
+        let mut chat = nwg::TextBox::default();
+        nwg::TextBox::builder()
+            .parent(&window)
+            .position((12, 32))
+            .size((initial.chat_width, 470))
+            .readonly(true)
+            .build(&mut chat)
+            .map_err(|error| error.to_string())?;
+
+        let mut failures = nwg::TextBox::default();
+        nwg::TextBox::builder()
+            .parent(&window)
+            .position((initial.failures_x, 32))
+            .size((initial.failures_width, 470))
+            .readonly(true)
+            .build(&mut failures)
+            .map_err(|error| error.to_string())?;
+
+        let mut failures_toggle = nwg::Button::default();
+        nwg::Button::builder()
+            .parent(&window)
+            .text(FailuresWidth::Narrow.toggle_label())
+            .position((initial.failures_x + initial.failures_width - 80, 6))
+            .size((80, 24))
+            .enabled(false)
+            .build(&mut failures_toggle)
+            .map_err(|error| error.to_string())?;
+
+        let mut status = nwg::Label::default();
+        nwg::Label::builder()
+            .parent(&window)
+            .text("Starting worker...")
+            .position((12, 508))
+            .size((956, 20))
+            .build(&mut status)
+            .map_err(|error| error.to_string())?;
+
+        let mut input = nwg::TextInput::default();
+        nwg::TextInput::builder()
+            .parent(&window)
+            .position((12, 534))
+            .size((720, 30))
+            .limit(MAX_COMMAND_STRING_BYTES + 1)
+            .focus(true)
+            .build(&mut input)
+            .map_err(|error| error.to_string())?;
+
+        let mut send = nwg::Button::default();
+        nwg::Button::builder()
+            .parent(&window)
+            .text("Send")
+            .position((740, 534))
+            .size((104, 30))
+            .build(&mut send)
+            .map_err(|error| error.to_string())?;
+
+        let mut cancel = nwg::Button::default();
+        nwg::Button::builder()
+            .parent(&window)
+            .text("Cancel")
+            .position((852, 534))
+            .size((104, 30))
+            .build(&mut cancel)
+            .map_err(|error| error.to_string())?;
+
+        let mut picker = nwg::FileDialog::default();
+        nwg::FileDialog::builder()
+            .title("Select one outside file")
+            .action(nwg::FileDialogAction::Open)
+            .multiselect(false)
+            .build(&mut picker)
+            .map_err(|error| error.to_string())?;
+
+        let mut approval_popup = nwg::Window::default();
+        nwg::Window::builder()
+            .parent(Some(&window))
+            .flags(nwg::WindowFlags::WINDOW)
+            .title("Outside read approval")
+            .size((640, 380))
+            .position((200, 160))
+            .build(&mut approval_popup)
+            .map_err(|error| error.to_string())?;
+
+        let mut approval_text = nwg::TextBox::default();
+        nwg::TextBox::builder()
+            .parent(&approval_popup)
+            .position((12, 36))
+            .size((616, 260))
+            .readonly(true)
+            .build(&mut approval_text)
+            .map_err(|error| error.to_string())?;
+
+        let mut approval_allow = nwg::Button::default();
+        nwg::Button::builder()
+            .parent(&approval_popup)
+            .text("Allow Once")
+            .position((12, 306))
+            .size((140, 32))
+            .build(&mut approval_allow)
+            .map_err(|error| error.to_string())?;
+
+        let mut approval_popup_cancel = nwg::Button::default();
+        nwg::Button::builder()
+            .parent(&approval_popup)
+            .text("Cancel")
+            .position((164, 306))
+            .size((110, 32))
+            .build(&mut approval_popup_cancel)
+            .map_err(|error| error.to_string())?;
+
+        let mut timer = nwg::AnimationTimer::default();
+        nwg::AnimationTimer::builder()
+            .parent(&window)
+            .interval(Duration::from_millis(u64::from(POLL_INTERVAL_MILLIS)))
+            .build(&mut timer)
+            .map_err(|error| error.to_string())?;
+
+        Ok(Self {
+            window,
+            chat_label,
+            failure_label,
+            chat,
+            failures,
+            failures_toggle,
+            input,
+            send,
+            cancel,
+            status,
+            timer,
+            picker,
+            approval_popup,
+            approval_text,
+            approval_allow,
+            approval_cancel: approval_popup_cancel,
+            worker: RefCell::new(worker),
+            view: RefCell::new(DesktopView::new()),
+            layout,
+            failures_width: Cell::new(FailuresWidth::Narrow),
+            active_identity: RefCell::new(None),
+            identity_known: Cell::new(false),
+            layout_problem_noted: Cell::new(false),
+            last_revision: Cell::new(0),
+            pending_approval: Cell::new(None),
+            handler: RefCell::new(None),
+            popup_handler: RefCell::new(None),
+        })
+    }
+
+    fn bind(self: &Rc<Self>) {
+        let weak: Weak<Self> = Rc::downgrade(self);
+        let handler = nwg::full_bind_event_handler(
+            &self.window.handle,
+            move |event, _, handle| {
+                let Some(app) = weak.upgrade() else {
+                    return;
+                };
+                match event {
+                    nwg::Event::OnTimerTick => app.pump_worker(),
+                    nwg::Event::OnButtonClick if handle == app.send.handle => {
+                        app.send_prompt();
+                    }
+                    nwg::Event::OnButtonClick
+                        if handle == app.cancel.handle =>
+                    {
+                        app.cancel_turn();
+                    }
+                    nwg::Event::OnButtonClick
+                        if handle == app.failures_toggle.handle =>
+                    {
+                        app.toggle_failures_width();
+                    }
+                    nwg::Event::OnWindowClose
+                        if handle == app.window.handle =>
+                    {
+                        nwg::stop_thread_dispatch();
+                    }
+                    _ => {}
+                }
+            },
+        );
+        *self.handler.borrow_mut() = Some(handler);
+
+        let popup_weak: Weak<Self> = Rc::downgrade(self);
+        let popup_handler = nwg::full_bind_event_handler(
+            &self.approval_popup.handle,
+            move |event, _, handle| {
+                let Some(app) = popup_weak.upgrade() else {
+                    return;
+                };
+                match event {
+                    nwg::Event::OnButtonClick
+                        if handle == app.approval_allow.handle =>
+                    {
+                        app.resolve_outside_approval(ApprovalVerdict::Approve);
+                    }
+                    nwg::Event::OnButtonClick
+                        if handle == app.approval_cancel.handle =>
+                    {
+                        app.resolve_outside_approval(ApprovalVerdict::Deny);
+                    }
+                    nwg::Event::OnWindowClose
+                        if handle == app.approval_popup.handle =>
+                    {
+                        app.resolve_outside_approval(ApprovalVerdict::Deny);
+                    }
+                    _ => {}
+                }
+            },
+        );
+        *self.popup_handler.borrow_mut() = Some(popup_handler);
+    }
+
+    fn pump_worker(&self) {
+        let events = self.worker.borrow().try_recv_all();
+        for event in events {
+            let action = self.view.borrow_mut().apply(event);
+            if let Some(action) = action {
+                match action {
+                    DesktopAction::DenyApproval(id) => {
+                        let _ = self
+                            .worker
+                            .borrow()
+                            .approval_exchange()
+                            .deliver(id, ApprovalVerdict::Deny);
+                    }
+                    DesktopAction::ChooseOutsidePath(id) => {
+                        let path = self.pick_outside_path();
+                        let selected = path.is_some();
+                        let _ = self
+                            .worker
+                            .borrow()
+                            .approval_exchange()
+                            .deliver_path(id, path);
+                        self.view
+                            .borrow_mut()
+                            .note_outside_path_delivered(selected);
+                    }
+                    DesktopAction::ConfirmOutsideRead { id, lines } => {
+                        self.show_outside_approval(id, lines);
+                    }
+                }
+            }
+        }
+        self.sync_profile_layout();
+        self.sync_view();
+    }
+
+    /// Apply the saved width once the Host reports its effective Profile.
+    fn sync_profile_layout(&self) {
+        if !self.view.borrow().profile_known() {
+            return;
+        }
+        let identity =
+            self.view.borrow().effective_profile_identity().map(str::to_owned);
+        let changed = !self.identity_known.get()
+            || *self.active_identity.borrow() != identity;
+        if !changed {
+            return;
+        }
+        *self.active_identity.borrow_mut() = identity.clone();
+        self.identity_known.set(true);
+        let Some(identity) = identity else {
+            self.failures_toggle.set_enabled(false);
+            self.apply_failures_width(FailuresWidth::Narrow);
+            if !self.layout_problem_noted.get() {
+                self.layout_problem_noted.set(true);
+                self.view.borrow_mut().note_layout_problem(
+                    "the effective Profile identity could not be derived",
+                );
+            }
+            return;
+        };
+        self.failures_toggle.set_enabled(true);
+        match self.layout.read_width(&identity) {
+            Ok(Some(width)) => self.apply_failures_width(width),
+            Ok(None) => self.apply_failures_width(FailuresWidth::Narrow),
+            Err(problem) => {
+                self.apply_failures_width(FailuresWidth::Narrow);
+                if !self.layout_problem_noted.get() {
+                    self.layout_problem_noted.set(true);
+                    self.view.borrow_mut().note_layout_problem(&problem);
+                }
+            }
+        }
+    }
+
+    fn apply_failures_width(&self, width: FailuresWidth) {
+        let pane = geometry(width);
+        let chat_width =
+            u32::try_from(pane.chat_width).expect("positive pane width");
+        let failures_width =
+            u32::try_from(pane.failures_width).expect("positive pane width");
+        let failures_label_width =
+            u32::try_from(pane.failures_width.saturating_sub(92))
+                .expect("positive pane label width");
+        self.chat_label.set_size(chat_width, 20);
+        self.chat.set_size(chat_width, 470);
+        self.failure_label.set_position(pane.failures_x, 10);
+        self.failure_label.set_size(failures_label_width, 20);
+        self.failures.set_position(pane.failures_x, 32);
+        self.failures.set_size(failures_width, 470);
+        self.failures_toggle
+            .set_position(pane.failures_x + pane.failures_width - 80, 6);
+        self.failures_toggle.set_text(width.toggle_label());
+        self.failures_width.set(width);
+    }
+
+    /// Toggle the one supported width and save that choice for this Profile.
+    fn toggle_failures_width(&self) {
+        if !self.identity_known.get() {
+            return;
+        }
+        let Some(identity) = self.active_identity.borrow().clone() else {
+            return;
+        };
+        let width = self.failures_width.get().toggled();
+        self.apply_failures_width(width);
+        match self.layout.save_width(&identity, width) {
+            Ok(()) => {
+                self.view.borrow_mut().note_layout_saved(width, &identity);
+            }
+            Err(error) => {
+                self.view.borrow_mut().note_layout_save_failed(width, &error);
+            }
+        }
+        self.sync_view();
+    }
+
+    /// Open the window-owned native picker for one exact outside file.
+    ///
+    /// The dialog only chooses text; the worker still owns every check that
+    /// decides whether the selected path may be prepared.
+    fn pick_outside_path(&self) -> Option<String> {
+        if !self.picker.run(Some(&self.window)) {
+            return None;
+        }
+        self.picker
+            .get_selected_item()
+            .ok()
+            .and_then(|path| path.into_string().ok())
+    }
+
+    /// Show the Host-supplied request behind an explicit Allow Once / Cancel.
+    fn show_outside_approval(&self, id: u64, lines: Vec<String>) {
+        self.pending_approval.set(Some(id));
+        self.approval_text.set_text_unix2dos(&lines.join("\n"));
+        self.window.set_enabled(false);
+        self.approval_popup.set_visible(true);
+        self.approval_popup.set_focus();
+        self.approval_cancel.set_focus();
+    }
+
+    /// Deliver the chosen verdict for the exact request id being shown.
+    ///
+    /// Closing the popup counts as Cancel. A verdict that can no longer be
+    /// delivered is reported truthfully instead of looking like success.
+    fn resolve_outside_approval(&self, verdict: ApprovalVerdict) {
+        let Some(id) = self.pending_approval.take() else {
+            return;
+        };
+        let delivered =
+            self.worker.borrow().approval_exchange().deliver(id, verdict);
+        self.approval_popup.set_visible(false);
+        self.window.set_enabled(true);
+        self.window.set_focus();
+        self.view.borrow_mut().note_outside_read_verdict(
+            verdict == ApprovalVerdict::Approve,
+            delivered,
+        );
+        self.sync_view();
+    }
+
+    fn sync_view(&self) {
+        let revision = self.view.borrow().revision();
+        if self.last_revision.get() == revision {
+            return;
+        }
+        let view = self.view.borrow();
+        self.chat.set_text_unix2dos(view.chat());
+        self.failures.set_text_unix2dos(&view.failures());
+        self.status.set_text(view.status());
+        self.chat.scroll_lastline();
+        self.failures.scroll_lastline();
+        self.last_revision.set(revision);
+    }
+
+    fn send_prompt(&self) {
+        let prompt = self.input.text();
+        // The one explicit local command: the TUI's own `/ui-preview` grammar
+        // reaches the worker's existing preview report, so it sends no prompt,
+        // adds no model-visible chat item, and never sets the turn busy.
+        if let Some(id) = desktop_ui_preview_argument(prompt.trim()) {
+            let sent = self.worker.borrow().send(WorkerCommand::UiPreview(
+                id.unwrap_or_default().to_owned(),
+            ));
+            if sent {
+                self.input.set_text("");
+            } else {
+                self.view.borrow_mut().note_local(PREVIEW_UNAVAILABLE);
+                self.sync_view();
+            }
+            return;
+        }
+        if self.view.borrow().busy() {
+            self.view
+                .borrow_mut()
+                .note_local("A turn is already running; Cancel it first.");
+            self.sync_view();
+            return;
+        }
+        if prompt.trim().is_empty() {
+            return;
+        }
+        let delivery = self.worker.borrow().send_prompt(prompt.clone());
+        if let Some(notice) = prompt_delivery_notice(delivery) {
+            self.view.borrow_mut().note_local(notice);
+            self.sync_view();
+            return;
+        }
+        self.view.borrow_mut().note_prompt(&prompt);
+        self.input.set_text("");
+        self.sync_view();
+    }
+
+    fn cancel_turn(&self) {
+        self.worker.borrow().cancel_flag().request();
+        let _ = self.worker.borrow().send(WorkerCommand::Cancel);
+        self.view.borrow_mut().note_cancel_requested();
+        self.sync_view();
+    }
+}
+
+impl Drop for DesktopApp {
+    fn drop(&mut self) {
+        if let Some(handler) = self.popup_handler.borrow_mut().take() {
+            nwg::unbind_event_handler(&handler);
+        }
+        if let Some(handler) = self.handler.borrow_mut().take() {
+            nwg::unbind_event_handler(&handler);
+        }
+    }
+}
+
+/// Choose the workspace Read policy, then open the desktop window.
+///
+/// # Errors
+///
+/// Returns a bounded diagnostic when the workspace root or picker cannot be
+/// prepared, the native window cannot be created, or the worker does not shut
+/// down cleanly. The window itself adds no authority.
+pub fn run() -> Result<(), String> {
+    let current = std::env::current_dir().map_err(|error| {
+        format!("cannot determine workspace root: {error}")
+    })?;
+    let root =
+        siralos_adapters::workspace::root::resolve_workspace_root(&current)
+            .map_err(|error| error.to_string())?;
+    nwg::init().map_err(|error| error.to_string())?;
+    let _ = nwg::Font::set_global_family("Segoe UI");
+    let Some(policy) = read_picker::choose(&root)? else {
+        return Ok(());
+    };
+    let scope =
+        SessionReadScope { denied_items: denied_rule_count(&policy), policy };
+    let worker = spawn_worker_with_scope(Some(root), None, Some(scope));
+    let layout = LayoutStore::load_default();
+    let app = Rc::new(DesktopApp::build(worker, layout)?);
+    app.bind();
+    app.timer.start();
+    nwg::dispatch_thread_events();
+    let mut worker = app.worker.borrow_mut();
+    let outcome = worker.shutdown_bounded(Duration::from_secs(2));
+    drop(worker);
+    drop(app);
+    outcome
+}
+
+#[cfg(test)]
+mod tests {
+    use super::layout::FailuresWidth;
+    use super::{
+        DesktopAction, DesktopView, MAX_CHAT_BYTES, PROMPT_TOO_LONG,
+        WORKER_UNAVAILABLE, prompt_delivery_notice,
+    };
+    use crate::session_worker::{
+        HOST_DEFAULT_PROFILE_IDENTITY, PromptDelivery, SessionStatus,
+        WorkerEvent,
+    };
+    use siralos_core::tool::ToolLoopEvent;
+
+    fn ready(identity: Option<&str>) -> WorkerEvent {
+        WorkerEvent::Ready(Box::new(SessionStatus {
+            status: "ready".to_owned(),
+            provider: None,
+            model: None,
+            endpoint: None,
+            protocol: "openai-completions".to_owned(),
+            effective_profile_identity: identity.map(str::to_owned),
+            credential_display: None,
+            credential_resolved: false,
+            live_model_switchable: false,
+            metrics: crate::tui::SessionMetrics::default(),
+            startup_notices: Vec::new(),
+        }))
+    }
+
+    fn failed_read() -> WorkerEvent {
+        WorkerEvent::Session(ToolLoopEvent::ToolFailed {
+            call_id: "c1".to_owned(),
+            tool_name: "read".to_owned(),
+            message: "Path is denied by the Host read policy.".to_owned(),
+        })
+    }
+
+    #[test]
+    fn session_outcomes_fill_the_chat_and_failure_view() {
+        let mut view = DesktopView::new();
+        view.note_prompt("read the denied file");
+        view.apply(WorkerEvent::Session(ToolLoopEvent::ResponseStarted));
+        view.apply(WorkerEvent::Session(ToolLoopEvent::TextDelta {
+            text: "I will inspect it.".to_owned(),
+        }));
+        view.apply(WorkerEvent::Session(ToolLoopEvent::ResponseCompleted));
+        view.apply(failed_read());
+        view.apply(WorkerEvent::TurnFinished);
+
+        assert!(
+            view.chat().contains("You: read the denied file"),
+            "{}",
+            view.chat()
+        );
+        assert!(
+            view.chat().contains("Assistant: I will inspect it."),
+            "{}",
+            view.chat()
+        );
+        assert!(
+            view.chat().contains(
+                "read failed: Path is denied by the Host read policy."
+            ),
+            "{}",
+            view.chat()
+        );
+        assert!(
+            view.failures()
+                .contains("read: Path is denied by the Host read policy."),
+            "{}",
+            view.failures()
+        );
+        assert!(!view.busy());
+    }
+
+    #[test]
+    fn outside_requests_open_the_picker_and_confirmation() {
+        let mut view = DesktopView::new();
+        let approval = view.apply(WorkerEvent::ApprovalRequest {
+            id: 7,
+            tool_name: "write".to_owned(),
+            lines: vec!["write inside".to_owned()],
+        });
+        assert_eq!(approval, Some(DesktopAction::DenyApproval(7)));
+        let outside = view.apply(WorkerEvent::OutsidePathRequest {
+            id: 9,
+            tool_name: "outside.request".to_owned(),
+        });
+        assert_eq!(outside, Some(DesktopAction::ChooseOutsidePath(9)));
+        let confirmation = view.apply(WorkerEvent::ApprovalRequest {
+            id: 11,
+            tool_name: "outside.read".to_owned(),
+            lines: vec![
+                "Read outside-folder resource".to_owned(),
+                "Target: C:\\trusted\\file.txt".to_owned(),
+                "Scope: Once".to_owned(),
+            ],
+        });
+        assert_eq!(
+            confirmation,
+            Some(DesktopAction::ConfirmOutsideRead {
+                id: 11,
+                lines: vec![
+                    "Read outside-folder resource".to_owned(),
+                    "Target: C:\\trusted\\file.txt".to_owned(),
+                    "Scope: Once".to_owned(),
+                ],
+            })
+        );
+        assert!(view.chat().contains("Desktop denied approval for"));
+        assert!(view.chat().contains("Choose one file"));
+        assert!(view.chat().contains("Allow Once or Cancel"));
+    }
+
+    #[test]
+    fn outside_confirmation_reuses_only_sanitized_host_lines() {
+        let mut view = DesktopView::new();
+        let confirmation = view.apply(WorkerEvent::ApprovalRequest {
+            id: 3,
+            tool_name: "outside.read".to_owned(),
+            lines: vec!["Target: \u{1b}[31mred\u{1b}[0m".to_owned()],
+        });
+        let Some(DesktopAction::ConfirmOutsideRead { id, lines }) =
+            confirmation
+        else {
+            panic!("outside read must ask for an explicit confirmation");
+        };
+        assert_eq!(id, 3);
+        assert_eq!(lines, vec!["Target: red".to_owned()]);
+        assert!(!lines.iter().any(|line| line.contains('\u{1b}')));
+    }
+
+    #[test]
+    fn outside_verdict_notes_never_claim_an_undelivered_approval() {
+        let mut view = DesktopView::new();
+        view.note_outside_path_delivered(true);
+        view.note_outside_path_delivered(false);
+        view.note_outside_read_verdict(true, true);
+        view.note_outside_read_verdict(false, true);
+        view.note_outside_read_verdict(true, false);
+        assert!(view.chat().contains("[outside] file selected"));
+        assert!(view.chat().contains("[outside] file selection cancelled"));
+        assert!(view.chat().contains("Outside read allowed once."));
+        assert!(view.chat().contains("Outside read approval cancelled."));
+        assert!(view.chat().contains("no verdict was delivered"));
+    }
+
+    #[test]
+    fn ready_reports_the_effective_profile_identity_not_a_display_name() {
+        let mut view = DesktopView::new();
+        assert!(!view.profile_known());
+        let digest = "a".repeat(64);
+        view.apply(ready(Some(&digest)));
+        assert!(view.profile_known());
+        assert_eq!(view.effective_profile_identity(), Some(digest.as_str()));
+
+        view.note_layout_saved(FailuresWidth::Wide, &digest);
+        view.note_layout_save_failed(FailuresWidth::Wide, "disk full");
+        view.note_layout_problem("unknown layout token");
+        assert!(view.chat().contains("saved for the effective Profile"));
+        assert!(view.chat().contains("not saved: disk full"));
+        assert!(view.chat().contains("saved width not applied"));
+
+        view.apply(ready(Some(HOST_DEFAULT_PROFILE_IDENTITY)));
+        view.note_layout_saved(
+            FailuresWidth::Narrow,
+            HOST_DEFAULT_PROFILE_IDENTITY,
+        );
+        assert!(view.chat().contains("saved for the Host default Profile"));
+
+        view.apply(ready(None));
+        assert_eq!(view.effective_profile_identity(), None);
+        assert!(view.profile_known());
+    }
+
+    #[test]
+    fn a_preview_report_is_local_and_does_not_start_a_turn() {
+        let mut view = DesktopView::new();
+        view.apply(WorkerEvent::Report(
+            "catalog - Tools\nfeed: tools.catalog\nplacement: tab\nread (read-only, allowed)\n"
+                .to_owned(),
+        ));
+        assert!(!view.busy());
+        assert_eq!(
+            view.chat(),
+            "catalog - Tools\nfeed: tools.catalog\nplacement: tab\nread (read-only, allowed)\n"
+        );
+
+        view.apply(WorkerEvent::Report(
+            "usage: /ui-preview <id>\n".to_owned(),
+        ));
+        assert!(!view.busy());
+        assert!(view.chat().ends_with("usage: /ui-preview <id>\n"));
+    }
+
+    #[test]
+    fn prompt_delivery_notices_keep_the_limit_and_worker_state_distinct() {
+        assert_eq!(
+            prompt_delivery_notice(PromptDelivery::TooLong),
+            Some(PROMPT_TOO_LONG)
+        );
+        assert_eq!(
+            prompt_delivery_notice(PromptDelivery::Unavailable),
+            Some(WORKER_UNAVAILABLE)
+        );
+        assert_eq!(prompt_delivery_notice(PromptDelivery::Sent), None);
+        assert_eq!(
+            PROMPT_TOO_LONG,
+            "Prompt is too long. Shorten it and send again."
+        );
+        assert!(WORKER_UNAVAILABLE.contains("unavailable"));
+    }
+
+    #[test]
+    fn hostile_output_is_sanitized_and_the_chat_is_bounded() {
+        let mut view = DesktopView::new();
+        view.apply(WorkerEvent::Session(ToolLoopEvent::TextDelta {
+            text: "\u{1b}[31mred\u{1b}[0m".to_owned(),
+        }));
+        assert_eq!(view.chat(), "Assistant: red");
+        assert!(!view.chat().contains('\u{1b}'));
+
+        view.apply(WorkerEvent::Session(ToolLoopEvent::TextDelta {
+            text: "x".repeat(MAX_CHAT_BYTES + 32),
+        }));
+        assert!(
+            view.chat().len() <= MAX_CHAT_BYTES,
+            "chat length {}",
+            view.chat().len()
+        );
+    }
+}

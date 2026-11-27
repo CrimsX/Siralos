@@ -103,6 +103,28 @@ pub(super) fn verify_session_lock(
     }
 }
 
+/// Stable identity for presentation preferences bound to the effective
+/// Profile.
+///
+/// The applied profile name is a display label, so this uses the same
+/// `create_effective_policy_evidence` digest the advisory workspace lock
+/// uses. Two configurations that share a name but compose different effective
+/// authority therefore get different identities. An absent profile has no
+/// digest and uses the stable Host-default key instead. `None` means the
+/// digest could not be derived; callers must not substitute a shared key.
+pub(crate) fn effective_profile_identity(
+    effective: &EffectiveRunPolicy,
+) -> Option<String> {
+    if effective.applied_profile.is_none() {
+        return Some(
+            crate::session_worker::HOST_DEFAULT_PROFILE_IDENTITY.to_owned(),
+        );
+    }
+    create_effective_policy_evidence(effective)
+        .ok()
+        .map(|evidence| evidence.effective_digest)
+}
+
 /// Compute the lock the current authority and module records describe.
 ///
 /// Kept separate from verification so the explicit `siralos profile lock`

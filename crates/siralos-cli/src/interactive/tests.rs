@@ -1,9 +1,9 @@
 use super::{
     InteractiveOptions, SessionProvider, SlashCommand, ToolLoopEvent,
     TuiState, apply_model_switch, apply_provider_remove_confirmation,
-    compose_session, is_unknown_slash_command, parse_slash_command,
-    persist_switched_model, remove_profile_config, render_evolve_lines,
-    render_model_line, render_provider_line,
+    compose_session, desktop_ui_preview_argument, is_unknown_slash_command,
+    parse_slash_command, persist_switched_model, remove_profile_config,
+    render_evolve_lines, render_model_line, render_provider_line,
     run_interactive_session_with_options, slash_command_catalog,
     write_profile_config,
 };
@@ -246,6 +246,7 @@ fn ready_startup_notices_land_in_transcript_sanitized() {
                 model: Some("example/model-a".to_owned()),
                 endpoint: Some("https://api.example.com/v1".to_owned()),
                 protocol: "openai-completions".to_owned(),
+                effective_profile_identity: None,
                 credential_display: Some("env:EXAMPLE_KEY".to_owned()),
                 credential_resolved: true,
                 live_model_switchable: true,
@@ -322,6 +323,7 @@ fn the_dispatcher_asks_the_worker_and_renders_its_answer() {
                     model: Some("example/model-a".to_owned()),
                     endpoint: Some("https://api.example.com/v1".to_owned()),
                     protocol: "openai-completions".to_owned(),
+                    effective_profile_identity: None,
                     credential_display: Some("env:EXAMPLE_KEY".to_owned()),
                     credential_resolved: true,
                     live_model_switchable: true,
@@ -364,6 +366,7 @@ fn the_dispatcher_applies_the_header_pane_and_failure_it_receives() {
                 model: Some("Example A".to_owned()),
                 endpoint: Some("https://api.example.com/v1".to_owned()),
                 protocol: "openai-completions".to_owned(),
+                effective_profile_identity: None,
                 credential_display: Some("key:***".to_owned()),
                 credential_resolved: true,
                 live_model_switchable: true,
@@ -857,6 +860,7 @@ fn a_model_switch_persists_first_and_then_commands_the_worker() {
             model: Some("example/model-b".to_owned()),
             endpoint: Some("https://api.example.com/v1".to_owned()),
             protocol: "openai-completions".to_owned(),
+            effective_profile_identity: None,
             credential_display: None,
             credential_resolved: false,
             live_model_switchable: true,
@@ -1568,6 +1572,58 @@ fn profile_digest_command_matches_the_approval_gate() {
     );
     assert!(!printed.contains("secret"));
     let _ = remove_dir_all(root);
+}
+
+#[test]
+fn layout_identity_is_the_effective_policy_digest_not_the_display_name() {
+    use siralos_core::composition::EffectiveRunPolicy;
+    use siralos_core::tool::{CapabilityId, PermissionRule, PolicyRule};
+
+    let rule = |capability: &str, rule: PermissionRule| PolicyRule {
+        capability: CapabilityId::parse(capability).expect("capability"),
+        rule,
+    };
+    let policy = |rules| EffectiveRunPolicy {
+        applied_profile: Some("same-label".to_owned()),
+        diagnostic: None,
+        rules,
+    };
+    let first = policy(vec![rule("workspace.read", PermissionRule::Allow)]);
+    let first_again =
+        policy(vec![rule("workspace.read", PermissionRule::Allow)]);
+    let distinct = policy(vec![rule("workspace.read", PermissionRule::Deny)]);
+    let default = EffectiveRunPolicy {
+        applied_profile: None,
+        diagnostic: None,
+        rules: vec![rule("workspace.read", PermissionRule::Allow)],
+    };
+
+    let first_identity =
+        super::effective_profile_identity(&first).expect("first");
+    let again_identity =
+        super::effective_profile_identity(&first_again).expect("again");
+    let distinct_identity =
+        super::effective_profile_identity(&distinct).expect("distinct");
+    let default_identity =
+        super::effective_profile_identity(&default).expect("default");
+
+    assert_eq!(first_identity, again_identity);
+    assert_ne!(
+        first_identity, distinct_identity,
+        "the display name is not the effective identity"
+    );
+    assert_eq!(
+        first_identity,
+        siralos_core::composition::create_effective_policy_evidence(&first)
+            .expect("effective evidence")
+            .effective_digest
+    );
+    assert_eq!(first_identity.len(), 64);
+    assert!(first_identity.bytes().all(|byte| byte.is_ascii_hexdigit()));
+    assert_eq!(
+        default_identity,
+        crate::session_worker::HOST_DEFAULT_PROFILE_IDENTITY
+    );
 }
 
 #[test]
@@ -3793,6 +3849,20 @@ fn slash_command_catalog_lists_provider_model_evolve() {
     assert!(names.contains(&"/undo --last"));
     assert!(names.contains(&"/skill <name> <task>"));
     assert_eq!(names.len(), 23);
+}
+
+#[test]
+fn desktop_preview_shares_only_the_tui_ui_preview_grammar() {
+    assert_eq!(desktop_ui_preview_argument("/ui-preview"), Some(None));
+    assert_eq!(
+        desktop_ui_preview_argument("/ui-preview catalog"),
+        Some(Some("catalog"))
+    );
+    // Anything else keeps the desktop prompt path, including unknown
+    // slash commands and near-miss command names.
+    assert_eq!(desktop_ui_preview_argument("ordinary prompt"), None);
+    assert_eq!(desktop_ui_preview_argument("/ui-list"), None);
+    assert_eq!(desktop_ui_preview_argument("/ui-previewer"), None);
 }
 
 #[test]

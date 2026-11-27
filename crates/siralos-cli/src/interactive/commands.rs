@@ -184,6 +184,20 @@ pub(super) fn parse_slash_command(input: &str) -> SlashCommand<'_> {
     }
 }
 
+/// The one local command the desktop dispatches through the TUI's own
+/// grammar: an exact `/ui-preview` line.
+///
+/// `None` means the line is not that command, so the desktop keeps its
+/// existing prompt path (including unknown slash commands). `Some(None)` is
+/// the bare command, answered with the existing local usage; `Some(Some(id))`
+/// carries the same argument the TUI sends to `WorkerCommand::UiPreview`.
+pub(crate) fn desktop_ui_preview_argument(line: &str) -> Option<Option<&str>> {
+    match parse_slash_command(line) {
+        SlashCommand::UiPreview(id) => Some(id),
+        _ => None,
+    }
+}
+
 /// The shared, three-way parse of a `/skill` line.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SkillInvocation<'a> {

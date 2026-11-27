@@ -275,6 +275,15 @@ impl PermissionsPicker {
         self.selected
     }
 
+    /// Select a visible row from a pointer-driven picker.
+    pub(crate) fn select(&mut self, index: usize) -> bool {
+        if index >= self.entries.len() {
+            return false;
+        }
+        self.selected = index;
+        true
+    }
+
     /// Whether the listing was truncated.
     #[must_use]
     pub fn truncated(&self) -> bool {

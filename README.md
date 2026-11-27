@@ -80,8 +80,11 @@ What that buys you:
   launch model-requested commands or sandboxed child processes; effects whose
   security boundary is not mechanically enforced report `unavailable`.
   [SECURITY.md](SECURITY.md) records the current and future boundaries.
-- **Not a desktop application.** The current pre-1.0 product and planned 1.x
-  line are terminal and headless only; no desktop UI is promised.
+- **Not a general desktop application.** The terminal remains the default
+  frontend and the only cross-platform UI. On Windows, the opt-in built-in
+  desktop proof launches with `cargo run --locked --bin siralos -- --desktop`
+  over the same Read-scoped Host worker; its milestone and platform scope are
+  in [ROADMAP.md](ROADMAP.md) §11. Linux desktop verification is deferred.
 - **Not a Godot tool.** Godot is one optional module, installed explicitly.
   Nothing is enabled merely because `project.godot` exists.
 - **Not a credential store.** `env:NAME` credentials are resolved from the

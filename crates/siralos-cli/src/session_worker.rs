@@ -21,6 +21,8 @@ const SHUTDOWN_QUIESCE_TIMEOUT: std::time::Duration =
     std::time::Duration::from_millis(250);
 /// Upper bound on events discarded while quiescing a stopped response.
 const MAX_SHUTDOWN_DRAIN_EVENTS: usize = 256;
+/// Shared UTF-8 byte bound for one string-bearing worker command.
+pub(crate) const MAX_COMMAND_STRING_BYTES: usize = 64 * 1024;
 
 /// Project a worker shutdown detail onto the ONE reporting boundary the
 /// frontends use: sanitized, single-line, bounded, and with credential-shaped
@@ -160,6 +162,13 @@ pub enum WorkerEvent {
     Stopped,
 }
 
+/// Stable per-Profile preference identity when the Host default applies.
+///
+/// The absent-profile case has no effective-policy digest, so presentation
+/// preferences use this fixed key instead. It can never collide with a
+/// 64-character effective-policy digest.
+pub(crate) const HOST_DEFAULT_PROFILE_IDENTITY: &str = "host-default";
+
 /// The header the frontend shows: the composed status segment plus the two
 /// names it is built from.
 #[derive(Clone, PartialEq)]
@@ -177,6 +186,16 @@ pub struct SessionStatus {
     pub endpoint: Option<String>,
     /// Protocol string the provider was built with.
     pub protocol: String,
+    /// Stable identity for the effective Profile, derived exactly as the
+    /// advisory lock derives it: the `create_effective_policy_evidence`
+    /// digest for an applied profile, or
+    /// [`HOST_DEFAULT_PROFILE_IDENTITY`] when the Host default applies.
+    ///
+    /// The applied profile name is only a display label and is deliberately
+    /// not used here. `None` means the identity could not be derived; a
+    /// frontend must then refuse per-Profile persistence rather than falling
+    /// back to a shared key. It grants no authority.
+    pub effective_profile_identity: Option<String>,
     /// The credential in its display form, ALREADY REDACTED. The raw value
     /// never leaves the worker (decision 168 R2): a frontend that received it
     /// could put a secret in `TuiState`, the render path and any log.
@@ -222,6 +241,13 @@ impl std::fmt::Debug for SessionStatus {
                 &self.endpoint.as_deref().map(|_| "[PROJECTED]"),
             )
             .field("protocol", &"[PROJECTED]")
+            .field(
+                "effective_profile_identity",
+                &self
+                    .effective_profile_identity
+                    .as_deref()
+                    .map(|_| "[IDENTITY]"),
+            )
             .field("credential_display", &"[REDACTED]")
             .field("credential_resolved", &self.credential_resolved)
             .field("live_model_switchable", &self.live_model_switchable)
@@ -943,6 +969,24 @@ pub enum WorkerWait {
     Gone,
 }
 
+/// The dispatch outcome for one prompt.
+///
+/// A prompt can be refused before it reaches the worker's command channel:
+/// the shared command string bound rejects oversized text, and a command
+/// channel that is closed or momentarily full cannot take it. Frontends must
+/// report those reasons separately instead of collapsing them into one worker
+/// failure.
+#[cfg(any(windows, test))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PromptDelivery {
+    /// The prompt entered the worker command queue.
+    Sent,
+    /// The prompt exceeds [`MAX_COMMAND_STRING_BYTES`] UTF-8 bytes.
+    TooLong,
+    /// The worker command channel did not accept the prompt.
+    Unavailable,
+}
+
 /// The UI's handle on a running worker (C2 step 2).
 ///
 /// The compatibility `shutdown` method remains available, but the typed
@@ -959,9 +1003,8 @@ pub struct WorkerHandle {
 }
 
 impl WorkerHandle {
-    /// Send one command (`false` when the worker is already gone).
+    /// Send one command (`false` when it is refused or the worker is gone).
     pub fn send(&self, command: WorkerCommand) -> bool {
-        const MAX_COMMAND_STRING_BYTES: usize = 64 * 1024;
         let string_len = match &command {
             WorkerCommand::Prompt(value)
             | WorkerCommand::SetModel(value)
@@ -984,6 +1027,20 @@ impl WorkerHandle {
             return false;
         }
         self.commands.try_send(command).is_ok()
+    }
+
+    /// Queue one prompt, keeping the shared size refusal distinct from a
+    /// command the worker channel did not accept.
+    #[cfg(any(windows, test))]
+    pub(crate) fn send_prompt(&self, prompt: String) -> PromptDelivery {
+        if prompt.len() > MAX_COMMAND_STRING_BYTES {
+            return PromptDelivery::TooLong;
+        }
+        if self.send(WorkerCommand::Prompt(prompt)) {
+            PromptDelivery::Sent
+        } else {
+            PromptDelivery::Unavailable
+        }
     }
 
     /// The next worker event, or `None` when the worker has stopped.
@@ -1026,6 +1083,15 @@ impl WorkerHandle {
     #[must_use]
     pub fn cancel_flag(&self) -> &CancelFlag {
         &self.cancel
+    }
+
+    /// Deliver approvals while the worker is blocked in the approval hook.
+    #[cfg(windows)]
+    #[must_use]
+    pub(crate) fn approval_exchange(
+        &self,
+    ) -> &crate::interactive::ApprovalExchange {
+        &self.approval_exchange
     }
 
     /// Compatibility wrapper for call sites that historically returned `()`.
@@ -1628,8 +1694,9 @@ pub fn apply_worker_event<W: std::io::Write>(
 #[cfg(test)]
 pub(crate) mod worker_source_tests {
     use super::{
-        ApprovalExchange, CancelFlag, EventSource, WorkerCommand, WorkerEvent,
-        WorkerHandle, WorkerSource,
+        ApprovalExchange, CancelFlag, EventSource, MAX_COMMAND_STRING_BYTES,
+        PromptDelivery, WorkerCommand, WorkerEvent, WorkerHandle,
+        WorkerSource,
     };
     use siralos_core::tool::ToolLoopEvent;
 
@@ -1802,6 +1869,31 @@ pub(crate) mod worker_source_tests {
                 super::WorkerWait::Gone
             ),
             "a worker that vanished must be distinguishable from an idle one"
+        );
+    }
+
+    #[test]
+    fn prompt_delivery_separates_the_shared_limit_from_a_gone_worker() {
+        let s = scripted();
+        assert_eq!(
+            s.source
+                .handle
+                .send_prompt("x".repeat(MAX_COMMAND_STRING_BYTES + 1)),
+            PromptDelivery::TooLong
+        );
+        assert_eq!(
+            s.source.handle.send_prompt("x".repeat(MAX_COMMAND_STRING_BYTES)),
+            PromptDelivery::Sent
+        );
+        assert!(matches!(
+            s.commands.try_recv(),
+            Ok(WorkerCommand::Prompt(prompt))
+                if prompt.len() == MAX_COMMAND_STRING_BYTES
+        ));
+        drop(s.commands);
+        assert_eq!(
+            s.source.handle.send_prompt("hello".to_owned()),
+            PromptDelivery::Unavailable
         );
     }
 }
@@ -2266,6 +2358,7 @@ mod loop_tests {
                 model: Some("fake-model".to_owned()),
                 endpoint: None,
                 protocol: "openai-completions".to_owned(),
+                effective_profile_identity: None,
                 credential_display: None,
                 credential_resolved: false,
                 live_model_switchable: true,
@@ -2436,6 +2529,7 @@ mod loop_tests {
                     model: Some("fake-model".to_owned()),
                     endpoint: None,
                     protocol: "openai-completions".to_owned(),
+                    effective_profile_identity: None,
                     credential_display: None,
                     credential_resolved: false,
                     live_model_switchable: true,
@@ -2452,6 +2546,7 @@ mod loop_tests {
                     model: Some("fake-model".to_owned()),
                     endpoint: None,
                     protocol: "openai-completions".to_owned(),
+                    effective_profile_identity: None,
                     credential_display: None,
                     credential_resolved: false,
                     live_model_switchable: true,
@@ -3116,6 +3211,7 @@ mod loop_tests {
                 model: None,
                 endpoint: None,
                 protocol: String::new(),
+                effective_profile_identity: None,
                 credential_display: None,
                 credential_resolved: false,
                 live_model_switchable: true,
@@ -3245,6 +3341,7 @@ mod loop_tests {
             model: Some("fake-model".to_owned()),
             endpoint: None,
             protocol: "openai-completions".to_owned(),
+            effective_profile_identity: None,
             credential_display: None,
             credential_resolved: false,
             live_model_switchable: true,

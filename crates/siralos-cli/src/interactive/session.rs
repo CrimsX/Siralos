@@ -18,10 +18,11 @@ use super::{
     WorkspaceProfileLoad, WorkspaceSearchTool, WriteTool,
     apply_reloaded_config, approve_workspace_profile,
     compose_skill_turn_segment, compose_skills_segment,
-    declare_and_compose_profile, effective_profile_protocol,
-    evaluate_context_claim, load_replay_store, load_sourced_user_specs,
-    load_user_configuration, load_workspace_profile_snapshot, module_ui_state,
-    non_live_state_digest, redact_skill_text, redacted_credential_display,
+    declare_and_compose_profile, effective_profile_identity,
+    effective_profile_protocol, evaluate_context_claim, load_replay_store,
+    load_sourced_user_specs, load_user_configuration,
+    load_workspace_profile_snapshot, module_ui_state, non_live_state_digest,
+    redact_skill_text, redacted_credential_display,
     reload_authority_is_revalidated, reload_report_from_load,
     render_context_segment, render_tools_segment, render_ui_preview_text,
     resolve_spec_content, resolve_workspace_root, safe_alias_for_display,
@@ -718,6 +719,9 @@ impl crate::session_worker::WorkerSession for SessionComposition<'_> {
                 model: None,
                 endpoint: None,
                 protocol: "revoked".to_owned(),
+                effective_profile_identity: effective_profile_identity(
+                    &self.effective_policy,
+                ),
                 credential_display: None,
                 credential_resolved: false,
                 live_model_switchable: false,
@@ -781,6 +785,9 @@ impl crate::session_worker::WorkerSession for SessionComposition<'_> {
             model,
             endpoint,
             protocol,
+            effective_profile_identity: effective_profile_identity(
+                &self.effective_policy,
+            ),
             credential_display: self
                 .applied_credential_raw
                 .as_deref()

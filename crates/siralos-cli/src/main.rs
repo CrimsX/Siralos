@@ -6,6 +6,8 @@
 use std::env;
 use std::process::ExitCode;
 
+#[cfg(windows)]
+use siralos_cli::desktop;
 use siralos_cli::{Command, parse_args};
 
 fn main() -> ExitCode {
@@ -56,6 +58,28 @@ fn main() -> ExitCode {
                             "siralos: {}",
                             siralos_cli::sanitize::sanitize_for_display(
                                 &error.to_string()
+                            )
+                        );
+                        ExitCode::from(1)
+                    }
+                }
+            }
+        }
+        Ok(Command::Desktop) => {
+            #[cfg(not(windows))]
+            {
+                eprintln!("siralos: --desktop requires Windows");
+                ExitCode::from(1)
+            }
+            #[cfg(windows)]
+            {
+                match desktop::run() {
+                    Ok(()) => ExitCode::SUCCESS,
+                    Err(error) => {
+                        eprintln!(
+                            "siralos: {}",
+                            siralos_cli::sanitize::sanitize_for_display(
+                                &error
                             )
                         );
                         ExitCode::from(1)
@@ -209,6 +233,7 @@ fn print_usage() -> ExitCode {
          USAGE:\n\
          \x20   siralos [--help | --version | --stdio]\n\
          \x20   siralos --permissions\n\
+         \x20   siralos --desktop\n\
          \x20   siralos --print <prompt> [--json] [--cwd <dir>]\n\
          \x20   siralos --profile-digest <dir>\n\
          \x20   siralos profile lock\n\
@@ -219,6 +244,8 @@ fn print_usage() -> ExitCode {
          \x20       --stdio     Force the stdio frontend even when stdout is a TTY (default is TUI on TTY, stdio silently otherwise; blocking provider rounds freeze the redraw — documented T1 limitation)\n\
          \x20       --permissions\n\
          \x20                   On Windows, open the Workspace Read permissions picker and start a scoped one-run session (also /permissions in the TUI)\n\
+         \x20       --desktop\n\
+         \x20                   On Windows, choose Read permissions and open the desktop window\n\
          \x20   -p, --print <prompt>\n\
          \x20                   Send one prompt, print the answer, and exit without an interactive frontend\n\
          \x20       --json      With --print, emit one structured record instead of the answer text\n\

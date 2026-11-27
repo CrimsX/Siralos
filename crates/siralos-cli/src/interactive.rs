@@ -120,7 +120,8 @@ use commands::parse_slash_command;
 use commands::render_evolve_lines;
 pub use commands::slash_command_catalog;
 pub(crate) use commands::{
-    SKILL_USAGE, SkillInvocation, parse_skill_invocation,
+    SKILL_USAGE, SkillInvocation, desktop_ui_preview_argument,
+    parse_skill_invocation,
 };
 #[cfg(test)]
 use config::ReloadedConfig;
@@ -169,11 +170,14 @@ use modules::module_ui_state;
 use modules::modules_report;
 use modules::render_modules;
 #[cfg(windows)]
+pub(crate) use permissions::denied_rule_count;
+#[cfg(windows)]
 pub use permissions::{
     PermissionEntry, PermissionsPicker, pick_new_scope_permissions,
     pick_session_permissions, run_permissions_picker,
 };
 use profile::apply_model_switch;
+pub(crate) use profile::effective_profile_identity;
 pub use profile::persist_switched_model;
 pub use profile::persist_switched_model_at;
 use profile::read_profile_bytes_bounded;

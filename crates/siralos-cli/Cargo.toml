@@ -13,6 +13,17 @@ crossterm = { workspace = true }
 ratatui = { workspace = true }
 time = { workspace = true }
 toml_edit = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+# Opt-in desktop proof: native Win32 controls with safe Rust wrappers.
+# Minimal features keep the dependency to the window, chat text box,
+# failure view, event-loop timer, and single-file picker.
+native-windows-gui = { version = "=1.0.13", default-features = false, features = [
+    "textbox",
+    "animation-timer",
+    "file-dialog",
+] }
+
 [[bin]]
 name = "siralos"
 path = "src/main.rs"
