@@ -54,12 +54,17 @@
  * than a version number because milestone status — versions included — belongs to
  * the canonical status file, and the documentation-truth gate enforces that.
  *
+ * `--write` replaces the marked block and then runs the repository's Prettier
+ * configuration over the report, so the refreshed page passes the existing
+ * `prettier --check` gate on its own. The formatter is loaded only on this path;
+ * check mode keeps its previous dependencies.
+ *
  * The "corpus subjects" column is derived by matching a module identifier inside
  * the scenario documents, so it is a pointer for a reader, not a boundary claim.
  *
  * Usage:
  *   node scripts/check-reachability.mjs            # check (gate mode)
- *   node scripts/check-reachability.mjs --write    # refresh the table
+ *   node scripts/check-reachability.mjs --write    # refresh and format the table
  */
 import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, relative, resolve } from "node:path";
@@ -300,7 +305,20 @@ function renderBlock(entries) {
   ].join("\n");
 }
 
-function main() {
+/**
+ * Format the refreshed report with the repository's own Prettier configuration.
+ *
+ * The table is correct Markdown but not Prettier's alignment, and the document
+ * gate checks the whole page, so formatting the report — not just the generated
+ * block — is what makes `--write` sufficient without a second formatter run.
+ */
+async function formatReport(text) {
+  const prettier = await import("prettier");
+  const config = await prettier.resolveConfig(REPORT);
+  return prettier.format(text, { ...config, filepath: REPORT });
+}
+
+async function main() {
   const write = process.argv.includes("--write");
   const modules = productModules();
   const unreferenced = modules.filter((module) => !isReferenced(module));
@@ -316,7 +334,7 @@ function main() {
     const start = text.indexOf(BEGIN);
     const end = text.indexOf(END);
     const updated = text.slice(0, start) + renderBlock(entries) + text.slice(end + END.length);
-    writeFileSync(REPORT, updated, "utf8");
+    writeFileSync(REPORT, await formatReport(updated), "utf8");
     console.log(
       "reachability report refreshed: " +
         entries.length +
@@ -369,7 +387,7 @@ function main() {
 }
 
 try {
-  main();
+  await main();
 } catch (error) {
   console.error(
     "reachability ratchet failed: " + (error instanceof Error ? error.message : String(error)),
