@@ -178,6 +178,13 @@ host-rendered data views over the same terminal (`[` and `]` switch tabs,
 code — every feed reuses an existing read-only surface and all text passes
 the terminal sanitizer ([ADR 0039](docs/adr/0039-modular-terminal-ui-components.md)).
 
+`/cost` reports this session's provider-reported token totals — `input`,
+`output`, and `cached` — as exact integers. A dimension the provider never
+reported prints `not reported` rather than a zero, and the report states the
+unit is tokens because no pricing table exists. `cached` is a subset of the
+prompt rather than a separate counter. Both frontends read the same
+accumulated metrics, so the report and the footer cannot disagree.
+
 ## Configure a profile
 
 A profile is the composition unit: declarative, versioned, and **narrowing-only**
@@ -278,6 +285,35 @@ it does not claim live lifecycle state. A scoped session with an approved
 prebuilt outline instead reports the record it activated and the advisory lock
 it verified at startup. Startup activation runs a component's guest `bind` with
 an empty Host authority, so a module cannot grant itself a capability.
+
+A declaration may also say how the component's bytes are produced, so the lock
+can bind them:
+
+```toml
+[modules.rust-outline.build]
+recipe = "cargo-vendored/1"
+toolchain = "1.97.1-x86_64-pc-windows-gnu"
+target = "wasm32-wasip2"
+
+[[modules.rust-outline.build.inputs]]
+path = "build/Cargo.toml"
+digest = "sha256:<64 hex characters>"
+
+[modules.rust-outline.build.output]
+path = "plugins/rust-outline/outline.wasm"
+digest = "sha256:<64 hex characters>"
+```
+
+`siralos profile lock` re-reads and hashes every declared input and the output
+before writing, and refuses a mismatch with `BUILD_INPUT_DRIFT` or
+`BUILD_OUTPUT_DRIFT` rather than writing a lock that describes bytes it did not
+see. `/modules` reports the same verdict as an advisory `build:` line. A lock
+written before this block existed still loads; a workspace that now declares a
+build recomputes as version 2 and reports the lock stale until it is
+regenerated ([ADR 0042](docs/adr/0042-declared-build-identity-and-lock-v2.md)).
+The check establishes integrity over declared bytes, not OS-enforced build
+control: on Windows no enforcing backend is available, so the preflight is an
+integrity check rather than a sandbox.
 
 `/rebuild` applies module declarations only. It never re-applies `[profile]`,
 never edits `siralos.toml`, and never writes `siralos.lock`. Lock files, when
