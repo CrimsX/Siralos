@@ -765,13 +765,14 @@ later session needs must appear here or in a commit.
   resolution, and the crate is unbuildable for the reason above anyway. The refresh belongs
   in the same reviewed change that resolves `corpus_scenario`.
 
-- **Two of the three validation divergences this section recorded as reproduced
-  and unrepaired were closed in the 2026-10-04 hardening pass, and the record was
-  not corrected until 2026-11-27.** Commits `3705d3f` (*centralize redaction,
-  protected paths and profile integrity*) and `de6f668` (*gate dangerous profiles,
-  mask output and bound the session lifecycle*) repaired them the same day, so no
-  owner decision is outstanding for either; the other two divergences stay under
-  Remaining.
+- **One of the three validation divergences this section recorded as reproduced
+  and unrepaired was closed in the 2026-10-04 hardening pass, and the record was
+  not corrected until 2026-11-27.** Commit `3705d3f` (*centralize redaction,
+  protected paths and profile integrity*) repaired the adapter `key:` branch the
+  same day, so no owner decision is outstanding for it; the other two divergences
+  stayed under Remaining until they were fixed on 2026-11-27 (below). The
+  record-path claim recorded beside them was a separate finding, closed in the
+  same pass by `3705d3f` and `de6f668`; it was never one of the three.
   - **The adapter's `key:` branch is no longer laxer than core's.**
     `HostCredential::from_credential_str`
     (`crates/siralos-adapters/src/provider/credential.rs:29`) now refuses an empty
