@@ -1,7 +1,7 @@
 {
   "schemaVersion": 3,
   "corpusVersion": 95,
-  "corpusSha256": "f82a50c3d6ffc60c52e7d65830b766edbb76b2cb002e6ad4e0d306e5512e5030",
+  "corpusSha256": "e772cef4de9e71ca54bf7f56e1edb68692dccaaf1d96ec556b3fe6ea180cf468",
   "scenarios": [
     {
       "file": "capability-doctor-injected.json",
@@ -66,6 +66,26 @@
     {
       "file": "composition-effective.widening-ignored.json",
       "sha256": "67179dd909bac687142c6f62f6dcec5a65dad9e7743d09278bb51384b4488bd7"
+    },
+    {
+      "file": "composition-lock-build.absent.json",
+      "sha256": "4c283a4d211a6268e73e1811d5b0dffd4eeca9214d4a0c3fd5ed91288ded046a"
+    },
+    {
+      "file": "composition-lock-build.input-drift.json",
+      "sha256": "91c92ff4ea23e5dfe0f1d4071c5627454da3a956d627be2a72d36d85f4a261e9"
+    },
+    {
+      "file": "composition-lock-build.reordered.json",
+      "sha256": "cfbc84aa22dcf4aac9f97d9d06bd41316c1bebd30999dc0f85a1781f674b23a9"
+    },
+    {
+      "file": "composition-lock-build.undeclared-module.json",
+      "sha256": "14d67552983c4f71537e4f71e6ebc63d7448d1471d956d8ff760aa8ca4ef01ea"
+    },
+    {
+      "file": "composition-lock-build.verified.json",
+      "sha256": "6a0ba244bd6df6084054445e2cd2d5ff1cd3d6c8fb576060fe2b9dc11824544d"
     },
     {
       "file": "composition-lock-verify.current.json",

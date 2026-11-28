@@ -280,6 +280,150 @@ pub(in crate::harness) fn composition_lock_record(
     }))
 }
 
+/// The declared-build lock subject (Phase B3).
+///
+/// Binds declared build identities through the same constructor the product
+/// lock writer uses, so one record pins the schema selection (version 1 when
+/// nothing is declared, version 2 when a build is bound), the transitive
+/// binding (any declared build field changes `lockDigest`), and the typed
+/// refusal when a build names a module the composition does not declare.
+pub(in crate::harness) fn composition_lock_build_record(
+    input: &Value,
+) -> Result<Value, HarnessError> {
+    use siralos_core::composition::lock::{
+        LockBuildIdentity, LockBuildInput, LockModuleIdentity,
+        create_workspace_lock, create_workspace_lock_v2,
+    };
+    let profile_digest = input.get("profileDigest").and_then(Value::as_str);
+    let mut modules = Vec::new();
+    if let Some(list) = input.get("modules").and_then(Value::as_array) {
+        for entry in list {
+            let Some(table) = entry.as_object() else {
+                return Err(HarnessError::corpus(
+                    "composition-lock-build requires module objects"
+                        .to_owned(),
+                ));
+            };
+            let get = |key: &str| {
+                table.get(key).and_then(Value::as_str).unwrap_or("")
+            };
+            modules.push(LockModuleIdentity {
+                id: get("id").to_owned(),
+                path: get("path").to_owned(),
+                digest: get("digest").to_owned(),
+            });
+        }
+    }
+    let mut builds = Vec::new();
+    if let Some(list) = input.get("builds").and_then(Value::as_array) {
+        for entry in list {
+            let Some(table) = entry.as_object() else {
+                return Err(HarnessError::corpus(
+                    "composition-lock-build requires build objects".to_owned(),
+                ));
+            };
+            let get = |key: &str| {
+                table.get(key).and_then(Value::as_str).unwrap_or("")
+            };
+            let mut inputs = Vec::new();
+            let declared_inputs =
+                table.get("inputs").and_then(Value::as_array);
+            for raw in declared_inputs.into_iter().flatten() {
+                let Some(input_table) = raw.as_object() else {
+                    return Err(HarnessError::corpus(
+                        "composition-lock-build requires input objects"
+                            .to_owned(),
+                    ));
+                };
+                let get_input = |key: &str| {
+                    input_table.get(key).and_then(Value::as_str).unwrap_or("")
+                };
+                inputs.push(LockBuildInput {
+                    path: get_input("path").to_owned(),
+                    digest: get_input("digest").to_owned(),
+                });
+            }
+            let output = table.get("output").and_then(Value::as_object);
+            let output_field = |key: &str| {
+                output
+                    .and_then(|table| table.get(key))
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_owned()
+            };
+            builds.push(LockBuildIdentity {
+                module_id: get("moduleId").to_owned(),
+                recipe: get("recipe").to_owned(),
+                toolchain: get("toolchain").to_owned(),
+                target: get("target").to_owned(),
+                inputs,
+                output_path: output_field("path"),
+                output_digest: output_field("digest"),
+            });
+        }
+    }
+    let lock = if builds.is_empty() {
+        create_workspace_lock(profile_digest, &modules)
+    } else {
+        create_workspace_lock_v2(profile_digest, &modules, &builds)
+    };
+    match lock {
+        Ok(lock) => {
+            let identities: Vec<Value> = lock
+                .modules
+                .iter()
+                .map(|identity| {
+                    json!({
+                        "digest": identity.digest,
+                        "id": identity.id,
+                        "path": identity.path,
+                    })
+                })
+                .collect();
+            let build_records: Vec<Value> = lock
+                .builds
+                .iter()
+                .map(|build| {
+                    json!({
+                        "inputCount": build.inputs.len(),
+                        "moduleId": build.module_id,
+                        "outputDigest": build.output_digest,
+                    })
+                })
+                .collect();
+            let disposition =
+                if lock.builds.is_empty() { "resolved" } else { "bound" };
+            let rendered = format!(
+                "{disposition} schema={} modules={} builds={}",
+                lock.schema_version,
+                lock.modules.len(),
+                lock.builds.len(),
+            );
+            Ok(json!({
+                "builds": build_records,
+                "disposition": disposition,
+                "identities": identities,
+                "lockDigest": lock.lock_digest,
+                "reason": Value::Null,
+                "rendered": rendered,
+                "schemaVersion": lock.schema_version,
+            }))
+        }
+        Err(error) => {
+            let reason = error.message;
+            Ok(json!({
+                "builds": Vec::<Value>::new(),
+                "disposition": "refused",
+                "identities": Vec::<Value>::new(),
+                "lockDigest": Value::Null,
+                "reason": reason,
+                "rendered": format!("refused: {reason}"),
+                "schemaVersion": Value::Null,
+            }))
+        }
+    }
+}
+
 pub(in crate::harness) fn composition_plugin_selection_record(
     input: &Value,
 ) -> Result<Value, HarnessError> {

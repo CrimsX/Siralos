@@ -98,6 +98,9 @@ const SUBJECT_COMPOSITION_MODULE_ACTIVATION: &str =
 const SUBJECT_COMPOSITION_CONTEXT_CONTROL: &str =
     "composition-context-control";
 const SUBJECT_COMPOSITION_LOCK_VERIFY: &str = "composition-lock-verify";
+/// Declared-build lock subject (Phase B3): binds declared build identities
+/// through the same constructor the product lock writer uses.
+const SUBJECT_COMPOSITION_LOCK_BUILD: &str = "composition-lock-build";
 const SUBJECT_COMPOSITION_SKILL_CONSUMPTION: &str =
     "composition-skill-consumption";
 const SUBJECT_EVOLVE_CORPUS: &str = "evolve-corpus";

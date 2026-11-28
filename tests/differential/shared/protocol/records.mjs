@@ -55,6 +55,7 @@ import {
 import {
   validateCompositionContextControlV46Result,
   validateCompositionEffectiveV40Result,
+  validateCompositionLockBuildV53Result,
   validateCompositionLockV42Result,
   validateCompositionLockVerifyV47Result,
   validateCompositionPluginActivationV45Result,
@@ -387,6 +388,10 @@ function validateCompletedResult(record, label) {
   }
   if (record.subject === "composition-lock") {
     validateCompositionLockV42Result(record.result, label);
+    return;
+  }
+  if (record.subject === "composition-lock-build") {
+    validateCompositionLockBuildV53Result(record.result, label);
     return;
   }
   if (record.subject === "composition-plugin-selection") {

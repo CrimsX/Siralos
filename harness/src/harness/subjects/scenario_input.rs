@@ -405,6 +405,154 @@ pub(in crate::harness) fn validate_scenario_input(
             }
             Ok(())
         }
+        SUBJECT_COMPOSITION_LOCK_BUILD => {
+            const BUILD_LOCK_KEYS: [&str; 3] =
+                ["builds", "modules", "profileDigest"];
+            for key in input.as_object().into_iter().flat_map(|map| map.keys())
+            {
+                if !BUILD_LOCK_KEYS.contains(&key.as_str()) {
+                    return reject(format!("unexpected field {key}"));
+                }
+            }
+            if let Some(digest) = input.get("profileDigest") {
+                if digest.as_str().is_none() {
+                    return reject(
+                        "profileDigest must be a string".to_owned(),
+                    );
+                }
+            }
+            if let Some(modules) = input.get("modules") {
+                let Some(list) = modules.as_array() else {
+                    return reject("modules must be an array".to_owned());
+                };
+                if list.len() > 16 {
+                    return reject(
+                        "modules exceeds the 16-entry bound".to_owned(),
+                    );
+                }
+                for entry in list {
+                    let Some(table) = entry.as_object() else {
+                        return reject(
+                            "each module entry must be an object".to_owned(),
+                        );
+                    };
+                    for key in table.keys() {
+                        if !matches!(key.as_str(), "digest" | "id" | "path") {
+                            return reject(format!(
+                                "unexpected module field {key}"
+                            ));
+                        }
+                    }
+                    for key in ["digest", "id", "path"] {
+                        if table.get(key).and_then(Value::as_str).is_none() {
+                            return reject(format!(
+                                "module entry requires a {key} string"
+                            ));
+                        }
+                    }
+                }
+            }
+            if let Some(builds) = input.get("builds") {
+                let Some(list) = builds.as_array() else {
+                    return reject("builds must be an array".to_owned());
+                };
+                if list.len() > 16 {
+                    return reject(
+                        "builds exceeds the 16-entry bound".to_owned(),
+                    );
+                }
+                for entry in list {
+                    let Some(table) = entry.as_object() else {
+                        return reject(
+                            "each build entry must be an object".to_owned(),
+                        );
+                    };
+                    for key in table.keys() {
+                        if !matches!(
+                            key.as_str(),
+                            "inputs"
+                                | "moduleId"
+                                | "output"
+                                | "recipe"
+                                | "target"
+                                | "toolchain"
+                        ) {
+                            return reject(format!(
+                                "unexpected build field {key}"
+                            ));
+                        }
+                    }
+                    for key in ["moduleId", "recipe", "target", "toolchain"] {
+                        if table.get(key).and_then(Value::as_str).is_none() {
+                            return reject(format!(
+                                "build entry requires a {key} string"
+                            ));
+                        }
+                    }
+                    if let Some(inputs) = table.get("inputs") {
+                        let Some(entries) = inputs.as_array() else {
+                            return reject(
+                                "build inputs must be an array".to_owned(),
+                            );
+                        };
+                        if entries.len() > 64 {
+                            return reject(
+                                "build inputs exceeds the 64-entry bound"
+                                    .to_owned(),
+                            );
+                        }
+                        for entry in entries {
+                            let Some(entry) = entry.as_object() else {
+                                return reject(
+                                    "each build input must be an object"
+                                        .to_owned(),
+                                );
+                            };
+                            for key in entry.keys() {
+                                if !matches!(key.as_str(), "digest" | "path") {
+                                    return reject(format!(
+                                        "unexpected build input field {key}"
+                                    ));
+                                }
+                            }
+                            for key in ["digest", "path"] {
+                                if entry
+                                    .get(key)
+                                    .and_then(Value::as_str)
+                                    .is_none()
+                                {
+                                    return reject(format!(
+                                        "build input requires a {key} string"
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                    let Some(output) =
+                        table.get("output").and_then(Value::as_object)
+                    else {
+                        return reject(
+                            "build entry requires an output object".to_owned(),
+                        );
+                    };
+                    for key in output.keys() {
+                        if !matches!(key.as_str(), "digest" | "path") {
+                            return reject(format!(
+                                "unexpected build output field {key}"
+                            ));
+                        }
+                    }
+                    for key in ["digest", "path"] {
+                        if output.get(key).and_then(Value::as_str).is_none() {
+                            return reject(format!(
+                                "build output requires a {key} string"
+                            ));
+                        }
+                    }
+                }
+            }
+            Ok(())
+        }
         SUBJECT_COMPOSITION_MODULE_SELECTION => {
             const SELECTION_KEYS: [&str; 2] = ["enabled", "selected"];
             for key in input.as_object().into_iter().flat_map(|map| map.keys())

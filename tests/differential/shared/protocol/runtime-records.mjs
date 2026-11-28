@@ -662,6 +662,115 @@ function validateCompositionLockV42Result(result, label) {
   }
 }
 
+function validateCompositionLockBuildV53Result(result, label) {
+  if (!isObject(result)) {
+    throw new Error(`${label}.result must be an object`);
+  }
+  assertExactKeys(
+    result,
+    ["builds", "disposition", "identities", "lockDigest", "reason", "rendered", "schemaVersion"],
+    `${label}.result`,
+  );
+  if (!result.disposition || !["bound", "refused", "resolved"].includes(result.disposition)) {
+    throw new Error(`${label}.result.disposition is invalid`);
+  }
+  if (!Array.isArray(result.identities)) {
+    throw new Error(`${label}.result.identities must be an array`);
+  }
+  let previousId = null;
+  for (const identity of result.identities) {
+    if (!isObject(identity)) {
+      throw new Error(`${label}.result.identities entries must be objects`);
+    }
+    assertExactKeys(identity, ["digest", "id", "path"], `${label}.result.identities entry`);
+    if (typeof identity.id !== "string" || identity.id.length === 0) {
+      throw new Error(`${label}.result.identities entry id is invalid`);
+    }
+    if (typeof identity.path !== "string" || identity.path.length === 0) {
+      throw new Error(`${label}.result.identities entry path is invalid`);
+    }
+    if (typeof identity.digest !== "string" || !LOWER_SHA256.test(identity.digest)) {
+      throw new Error(`${label}.result.identities entry digest is invalid`);
+    }
+    if (previousId !== null && identity.id <= previousId) {
+      throw new Error(`${label}.result.identities must be sorted by id`);
+    }
+    previousId = identity.id;
+  }
+  if (!Array.isArray(result.builds)) {
+    throw new Error(`${label}.result.builds must be an array`);
+  }
+  let previousBuildId = null;
+  for (const build of result.builds) {
+    if (!isObject(build)) {
+      throw new Error(`${label}.result.builds entries must be objects`);
+    }
+    assertExactKeys(
+      build,
+      ["inputCount", "moduleId", "outputDigest"],
+      `${label}.result.builds entry`,
+    );
+    if (typeof build.moduleId !== "string" || build.moduleId.length === 0) {
+      throw new Error(`${label}.result.builds entry moduleId is invalid`);
+    }
+    if (!Number.isSafeInteger(build.inputCount) || build.inputCount < 0) {
+      throw new Error(`${label}.result.builds entry inputCount is invalid`);
+    }
+    if (typeof build.outputDigest !== "string" || !LOWER_SHA256.test(build.outputDigest)) {
+      throw new Error(`${label}.result.builds entry outputDigest is invalid`);
+    }
+    if (previousBuildId !== null && build.moduleId <= previousBuildId) {
+      throw new Error(`${label}.result.builds must be sorted by moduleId`);
+    }
+    previousBuildId = build.moduleId;
+  }
+  if (typeof result.rendered !== "string" || result.rendered.length === 0) {
+    throw new Error(`${label}.result.rendered is invalid`);
+  }
+  if (result.disposition === "refused") {
+    if (result.schemaVersion !== null || result.lockDigest !== null) {
+      throw new Error(`${label}.result refused identity must be null`);
+    }
+    if (result.identities.length !== 0 || result.builds.length !== 0) {
+      throw new Error(`${label}.result refused arrays must be empty`);
+    }
+    if (typeof result.reason !== "string" || result.reason.length === 0) {
+      throw new Error(`${label}.result.reason is invalid`);
+    }
+    if (!result.rendered.startsWith("refused: ")) {
+      throw new Error(`${label}.result refused rendering is invalid`);
+    }
+    return;
+  }
+  if (result.reason !== null) {
+    throw new Error(`${label}.result.reason must be null for a bound or resolved lock`);
+  }
+  if (typeof result.lockDigest !== "string" || !LOWER_SHA256.test(result.lockDigest)) {
+    throw new Error(`${label}.result.lockDigest is invalid`);
+  }
+  if (result.disposition === "resolved") {
+    if (result.schemaVersion !== 1) {
+      throw new Error(`${label}.result resolved lock must be schema version 1`);
+    }
+    if (result.builds.length !== 0) {
+      throw new Error(`${label}.result resolved lock must bind no build`);
+    }
+    if (!result.rendered.startsWith("resolved schema=1 ")) {
+      throw new Error(`${label}.result resolved rendering is invalid`);
+    }
+    return;
+  }
+  if (result.schemaVersion !== 2) {
+    throw new Error(`${label}.result bound lock must be schema version 2`);
+  }
+  if (result.builds.length === 0) {
+    throw new Error(`${label}.result bound lock must bind a build`);
+  }
+  if (!result.rendered.startsWith("bound schema=2 ")) {
+    throw new Error(`${label}.result bound rendering is invalid`);
+  }
+}
+
 function validateCompositionContextControlV46Result(result, label) {
   if (!isObject(result)) {
     throw new Error(`${label}.result must be an object`);
@@ -1011,6 +1120,7 @@ function validateRecoveryTaxonomyResult(record, label) {
 export {
   validateCompositionContextControlV46Result,
   validateCompositionEffectiveV40Result,
+  validateCompositionLockBuildV53Result,
   validateCompositionLockV42Result,
   validateCompositionLockVerifyV47Result,
   validateCompositionPluginActivationV45Result,

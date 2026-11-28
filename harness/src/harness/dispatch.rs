@@ -609,6 +609,7 @@ fn run_scenario(
         | SUBJECT_COMPOSITION_MODULE_ACTIVATION
         | SUBJECT_COMPOSITION_CONTEXT_CONTROL
         | SUBJECT_COMPOSITION_LOCK_VERIFY
+        | SUBJECT_COMPOSITION_LOCK_BUILD
         | SUBJECT_COMPOSITION_SKILL_CONSUMPTION
         | SUBJECT_EVOLVE_CORPUS
         | SUBJECT_EVOLVE_WORKFLOW
@@ -627,6 +628,9 @@ fn run_scenario(
                 }
                 SUBJECT_CONTEXT_CONTROLS => context_controls_record(input)?,
                 SUBJECT_COMPOSITION_LOCK => composition_lock_record(input)?,
+                SUBJECT_COMPOSITION_LOCK_BUILD => {
+                    composition_lock_build_record(input)?
+                }
                 SUBJECT_COMPOSITION_MODULE_SELECTION => {
                     composition_plugin_selection_record(input)?
                 }
