@@ -1,6 +1,6 @@
 {
-  "corpusVersion": 95,
-  "entriesSha256": "dee2101482368bb559e4a44010012f8e396415aab9ebf1b4098712559a2f3474",
+  "corpusVersion": 96,
+  "entriesSha256": "a4e4f51448ddc930255f9d42ab5958163d6c1a0ddc7ae6240c1f6b873f0f186f",
   "schemaVersion": 1,
   "supersessions": [
     {
@@ -16,7 +16,7 @@
         "subject": "version-identity"
       },
       "scenarioId": "version.identity",
-      "supersededIn": 95
+      "supersededIn": 96
     }
   ]
 }

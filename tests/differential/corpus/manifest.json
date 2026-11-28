@@ -1,7 +1,7 @@
 {
   "schemaVersion": 3,
-  "corpusVersion": 95,
-  "corpusSha256": "e772cef4de9e71ca54bf7f56e1edb68692dccaaf1d96ec556b3fe6ea180cf468",
+  "corpusVersion": 96,
+  "corpusSha256": "840997196eed0d41b82406445b9efc6ba5888b4db71fc072d39173e2396db027",
   "scenarios": [
     {
       "file": "capability-doctor-injected.json",

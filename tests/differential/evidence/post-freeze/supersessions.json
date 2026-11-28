@@ -1,6 +1,6 @@
 {
-  "corpusVersion": 95,
-  "entriesSha256": "b89dd1c64832d09ec4406e14c261c47ce5b2ac0e55e7b13c337cc5a97801c262",
+  "corpusVersion": 96,
+  "entriesSha256": "c4ff922933790a887c6a25071483ca84ce587751ba49ff95ce86fd76de3f55c7",
   "schemaVersion": 1,
   "supersessions": [
     {
@@ -658,7 +658,7 @@
         "subject": "user-config"
       },
       "scenarioId": "user-config-matrix",
-      "supersededIn": 95
+      "supersededIn": 96
     },
     {
       "decision": "Supersede the frozen command-catalog-snapshot record with the candidate-authored modules-vocabulary record. Recorded 2026-10-10 during the modules reconsolidation (ADR 0037).",
@@ -1011,7 +1011,7 @@
         "subject": "command-catalog"
       },
       "scenarioId": "command-catalog-snapshot",
-      "supersededIn": 95
+      "supersededIn": 96
     },
     {
       "decision": "Supersede the frozen cli-session-set record with the candidate-authored modules-vocabulary record. Recorded 2026-10-10 during the modules reconsolidation (ADR 0037).",
@@ -1424,11 +1424,11 @@
         "subject": "cli-session"
       },
       "scenarioId": "cli-session-set",
-      "supersededIn": 95
+      "supersededIn": 96
     },
     {
       "scenarioId": "context-projection.estimate",
-      "supersededIn": 95,
+      "supersededIn": 96,
       "decision": "Post-freeze amendment: count the serialized successful tool output the provider receives in the request estimator.",
       "reason": "The prior estimator counted only a successful tool result summary. The provider also receives the serialized output, so the corrected byte/token estimate is the deliberate new outcome.",
       "oracleRecordSha256": "d89bfb88d22e232473e9135fa1e8c2c0ddd2a07954715c0e29766545f20b2386",
@@ -1592,7 +1592,7 @@
     },
     {
       "scenarioId": "context-projection.trim",
-      "supersededIn": 95,
+      "supersededIn": 96,
       "decision": "Post-freeze amendment: apply the inclusive hard threshold when choosing earlier turns, and skip one oversized turn instead of stopping the scan.",
       "reason": "The previous amendment kept a contiguous suffix and admitted a request exactly at the working maximum. The corrected reducer skips a turn that would reach the threshold and still keeps older smaller turns, so the tight-cap outcome is the deliberate new result.",
       "oracleRecordSha256": "fef90d7c26200b7d4493fa5a50e72981067c2f998787a7cafa8ed07963578d7b",
@@ -1782,7 +1782,7 @@
     },
     {
       "scenarioId": "context-projection.pipeline",
-      "supersededIn": 95,
+      "supersededIn": 96,
       "decision": "Post-freeze amendment: the corrected estimator exposes an oversized tool result and blocks the provider call under a tight working maximum.",
       "reason": "The prior pipeline record was normal because tool output was not budgeted. Counting serialized output now makes the oversized result hard-block instead of silently exceeding the request budget.",
       "oracleRecordSha256": "681477f306d40e7f6495b76b2856b462805e3e11afbe0537ba9ab2fa57aaa59b",
