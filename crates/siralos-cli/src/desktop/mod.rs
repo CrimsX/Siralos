@@ -10,8 +10,10 @@
 //! shutdown, a native single-file picker for one exact outside path, and an
 //! Allow Once / Cancel confirmation for the Host's outside-read request.
 //! Other pending approvals are still refused through the existing exchange.
-//! The Tool Failures pane has two widths, and the single width choice is saved
-//! per effective Profile beside the trusted user configuration. The one
+//! The Tool Failures pane is the core failure ledger: the same 64-record cap,
+//! sequence order, and bounded detail the application records, rendered
+//! exactly as before. The pane has two widths, and the single width choice is
+//! saved per effective Profile beside the trusted user configuration. The one
 //! explicit local `/ui-preview <id>` command shares the TUI grammar and
 //! dispatches the worker's existing preview report; it never becomes a prompt.
 //! Generated views, installation, and recovery remain later milestones.
@@ -25,7 +27,10 @@ use std::time::Duration;
 
 use layout::{FailuresWidth, LayoutStore, WINDOW_WIDTH, geometry};
 use native_windows_gui as nwg;
-use siralos_core::tool::{ApprovalVerdict, ToolLoopEvent};
+use siralos_core::tool::{
+    ApprovalVerdict, FailureLedger, MAX_FAILURE_DETAIL_BYTES,
+    OBSERVED_FAILURE_STATUS, ToolLoopEvent,
+};
 
 use crate::interactive::{
     SessionReadScope, denied_rule_count, desktop_ui_preview_argument,
@@ -39,8 +44,6 @@ use crate::session_worker::{
 
 const WINDOW_TITLE: &str = "Siralos Desktop Proof";
 const MAX_CHAT_BYTES: usize = 256 * 1024;
-const MAX_FAILURES: usize = 64;
-const FAILURE_BYTES: usize = 512;
 const POLL_INTERVAL_MILLIS: u32 = 50;
 const PROMPT_TOO_LONG: &str = "Prompt is too long. Shorten it and send again.";
 const WORKER_UNAVAILABLE: &str =
@@ -76,7 +79,7 @@ pub(crate) enum DesktopAction {
 #[derive(Debug, Default)]
 pub(crate) struct DesktopView {
     chat: String,
-    failures: Vec<String>,
+    failures: FailureLedger,
     status: String,
     revision: u64,
     sanitizer: TerminalSanitizer,
@@ -103,10 +106,15 @@ impl DesktopView {
     }
 
     /// The built-in Tool Failures view contents.
+    ///
+    /// One `{tool}: {detail}` line per retained record, oldest first; the
+    /// ledger owns the cap, the order, and the detail bound.
     pub(crate) fn failures(&self) -> String {
         let mut text = String::new();
-        for failure in &self.failures {
-            text.push_str(failure);
+        for failure in self.failures.records() {
+            text.push_str(failure.tool_name());
+            text.push_str(": ");
+            text.push_str(failure.detail());
             text.push('\n');
         }
         text
@@ -356,17 +364,27 @@ impl DesktopView {
                 self.append_chat(&format!(
                     "[tool] {}: {}\n",
                     sanitize_for_display(&tool_name),
-                    single_line(&summary)
+                    single_line(&sanitize_for_display(&summary))
                 ));
             }
-            ToolLoopEvent::ToolFailed { tool_name, message, .. } => {
+            ToolLoopEvent::ToolFailed { call_id, tool_name, message } => {
                 self.close_assistant();
                 let tool_name = sanitize_for_display(&tool_name);
-                let message = single_line(&message);
+                let message = sanitize_for_display(&message);
                 self.append_chat(&format!(
-                    "[tool] {tool_name} failed: {message}\n"
+                    "[tool] {tool_name} failed: {}\n",
+                    single_line(&message)
                 ));
-                self.push_failure(format!("{tool_name}: {message}"));
+                // The event carries no typed status, so the presentation
+                // record uses the closed vocabulary's generic class; the
+                // application ledger is authoritative for the category.
+                self.failures.record(
+                    OBSERVED_FAILURE_STATUS,
+                    &call_id,
+                    &tool_name,
+                    &message,
+                );
+                self.bump();
             }
             ToolLoopEvent::ToolCancelled { tool_name, .. } => {
                 self.close_assistant();
@@ -407,26 +425,14 @@ impl DesktopView {
         self.bump();
     }
 
-    fn push_failure(&mut self, failure: String) {
-        if self.failures.len() >= MAX_FAILURES {
-            self.failures.remove(0);
-        }
-        self.failures.push(siralos_core::language::truncate_utf8_bytes(
-            &failure,
-            FAILURE_BYTES,
-        ));
-        self.bump();
-    }
-
     fn bump(&mut self) {
         self.revision = self.revision.wrapping_add(1);
     }
 }
 
-/// Flatten untrusted tool text for one line of the failure view.
+/// Flatten already-sanitized tool text for one transcript line.
 fn single_line(text: &str) -> String {
-    let safe = sanitize_for_display(text);
-    let flattened: String = safe
+    let flattened: String = text
         .chars()
         .map(|character| match character {
             '\n' | '\r' | '\t' => ' ',
@@ -435,7 +441,7 @@ fn single_line(text: &str) -> String {
         .collect();
     siralos_core::language::truncate_utf8_bytes(
         flattened.trim(),
-        FAILURE_BYTES,
+        MAX_FAILURE_DETAIL_BYTES,
     )
 }
 
@@ -998,7 +1004,9 @@ mod tests {
         HOST_DEFAULT_PROFILE_IDENTITY, PromptDelivery, SessionStatus,
         WorkerEvent,
     };
-    use siralos_core::tool::ToolLoopEvent;
+    use siralos_core::tool::{
+        FAILURE_TRUNCATION_MARKER, MAX_FAILURE_DETAIL_BYTES, ToolLoopEvent,
+    };
 
     fn ready(identity: Option<&str>) -> WorkerEvent {
         WorkerEvent::Ready(Box::new(SessionStatus {
@@ -1060,6 +1068,37 @@ mod tests {
             view.failures()
         );
         assert!(!view.busy());
+    }
+
+    #[test]
+    fn the_failure_pane_is_the_bounded_ledger() {
+        let mut view = DesktopView::new();
+        for index in 0..65 {
+            view.apply(WorkerEvent::Session(ToolLoopEvent::ToolFailed {
+                call_id: format!("c{index}"),
+                tool_name: "read".to_owned(),
+                message: format!("failure {index}"),
+            }));
+        }
+        let pane = view.failures();
+        let lines: Vec<&str> = pane.lines().collect();
+        assert_eq!(lines.len(), 64, "{pane}");
+        assert_eq!(lines[0], "read: failure 1");
+        assert_eq!(lines[63], "read: failure 64");
+
+        let mut view = DesktopView::new();
+        view.apply(WorkerEvent::Session(ToolLoopEvent::ToolFailed {
+            call_id: "c1".to_owned(),
+            tool_name: "read".to_owned(),
+            message: "x".repeat(MAX_FAILURE_DETAIL_BYTES * 2),
+        }));
+        let pane = view.failures();
+        let budget =
+            MAX_FAILURE_DETAIL_BYTES - FAILURE_TRUNCATION_MARKER.len();
+        assert_eq!(
+            pane.trim_end(),
+            format!("read: {}{FAILURE_TRUNCATION_MARKER}", "x".repeat(budget))
+        );
     }
 
     #[test]
