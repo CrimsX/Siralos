@@ -2,7 +2,7 @@
 //! observed-byte-consumption writes, model switching, and removal.
 
 use super::{
-    BoundedFileRead, EffectiveRunPolicy, LockBuildIdentity, LockBuildInput,
+    BoundedFileRead, EffectiveRunPolicy, LockBuildIdentity,
     LockModuleIdentity, LockVerification, LockVerificationDecision,
     ModuleDeclaration, Path, SessionProvider, StoredLockDigest,
     WorkspaceProfileLoad, WorkspaceProfileWriteToken,
@@ -97,36 +97,17 @@ impl BuildStatus {
 /// Map one declaration's build block to the lock identity shape.
 ///
 /// Declaration digests are spelled `sha256:<hex>`; the lock identity carries
-/// bare lowercase hex, so the prefix is stripped here rather than at each
-/// call site. `None` means the declaration declares no build.
+/// bare lowercase hex, so the prefix is stripped by the adapter conversion
+/// rather than at each call site. `None` means the declaration declares no
+/// build, or the block does not convert (unreachable for a parsed declaration;
+/// `every_parsed_build_declaration_converts` pins that).
 pub(crate) fn build_identity_of(
     declaration: &ModuleDeclaration,
 ) -> Option<LockBuildIdentity> {
     let build = declaration.build.as_ref()?;
-    Some(LockBuildIdentity {
-        module_id: declaration.id.clone(),
-        recipe: build.recipe.clone(),
-        toolchain: build.toolchain.clone(),
-        target: build.target.clone(),
-        inputs: build
-            .inputs
-            .iter()
-            .map(|input| LockBuildInput {
-                path: input.path.clone(),
-                digest: input
-                    .digest
-                    .strip_prefix("sha256:")
-                    .unwrap_or(&input.digest)
-                    .to_owned(),
-            })
-            .collect(),
-        output_path: build.output_path.clone(),
-        output_digest: build
-            .output_digest
-            .strip_prefix("sha256:")
-            .unwrap_or(&build.output_digest)
-            .to_owned(),
-    })
+    let mut identity = LockBuildIdentity::try_from(build).ok()?;
+    identity.module_id = declaration.id.clone();
+    Some(identity)
 }
 
 /// The declared build identities for the modules this composition resolved.
@@ -386,42 +367,9 @@ pub(super) fn lock_workspace_profile_at(
         &effective,
         std::slice::from_ref(&record),
     )?;
-    write_verified_workspace_lock(workspace_root, &lock)
-}
-
-/// Refuse a drifted declared build before any lock write.
-///
-/// Runs on exactly the identities the lock binds, so the check and the write
-/// cannot disagree about which builds are being asserted. The message carries
-/// the typed code and the drifted path.
-#[cfg(any(windows, test))]
-pub(super) fn verify_declared_builds(
-    workspace_root: &Path,
-    lock: &siralos_core::composition::WorkspaceLock,
-) -> Result<(), String> {
-    for identity in &lock.builds {
-        if let Err(drift) = verify_build_identity(workspace_root, identity) {
-            return Err(format!(
-                "build drift: {} {}",
-                drift.code,
-                crate::sanitize::sanitize_path_for_display(Some(&drift.path)),
-            ));
-        }
-    }
-    Ok(())
-}
-
-/// Verify the declared build bytes, then write the lock.
-///
-/// The product's only lock-write sequence: a drift refuses with the typed code
-/// and drifted path, and nothing is staged, replaced, or created.
-#[cfg(any(windows, test))]
-pub(crate) fn write_verified_workspace_lock(
-    workspace_root: &Path,
-    lock: &siralos_core::composition::WorkspaceLock,
-) -> Result<(), String> {
-    verify_declared_builds(workspace_root, lock)?;
-    siralos_adapters::lockfile::write_workspace_lock(workspace_root, lock)
+    // Declared-build verification lives in the adapter writer, so the
+    // refusal holds wherever a lock is written rather than on one caller.
+    siralos_adapters::lockfile::write_workspace_lock(workspace_root, &lock)
         .map_err(|failure| failure.message)
 }
 

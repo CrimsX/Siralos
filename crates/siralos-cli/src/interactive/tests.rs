@@ -3831,7 +3831,17 @@ fn cost_reports_each_reported_dimension_and_marks_the_rest() {
     };
     let report = super::render_cost_segment(&zero);
     assert!(report.contains("  input  0\n"), "{report}");
-    assert!(report.contains("  cached 0\n"), "{report}");
+    // A cache read is a subset of the prompt, never a fourth total.
+    assert!(report.contains("  cached 0 (of 0 input)\n"), "{report}");
+    // With no prompt total the subset relation is still stated, never implied.
+    let cached_only = crate::tui::SessionMetrics {
+        cached_tokens: Some(7),
+        ..crate::tui::SessionMetrics::default()
+    };
+    assert_eq!(
+        super::render_cost_segment(&cached_only),
+        "Session accounting (provider-reported tokens):\n  input  not reported\n  output not reported\n  cached 7 (subset of input)\ntokens, not currency: no pricing table is configured\n"
+    );
     assert!(report.contains("  output not reported\n"), "{report}");
 }
 
@@ -3947,7 +3957,10 @@ fn the_tui_cost_report_renders_the_same_numbers_as_the_footer() {
     let transcript = tui.transcript();
     assert!(transcript.contains("  input  12345\n"), "{transcript:?}");
     assert!(transcript.contains("  output 6789\n"), "{transcript:?}");
-    assert!(transcript.contains("  cached 1000\n"), "{transcript:?}");
+    assert!(
+        transcript.contains("  cached 1000 (of 12345 input)\n"),
+        "{transcript:?}"
+    );
     // The footer renders the same struct and compacts it; the ledger does not.
     let metrics = tui.state.borrow().metrics.clone();
     let footer = crate::tui::compose_bottom_row(
@@ -10396,6 +10409,16 @@ mod scoped_read_permissions {
     }
 }
 
+/// The product's lock writer, with the adapter's typed failure flattened to
+/// the message the CLI displays.
+fn write_lock(
+    root: &std::path::Path,
+    lock: &siralos_core::composition::WorkspaceLock,
+) -> Result<(), String> {
+    siralos_adapters::lockfile::write_workspace_lock(root, lock)
+        .map_err(|failure| failure.message)
+}
+
 /// Write a workspace whose declared build digests match real bytes.
 ///
 /// Returns the module record the composition would resolve, plus the digests
@@ -10493,9 +10516,7 @@ fn a_declaration_without_a_build_keeps_the_version_one_lock() {
 
 #[test]
 fn a_drifted_input_refuses_the_write_and_leaves_no_lock() {
-    use super::profile::{
-        current_session_lock, write_verified_workspace_lock,
-    };
+    use super::profile::current_session_lock;
     use super::{
         DeclaredProfile, PermissionRule, PolicyRule, compose_effective_policy,
     };
@@ -10512,7 +10533,7 @@ fn a_drifted_input_refuses_the_write_and_leaves_no_lock() {
             .expect("lock");
     // Real drift: the declared input bytes change on disk.
     write(root.join("Cargo.toml"), b"manifest-bytes-changed").expect("drift");
-    let error = write_verified_workspace_lock(&root, &lock)
+    let error = write_lock(&root, &lock)
         .expect_err("a drifted input must refuse the write");
     assert_eq!(
         error, "build drift: BUILD_INPUT_DRIFT Cargo.toml",
@@ -10527,9 +10548,7 @@ fn a_drifted_input_refuses_the_write_and_leaves_no_lock() {
 
 #[test]
 fn a_drifted_output_refuses_the_write_and_preserves_an_existing_lock() {
-    use super::profile::{
-        current_session_lock, write_verified_workspace_lock,
-    };
+    use super::profile::current_session_lock;
     use super::{
         DeclaredProfile, PermissionRule, PolicyRule, compose_effective_policy,
     };
@@ -10544,10 +10563,10 @@ fn a_drifted_output_refuses_the_write_and_preserves_an_existing_lock() {
     let lock =
         current_session_lock(&root, &effective, std::slice::from_ref(&record))
             .expect("lock");
-    write_verified_workspace_lock(&root, &lock).expect("verified write");
+    write_lock(&root, &lock).expect("verified write");
     let before = std::fs::read(root.join("siralos.lock")).expect("lock bytes");
     write(root.join("outline.wasm"), b"rebuilt-differently").expect("drift");
-    let error = write_verified_workspace_lock(&root, &lock)
+    let error = write_lock(&root, &lock)
         .expect_err("a drifted output must refuse the write");
     assert_eq!(error, "build drift: BUILD_OUTPUT_DRIFT outline.wasm");
     let after = std::fs::read(root.join("siralos.lock")).expect("lock bytes");
@@ -10557,9 +10576,7 @@ fn a_drifted_output_refuses_the_write_and_preserves_an_existing_lock() {
 
 #[test]
 fn startup_and_the_writer_derive_the_same_build_set() {
-    use super::profile::{
-        current_session_lock, write_verified_workspace_lock,
-    };
+    use super::profile::current_session_lock;
     use super::{
         DeclaredProfile, PermissionRule, PolicyRule, compose_effective_policy,
         scoped_lock_and_build, verify_session_lock,
@@ -10575,7 +10592,7 @@ fn startup_and_the_writer_derive_the_same_build_set() {
     let written =
         current_session_lock(&root, &effective, std::slice::from_ref(&record))
             .expect("lock");
-    write_verified_workspace_lock(&root, &written).expect("verified write");
+    write_lock(&root, &written).expect("verified write");
     // The startup verifier recomputes from the same declarations, so the lock
     // it derives is the one that was written: no phantom staleness.
     let decision =
@@ -10644,16 +10661,18 @@ fn a_declaration_without_a_build_status_renders_exactly_as_before() {
     let loaded = siralos_adapters::module::load_module_declarations(&root)
         .expect("declarations");
     assert_eq!(loaded.declarations.len(), 1);
-    let plain = crate::output::format_modules(&loaded.declarations);
-    let with_empty_status = crate::output::format_modules_with_build_status(
+    let rendered = crate::output::format_modules_with_build_status(
         &loaded.declarations,
         &std::collections::BTreeMap::new(),
     );
+    // One pinned literal: the build-less view is byte-identical to the view
+    // before build statuses existed, so an empty map cannot quietly add a line.
     assert_eq!(
-        plain, with_empty_status,
-        "an empty status map must not change the view",
+        rendered,
+        "Modules declared:\n  rust-outline (digest cccccccc, path plugins/rust-outline)\n",
+        "{rendered}",
     );
-    assert!(!plain.contains("build:"), "{plain}");
+    assert!(!rendered.contains("build:"), "{rendered}");
     let _ = remove_dir_all(root);
 }
 

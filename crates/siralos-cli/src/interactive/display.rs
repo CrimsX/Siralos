@@ -395,10 +395,26 @@ pub(super) fn render_cost_segment(
     }
     let mut out =
         String::from("Session accounting (provider-reported tokens):\n");
-    for (label, tokens) in rows {
+    for (label, tokens) in &rows[..2] {
         match tokens {
             Some(tokens) => out.push_str(&format!("  {label:<6} {tokens}\n")),
             None => out.push_str(&format!("  {label:<6} not reported\n")),
+        }
+    }
+    // A cache read is counted inside the prompt the provider reported, so the
+    // row states the subset relationship instead of implying a fourth total.
+    // The footer renders the same figure as a percentage for the same reason.
+    match (metrics.cached_tokens, metrics.input_tokens) {
+        (Some(cached), Some(input)) => out.push_str(&format!(
+            "  {:<6} {cached} (of {input} input)\n",
+            "cached"
+        )),
+        (Some(cached), None) => out.push_str(&format!(
+            "  {:<6} {cached} (subset of input)\n",
+            "cached"
+        )),
+        (None, _) => {
+            out.push_str(&format!("  {:<6} not reported\n", "cached"))
         }
     }
     out.push_str("tokens, not currency: no pricing table is configured\n");

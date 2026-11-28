@@ -41,8 +41,8 @@ use siralos_adapters::workspace::root::{
     WorkspaceRootError, resolve_workspace_root,
 };
 use siralos_core::composition::lock::{
-    LockBuildIdentity, LockBuildInput, LockModuleIdentity,
-    create_workspace_lock, create_workspace_lock_v2,
+    LockBuildIdentity, LockModuleIdentity, create_workspace_lock,
+    create_workspace_lock_v2,
 };
 
 use siralos_core::composition::{

@@ -345,17 +345,12 @@ pub(crate) fn safe_module_label(value: &str) -> String {
 }
 
 /// Render the installed modules view (`/modules`): the deterministic
-/// empty state, or the recorded module list sorted by id.
-pub fn format_modules(declarations: &[ModuleDeclaration]) -> String {
-    format_modules_with_build_status(declarations, &BTreeMap::new())
-}
-
-/// Render the installed modules view with the advisory build state of each
-/// declaration that declares one.
+/// empty state, or the recorded module list sorted by id, with the advisory
+/// build state of each declaration that declares one.
 ///
-/// A declaration without a build block renders exactly as it does through
-/// [`format_modules`]: the build line is emitted only when the caller supplies
-/// a status for that id, so an existing view is byte-identical.
+/// A declaration without a build block emits no build line, so the view is
+/// byte-identical to a build-less rendering when the caller passes an empty
+/// map.
 pub fn format_modules_with_build_status(
     declarations: &[ModuleDeclaration],
     build_status: &BTreeMap<String, String>,
