@@ -3215,18 +3215,21 @@ B3 landed as `d702b8e`: five `composition-lock-build` scenarios pin a bound
 v2 lock, a declaration with no build staying v1, input reordering, a drifted
 input digest, and a build naming an undeclared module, with a new harness
 subject and matching contract and record validators; the eight frozen
-`composition-lock` records are untouched. `corpusVersion` stays 95 because
-bumping it requires re-stamping the digest-bound retirement and supersession
-documents in one reviewed change, so v95 no longer names a single corpus
-digest — that bump is owed, not done.
+`composition-lock` records are untouched. The version debt this slice created
+is closed: `732bf7a` bumps the corpus to 96 and re-stamps the manifest, the
+harness constant, both digest-bound post-freeze documents and the fourteen
+version-sensitive negative fixtures, leaving the two self-digest fixtures
+deliberately wrong so they still refuse for the reason they name. The version
+now names one corpus digest again.
 
-The differential, supersession and documentation-truth gates are unverified in
-this working tree: they spawn subprocesses the execution sandbox denies before
-any scenario executes. Linux and macOS reproducibility, whole-host
-hermeticity, and an OS-enforced build control are still unknown or
-unavailable — on Windows the build control stays unavailable, so the preflight
-is an integrity check over declared bytes, not an enforced build. Phase 3 and
-Phase 4 remain open.
+The full gate ran on 2026-11-27 with the file sandbox lifted and `TEMP`
+redirected (the numbers are in §10): the differential audit holds 309/309
+applicable required scenarios with four platform skips and one accepted
+informational deviation. What stays unproven is the POSIX half, Linux and macOS
+reproducibility, whole-host hermeticity, and an OS-enforced build control — on
+Windows the build control stays unavailable, so the preflight is an integrity
+check over declared bytes, not an enforced build. Phase 3 and Phase 4 remain
+open.
 
 _Verification (before the Phase 8 extraction)._ `npm run check` passes end to
 end on this tree (siralos-adapters 539 with 2 ignored, domain-conformance 28,
