@@ -602,7 +602,7 @@ mod tests {
 
     fn pairs() -> Vec<(String, String)> {
         vec![
-            ("HOME".to_owned(), "/home/reviewer".to_owned()),
+            ("HOME".to_owned(), "/home/testuser".to_owned()),
             ("PATH".to_owned(), "/usr/bin".to_owned()),
         ]
     }
@@ -645,7 +645,7 @@ mod tests {
             "env.policy:19:siralos.bash-env.v1",
             "env.count:1:2",
             "env.0.name:4:HOME",
-            "env.0.value:14:/home/reviewer",
+            "env.0.value:14:/home/testuser",
             "env.1.name:4:PATH",
             "env.1.value:8:/usr/bin",
             "limits.timeout_ms:6:120000",
@@ -690,13 +690,13 @@ mod tests {
             policy(),
             vec![
                 ("PATH".to_owned(), "/usr/bin".to_owned()),
-                ("HOME".to_owned(), "/home/reviewer".to_owned()),
+                ("HOME".to_owned(), "/home/testuser".to_owned()),
             ],
         );
         let changed_value = environment_with(
             policy(),
             vec![
-                ("HOME".to_owned(), "/home/reviewer".to_owned()),
+                ("HOME".to_owned(), "/home/testuser".to_owned()),
                 ("PATH".to_owned(), "/usr/local/bin".to_owned()),
             ],
         );
@@ -1001,7 +1001,7 @@ mod tests {
         let rendered = format!("{:?}", environment());
         assert!(rendered.contains("HOME"), "{rendered}");
         assert!(rendered.contains("PATH"), "{rendered}");
-        assert!(!rendered.contains("/home/reviewer"), "{rendered}");
+        assert!(!rendered.contains("/home/testuser"), "{rendered}");
         assert!(!rendered.contains("/usr/bin"), "{rendered}");
     }
 

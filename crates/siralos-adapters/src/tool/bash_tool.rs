@@ -926,7 +926,7 @@ mod tests {
 
     fn fixed_environment() -> Rc<RefCell<Vec<(String, String)>>> {
         Rc::new(RefCell::new(vec![
-            ("HOME".to_owned(), "/home/reviewer".to_owned()),
+            ("HOME".to_owned(), "/home/testuser".to_owned()),
             ("TEMP".to_owned(), "/tmp/parent".to_owned()),
         ]))
     }
@@ -1097,7 +1097,7 @@ mod tests {
             );
         }
         assert!(
-            !text.contains("/home/reviewer") && !text.contains("/tmp/parent"),
+            !text.contains("/home/testuser") && !text.contains("/tmp/parent"),
             "the preview never renders an environment value: {text}"
         );
         assert!(
@@ -1375,7 +1375,7 @@ mod tests {
                 .find(|(kept_name, _)| kept_name == name)
                 .map(|(_, value)| value.as_str())
         };
-        assert_eq!(kept("HOME"), Some("/home/reviewer"));
+        assert_eq!(kept("HOME"), Some("/home/testuser"));
         assert_eq!(kept("TEMP"), Some("/tmp/parent"));
         assert_eq!(kept("TERM"), Some("dumb"), "fixed values still win");
     }
@@ -1420,7 +1420,7 @@ mod tests {
         let preview = first.preview().lines.join("\n");
         assert!(preview.contains("HOME"), "{preview}");
         assert!(preview.contains("TEMP"), "{preview}");
-        assert!(!preview.contains("/home/reviewer"), "{preview}");
+        assert!(!preview.contains("/home/testuser"), "{preview}");
         assert!(!preview.contains("/tmp/parent"), "{preview}");
         source.borrow_mut().push(("PATH".to_owned(), "/usr/bin".to_owned()));
         let reason = first.recheck().expect_err("the change must refuse");

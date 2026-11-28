@@ -272,8 +272,8 @@ mod tests {
     #[test]
     fn home_and_temp_pass_through_without_a_private_run_directory() {
         let parent = [
-            pair("HOME", "/home/reviewer"),
-            pair("USERPROFILE", "C:/Users/reviewer"),
+            pair("HOME", "/home/testuser"),
+            pair("USERPROFILE", "C:/Users/test"),
             pair("TEMP", "/tmp/parent"),
             pair("TMP", "/tmp/parent"),
             pair("TMPDIR", "/tmp/parent"),
@@ -284,8 +284,8 @@ mod tests {
                 .find(|(kept, _)| kept == name)
                 .map(|(_, value)| value.as_str())
         };
-        assert_eq!(get("HOME"), Some("/home/reviewer"));
-        assert_eq!(get("USERPROFILE"), Some("C:/Users/reviewer"));
+        assert_eq!(get("HOME"), Some("/home/testuser"));
+        assert_eq!(get("USERPROFILE"), Some("C:/Users/test"));
         assert_eq!(get("TEMP"), Some("/tmp/parent"));
         assert_eq!(get("TMP"), Some("/tmp/parent"));
         assert_eq!(get("TMPDIR"), Some("/tmp/parent"));
