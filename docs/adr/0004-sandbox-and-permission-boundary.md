@@ -10,6 +10,14 @@ supersedes: []
 
 Status: accepted
 
+> **Status note (2026-11-28).** The sandbox decision in this ADR is superseded by
+> [ADR 0043](0043-permission-only-command-execution.md): the Sandbox Runtime is
+> being retired in favour of permission-only execution. What survives is the
+> capability model, the pure permission evaluator, the core/adapter boundary and
+> the environment allowlist. What is retired is this ADR's choice of the runtime
+> as the first backend, its live-conformance gate, and its
+> fail-closed-on-unavailable rule.
+
 ## Context
 
 Siralos must eventually execute development commands, tests, package managers, Git, and Godot processes. Those operations may run untrusted repository code and must not inherit unrestricted access to the host machine. No model-accessible process or write capability exists yet, but the enforcement boundary must exist before the first such capability lands.
