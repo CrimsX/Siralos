@@ -119,6 +119,15 @@ pub fn is_model_id(value: &str) -> bool {
 /// bound accepts exactly the names the pattern's `{1,64}` does.
 const MAX_CREDENTIAL_ENV_NAME_BYTES: usize = 64;
 
+/// The `env:` name rule implies the whole-value bound: the prefix is 4 bytes and
+/// a valid name is at most [`MAX_CREDENTIAL_ENV_NAME_BYTES`]. The assertion keeps
+/// the implication true if either bound moves, and records why the whole-value
+/// bound cannot fire for a valid `env:` value in `validate_credential_field`.
+const _: () = assert!(
+    "env:".len() + MAX_CREDENTIAL_ENV_NAME_BYTES
+        <= MAX_PROFILE_CREDENTIAL_BYTES
+);
+
 /// Whether `value` is a well-formed credential environment-variable name: one
 /// to `MAX_CREDENTIAL_ENV_NAME_BYTES` bytes, all `[A-Z0-9_]`.
 ///
@@ -636,16 +645,23 @@ fn validate_credential_field(
         });
     }
     if let Some(name) = value.strip_prefix("env:") {
+        // The name rule leads. The whole-value bound is derived from it
+        // (asserted above: `4 + 64 <= 70`), so it can only fire once the name
+        // rule has already failed, and it would then name a rule the user
+        // cannot act on while the write boundary reports the name rule for the
+        // same input. Keeping the check after the name test preserves the
+        // documented `env:` bound, and the assertion above fails the build
+        // rather than letting either bound become silently meaningless.
+        if !is_credential_env_name(name) {
+            return Err(ProfileValidationError {
+                message: "A credential env name must match [A-Z0-9_]{1,64} after \"env:\".".to_owned(),
+            });
+        }
         if value.len() > MAX_PROFILE_CREDENTIAL_BYTES {
             return Err(ProfileValidationError {
                 message: format!(
                     "The credential exceeds the {MAX_PROFILE_CREDENTIAL_BYTES}-byte bound."
                 ),
-            });
-        }
-        if !is_credential_env_name(name) {
-            return Err(ProfileValidationError {
-                message: "A credential env name must match [A-Z0-9_]{1,64} after \"env:\".".to_owned(),
             });
         }
         return Ok(());
@@ -2726,6 +2742,41 @@ mod tests {
         assert_eq!(
             render_module_activation_evidence(&absent, "zeta"),
             "activated zeta"
+        );
+    }
+
+    #[test]
+    fn credential_env_name_rule_is_reported_before_the_whole_value_bound() {
+        // A 67-character name is 71 bytes with the "env:" prefix, so the
+        // whole-value bound and the name rule both fail. The name rule is the
+        // actionable one — the write boundary already reports it first — so
+        // both paths must name the same rule for the same input.
+        let record = ProfileRecord {
+            name: "dev".to_owned(),
+            overlay: Vec::new(),
+            modules: None,
+            context: None,
+            skills: None,
+            provider: Some("openai".to_owned()),
+            model: Some("gpt-4o".to_owned()),
+            credential: Some(format!("env:{}", "A".repeat(67))),
+            endpoint: None,
+            record_replay: false,
+            replay: false,
+            context_system_enabled: false,
+            protocol: super::Protocol::default(),
+            model_display_name: None,
+        };
+        let error = record.validate().expect_err("over-long env name refused");
+        assert!(
+            error.message.contains("[A-Z0-9_]{1,64}"),
+            "the name rule must be reported first, got: {}",
+            error.message
+        );
+        assert!(
+            !error.message.contains("70-byte"),
+            "the derived whole-value bound must not lead, got: {}",
+            error.message
         );
     }
 }
