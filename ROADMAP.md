@@ -578,9 +578,10 @@ later session needs must appear here or in a commit.
   an early return each — one evaluation per clause, with the bound read from
   `MAX_PROFILE_ENDPOINT_BYTES` instead of a hardcoded `512` — where it used to wrap
   the same conditions in one outer test and re-evaluate them to choose a message.
-  The TUI's `validate_api_protocol` is untouched, and its closed set, which refuses
-  the two legacy protocol aliases `Protocol::parse` accepts, is the third
-  divergence under Remaining. Both write-guard message sets are pinned by
+  The TUI's `validate_api_protocol` was left on its own closed set at the time,
+  refusing the two legacy protocol aliases `Protocol::parse` accepts — the third
+  divergence, since closed (see [Settled by decision](#settled-by-decision)).
+  Both write-guard message sets are pinned by
   `write_profile_config_endpoint_messages_are_pinned` and
   `write_profile_config_display_name_messages_are_pinned`.
 
@@ -660,8 +661,8 @@ later session needs must appear here or in a commit.
     path returns `CallOutcome`, while `run_chat_pipeline` buffers the response and
     returns `ChatPipelineOutcome`, so the shared pipeline does not fit its shape. The
     drifts recorded here are findings, not approved parity: repairing any of them
-    changes observable behaviour and needs its own reviewed decision, exactly like the
-    three divergences under Remaining.
+    changes observable behaviour and needs its own reviewed decision, exactly as the
+    three validation divergences did before they were closed.
 
 - **File-level redundancy: swept, and the honest answer is a negative.** All 999
   tracked files were hashed against each other: exactly one byte-identical group
@@ -792,45 +793,45 @@ later session needs must appear here or in a commit.
     (`crates/siralos-core/src/composition/lock.rs:139`) — and `siralos.toml` is
     workspace-local (`.gitignore:43`).
 
+- **W5.2 — `/cost` is implemented (commit `fa2c054`).** The command reports
+  this session's provider-reported token totals — input, output, cached — as
+  exact integers, and prints `not reported` for a dimension the provider never
+  reported rather than a fabricated zero (`0` prints only for a real zero).
+  The closing line states `tokens, not currency`, because the product carries
+  no pricing table. `/cost` is one entry in the product command vocabulary,
+  which now has 24 entries; the frozen core catalog and differential corpus
+  are untouched. The same commit repaired the stdio turn accounting, so the
+  stdio frontend harvests provider-reported usage like the TUI.
+
+- **The three validation divergences are closed (2026-11-27).** Each was
+  recorded under Remaining as open — the first two reproduced, the third
+  reachable by construction but unproven — and waiting on an owner decision.
+  All three are now fixed, each with its own commit and tests.
+  - **Credential ordering (commit `ae3b672`).** `validate_credential_field`
+    (`crates/siralos-core/src/composition.rs:636`) applies the `env:` name
+    rule before the whole-value byte bound, so an `env:` name of 67 or more
+    characters reports the name-shape message
+    `A credential env name must match [A-Z0-9_]{1,64} after "env:".` on the
+    load and write paths alike, instead of the derived
+    `The credential exceeds the 70-byte bound.` on one path and the name rule
+    on the other. Both texts are byte-identical to before, and a compile-time
+    assertion records that the name bound implies the whole-value bound.
+  - **Protocol aliases (commit `8c21061`).** `Protocol::parse` remains the one
+    closed set. The write boundary (`write_profile_config`, and the TUI form's
+    `validate_api_protocol`) now accepts the legacy aliases
+    `openai-compatible` and `anthropic` and stores the canonical spelling; the
+    staged-output verification compares canonical to canonical, so a value the
+    loader reads back can no longer be one the writer refuses to store. The
+    loader is unchanged, so existing configurations keep applying.
+  - **Declaration-id rendering (commit `9cd007b`).** A rejected declaration's
+    raw table key is escaped before it reaches `/modules` or `/rebuild`, so a
+    quoted newline in a `[modules.<id>]` key cannot forge a line; the refused
+    id is still named, and C1 controls are neutralized at the terminal
+    boundary. Both render sites are covered by tests.
+
 ### Remaining
 
-1. **W5.2 — `/cost`.** Reconciles to the accounting inputs on a fixture; the
-   command does not exist today.
-
-2. **Two validation divergences reproduced and deliberately not repaired.**
-   Each changes behaviour and needs its own reviewed decision:
-   - **Credential ordering.** `env:` plus a 67-character name yields
-     `The credential exceeds the 70-byte bound.` from `ProfileRecord::validate`
-     (`crates/siralos-core/src/composition.rs:451`, bound before name) and
-     `A credential env name must match [A-Z0-9_]{1,64} after "env:".` from
-     `write_profile_config` (`crates/siralos-cli/src/interactive.rs:2956`, name
-     before bound): one input, a different error on each path.
-   - **The writer rejects protocol values the loader accepts.** `Protocol::parse`
-     (`crates/siralos-core/src/composition.rs:165`) accepts the legacy aliases
-     `openai-compatible` and `anthropic`, but `write_profile_config`
-     (`crates/siralos-cli/src/interactive.rs:3006`) and the TUI form
-     (`crates/siralos-cli/src/tui.rs:3074`) accept only the three canonical names,
-     so a value the loader reads back is one the writer refuses to store.
-
-3. **A declaration-id rendering channel of the same class as the closed
-   record-path claim.** That claim is closed — see
-   [Settled by decision](#settled-by-decision). What remains is the diagnostic
-   path. `load_module_declarations` keeps the unvalidated table key in
-   `ModuleDeclarationFailure`
-   (`crates/siralos-adapters/src/module/manifest.rs:784`) after
-   `validate_declaration` has already refused it through `ModulePackageId::parse`
-   (`crates/siralos-core/src/module/package.rs:48`), and both `/modules`
-   (`crates/siralos-cli/src/interactive/modules.rs:79`) and `/rebuild` (`:199`)
-   render that id through `sanitize_for_display`, which keeps `\n` and `\t` by
-   design (`crates/siralos-cli/src/sanitize.rs:67`). A quoted TOML key such as
-   `[modules."a\nb"]` would therefore forge a line in the `/modules` view. No
-   test has exercised an escaped key, so the channel is recorded as unproven
-   rather than reproduced; `sanitize_path_for_display`
-   (`crates/siralos-cli/src/sanitize.rs:140`) already escapes exactly these
-   characters, and one test at the `render_modules` boundary would settle both
-   the premise and the fix.
-
-4. **The default-tools campaign (ADR 0038) lands in phases; `write`/`edit`, undo, and `bash` enforcement are wired.** `read`/`write`/`edit` are registered default tools
+1. **The default-tools campaign (ADR 0038) lands in phases; `write`/`edit`, undo, and `bash` enforcement are wired.** `read`/`write`/`edit` are registered default tools
    behind their gates (containment, protected paths, atomic writers,
    auto-checkpoint, per-action approval), each backed by its adversarial
    suite — the substitution-gate repair (requested-name stability plus
@@ -3141,6 +3142,50 @@ same source, not the `de800251...` edited artifact. A footer repaint split the
 full rendered final marker, while the raw tail and provider transcript show
 completion. This advances the Phase 7 preview criterion only. Production child
 build/test orchestration, the generated View, and Keep/rollback remain open.
+
+**Declared-build preflight, lock v2, and verified lock writes (Windows,
+2026-11-27).** The reproducible-package work now has a typed contract rather
+than a prose recipe. A module declaration may carry `[modules.<id>.build]` —
+recipe, toolchain, target, an ordered list of workspace-relative inputs with
+SHA-256 digests, and the expected output path and digest — parsed and bounded
+in `crates/siralos-adapters/src/module/manifest.rs`, where an unknown field, a
+malformed digest, a duplicate input, or an output that is also an input is
+refused with `BUILD_DECLARATION_INVALID` (commits `2e9d8ed`, `feb6bbd`). The
+lock binds that declaration as `LockBuildIdentity` in
+`crates/siralos-core/src/composition/lock.rs` and records `schemaVersion = 2`
+in `crates/siralos-adapters/src/lockfile.rs`; a v1 lock keeps loading with its
+v1 digest unchanged; the eight pre-existing composition-lock records are
+untouched, and the unit-level frozen pins still match (`bb549c6`, `0d15465`). `siralos profile lock` now verifies the
+declared build before writing: it re-reads and hashes each input, re-hashes
+the output, and refuses the write on any mismatch with
+`build drift: BUILD_INPUT_DRIFT <path>` or `BUILD_OUTPUT_DRIFT <path>`
+(`crates/siralos-cli/src/interactive/profile.rs`), leaving `siralos.lock`
+byte-identical (`679f377`). `/modules` reports the same verdict as an advisory
+`build: verified (advisory)` or `build: drift <code> <path> (advisory)` line
+beside the existing `lock: ... (advisory)` line
+(`crates/siralos-cli/src/interactive/modules.rs`).
+
+Observed on Windows against the 2026-11-26 vendored artifact, whose two
+isolated offline roots reproduced 888,410 bytes and SHA-256 `bb0e9c62...`: an
+isolated fixture workspace installed that artifact and `siralos profile lock`
+wrote `schemaVersion = 2` with
+`modules[0].digest == builds[0].output.digest == bb0e9c62...`. The scoped
+launch then reported `lock: current (advisory)` and
+`build: verified (advisory)` together. Replacing one declared input with
+drifted bytes made the same command exit 1 with
+`build drift: BUILD_INPUT_DRIFT build/Cargo.lock` while `siralos.lock`
+stayed byte-identical, so a drift is refused, never silently written. The
+in-tree example artifact is still the 889,818-byte `6b8953f6...` component,
+so `crates/siralos-adapters/src/tool/rust_outline_proof.rs` keeps its pinned
+constant valid.
+
+Still open at these commits: B3 — the corpus subjects that pin the
+declared-build and drift outcomes — and the reviewed amendment that would
+move the eight frozen composition-lock records in that same corpus change.
+Linux and macOS reproducibility, whole-host hermeticity, and an OS-enforced
+build control are still unknown or unavailable — on Windows the build control
+stays unavailable, so the preflight is an integrity check over declared
+bytes, not an enforced build. Phase 3 and Phase 4 remain open.
 
 _Verification (before the Phase 8 extraction)._ `npm run check` passes end to
 end on this tree (siralos-adapters 539 with 2 ignored, domain-conformance 28,

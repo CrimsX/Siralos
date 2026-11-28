@@ -14,6 +14,30 @@ and the number does not change any of it.
 
 ### Added
 
+- **`/cost` reports this session's provider-reported token usage**
+  (2026-11-27). The command joins the product command vocabulary (24 entries)
+  beside `/context` and `/tools`; the frozen core catalog and the differential
+  corpus are untouched. It prints exact integer totals for input, output, and
+  cached tokens, prints `not reported` for a dimension the provider never
+  reported rather than a fabricated zero, and states `tokens, not currency`
+  because the product carries no pricing table. The same change repaired the
+  stdio turn accounting, so the stdio frontend harvests provider-reported
+  usage like the TUI.
+
+- **A declared build contract, lock v2, and drift-refusing lock writes**
+  (2026-11-27). A module declaration may carry `[modules.<id>.build]`: a
+  recipe id, the toolchain, the target, an ordered list of workspace-relative
+  inputs with SHA-256 digests, and the expected output path and digest. The
+  block is bounded and refused at load — unknown field, malformed digest,
+  duplicate input, or an output that is also an input — and the lock records
+  it as `schemaVersion = 2` beside the existing module identities. v1 locks
+  keep loading with their digest unchanged. `siralos profile lock` re-reads
+  and hashes the declared inputs and the output before writing and refuses a
+  mismatch with `build drift: BUILD_INPUT_DRIFT <path>` or
+  `BUILD_OUTPUT_DRIFT <path>`, leaving `siralos.lock` untouched; `/modules`
+  shows the same verdict as an advisory `build: verified (advisory)` or
+  `build: drift ... (advisory)` line.
+
 - **Declarative module application** (owner-directed, 2026-10-20,
   [ADR 0040](docs/adr/0040-declarative-module-application.md)).
   Every `[modules.<id>]` entry is now desired state: `path` is required,
@@ -154,6 +178,15 @@ and the number does not change any of it.
 
 ### Changed
 
+- **Credential and protocol validation agree across boundaries**
+  (2026-11-27). An over-long `env:` credential name now reports the name-shape
+  rule on the load path and the write path alike, instead of the derived
+  whole-value byte bound on one and the name rule on the other; both message
+  texts are unchanged. Both write boundaries also accept the legacy protocol
+  aliases `openai-compatible` and `anthropic` and store the canonical
+  spelling, so a value the loader reads back can no longer be one the writer
+  refuses. The loader is unchanged, so existing configuration keeps applying.
+
 - **The imperative module commands are removed and profile approval is
   profile-scoped** (owner-directed, 2026-10-20,
   [ADR 0040](docs/adr/0040-declarative-module-application.md)).
@@ -249,6 +282,10 @@ and the number does not change any of it.
 
 ### Security
 
+- A rejected `[modules.<id>]` declaration key is escaped before it reaches
+  `/modules` or `/rebuild`, so a quoted newline in the key cannot forge a line
+  in either view; the refused id is still named, and C1 controls are
+  neutralized at the terminal boundary.
 - The secret-hygiene gate now scans git-ignored files. The one exemption is named
   inside the gate rather than implied by ignore rules.
 - Effects that cannot be enforced keep reporting a typed `unavailable` before
