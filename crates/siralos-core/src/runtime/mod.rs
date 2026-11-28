@@ -11,6 +11,7 @@
 //! Submodules:
 //! - [`artifacts`] — artifact references, budgets, and admission
 //! - [`budget`] — RuntimeBudget, cancellation, restart reconciliation
+//! - [`command`] — approval-bound command plan identity (decision 183)
 //! - [`doctor`] — runtime readiness doctor surface
 //! - [`evidence`] — bounded structured runtime evidence (Stage 4.1)
 //! - [`execution`] — host-authorized controlled runtime execution (Stage 4.1)
@@ -35,6 +36,7 @@
 
 pub mod artifacts;
 pub mod budget;
+pub mod command;
 pub mod doctor;
 pub mod evidence;
 pub mod execution;
@@ -56,6 +58,10 @@ pub use budget::{
     finalize_cancellation, render_cancellation_state,
     render_incomplete_run_classification, render_runtime_budget,
     request_cancellation,
+};
+pub use command::{
+    CommandLimits, CommandPlan, CommandPlanError, EnvPolicyId,
+    MAX_COMMAND_PLAN_BYTES, MAX_ENV_POLICY_BYTES,
 };
 pub use doctor::{DoctorCapabilities, build_runtime_readiness_diagnostic};
 pub use evidence::{

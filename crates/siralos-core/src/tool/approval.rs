@@ -386,6 +386,27 @@ pub trait PreparedAction {
     /// where applicable. It must stay stable for the value's lifetime.
     fn binding(&self) -> String;
 
+    /// Re-verify the host resolution this preparation depended on.
+    ///
+    /// The Host calls this exactly once, after the grant and before
+    /// execution. A preparation that binds an external resolution
+    /// (for example a resolved executable path) re-runs that same
+    /// resolution here and refuses when it now names something else,
+    /// so an environment swap between approval and launch denies
+    /// instead of running a different program. Returning
+    /// `Err(reason)` denies the call without executing it; a panic
+    /// is contained by the same guard as the other review reads.
+    ///
+    /// The default accepts: a preparation that binds only content
+    /// needs no re-resolution.
+    ///
+    /// # Errors
+    ///
+    /// The bounded reason the recheck refused, for the Host denial.
+    fn recheck(&self) -> Result<(), String> {
+        Ok(())
+    }
+
     /// Execute exactly once, consuming the preparation.
     fn execute(
         self: Box<Self>,

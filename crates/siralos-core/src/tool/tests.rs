@@ -1276,12 +1276,23 @@ fn hook_approval_is_one_time_per_dispatch() {
     assert_eq!(prompts.get(), 2, "each dispatch prompts exactly once");
 }
 
+/// What the fixture's post-grant recheck answers.
+#[derive(Clone, Default)]
+enum RecheckOutcome {
+    #[default]
+    Accept,
+    Refuse(String),
+    Panic,
+}
+
 #[derive(Clone, Default)]
 struct PreparedStubState {
     prepares: Rc<Cell<usize>>,
     executions: Rc<Cell<usize>>,
     releases: Rc<Cell<usize>>,
     unprepared_executions: Rc<Cell<usize>>,
+    rechecks: Rc<Cell<usize>>,
+    recheck: Rc<RefCell<RecheckOutcome>>,
     bindings: Rc<RefCell<VecDeque<String>>>,
     active_binding: Rc<RefCell<String>>,
     fail_prepare: Rc<Cell<bool>>,
@@ -1340,6 +1351,15 @@ impl PreparedAction for PreparedStubAction {
 
     fn binding(&self) -> String {
         self.binding.borrow().clone()
+    }
+
+    fn recheck(&self) -> Result<(), String> {
+        self.state.rechecks.set(self.state.rechecks.get() + 1);
+        match &*self.state.recheck.borrow() {
+            RecheckOutcome::Accept => Ok(()),
+            RecheckOutcome::Refuse(reason) => Err(reason.clone()),
+            RecheckOutcome::Panic => panic!("prepared fixture recheck panic"),
+        }
     }
 
     fn execute(
@@ -1517,6 +1537,101 @@ fn prepared_same_input_with_different_bindings_never_cross_authorizes() {
         Some(ToolExecutionResult::Success { .. })
     ));
     assert!(approvals.is_empty(), "A's grant was consumed by A");
+}
+
+#[test]
+fn prepared_post_grant_recheck_refusal_denies_without_executing() {
+    // The exact prepared action was approved, then its post-grant
+    // resolution recheck found the environment had changed. The call
+    // is denied without executing and the one-time grant is spent:
+    // an approval never survives a failed recheck.
+    let state = PreparedStubState::with_bindings(["binding-a"]);
+    *state.recheck.borrow_mut() = RecheckOutcome::Refuse(
+        "the resolved shell program changed after preparation".to_owned(),
+    );
+    let input = json!({"path": "a.txt"});
+    let digest = prepared_action_digest(
+        "prepared.tool",
+        &canonical_input_json(&input),
+        None,
+        "binding-a",
+    );
+    let approvals = ActionApprovals::new().into_shared();
+    approvals
+        .approve(ActionApproval::new("prepared.tool", digest, None).unwrap());
+    let tool = PreparedStubTool::new(state.clone());
+    let registry = registry(vec![boxed(tool)]);
+    let provider = TurnScriptProvider::new(prepared_turns(input, &["c1"]));
+    let mut app = SiralosApplication::new(
+        &provider,
+        &registry,
+        ask_policy(),
+        None,
+        None,
+    )
+    .with_action_approvals(approvals.clone());
+    app.send_prompt("hello".to_owned()).unwrap();
+    run_to_end(&mut app);
+
+    assert_eq!(state.rechecks.get(), 1, "the recheck runs once, post-grant");
+    assert_eq!(state.executions.get(), 0, "a refused recheck never executes");
+    assert_eq!(state.unprepared_executions.get(), 0);
+    assert_eq!(state.releases.get(), 1);
+    assert!(matches!(
+        result_in_history(app.history(), "c1"),
+        Some(ToolExecutionResult::Denied { message })
+            if message.contains("failed its post-grant recheck")
+                && message.contains("changed after preparation")
+    ));
+    assert!(
+        approvals.is_empty(),
+        "the matched grant was consumed by the denied call"
+    );
+}
+
+#[test]
+fn prepared_post_grant_recheck_panic_is_contained() {
+    // The recheck runs inside the same panic guard as the other review
+    // reads: a panicking implementation produces the existing generic
+    // failed outcome and never executes.
+    let state = PreparedStubState::with_bindings(["binding-a"]);
+    *state.recheck.borrow_mut() = RecheckOutcome::Panic;
+    let input = json!({"path": "a.txt"});
+    let digest = prepared_action_digest(
+        "prepared.tool",
+        &canonical_input_json(&input),
+        None,
+        "binding-a",
+    );
+    let approvals = ActionApprovals::new().into_shared();
+    approvals
+        .approve(ActionApproval::new("prepared.tool", digest, None).unwrap());
+    let tool = PreparedStubTool::new(state.clone());
+    let registry = registry(vec![boxed(tool)]);
+    let provider = TurnScriptProvider::new(prepared_turns(input, &["c1"]));
+    let mut app = SiralosApplication::new(
+        &provider,
+        &registry,
+        ask_policy(),
+        None,
+        None,
+    )
+    .with_action_approvals(approvals);
+    app.send_prompt("hello".to_owned()).unwrap();
+    let events = run_to_end(&mut app);
+
+    assert_eq!(state.rechecks.get(), 1);
+    assert_eq!(state.executions.get(), 0);
+    assert!(matches!(
+        result_in_history(app.history(), "c1"),
+        Some(ToolExecutionResult::Failed { message })
+            if message == "The provider failed with an unknown error."
+    ));
+    assert!(events.iter().any(|event| matches!(
+        event,
+        ToolLoopEvent::ToolFailed { call_id, .. } if call_id == "c1"
+    )));
+    assert_eq!(events.last(), Some(&ToolLoopEvent::ResponseCompleted));
 }
 
 #[test]

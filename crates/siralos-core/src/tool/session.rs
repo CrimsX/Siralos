@@ -119,6 +119,20 @@ fn preparation_refused_denial(
     )
 }
 
+/// Denial text for a prepared action whose post-grant recheck
+/// refused the resolution it depended on.
+fn prepared_recheck_denial(capability: &CapabilityId, reason: &str) -> String {
+    let reason = reason.trim();
+    if reason.is_empty() {
+        return format!(
+            "Capability {capability} prepared action failed its post-grant recheck; the call was denied without execution."
+        );
+    }
+    format!(
+        "Capability {capability} prepared action failed its post-grant recheck: {reason} The call was denied without execution."
+    )
+}
+
 /// Denial text for a prepared action that changed while under review.
 fn prepared_review_mismatch_denial(capability: &CapabilityId) -> String {
     format!(
@@ -223,8 +237,9 @@ impl HostToolExecutor<'_> {
     /// A `Prepared` path prepares once before any approval lookup, binds
     /// the exact preparation into the digest, and fails closed without
     /// executing when preparation is refused, the reviewer declines, a
-    /// recheck changes, or cancellation arrives. Dropping the prepared
-    /// value on every refusal releases whatever it holds.
+    /// recheck changes, the post-grant resolution recheck refuses, or
+    /// cancellation arrives. Dropping the prepared value on every refusal
+    /// releases whatever it holds.
     fn approval_gate(
         &mut self,
         tool: &dyn Tool,
@@ -335,10 +350,12 @@ impl HostToolExecutor<'_> {
     ///
     /// Preparation already succeeded and the value is owned by this
     /// gate. The preview and binding are captured, the prepared digest
-    /// is computed, and only then is the ledger consulted. Every exit
-    /// other than `Prepared` drops the value, which is the cleanup seam.
-    /// New preparation and review-state reads are panic-contained and
-    /// produce the existing generic failed outcome.
+    /// is computed, and only then is the ledger consulted. After the
+    /// grant, the review state is read again and the preparation's
+    /// `recheck` re-verifies any external resolution it bound. Every
+    /// exit other than `Prepared` drops the value, which is the cleanup
+    /// seam. New preparation, review-state reads, and the recheck are
+    /// panic-contained and produce the existing generic failed outcome.
     fn prepared_approval_gate(
         &mut self,
         capability: &CapabilityId,
@@ -399,6 +416,20 @@ impl HostToolExecutor<'_> {
             return ApprovalGate::Denied(prepared_review_mismatch_denial(
                 capability,
             ));
+        }
+        // Post-grant resolution recheck: a preparation that binds an
+        // external resolution (a resolved executable path) re-runs that
+        // resolution through the same seam the preparation used, so a
+        // swap between approval and launch denies here instead of
+        // running a different program.
+        match catch_unwind(AssertUnwindSafe(|| prepared.recheck())) {
+            Ok(Ok(())) => {}
+            Ok(Err(reason)) => {
+                return ApprovalGate::Denied(prepared_recheck_denial(
+                    capability, &reason,
+                ));
+            }
+            Err(_) => return ApprovalGate::Failed,
         }
         ApprovalGate::Prepared(prepared)
     }
