@@ -14,7 +14,7 @@
 
 use crate::interactive::ApprovalExchange;
 use crate::sanitize::{TerminalSanitizer, sanitize_for_display};
-use siralos_core::tool::ToolLoopEvent;
+use siralos_core::tool::{FailureRecord, ToolLoopEvent};
 
 /// Bounded cooperative drain budget used before a stopping worker flushes.
 const SHUTDOWN_QUIESCE_TIMEOUT: std::time::Duration =
@@ -111,6 +111,15 @@ pub enum WorkerCommand {
 pub enum WorkerEvent {
     /// One session event, in order.
     Session(ToolLoopEvent),
+    /// The application's authoritative failure ledger: a full bounded
+    /// snapshot, oldest record first, replacing any earlier snapshot.
+    ///
+    /// A snapshot (never a delta) keeps the ledger single-owner: sequence
+    /// numbers, order, the byte bounds, and the 64-record cap all come from
+    /// the application, and a frontend only renders what it is handed. It is
+    /// raw Host data -- each frontend sanitizes it at its own output
+    /// boundary. Boxed because one snapshot carries the whole capped ledger.
+    Failures(Box<[FailureRecord]>),
     /// A detached pane snapshot (decision 167 D1: advisory, may lag a frame,
     /// never blocks the turn).
     Pane(crate::tui::ContextPaneData),
@@ -437,6 +446,16 @@ pub trait WorkerSession {
     fn is_responding(&self) -> bool;
     /// A detached pane snapshot for the frontend (decision 167 D1).
     fn pane(&self) -> Option<crate::tui::ContextPaneData>;
+    /// The application's authoritative failure records, oldest first.
+    ///
+    /// The worker publishes a bounded snapshot of these whenever the ledger
+    /// moves, so a frontend never has to reconstruct a typed status from the
+    /// message-only `ToolFailed` event. Read-only: the application owns the
+    /// ledger. The default is empty, so a session without failures (or a
+    /// test double) transports none.
+    fn failures(&self) -> &[FailureRecord] {
+        &[]
+    }
     /// Why a Read-only scoped replacement is unavailable for this session.
     ///
     /// `/permissions` checks this BEFORE cancelling queued prompts or
@@ -659,9 +678,34 @@ fn drain_until_settled<S: WorkerSession>(
     true
 }
 
+/// Offer the final failure ledger before the terminal stop event.
+///
+/// A stop that begins while a response is still being drained can record
+/// typed failures after the last event-loop snapshot. The offer is bounded
+/// like every other stop-time delivery (it must never park a
+/// credential-holding worker on a frontend that is not draining). A ledger
+/// that is empty, or whose latest record was already published, sends
+/// nothing, so a session with no new failures keeps its exact stop event
+/// sequence.
+fn offer_final_failures<S: WorkerSession>(
+    session: &S,
+    events: &StopAwareEvents<'_>,
+    published: &mut Option<u64>,
+) {
+    let records = session.failures();
+    let latest = records.last().map(FailureRecord::sequence);
+    if latest == *published {
+        return;
+    }
+    let snapshot: Box<[FailureRecord]> = records.to_vec().into_boxed_slice();
+    events.send_terminal(WorkerEvent::Failures(snapshot));
+    *published = latest;
+}
+
 fn flush_and_stop<S: WorkerSession>(
     session: &mut S,
     events: &StopAwareEvents<'_>,
+    failures: &mut Option<u64>,
 ) -> WorkerStopOutcome {
     // Every exit path reaches the same cancellation point, including a
     // command-channel or event-channel disconnect. Do not let a provider keep
@@ -693,6 +737,7 @@ fn flush_and_stop<S: WorkerSession>(
         };
         let safe = crate::sanitize::sanitize_for_display(&message);
         events.send_terminal(WorkerEvent::Failed(safe.clone()));
+        offer_final_failures(session, events, failures);
         events.send_terminal(WorkerEvent::Stopped);
         return WorkerStopOutcome::QuiesceFailed { detail: safe, flush };
     }
@@ -721,14 +766,42 @@ fn flush_and_stop<S: WorkerSession>(
         }
         _ => {}
     }
+    offer_final_failures(session, events, failures);
     events.send_terminal(WorkerEvent::Stopped);
     outcome
+}
+
+/// Publish the application's failure snapshot when the ledger moved.
+///
+/// The latest retained sequence identifies the snapshot: records only
+/// append, and eviction never renumbers survivors, so a sequence that has
+/// not moved means no record is missing from the frontend's copy. A full
+/// snapshot keeps the application the only ledger; a frontend that
+/// receives one replaces its copy instead of assigning sequences or
+/// evicting. Returns whether the event channel is still usable.
+fn publish_failures<S: WorkerSession>(
+    session: &S,
+    events: &StopAwareEvents<'_>,
+    published: &mut Option<u64>,
+) -> bool {
+    let records = session.failures();
+    let latest = records.last().map(FailureRecord::sequence);
+    if latest == *published {
+        return true;
+    }
+    let snapshot: Box<[FailureRecord]> = records.to_vec().into_boxed_slice();
+    if events.send(WorkerEvent::Failures(snapshot)).is_err() {
+        return false;
+    }
+    *published = latest;
+    true
 }
 
 fn run_started_turn<S: WorkerSession>(
     session: &mut S,
     events: &StopAwareEvents<'_>,
     cancel: &CancelFlag,
+    failures: &mut Option<u64>,
 ) {
     // The footer follows the SAME projection the pane renders: publish a
     // status snapshot only when the projection's context use changes. This is
@@ -737,6 +810,9 @@ fn run_started_turn<S: WorkerSession>(
     let mut published = session.context_use();
     while let Some(event) = session.poll_event() {
         if events.send(WorkerEvent::Session(event)).is_err() {
+            break;
+        }
+        if !publish_failures(session, events, failures) {
             break;
         }
         if cancel.is_requested() {
@@ -752,6 +828,9 @@ fn run_started_turn<S: WorkerSession>(
                 events.send(WorkerEvent::Ready(Box::new(session.status())));
         }
     }
+    // The terminal poll can record a failure too (a call authorised in the
+    // final step), so publish once more before the turn boundary.
+    let _ = publish_failures(session, events, failures);
     // If the event relay was stopped, the response may still be active.
     // Leave settlement to the common shutdown path.
     if !session.is_responding() {
@@ -773,6 +852,9 @@ fn run_worker_loop_with_stop<S: WorkerSession>(
     session: &mut S,
 ) -> WorkerStopOutcome {
     let events = StopAwareEvents { inner: events, stop };
+    // One watermark for the whole loop: a snapshot is published only when
+    // the application ledger moved since the last one.
+    let mut failures = None;
     // The startup pane snapshot goes FIRST. The frontend used to BUILD it
     // before its loop and cannot any more -- the metrics and the history live
     // here (decision 167 D1) -- and a frontend that waits for the header must
@@ -780,13 +862,13 @@ fn run_worker_loop_with_stop<S: WorkerSession>(
     // header would make the first frame a race.
     if let Some(pane) = session.pane() {
         if events.send(WorkerEvent::Pane(pane)).is_err() {
-            return flush_and_stop(session, &events);
+            return flush_and_stop(session, &events, &mut failures);
         }
     }
     // The frontend cannot derive its header any more: it arrives before any
     // command, and again whenever a command moves the composition under it.
     if events.send(WorkerEvent::Ready(Box::new(session.status()))).is_err() {
-        return flush_and_stop(session, &events);
+        return flush_and_stop(session, &events, &mut failures);
     }
     loop {
         if stop.load(std::sync::atomic::Ordering::SeqCst) {
@@ -816,7 +898,12 @@ fn run_worker_loop_with_stop<S: WorkerSession>(
                     continue;
                 }
                 match session.send_prompt(&prompt) {
-                    Ok(()) => run_started_turn(session, &events, cancel),
+                    Ok(()) => run_started_turn(
+                        session,
+                        &events,
+                        cancel,
+                        &mut failures,
+                    ),
                     Err(message) => {
                         let _ = events.send(WorkerEvent::Failed(message));
                         let _ = events.send(WorkerEvent::TurnFinished);
@@ -836,7 +923,12 @@ fn run_worker_loop_with_stop<S: WorkerSession>(
                     continue;
                 }
                 match session.invoke_skill(&name, &task) {
-                    Ok(()) => run_started_turn(session, &events, cancel),
+                    Ok(()) => run_started_turn(
+                        session,
+                        &events,
+                        cancel,
+                        &mut failures,
+                    ),
                     Err(message) => {
                         // A refused name is a local result, not a provider
                         // turn and not a worker failure.
@@ -943,13 +1035,13 @@ fn run_worker_loop_with_stop<S: WorkerSession>(
                 }
             },
             WorkerCommand::Shutdown => {
-                return flush_and_stop(session, &events);
+                return flush_and_stop(session, &events, &mut failures);
             }
         }
     }
     // The command channel closed without a Shutdown: flush once anyway, so a
     // vanished UI cannot lose the recordings silently.
-    flush_and_stop(session, &events)
+    flush_and_stop(session, &events, &mut failures)
 }
 
 /// One bounded wait on the worker (C2 step 3).
@@ -1614,6 +1706,9 @@ pub fn apply_worker_event<W: std::io::Write>(
         // Model ids are frontend state too: the picker owns them, and the
         // transcript path that prints them does not run through a worker.
         WorkerEvent::Models(_) => {}
+        // The failure snapshot is frontend STATE as well: the desktop pane
+        // mirrors it, and the shared bridge owns only a transcript writer.
+        WorkerEvent::Failures(_) => {}
         WorkerEvent::Session(event) => match event {
             ToolLoopEvent::TextDelta { text } => {
                 writer.write_all(sanitizer.push(&text).as_bytes())?;
@@ -2091,6 +2186,72 @@ mod loop_tests {
     }
 
     #[test]
+    fn the_shared_bridge_never_writes_the_failure_snapshot() {
+        use super::{WorkerEvent, apply_worker_event};
+        use crate::sanitize::TerminalSanitizer;
+        use siralos_core::tool::FailureLedger;
+        let mut ledger = FailureLedger::new();
+        ledger.record("denied", "c1", "read", "denied detail");
+        let snapshot = ledger.records().to_vec().into_boxed_slice();
+        let mut sanitizer = TerminalSanitizer::new();
+        let mut out: Vec<u8> = Vec::new();
+        let mut pane = None;
+        let mut reasoning = |_text: &str| {};
+        apply_worker_event(
+            WorkerEvent::Failures(snapshot),
+            &mut sanitizer,
+            &mut out,
+            &mut reasoning,
+            &mut pane,
+        )
+        .expect("write");
+        assert_eq!(
+            String::from_utf8(out).expect("utf8"),
+            "",
+            "the failure snapshot is frontend state, not transcript"
+        );
+    }
+
+    #[test]
+    fn a_stop_offers_a_failure_ledger_it_never_published() {
+        // The quiesce drain at shutdown can record failures after the last
+        // event-loop snapshot. The stop must still hand the frontend the
+        // final ledger, and only when it actually moved.
+        let mut ledger = siralos_core::tool::FailureLedger::new();
+        ledger.record("denied", "c1", "read", "Path is denied.");
+        let mut session =
+            FakeSession { failures: ledger, ..FakeSession::default() };
+        let (command_tx, command_rx) = std::sync::mpsc::sync_channel(8);
+        let (event_tx, event_rx) = std::sync::mpsc::sync_channel(64);
+        command_tx.send(WorkerCommand::Shutdown).expect("shutdown accepted");
+        let cancel = CancelFlag::new();
+        let _ = run_worker_loop_typed(
+            &command_rx,
+            &event_tx,
+            &cancel,
+            &mut session,
+        );
+        drop(command_tx);
+        drop(event_tx);
+        let events: Vec<WorkerEvent> = event_rx.iter().collect();
+        let offered: Vec<Vec<&str>> = events
+            .iter()
+            .filter_map(|event| match event {
+                WorkerEvent::Failures(snapshot) => Some(
+                    snapshot.iter().map(|record| record.status()).collect(),
+                ),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            offered,
+            vec![vec!["denied"]],
+            "the stop offers the final ledger exactly once"
+        );
+        assert_eq!(events.last(), Some(&WorkerEvent::Stopped));
+    }
+
+    #[test]
     fn a_spawned_worker_composes_its_own_session_and_stops_cleanly() {
         // C2 step 2 end to end: the session CANNOT cross threads (decision
         // 167), so it is constructed inside the worker. This drives a real
@@ -2232,6 +2393,9 @@ mod loop_tests {
         /// Hold the turn before this poll number (1-based), then release when
         /// the test signals: models a provider holding a response open.
         block_before_poll: Option<(usize, std::sync::mpsc::Receiver<()>)>,
+        /// Typed failure records this session already holds, as the real
+        /// application ledger would after a failed call.
+        failures: siralos_core::tool::FailureLedger,
         /// Why a scoped replacement is refused, when the scripted session
         /// models an approved replay profile.
         scoped_refusal: Option<String>,
@@ -2286,6 +2450,9 @@ mod loop_tests {
         }
         fn pane(&self) -> Option<crate::tui::ContextPaneData> {
             self.pane.clone()
+        }
+        fn failures(&self) -> &[siralos_core::tool::FailureRecord] {
+            self.failures.records()
         }
         fn scoped_replacement_refusal(&self) -> Option<String> {
             self.scoped_refusal.clone()
@@ -3388,7 +3555,8 @@ mod loop_tests {
         let handle = std::thread::spawn(move || {
             let stop = std::sync::atomic::AtomicBool::new(false);
             let events = StopAwareEvents { inner: &event_tx, stop: &stop };
-            run_started_turn(&mut session, &events, &cancel);
+            let mut failures = None;
+            run_started_turn(&mut session, &events, &cancel, &mut failures);
         });
 
         let mut pane_seen = false;

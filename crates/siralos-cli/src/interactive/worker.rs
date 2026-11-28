@@ -327,6 +327,10 @@ pub(super) fn pump_worker(
                 effects.answer = Some(WorkerEvent::Panels(Box::new(panels)));
                 stop = true;
             }
+            // The failure ledger is frontend state for the desktop pane. The
+            // terminal transcript stays unchanged, so the relay observes the
+            // snapshot and drops it here instead of rendering it.
+            WorkerEvent::Failures(_) => {}
             // Everything else is transcript. `Pane` never reaches this arm (it
             // is frontend state and is handled above); the bridge keeps its own
             // arm for its direct callers and its tests.
@@ -838,6 +842,7 @@ pub(super) fn await_worker_ready(
                     WorkerEvent::Stopped => "a stop event",
                     WorkerEvent::Report(_) => "a report",
                     WorkerEvent::Panels(_) => "a panels snapshot",
+                    WorkerEvent::Failures(_) => "a failure snapshot",
                     WorkerEvent::Failed(_) => "a failure",
                     WorkerEvent::Models(_) => "a model list",
                     WorkerEvent::Ready(_) => "a header",

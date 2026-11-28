@@ -494,6 +494,12 @@ impl crate::session_worker::WorkerSession for SessionComposition<'_> {
         self.current_context_use()
     }
 
+    fn failures(&self) -> &[siralos_core::tool::FailureRecord] {
+        // The application owns the ledger; the worker transports a bounded
+        // snapshot so the desktop pane renders the SAME typed records.
+        self.application.failures()
+    }
+
     fn pane(&self) -> Option<crate::tui::ContextPaneData> {
         let control = match self.context_claim_decision() {
             ContextClaimDecision::Fresh => crate::tui::PaneControl::Live,

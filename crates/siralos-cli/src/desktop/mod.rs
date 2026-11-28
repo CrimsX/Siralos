@@ -10,14 +10,17 @@
 //! shutdown, a native single-file picker for one exact outside path, and an
 //! Allow Once / Cancel confirmation for the Host's outside-read request.
 //! Other pending approvals are still refused through the existing exchange.
-//! The Tool Failures pane is the core failure ledger: the same 64-record cap,
-//! sequence order, and bounded detail the application records, rendered
-//! exactly as before. The pane has two widths, and the single width choice is
+//! The Tool Failures pane renders the application's own failure records: the
+//! worker transports a bounded snapshot of that ledger, so the pane shows the
+//! same 64-record cap, sequence order, typed status, and bounded detail the
+//! application holds. The pane has two widths, and the single width choice is
 //! saved per effective Profile beside the trusted user configuration. The one
 //! explicit local `/ui-preview <id>` command shares the TUI grammar and
 //! dispatches the worker's existing preview report; it never becomes a prompt.
 //! Generated views, installation, and recovery remain later milestones.
 
+#[cfg(test)]
+mod failure_tests;
 mod layout;
 mod read_picker;
 
@@ -28,8 +31,7 @@ use std::time::Duration;
 use layout::{FailuresWidth, LayoutStore, WINDOW_WIDTH, geometry};
 use native_windows_gui as nwg;
 use siralos_core::tool::{
-    ApprovalVerdict, FailureLedger, MAX_FAILURE_DETAIL_BYTES,
-    OBSERVED_FAILURE_STATUS, ToolLoopEvent,
+    ApprovalVerdict, FailureRecord, MAX_FAILURE_DETAIL_BYTES, ToolLoopEvent,
 };
 
 use crate::interactive::{
@@ -79,7 +81,7 @@ pub(crate) enum DesktopAction {
 #[derive(Debug, Default)]
 pub(crate) struct DesktopView {
     chat: String,
-    failures: FailureLedger,
+    failures: Vec<FailureRecord>,
     status: String,
     revision: u64,
     sanitizer: TerminalSanitizer,
@@ -107,14 +109,31 @@ impl DesktopView {
 
     /// The built-in Tool Failures view contents.
     ///
-    /// One `{tool}: {detail}` line per retained record, oldest first; the
-    /// ledger owns the cap, the order, and the detail bound.
+    /// One `{sequence}. [{status}] {tool} ({call_id}): {detail}` line per
+    /// transported record, oldest first. The application owns the cap, the
+    /// order, the typed status, and the detail bound; this view renders its
+    /// records and sanitizes every untrusted part at this output boundary.
     pub(crate) fn failures(&self) -> String {
         let mut text = String::new();
-        for failure in self.failures.records() {
-            text.push_str(failure.tool_name());
-            text.push_str(": ");
-            text.push_str(failure.detail());
+        for failure in &self.failures {
+            text.push_str(&failure.sequence().to_string());
+            text.push_str(". [");
+            // The status is the closed Host vocabulary, rendered verbatim.
+            text.push_str(failure.status());
+            text.push_str("] ");
+            text.push_str(&single_line(&sanitize_for_display(
+                failure.tool_name(),
+            )));
+            text.push_str(" (");
+            text.push_str(&single_line(&sanitize_for_display(
+                failure.call_id(),
+            )));
+            text.push_str("): ");
+            // The ledger already flattened this detail to one line and bounded
+            // it. Sanitizing can EXPAND a control character ("^A"), so
+            // re-bounding here would cut the text and drop the ledger's
+            // truncation marker; the raw ledger bound is the only truncation.
+            text.push_str(&sanitize_for_display(failure.detail()));
             text.push('\n');
         }
         text
@@ -272,6 +291,14 @@ impl DesktopView {
                 self.append_chat(&sanitize_for_display(&text));
                 None
             }
+            WorkerEvent::Failures(records) => {
+                // Replace, never merge: the application ledger stays the one
+                // authority for sequence, order, bounds, and eviction, so this
+                // view holds exactly the records the application holds.
+                self.failures = records.into_vec();
+                self.bump();
+                None
+            }
             WorkerEvent::ApprovalRequest { id, tool_name, lines } => {
                 self.close_assistant();
                 if tool_name == OUTSIDE_READ_TOOL {
@@ -367,7 +394,7 @@ impl DesktopView {
                     single_line(&sanitize_for_display(&summary))
                 ));
             }
-            ToolLoopEvent::ToolFailed { call_id, tool_name, message } => {
+            ToolLoopEvent::ToolFailed { tool_name, message, .. } => {
                 self.close_assistant();
                 let tool_name = sanitize_for_display(&tool_name);
                 let message = sanitize_for_display(&message);
@@ -375,15 +402,9 @@ impl DesktopView {
                     "[tool] {tool_name} failed: {}\n",
                     single_line(&message)
                 ));
-                // The event carries no typed status, so the presentation
-                // record uses the closed vocabulary's generic class; the
-                // application ledger is authoritative for the category.
-                self.failures.record(
-                    OBSERVED_FAILURE_STATUS,
-                    &call_id,
-                    &tool_name,
-                    &message,
-                );
+                // This event carries no typed status. The failure pane is fed
+                // by `WorkerEvent::Failures` (the application's ledger), so the
+                // transcript never invents a failure record of its own.
                 self.bump();
             }
             ToolLoopEvent::ToolCancelled { tool_name, .. } => {
@@ -1005,7 +1026,8 @@ mod tests {
         WorkerEvent,
     };
     use siralos_core::tool::{
-        FAILURE_TRUNCATION_MARKER, MAX_FAILURE_DETAIL_BYTES, ToolLoopEvent,
+        FAILURE_TRUNCATION_MARKER, FailureLedger, MAX_FAILURE_DETAIL_BYTES,
+        ToolLoopEvent,
     };
 
     fn ready(identity: Option<&str>) -> WorkerEvent {
@@ -1033,7 +1055,7 @@ mod tests {
     }
 
     #[test]
-    fn session_outcomes_fill_the_chat_and_failure_view() {
+    fn session_outcomes_fill_the_chat_and_the_pane_mirrors_the_ledger() {
         let mut view = DesktopView::new();
         view.note_prompt("read the denied file");
         view.apply(WorkerEvent::Session(ToolLoopEvent::ResponseStarted));
@@ -1061,44 +1083,92 @@ mod tests {
             "{}",
             view.chat()
         );
-        assert!(
-            view.failures()
-                .contains("read: Path is denied by the Host read policy."),
-            "{}",
-            view.failures()
+        // The message-only event can never mint a presentation record: the
+        // pane is empty until the application's own ledger arrives.
+        assert_eq!(view.failures(), "");
+        let mut ledger = FailureLedger::new();
+        ledger.record(
+            "denied",
+            "c1",
+            "read",
+            "Path is denied by the Host read policy.",
+        );
+        view.apply(WorkerEvent::Failures(
+            ledger.records().to_vec().into_boxed_slice(),
+        ));
+        assert_eq!(
+            view.failures(),
+            "1. [denied] read (c1): Path is denied by the Host read policy.\n"
         );
         assert!(!view.busy());
     }
 
     #[test]
-    fn the_failure_pane_is_the_bounded_ledger() {
+    fn the_failure_pane_renders_the_transported_records_and_sanitizes_them() {
+        let mut ledger = FailureLedger::new();
+        ledger.record(
+            "denied",
+            "c1",
+            "read",
+            "Path is denied by the Host read policy.",
+        );
+        ledger.record(
+            "output_limit",
+            "c2",
+            "flood\u{1b}[31m",
+            &"x".repeat(MAX_FAILURE_DETAIL_BYTES * 2),
+        );
+        // A detail at the raw byte bound whose sanitized form is longer: the
+        // ledger's one truncation marker must survive rendering.
+        let expanded = format!("{}{}", "\u{1f}".repeat(248), "y".repeat(249));
+        ledger.record(
+            "timed_out",
+            "c3",
+            "read",
+            &format!("{expanded}{FAILURE_TRUNCATION_MARKER}"),
+        );
+        // The core ledger stays raw: the escape is retained as data and only
+        // the desktop's own output boundary removes it.
+        assert!(
+            ledger.records()[1].tool_name().contains('\u{1b}'),
+            "the ledger must stay raw"
+        );
         let mut view = DesktopView::new();
-        for index in 0..65 {
-            view.apply(WorkerEvent::Session(ToolLoopEvent::ToolFailed {
-                call_id: format!("c{index}"),
-                tool_name: "read".to_owned(),
-                message: format!("failure {index}"),
-            }));
-        }
+        view.apply(WorkerEvent::Failures(
+            ledger.records().to_vec().into_boxed_slice(),
+        ));
         let pane = view.failures();
         let lines: Vec<&str> = pane.lines().collect();
-        assert_eq!(lines.len(), 64, "{pane}");
-        assert_eq!(lines[0], "read: failure 1");
-        assert_eq!(lines[63], "read: failure 64");
-
-        let mut view = DesktopView::new();
-        view.apply(WorkerEvent::Session(ToolLoopEvent::ToolFailed {
-            call_id: "c1".to_owned(),
-            tool_name: "read".to_owned(),
-            message: "x".repeat(MAX_FAILURE_DETAIL_BYTES * 2),
-        }));
-        let pane = view.failures();
+        assert_eq!(lines.len(), 3, "{pane}");
+        assert_eq!(
+            lines[0],
+            "1. [denied] read (c1): Path is denied by the Host read policy."
+        );
         let budget =
             MAX_FAILURE_DETAIL_BYTES - FAILURE_TRUNCATION_MARKER.len();
         assert_eq!(
-            pane.trim_end(),
-            format!("read: {}{FAILURE_TRUNCATION_MARKER}", "x".repeat(budget))
+            lines[1],
+            format!(
+                "2. [output_limit] flood (c2): {}{FAILURE_TRUNCATION_MARKER}",
+                "x".repeat(budget)
+            )
         );
+        assert!(
+            lines[2].starts_with("3. [timed_out] read (c3): "),
+            "{}",
+            lines[2]
+        );
+        assert!(
+            lines[2].contains(&"^_".repeat(248)),
+            "sanitizing expands a control character and must not be cut"
+        );
+        assert!(
+            lines[2].ends_with(FAILURE_TRUNCATION_MARKER),
+            "the ledger's one truncation marker survives rendering: {}",
+            lines[2]
+        );
+        assert_eq!(lines[2].matches(FAILURE_TRUNCATION_MARKER).count(), 1);
+        assert!(!pane.contains('\u{1b}'), "{pane:?}");
     }
 
     #[test]

@@ -5363,6 +5363,47 @@ fn compose_session_before_guard_no_terminal_needed() {
 }
 
 #[test]
+fn a_composed_session_exposes_its_typed_failure_ledger_to_the_worker() {
+    // The transport's production seam is the `WorkerSession` implementation on
+    // the real composition: a wrong delegation here would hand the worker a
+    // different ledger. Drive the composed session through its own failure
+    // path and read the ledger back exactly as the worker loop does.
+    use crate::session_worker::WorkerSession;
+    use siralos_core::provider::{ModelEvent, ProviderEvent, ToolCallInput};
+    let root = temporary_directory("composed-failure-pointer");
+    let config = root.join("config.json");
+    write(&config, "{}").expect("config");
+    let provider = super::model::ScriptedProvider::new(vec![
+        vec![
+            ProviderEvent::Event(ModelEvent::ToolCall {
+                call_id: String::new(),
+                tool_name: String::new(),
+                input: ToolCallInput::from_value(serde_json::json!({})),
+            }),
+            ProviderEvent::Event(ModelEvent::Completed),
+        ],
+        vec![ProviderEvent::Event(ModelEvent::Completed)],
+    ]);
+    super::session::compose_session_with_provider_for_test(
+        InteractiveOptions {
+            workspace_root: Some(&root),
+            config_path: Some(&config),
+        },
+        provider,
+        |mut session| {
+            WorkerSession::send_prompt(&mut session, "go").expect("prompt");
+            while WorkerSession::poll_event(&mut session).is_some() {}
+            let failures = WorkerSession::failures(&session);
+            assert_eq!(failures.len(), 1, "{failures:?}");
+            assert_eq!(failures[0].status(), "invalid_input");
+            assert_eq!(failures[0].tool_name(), "<empty>");
+        },
+    )
+    .expect("composition");
+    let _ = remove_dir_all(root);
+}
+
+#[test]
 fn catalog_cross_equality_from_interactive() {
     // R3: single catalog — both catalogs must be identical
     let interactive = slash_command_catalog();
