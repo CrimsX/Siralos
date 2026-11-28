@@ -1342,6 +1342,20 @@ Decision 17 records the sibling spawn-timeout flake. No external run covers the
 current in-flight tree, so this observation neither corroborates nor
 contradicts it.
 
+**2026-11-27 — the declared-build slice, local only.** `cargo fmt --all
+--check` and `cargo clippy` (workspace and harness, warnings denied) pass on
+this tree. `cargo test --workspace --all-targets --all-features` reports 576
+passed, 2 failed, 3 ignored; the two failures are
+`workspace::handle_mutation::tests` renaming and hard-linking through
+`NtSetInformationFile`, which this session's execution sandbox answers with
+`STATUS_ACCESS_DENIED` — the file is byte-identical to `d0f459b`, and those
+rows are unverified here, not repaired. The harness suite reports 95 passed and
+1 ignored. The differential, supersession, documentation-truth,
+public-hygiene, secret-hygiene, lint and link gates are **unrun**: they spawn
+subprocesses this sandbox denies with `EPERM` before any scenario executes,
+and the escalated attempt did not complete. No claim of a green complete gate
+is made for this tree; the numbers above are the observed subset.
+
 ## 11. Harness overhaul
 
 ### Realigned delivery order
@@ -3179,13 +3193,22 @@ in-tree example artifact is still the 889,818-byte `6b8953f6...` component,
 so `crates/siralos-adapters/src/tool/rust_outline_proof.rs` keeps its pinned
 constant valid.
 
-Still open at these commits: B3 — the corpus subjects that pin the
-declared-build and drift outcomes — and the reviewed amendment that would
-move the eight frozen composition-lock records in that same corpus change.
-Linux and macOS reproducibility, whole-host hermeticity, and an OS-enforced
-build control are still unknown or unavailable — on Windows the build control
-stays unavailable, so the preflight is an integrity check over declared
-bytes, not an enforced build. Phase 3 and Phase 4 remain open.
+B3 landed as `d702b8e`: five `composition-lock-build` scenarios pin a bound
+v2 lock, a declaration with no build staying v1, input reordering, a drifted
+input digest, and a build naming an undeclared module, with a new harness
+subject and matching contract and record validators; the eight frozen
+`composition-lock` records are untouched. `corpusVersion` stays 95 because
+bumping it requires re-stamping the digest-bound retirement and supersession
+documents in one reviewed change, so v95 no longer names a single corpus
+digest — that bump is owed, not done.
+
+The differential, supersession and documentation-truth gates are unverified in
+this working tree: they spawn subprocesses the execution sandbox denies before
+any scenario executes. Linux and macOS reproducibility, whole-host
+hermeticity, and an OS-enforced build control are still unknown or
+unavailable — on Windows the build control stays unavailable, so the preflight
+is an integrity check over declared bytes, not an enforced build. Phase 3 and
+Phase 4 remain open.
 
 _Verification (before the Phase 8 extraction)._ `npm run check` passes end to
 end on this tree (siralos-adapters 539 with 2 ignored, domain-conformance 28,
