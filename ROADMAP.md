@@ -767,8 +767,8 @@ later session needs must appear here or in a commit.
 
 - **One of the three validation divergences this section recorded as reproduced
   and unrepaired was closed in the 2026-10-04 hardening pass, and the record was
-  not corrected until 2026-11-27.** Commit `3705d3f` (*centralize redaction,
-  protected paths and profile integrity*) repaired the adapter `key:` branch the
+  not corrected until 2026-11-27.** Commit `3705d3f` (_centralize redaction,
+  protected paths and profile integrity_) repaired the adapter `key:` branch the
   same day, so no owner decision is outstanding for it; the other two divergences
   stayed under Remaining until they were fixed on 2026-11-27 (below). The
   record-path claim recorded beside them was a separate finding, closed in the
