@@ -18,15 +18,48 @@ use crate::workspace::fs::{
     BoundedFileRead, MUTATION_TEMP_PREFIX, read_complete_file_bounded,
 };
 use siralos_core::composition::lock::{
-    LockModuleIdentity, WorkspaceLock, create_workspace_lock,
+    LockBuildIdentity, LockBuildInput, LockModuleIdentity, WorkspaceLock,
+    create_workspace_lock, create_workspace_lock_v2,
 };
 
 /// Maximum `siralos.lock` size in bytes.
 pub const MAX_SIRALOS_LOCK_BYTES: usize = 64 * 1024;
+/// The typed notice for a lock written in the version-1 format.
+///
+/// Version 1 binds only the profile and module identities. A version-2
+/// lock also binds declared build identities, so a v1 file is reported as
+/// stale by format rather than silently upgraded on read: regeneration is
+/// an explicit user operation (ADR 0036 section 12).
+pub const LEGACY_LOCK_FORMAT_NOTICE: &str = "siralos.lock is an older lock format; regenerate it with `siralos profile lock`";
+
+/// The format the on-disk lock was written in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LockFormat {
+    /// Version 1: profile identity plus module identities.
+    LegacyV1,
+    /// Version 2: also binds declared build identities.
+    CurrentV2,
+}
+
+impl LockFormat {
+    /// Whether the lock is the older format and should be regenerated.
+    pub fn is_legacy(self) -> bool {
+        matches!(self, Self::LegacyV1)
+    }
+
+    /// The typed notice for this format, when it needs regenerating.
+    pub fn notice(self) -> Option<&'static str> {
+        if self.is_legacy() { Some(LEGACY_LOCK_FORMAT_NOTICE) } else { None }
+    }
+}
 
 /// Module-count bound mirrored from the core lock model so untrusted
 /// arrays are rejected before their entries are cloned or traversed.
 const MAX_LOCK_MODULE_ENTRIES: usize = 16;
+/// Build-count bound mirrored from the core lock model.
+const MAX_LOCK_BUILD_ENTRIES: usize = 16;
+/// Build-input-count bound mirrored from the core lock model.
+const MAX_LOCK_BUILD_INPUT_ENTRIES: usize = 64;
 /// Identity-field bounds mirrored from the core lock model so invalid
 /// untrusted fields are refused before they are cloned.
 const MAX_LOCK_ID_BYTES: usize = 64;
@@ -95,17 +128,24 @@ pub enum LockVerification {
     },
 }
 
-/// Load and re-derive the workspace lock. `Ok(None)` means no lock
-/// file exists (a typed state, not an error).
+/// Load and re-derive the workspace lock, reporting the format it was
+/// written in. `Ok(None)` means no lock file exists (a typed state, not an
+/// error).
+///
+/// A version-1 file is still accepted and re-derived against the version-1
+/// payload, so an existing advisory lock keeps verifying current until the
+/// user regenerates it. The returned [`LockFormat`] carries the typed
+/// "older lock format" notice for that case; a reader never rewrites the
+/// file it read.
 ///
 /// # Errors
 ///
 /// Returns [`LockFailure`] for unreadable/oversize/non-UTF-8 files,
 /// syntax errors, unknown fields, digest mismatches, and identity
 /// violations.
-pub fn load_workspace_lock(
+pub fn load_workspace_lock_formatted(
     root: &Path,
-) -> Result<Option<WorkspaceLock>, LockFailure> {
+) -> Result<Option<(WorkspaceLock, LockFormat)>, LockFailure> {
     let path = root.join(lock_file_name());
     match std::fs::symlink_metadata(&path) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -153,19 +193,33 @@ pub fn load_workspace_lock(
             && key != "modules"
             && key != "profileDigest"
             && key != "schemaVersion"
+            && key != "builds"
         {
             return Err(failure(
                 "siralos.lock contains an unknown field".to_owned(),
             ));
         }
     }
-    if let Some(schema_version) = value.get("schemaVersion") {
-        if schema_version.as_integer() != Some(1) {
-            return Err(failure(
-                "siralos.lock schemaVersion must be the integer 1.".to_owned(),
-            ));
-        }
-    }
+    // An absent marker is the legacy implicit version 1: the writer only
+    // started emitting `schemaVersion` with version 2, so a file without it
+    // predates build identities.
+    let schema_version = match value.get("schemaVersion") {
+        None => 1,
+        Some(marker) => match marker.as_integer() {
+            Some(version @ (1 | 2)) => version,
+            _ => {
+                return Err(failure(
+                    "siralos.lock schemaVersion must be the integer 1 or 2."
+                        .to_owned(),
+                ));
+            }
+        },
+    };
+    let format = if schema_version == 2 {
+        LockFormat::CurrentV2
+    } else {
+        LockFormat::LegacyV1
+    };
     let profile_digest = match value.get("profileDigest") {
         None => None,
         Some(toml::Value::String(digest)) => {
@@ -224,10 +278,22 @@ pub fn load_workspace_lock(
             });
         }
     }
-    let recomputed = create_workspace_lock(
-        profile_digest.as_deref(),
-        &modules,
-    )
+    let builds = if schema_version == 2 {
+        parse_lock_builds(&value)?
+    } else {
+        if value.get("builds").is_some() {
+            return Err(failure(
+                "siralos.lock declares builds but is not schema version 2; regenerate it"
+                    .to_owned(),
+            ));
+        }
+        Vec::new()
+    };
+    let recomputed = if schema_version == 2 {
+        create_workspace_lock_v2(profile_digest.as_deref(), &modules, &builds)
+    } else {
+        create_workspace_lock(profile_digest.as_deref(), &modules)
+    }
     .map_err(|_| {
         failure("siralos.lock contains invalid identity data".to_owned())
     })?;
@@ -244,7 +310,166 @@ pub fn load_workspace_lock(
             "The lock requires a lockDigest string.".to_owned(),
         ));
     }
-    Ok(Some(recomputed))
+    Ok(Some((recomputed, format)))
+}
+
+/// Load and re-derive the workspace lock, discarding the format marker.
+///
+/// # Errors
+///
+/// Returns [`LockFailure`] for every reason
+/// [`load_workspace_lock_formatted`] refuses.
+pub fn load_workspace_lock(
+    root: &Path,
+) -> Result<Option<WorkspaceLock>, LockFailure> {
+    Ok(load_workspace_lock_formatted(root)?.map(|(lock, _format)| lock))
+}
+
+/// Parse the `builds` array of a version-2 lock.
+///
+/// Every entry is bounded and shape-checked before its fields are cloned;
+/// unknown keys are refused so a field that the lock digest does not bind
+/// can never sit in the file.
+fn parse_lock_builds(
+    value: &toml::Value,
+) -> Result<Vec<LockBuildIdentity>, LockFailure> {
+    let Some(entries) = value.get("builds") else {
+        return Ok(Vec::new());
+    };
+    let Some(list) = entries.as_array() else {
+        return Err(failure("The lock builds entry must be an array."));
+    };
+    if list.len() > MAX_LOCK_BUILD_ENTRIES {
+        return Err(failure(format!(
+            "siralos.lock exceeds the {MAX_LOCK_BUILD_ENTRIES}-build bound."
+        )));
+    }
+    let mut builds = Vec::with_capacity(list.len());
+    for entry in list {
+        let Some(table) = entry.as_table() else {
+            return Err(failure("Each lock build entry must be a table."));
+        };
+        for key in table.keys() {
+            if !matches!(
+                key.as_str(),
+                "moduleId"
+                    | "recipe"
+                    | "toolchain"
+                    | "target"
+                    | "inputs"
+                    | "output"
+            ) {
+                return Err(failure(
+                    "A lock build entry contains an unknown field.".to_owned(),
+                ));
+            }
+        }
+        let field = |key: &str| -> Result<String, LockFailure> {
+            table
+                .get(key)
+                .and_then(toml::Value::as_str)
+                .map(str::to_owned)
+                .ok_or_else(|| {
+                    failure(format!(
+                        "A lock build entry requires a string {key}."
+                    ))
+                })
+        };
+        let module_id = field("moduleId")?;
+        let recipe = field("recipe")?;
+        let toolchain = field("toolchain")?;
+        let target = field("target")?;
+        let inputs = match table.get("inputs") {
+            None => Vec::new(),
+            Some(entries) => {
+                let Some(list) = entries.as_array() else {
+                    return Err(failure(
+                        "A lock build inputs entry must be an array."
+                            .to_owned(),
+                    ));
+                };
+                if list.len() > MAX_LOCK_BUILD_INPUT_ENTRIES {
+                    return Err(failure(format!(
+                        "A lock build exceeds the {MAX_LOCK_BUILD_INPUT_ENTRIES}-input bound."
+                    )));
+                }
+                let mut inputs = Vec::with_capacity(list.len());
+                for input in list {
+                    let Some(input_table) = input.as_table() else {
+                        return Err(failure(
+                            "Each lock build input must be a table."
+                                .to_owned(),
+                        ));
+                    };
+                    for key in input_table.keys() {
+                        if !matches!(key.as_str(), "path" | "digest") {
+                            return Err(failure(
+                                "A lock build input contains an unknown field."
+                                    .to_owned(),
+                            ));
+                        }
+                    }
+                    let path = input_table
+                        .get("path")
+                        .and_then(toml::Value::as_str)
+                        .ok_or_else(|| {
+                            failure(
+                                "A lock build input requires a path."
+                                    .to_owned(),
+                            )
+                        })?;
+                    let digest = input_table
+                        .get("digest")
+                        .and_then(toml::Value::as_str)
+                        .ok_or_else(|| {
+                            failure(
+                                "A lock build input requires a digest."
+                                    .to_owned(),
+                            )
+                        })?;
+                    inputs.push(LockBuildInput {
+                        path: path.to_owned(),
+                        digest: digest.to_owned(),
+                    });
+                }
+                inputs
+            }
+        };
+        let Some(output) = table.get("output").and_then(toml::Value::as_table)
+        else {
+            return Err(failure(
+                "A lock build entry requires an output table.".to_owned(),
+            ));
+        };
+        for key in output.keys() {
+            if !matches!(key.as_str(), "path" | "digest") {
+                return Err(failure(
+                    "A lock build output contains an unknown field."
+                        .to_owned(),
+                ));
+            }
+        }
+        let output_path =
+            output.get("path").and_then(toml::Value::as_str).ok_or_else(
+                || failure("A lock build output requires a path.".to_owned()),
+            )?;
+        let output_digest = output
+            .get("digest")
+            .and_then(toml::Value::as_str)
+            .ok_or_else(|| {
+                failure("A lock build output requires a digest.".to_owned())
+            })?;
+        builds.push(LockBuildIdentity {
+            module_id,
+            recipe,
+            toolchain,
+            target,
+            inputs,
+            output_path: output_path.to_owned(),
+            output_digest: output_digest.to_owned(),
+        });
+    }
+    Ok(builds)
 }
 
 /// Write the lock atomically: a unique temporary file in the lock's
@@ -276,13 +501,32 @@ pub fn write_workspace_lock(
             &identity.digest,
         )?;
     }
-    let recomputed =
+    if lock.schema_version < 2 && !lock.builds.is_empty() {
+        return Err(failure(
+            "siralos.lock declares builds but is not schema version 2; refusing to drop them"
+                .to_owned(),
+        ));
+    }
+    if lock.builds.len() > MAX_LOCK_BUILD_ENTRIES {
+        return Err(failure(format!(
+            "siralos.lock exceeds the {MAX_LOCK_BUILD_ENTRIES}-build bound."
+        )));
+    }
+    let recomputed = if lock.schema_version >= 2 {
+        create_workspace_lock_v2(
+            lock.profile_digest.as_deref(),
+            &lock.modules,
+            &lock.builds,
+        )
+    } else {
         create_workspace_lock(lock.profile_digest.as_deref(), &lock.modules)
-            .map_err(|_| {
-            failure("siralos.lock contains invalid identity data".to_owned())
-        })?;
+    }
+    .map_err(|_| {
+        failure("siralos.lock contains invalid identity data".to_owned())
+    })?;
     if lock.lock_digest != recomputed.lock_digest
         || lock.profile_digest != recomputed.profile_digest
+        || lock.schema_version != recomputed.schema_version
     {
         return Err(failure(
             "siralos.lock identity data does not match its digest".to_owned(),
@@ -293,6 +537,10 @@ pub fn write_workspace_lock(
     document.insert(
         "lockDigest".to_owned(),
         toml::Value::String(lock.lock_digest.clone()),
+    );
+    document.insert(
+        "schemaVersion".to_owned(),
+        toml::Value::Integer(lock.schema_version as i64),
     );
     if let Some(profile_digest) = &lock.profile_digest {
         document.insert(
@@ -322,6 +570,60 @@ pub fn write_workspace_lock(
             })
             .collect();
         document.insert("modules".to_owned(), toml::Value::Array(entries));
+    }
+    if !lock.builds.is_empty() {
+        let entries = lock
+            .builds
+            .iter()
+            .map(|build| {
+                let inputs = build
+                    .inputs
+                    .iter()
+                    .map(|input| {
+                        let mut table = toml::map::Map::new();
+                        table.insert(
+                            "digest".to_owned(),
+                            toml::Value::String(input.digest.clone()),
+                        );
+                        table.insert(
+                            "path".to_owned(),
+                            toml::Value::String(input.path.clone()),
+                        );
+                        toml::Value::Table(table)
+                    })
+                    .collect();
+                let mut output = toml::map::Map::new();
+                output.insert(
+                    "digest".to_owned(),
+                    toml::Value::String(build.output_digest.clone()),
+                );
+                output.insert(
+                    "path".to_owned(),
+                    toml::Value::String(build.output_path.clone()),
+                );
+                let mut table = toml::map::Map::new();
+                table.insert(
+                    "moduleId".to_owned(),
+                    toml::Value::String(build.module_id.clone()),
+                );
+                table.insert(
+                    "recipe".to_owned(),
+                    toml::Value::String(build.recipe.clone()),
+                );
+                table.insert(
+                    "toolchain".to_owned(),
+                    toml::Value::String(build.toolchain.clone()),
+                );
+                table.insert(
+                    "target".to_owned(),
+                    toml::Value::String(build.target.clone()),
+                );
+                table.insert("inputs".to_owned(), toml::Value::Array(inputs));
+                table.insert("output".to_owned(), toml::Value::Table(output));
+                toml::Value::Table(table)
+            })
+            .collect();
+        document.insert("builds".to_owned(), toml::Value::Array(entries));
     }
     let serialized =
         toml::to_string(&toml::Value::Table(document)).map_err(|_| {
@@ -503,6 +805,8 @@ mod lockfile_tests {
                     digest: "a".repeat(64),
                 })
                 .collect(),
+            schema_version: 1,
+            builds: Vec::new(),
             lock_digest: "0".repeat(64),
         };
 
@@ -566,6 +870,8 @@ mod lockfile_tests {
             WorkspaceLock {
                 profile_digest: Some("nothex".to_owned()),
                 modules: Vec::new(),
+                schema_version: 1,
+                builds: Vec::new(),
                 lock_digest: "0".repeat(64),
             },
             WorkspaceLock {
@@ -575,6 +881,8 @@ mod lockfile_tests {
                     path: "module.wasm".to_owned(),
                     digest: good_digest.clone(),
                 }],
+                schema_version: 1,
+                builds: Vec::new(),
                 lock_digest: "0".repeat(64),
             },
             WorkspaceLock {
@@ -584,6 +892,8 @@ mod lockfile_tests {
                     path: "module.wasm".to_owned(),
                     digest: good_digest.clone(),
                 }],
+                schema_version: 1,
+                builds: Vec::new(),
                 lock_digest: "0".repeat(64),
             },
             WorkspaceLock {
@@ -593,6 +903,8 @@ mod lockfile_tests {
                     path: "p".repeat(257),
                     digest: good_digest.clone(),
                 }],
+                schema_version: 1,
+                builds: Vec::new(),
                 lock_digest: "0".repeat(64),
             },
             WorkspaceLock {
@@ -602,6 +914,8 @@ mod lockfile_tests {
                     path: "../outside.wasm".to_owned(),
                     digest: good_digest.clone(),
                 }],
+                schema_version: 1,
+                builds: Vec::new(),
                 lock_digest: "0".repeat(64),
             },
             WorkspaceLock {
@@ -611,6 +925,8 @@ mod lockfile_tests {
                     path: "module.wasm".to_owned(),
                     digest: "d".repeat(65),
                 }],
+                schema_version: 1,
+                builds: Vec::new(),
                 lock_digest: "0".repeat(64),
             },
         ];
@@ -687,5 +1003,215 @@ mod lockfile_tests {
         std::fs::write(&path, tampered).expect("rewrite");
         let error = load_workspace_lock(&root).expect_err("refused");
         assert!(error.message.contains("corrupt or hand-edited"));
+    }
+}
+
+#[cfg(test)]
+mod build_lock_tests {
+    use super::{
+        LEGACY_LOCK_FORMAT_NOTICE, LockFormat, load_workspace_lock,
+        load_workspace_lock_formatted, verify_workspace_lock,
+        write_workspace_lock,
+    };
+    use siralos_core::composition::lock::{
+        LockBuildIdentity, LockBuildInput, LockModuleIdentity, WorkspaceLock,
+        create_workspace_lock, create_workspace_lock_v2,
+    };
+
+    /// A fresh scratch directory. The sequence keeps two tests that start in
+    /// the same clock tick from sharing one directory.
+    fn workspace() -> std::path::PathBuf {
+        static NEXT: std::sync::atomic::AtomicU64 =
+            std::sync::atomic::AtomicU64::new(0);
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let sequence = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let path = std::env::temp_dir()
+            .join(format!("siralos-build-lock-{nonce}-{sequence}"));
+        std::fs::create_dir_all(&path).expect("temp root");
+        path
+    }
+
+    fn hex(byte: u8) -> String {
+        format!("{byte:02x}").repeat(32)
+    }
+
+    fn modules() -> Vec<LockModuleIdentity> {
+        vec![LockModuleIdentity {
+            id: "rust-outline".to_owned(),
+            path: "plugins/rust-outline".to_owned(),
+            digest: hex(0x33),
+        }]
+    }
+
+    fn build() -> LockBuildIdentity {
+        LockBuildIdentity {
+            module_id: "rust-outline".to_owned(),
+            recipe: "cargo-vendored/1".to_owned(),
+            toolchain: "1.97.1".to_owned(),
+            target: "wasm32-wasip2".to_owned(),
+            inputs: vec![
+                LockBuildInput {
+                    path: "Cargo.toml".to_owned(),
+                    digest: hex(0x11),
+                },
+                LockBuildInput {
+                    path: "Cargo.lock".to_owned(),
+                    digest: hex(0x22),
+                },
+            ],
+            output_path: "plugins/rust-outline/outline.wasm".to_owned(),
+            output_digest: hex(0x33),
+        }
+    }
+
+    fn version_two(build: &LockBuildIdentity) -> WorkspaceLock {
+        create_workspace_lock_v2(
+            Some(&hex(0xaa)),
+            &modules(),
+            std::slice::from_ref(build),
+        )
+        .expect("v2 lock")
+    }
+
+    #[test]
+    fn version_two_roundtrips_with_its_build_identity() {
+        let root = workspace();
+        let lock = version_two(&build());
+        write_workspace_lock(&root, &lock).expect("write");
+        let (loaded, format) = load_workspace_lock_formatted(&root)
+            .expect("load")
+            .expect("present");
+        assert_eq!(format, LockFormat::CurrentV2);
+        assert_eq!(format.notice(), None);
+        assert_eq!(loaded, lock);
+        assert_eq!(
+            verify_workspace_lock(&root, &lock).expect("verify"),
+            super::LockVerification::Current,
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn the_writer_always_emits_a_schema_version() {
+        let root = workspace();
+        write_workspace_lock(&root, &version_two(&build())).expect("write");
+        let text =
+            std::fs::read_to_string(root.join("siralos.lock")).expect("read");
+        assert!(
+            text.contains("schemaVersion = 2"),
+            "v2 lock must name its format: {text}",
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_version_one_file_reports_the_typed_legacy_notice() {
+        let root = workspace();
+        let legacy = create_workspace_lock(Some(&hex(0xaa)), &modules())
+            .expect("v1 lock");
+        write_workspace_lock(&root, &legacy).expect("write");
+        let (loaded, format) = load_workspace_lock_formatted(&root)
+            .expect("load")
+            .expect("present");
+        assert_eq!(format, LockFormat::LegacyV1);
+        assert!(format.is_legacy());
+        assert_eq!(format.notice(), Some(LEGACY_LOCK_FORMAT_NOTICE));
+        assert_eq!(loaded, legacy, "a legacy file is still re-derived");
+        assert_eq!(
+            load_workspace_lock(&root).expect("load").expect("present"),
+            legacy,
+            "the plain loader keeps its signature and meaning",
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn builds_without_a_version_two_marker_are_refused() {
+        let root = workspace();
+        let text = format!(
+            "lockDigest = \"{}\"\nschemaVersion = 1\nbuilds = []\n",
+            hex(0x00),
+        );
+        std::fs::write(root.join("siralos.lock"), text).expect("write");
+        let error = load_workspace_lock(&root).expect_err("refused");
+        assert!(
+            error.message.contains("not schema version 2"),
+            "got {}",
+            error.message,
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn an_unknown_build_field_is_refused() {
+        let root = workspace();
+        let text = format!(
+            "lockDigest = \"{}\"\nschemaVersion = 2\nbuilds = [{{ moduleId = \"rust-outline\", recipe = \"r\", toolchain = \"t\", target = \"y\", inputs = [], output = {{ path = \"o.wasm\", digest = \"{}\" }}, surprise = \"no\" }}]\n",
+            hex(0x00),
+            hex(0x11),
+        );
+        std::fs::write(root.join("siralos.lock"), text).expect("write");
+        let error = load_workspace_lock(&root).expect_err("refused");
+        assert!(
+            error.message.contains("unknown field"),
+            "got {}",
+            error.message,
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_changed_input_digest_makes_the_stored_lock_stale() {
+        let root = workspace();
+        write_workspace_lock(&root, &version_two(&build())).expect("write");
+        let mut drifted = build();
+        drifted.inputs[0].digest = hex(0x44);
+        let current = version_two(&drifted);
+        match verify_workspace_lock(&root, &current).expect("verify") {
+            super::LockVerification::Stale { expected, actual } => {
+                assert_eq!(expected, current.lock_digest);
+                assert_ne!(actual, expected);
+            }
+            other => panic!("expected a stale lock, got {other:?}"),
+        }
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_changed_output_digest_makes_the_stored_lock_stale() {
+        let root = workspace();
+        write_workspace_lock(&root, &version_two(&build())).expect("write");
+        let mut drifted = build();
+        drifted.output_digest = hex(0x55);
+        let current = version_two(&drifted);
+        assert!(matches!(
+            verify_workspace_lock(&root, &current).expect("verify"),
+            super::LockVerification::Stale { .. },
+        ));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_hand_edited_build_digest_is_typed_invalid() {
+        let root = workspace();
+        write_workspace_lock(&root, &version_two(&build())).expect("write");
+        let path = root.join("siralos.lock");
+        let text = std::fs::read_to_string(&path).expect("read");
+        let tampered = text.replace(&hex(0x11), &hex(0x44));
+        assert_ne!(
+            text, tampered,
+            "the fixture must actually change a digest"
+        );
+        std::fs::write(&path, tampered).expect("rewrite");
+        let error = load_workspace_lock(&root).expect_err("refused");
+        assert!(
+            error.message.contains("corrupt or hand-edited"),
+            "got {}",
+            error.message,
+        );
+        let _ = std::fs::remove_dir_all(root);
     }
 }
