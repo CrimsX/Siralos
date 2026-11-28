@@ -169,9 +169,9 @@ pub fn load_workspace_lock(
             ));
         }
     }
-    // An absent marker is the legacy implicit version 1: the writer only
-    // started emitting `schemaVersion` with version 2, so a file without it
-    // predates build identities.
+    // An absent marker predates this writer: every lock written since the
+    // marker existed carries it, so a file without one is version 1, the
+    // format that predates build identities.
     let schema_version = match value.get("schemaVersion") {
         None => 1,
         Some(marker) => match marker.as_integer() {
