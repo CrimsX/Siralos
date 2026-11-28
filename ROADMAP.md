@@ -1391,6 +1391,19 @@ passed these rows, so they are a limitation of this process tree rather than a
 branch regression; they remain unverified here. The harness suite reports 95
 passed and 1 ignored.
 
+**2026-11-28 — the permission-only retirement, full gate with the same
+environment caveat.** The gate ran end to end with the file sandbox lifted and
+`TEMP`/`TMP` redirected as above. Corpus **v97**: 314 scenarios, 39 retired
+records, 3 supersessions (the `context-projection` amendments). Documentation
+links, documentation truth, project context, identity, public hygiene, secret
+hygiene, Rust architecture, reachability, clippy and format all pass. The
+differential reports **parity held: 309/309 applicable required scenarios, 4
+explicit platform skips, 1 accepted informational deviation**; the supersession
+and retirement guards each refuse all eight adversarial lists with their named
+codes. The Rust test step reports 615 passed, 2 failed, 3 ignored — the same two
+`workspace::handle_mutation` rows, reproduced at the previous gate and untouched
+by this work. The harness suite reports 95 passed and 1 ignored.
+
 Direct replay corroborates the runner: the harness binary was invoked once per
 scenario with the runner's own arguments (`run --corpus … --root … --out …
 --scenario <id>`) and every record compared canonically against its pinned
