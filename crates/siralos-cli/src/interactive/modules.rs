@@ -12,6 +12,7 @@ use super::{
     format_modules, load_module_declarations, resolve_module_declaration,
     sanitize_for_display,
 };
+use crate::sanitize::sanitize_path_for_display;
 use siralos_core::composition::{
     LockVerificationDecision, LockVerificationOutcome,
 };
@@ -67,6 +68,16 @@ impl DeclaredModuleOutcome {
     }
 }
 
+/// Render a rejected declaration's raw table key safely on one line.
+///
+/// The key is untrusted: it is the TOML table key `validate_declaration`
+/// refused, retained only so the diagnostic can name it. Escaping it as a
+/// path-like field stops a quoted newline forging a line, and the terminal
+/// boundary then covers the C1 controls the path escaper passes through.
+fn safe_declaration_id(id: &str) -> String {
+    sanitize_for_display(&sanitize_path_for_display(Some(id)))
+}
+
 /// Render the `/modules` declaration view. Runtime state is deliberately
 /// not claimed here: the next rebuild is the source of truth.
 pub(super) fn render_modules(workspace_root: &Path) -> String {
@@ -76,7 +87,7 @@ pub(super) fn render_modules(workspace_root: &Path) -> String {
             for failure in &loaded.failures {
                 rendered.push_str(&format!(
                     "  {} (declaration rejected, code {})\n",
-                    sanitize_for_display(&failure.id),
+                    safe_declaration_id(&failure.id),
                     failure.failure.code()
                 ));
             }
@@ -197,7 +208,7 @@ pub(super) fn apply_declared_modules(
         blocked.insert(failure.id.clone());
         outcome.failures.push(format!(
             "module {} declaration rejected: {} (code {})",
-            sanitize_for_display(&failure.id),
+            safe_declaration_id(&failure.id),
             failure.failure,
             failure.failure.code()
         ));
@@ -478,4 +489,98 @@ pub(super) fn module_ui_state<'h>(
         return (lifecycle.state(), None);
     }
     (LifecycleState::Absent, None)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+    use std::path::PathBuf;
+
+    use super::{apply_declared_modules, render_modules};
+
+    fn scratch_directory(label: &str) -> PathBuf {
+        let path = std::env::temp_dir()
+            .join(super::super::profile::unique_scratch_name(label));
+        std::fs::create_dir_all(&path).expect("scratch directory");
+        path
+    }
+
+    /// Two refused declarations in one document: a quoted newline (the line
+    /// forgery) and a C1 control (the terminal-boundary residue).
+    const FORGED_KEY_DOCUMENT: &str = "[modules.\"aa\\n  forged (digest deadbeef, path plugins/x)\"]\npath = \"plugins/x\"\n[modules.\"bb\\u0085cc\"]\npath = 7\n";
+
+    /// A rejected declaration keeps its raw table key for diagnostics, and both
+    /// views print that key. An escaped newline must not start a line of its own,
+    /// and the diagnostic must still name the refused key.
+    #[test]
+    fn modules_view_cannot_forge_a_line_from_a_declaration_key() {
+        let root = scratch_directory("modules-forged-key");
+        std::fs::write(root.join("siralos.toml"), FORGED_KEY_DOCUMENT)
+            .expect("declaration");
+        let rendered = render_modules(&root);
+        assert!(
+            rendered.contains("declaration rejected"),
+            "the escaped key must reach the failure path: {rendered}"
+        );
+        assert!(
+            rendered.contains("aa\\n"),
+            "the refused key is still named, escaped: {rendered}"
+        );
+        assert!(
+            !rendered.contains('\u{85}'),
+            "a C1 control is neutralized at the terminal boundary: {rendered}"
+        );
+        assert!(
+            !rendered
+                .lines()
+                .any(|line| line.trim_start().starts_with("forged")),
+            "a declaration key must not forge a line: {rendered}"
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// `/rebuild` reports the same refusal through `DeclaredModuleOutcome`; the
+    /// id is escaped there too, so the escaped key cannot forge a line.
+    #[test]
+    fn rebuild_report_cannot_forge_a_line_from_a_declaration_key() {
+        let root = scratch_directory("modules-forged-key-rebuild");
+        std::fs::write(root.join("siralos.toml"), FORGED_KEY_DOCUMENT)
+            .expect("declaration");
+        let mut hosts = BTreeMap::new();
+        let mut hostless = BTreeMap::new();
+        let mut manifests = BTreeMap::new();
+        let outcome = apply_declared_modules(
+            &root,
+            &mut hosts,
+            &mut hostless,
+            &mut manifests,
+        );
+        let rendered = outcome.render();
+        assert!(
+            rendered.contains("declaration rejected"),
+            "the escaped key must reach the failure path: {rendered}"
+        );
+        assert!(
+            rendered.contains("aa\\n"),
+            "the refused key is still named, escaped: {rendered}"
+        );
+        assert!(
+            !rendered.contains('\u{85}'),
+            "a C1 control is neutralized at the terminal boundary: {rendered}"
+        );
+        assert!(
+            !rendered
+                .lines()
+                .any(|line| line.trim_start().starts_with("forged")),
+            "a declaration key must not forge a line: {rendered}"
+        );
+        // `render` sanitizes again, so assert on the refusal strings too: this
+        // is the consumer that bypasses the render boundary.
+        assert!(
+            !outcome.failures.iter().any(|line| line.contains('\u{85}')),
+            "the refusal string neutralizes the C1 control: {:?}",
+            outcome.failures
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
 }
