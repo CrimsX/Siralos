@@ -538,6 +538,12 @@ fn require_live_backend() -> SrtEnforcingBackend {
     let backend = SrtEnforcingBackend::new();
     match backend.probe() {
         SandboxAvailability::Available(_) => backend,
+        SandboxAvailability::PermissionOnly(_) => {
+            panic!(
+                "SIRALOS_PROVE_SRT=1 but the enforcing backend \
+                 reported permission-only"
+            )
+        }
         SandboxAvailability::Unavailable(reason) => {
             panic!("SIRALOS_PROVE_SRT=1 but the live probe refuses: {reason}")
         }
