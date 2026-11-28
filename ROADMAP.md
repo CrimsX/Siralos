@@ -864,12 +864,22 @@ later session needs must appear here or in a commit.
    approval prompt are in. Checkpoint undo is a user operation (`/undo`,
    `/undo <id>`, `/undo --last`) restoring `write`/`edit` preimages
    byte-exactly behind an explicit confirmation (corpus v87, thirteen
-   `undo` subjects). `bash` runs under the pinned Sandbox Runtime
-   (`0.0.70`) where its live canary passes: version-pinned resolution,
-   per-execution offline settings (deny-root-re-allow grants), argv-mode
-   invocation, bounded streams, timeout/cancel kill, and a typed refusal
-   wherever enforcement is unproven — including all of Windows by
-   construction, which stays a named follow-up milestone. The runner
+   `undo` subjects). `bash` runs the exact approved invocation. On Linux
+   and macOS that is under the pinned Sandbox Runtime (`0.0.70`) where its
+   live canary passes: version-pinned resolution, per-execution offline
+   settings (deny-root-re-allow grants), argv-mode invocation, bounded
+   streams, timeout/cancel kill, and a typed refusal wherever enforcement
+   is unproven. On Windows it runs under the permission-only backend
+   (ADR 0043, decision 183): the approval binds the command bytes, the
+   resolved shell and argv, the working directory, the resolved
+   environment and the limits into one digest; the post-grant recheck
+   refuses if any of them changed; the supervisor kills the child when
+   either stream passes its cap; and every decision is audited under the
+   trusted state directory. No filesystem, network or process-tree
+   isolation is claimed for an approved command, and the unapproved direct
+   path still refuses. Extending that backend to every platform, deleting
+   the runtime, amending the corpus and finishing the claim rewrite are
+   the remaining slices. The runner
    mapping is pinned by four `bash-executes` corpus subjects (stub
    backend, v88, `platforms: ["*"]` because the stub runner is
    host-injected and platform-independent); live enforcement rows

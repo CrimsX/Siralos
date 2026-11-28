@@ -14,6 +14,22 @@ and the number does not change any of it.
 
 ### Added
 
+- **Windows command execution under a permission-only backend** (2026-11-28).
+  `bash` now runs the exact approved invocation on Windows instead of refusing.
+  A `CommandPlan` binds the command bytes, the resolved shell and argv, the
+  canonical working directory, the resolved environment and the limits into the
+  one-time approval digest with the task revision; the post-grant recheck
+  re-resolves the shell and the environment and refuses on any change; the
+  supervisor kills the child when either output cap is passed; and every
+  decision appends a bounded audit record under the trusted state directory.
+  Availability reports the truth - the launching account's filesystem and
+  network access, and a kill of the direct shell child only - so no filesystem,
+  network or process-tree isolation is claimed. Linux and macOS remain on the
+  pinned Sandbox Runtime until its retirement slice, and the unapproved direct
+  path still refuses. The differential corpus is unchanged because the harness
+  builds the tool directly; SECURITY, AGENTS, ARCHITECTURE, README and ADR 0043
+  carry the corrected claims.
+
 - **`/cost` reports this session's provider-reported token usage**
   (2026-11-27). The command joins the product command vocabulary (24 entries)
   beside `/context` and `/tools`; the frozen core catalog and the differential
