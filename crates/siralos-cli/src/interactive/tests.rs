@@ -2239,11 +2239,14 @@ fn personal_prompt_reaches_context_guidance_and_invalid_is_reported() {
 
 #[test]
 fn pre_prompt_context_digest_stays_fresh_and_a_loaded_prompt_is_visible() {
-    // The no-prompt inspector claim is pinned to the digest observed at
-    // dcd6cad, before personal prompts existed. The guidance section is an
-    // addition for a loaded prompt, so this saved binding must stay fresh.
+    // The no-prompt inspector claim is pinned to the digest observed
+    // after ADR 0043 slice (b) re-baselined it: the `bash` tool
+    // description now states the permission-only limits, and the inspector
+    // claim binds the tool-projection fingerprint. The guidance section
+    // remains an addition for a loaded prompt, so a saved binding must
+    // stay fresh.
     const PRE_PROMPT_CLAIM: &str =
-        "85f6506e3e2dea90ce48221ced03904c847ba1dd6420ef18733284118d05c973";
+        "6c187387f0f22f3059ba23f14e66cda9e44fcd67f460525ab4ff53668e363934";
     let root = temporary_directory("personal-prompt-claim-compat");
     write(
         root.join("siralos.toml"),
@@ -8564,6 +8567,73 @@ fn production_composition_installs_the_approval_audit() {
     let _ = remove_dir_all(&audit_root);
 }
 
+#[cfg(windows)]
+#[test]
+fn the_production_composition_selects_the_permission_only_backend() {
+    // Selection evidence on the shipping platform: the real composition
+    // path (session.rs), not the harness or a test seam, runs the
+    // approved command through the permission-only backend. The marker
+    // file can only exist if a child actually spawned; the audit record
+    // carries the successful terminal status, never a refusal.
+    use siralos_core::tool::{ApprovalVerdict, SharedApprovalResolver};
+    let root = temporary_directory("bash-permission-selected");
+    let audit_root = temporary_directory("bash-permission-selected-state");
+    write(root.join("README.md"), "# Siralos\n").expect("readme");
+    let provider = super::model::ScriptedProvider::new(vec![
+        vec![
+            approval_call(
+                "c1",
+                "bash",
+                serde_json::json!({"command": "echo selected>selected.txt"}),
+            ),
+            approval_completed(),
+        ],
+        vec![approval_completed()],
+    ]);
+    super::session::compose_session_with_audit_root_for_test(
+        InteractiveOptions { workspace_root: Some(&root), config_path: None },
+        None,
+        provider,
+        audit_root.clone(),
+        |mut session| {
+            session
+                .set_approval_resolver(SharedApprovalResolver::new(|_| {
+                    ApprovalVerdict::Approve
+                }))
+                .expect("resolver");
+            crate::session_worker::WorkerSession::send_prompt(
+                &mut session,
+                "run it",
+            )
+            .expect("prompt");
+            while crate::session_worker::WorkerSession::poll_event(
+                &mut session,
+            )
+            .is_some()
+            {}
+        },
+    )
+    .expect("composition");
+    assert!(
+        root.join("selected.txt").exists(),
+        "the production selection spawned the approved command"
+    );
+    let path = audit_root
+        .join(siralos_adapters::tool::approval_audit::APPROVAL_AUDIT_DIR)
+        .join(siralos_adapters::tool::approval_audit::APPROVAL_AUDIT_FILE);
+    let text =
+        std::fs::read_to_string(&path).expect("the audit record exists");
+    let records: Vec<serde_json::Value> = text
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("audit line is json"))
+        .collect();
+    assert_eq!(records.len(), 1, "one record: {records:?}");
+    assert_eq!(records[0]["verdict"], "approved");
+    assert_eq!(records[0]["terminal_status"], "success");
+    let _ = remove_dir_all(&root);
+    let _ = remove_dir_all(&audit_root);
+}
+
 #[test]
 fn bash_environment_swap_after_approval_denies_before_launch() {
     // The environment is part of the prepared plan identity. A source
@@ -8637,6 +8707,416 @@ fn bash_environment_swap_after_approval_denies_before_launch() {
         "the changed environment must deny: {denied:?}"
     );
     assert_eq!(executed.get(), 0, "the swapped environment never launches");
+    let _ = remove_dir_all(&root);
+}
+
+// --- Decision 183 slice b: permission-only execution (Windows) ---
+
+/// A permission-only bash tool over the real host shell and one fixed
+/// environment snapshot. The spawns are real: every assertion below
+/// either observes the child's output or proves no child ran.
+fn permission_only_tool(
+    root: &Path,
+    env: Vec<(String, String)>,
+) -> siralos_adapters::tool::BashTool {
+    siralos_adapters::tool::BashTool::with_backend_shell_and_env(
+        root,
+        Box::new(
+            siralos_adapters::process::permission_backend::PermissionOnlyBackend::new(),
+        ),
+        Box::new(siralos_adapters::process::shell::PathShellResolver),
+        Box::new(FixedTestEnvironment(env)),
+    )
+    .expect("permission-only bash tool")
+}
+
+/// The host environment snapshot a permission-only plan may keep.
+fn host_environment() -> Vec<(String, String)> {
+    std::env::vars().collect()
+}
+
+/// The host environment plus the two probe variables this suite uses:
+/// one allowlisted value and one name outside the allowlist.
+fn probe_environment() -> Vec<(String, String)> {
+    let mut env = host_environment();
+    env.push(("LANG".to_owned(), "siralos-approved".to_owned()));
+    env.push(("SIRALOS_UNLISTED".to_owned(), "leak".to_owned()));
+    env
+}
+
+fn marker_command(marker: &str) -> String {
+    if cfg!(windows) {
+        format!("echo spawned>{marker}")
+    } else {
+        format!("echo spawned > {marker}")
+    }
+}
+
+fn environment_probe_command() -> String {
+    if cfg!(windows) {
+        "echo LANG=%LANG% & if defined SIRALOS_UNLISTED \
+         (echo UNLISTED-PRESENT) else (echo UNLISTED-ABSENT)"
+            .to_owned()
+    } else {
+        "echo LANG=\"$LANG\"; if [ -n \"${SIRALOS_UNLISTED+x}\" ]; \
+         then echo UNLISTED-PRESENT; else echo UNLISTED-ABSENT; fi"
+            .to_owned()
+    }
+}
+
+fn paired_tool_result<P: siralos_core::provider::ModelProvider>(
+    application: &siralos_core::tool::SiralosApplication<'_, P>,
+) -> siralos_core::provider::ToolExecutionResult {
+    application
+        .history()
+        .iter()
+        .find_map(|item| match item {
+            siralos_core::provider::ConversationItem::ToolResult {
+                call_id,
+                result,
+                ..
+            } if call_id == "c1" => Some(result.clone()),
+            _ => None,
+        })
+        .expect("the call is paired")
+}
+
+fn bash_deny_policy() -> siralos_core::tool::PermissionPolicy {
+    use siralos_core::tool::{
+        CapabilityId, PermissionPolicy, PermissionRule, PolicyRule,
+    };
+    PermissionPolicy::from_rules([PolicyRule {
+        capability: CapabilityId::parse("process.execute")
+            .expect("process.execute is a valid capability id"),
+        rule: PermissionRule::Deny,
+    }])
+}
+
+#[test]
+fn bash_permission_only_approved_execution_runs_and_audits_one_record() {
+    use siralos_core::tool::{
+        ApprovalVerdict, SharedApprovalResolver, SiralosApplication,
+        ToolRegistry,
+    };
+    let root = temporary_directory("bash-permission-approved");
+    let state = temporary_directory("bash-permission-approved-state");
+    let command = if cfg!(windows) {
+        "echo permission-only-hello & echo proof>approved-cwd.txt"
+    } else {
+        "echo permission-only-hello; echo proof > approved-cwd.txt"
+    };
+    let input = serde_json::json!({"command": command});
+    let tool = permission_only_tool(&root, host_environment());
+    let (plan_digest, approval_digest) = audit_digests(&tool, &input, None);
+    let registry = ToolRegistry::new(vec![
+        Box::new(tool) as Box<dyn siralos_core::tool::Tool>
+    ])
+    .unwrap();
+    let provider = ApprovalScriptProvider {
+        turns: vec![
+            vec![approval_call("c1", "bash", input), approval_completed()],
+            vec![approval_completed()],
+        ],
+        next: std::cell::Cell::new(0),
+    };
+    let audit: Rc<dyn siralos_core::tool::ApprovalAudit> =
+        Rc::new(siralos_adapters::tool::ApprovalAuditLog::at(&state));
+    let mut application = SiralosApplication::new(
+        &provider,
+        &registry,
+        bash_ask_policy(),
+        None,
+        None,
+    )
+    .with_approval_audit(audit);
+    application
+        .set_approval_resolver(SharedApprovalResolver::new(|_| {
+            ApprovalVerdict::Approve
+        }))
+        .expect("resolver");
+    application
+        .send_prompt("run the approved command".to_owned())
+        .expect("prompt");
+    while application.poll_event().is_some() {}
+    let result = paired_tool_result(&application);
+    let siralos_core::provider::ToolExecutionResult::Success {
+        output, ..
+    } = result
+    else {
+        panic!("the approved command runs: {result:?}");
+    };
+    assert_eq!(output["status"], 0);
+    assert!(
+        output["stdout"]
+            .as_str()
+            .unwrap_or("")
+            .contains("permission-only-hello"),
+        "{output}"
+    );
+    assert!(
+        root.join("approved-cwd.txt").exists(),
+        "the child ran in the approved working directory"
+    );
+    let (path, records) = audit_records(&state);
+    assert_eq!(records.len(), 1, "exactly one audit record: {records:?}");
+    assert_eq!(records[0]["plan_digest"], plan_digest);
+    assert_eq!(records[0]["approval_digest"], approval_digest);
+    assert_eq!(records[0]["verdict"], "approved");
+    assert_eq!(records[0]["terminal_status"], "success");
+    assert_no_audit_secret(&path, &root);
+    let _ = remove_dir_all(&root);
+    let _ = remove_dir_all(&state);
+}
+
+#[test]
+fn bash_permission_only_nonzero_exit_is_the_typed_failure() {
+    use siralos_core::tool::{
+        ApprovalVerdict, SharedApprovalResolver, SiralosApplication,
+        ToolRegistry,
+    };
+    let root = temporary_directory("bash-permission-nonzero");
+    let command = if cfg!(windows) { "exit /b 3" } else { "exit 3" };
+    let input = serde_json::json!({"command": command});
+    let tool = permission_only_tool(&root, host_environment());
+    let registry = ToolRegistry::new(vec![
+        Box::new(tool) as Box<dyn siralos_core::tool::Tool>
+    ])
+    .unwrap();
+    let provider = ApprovalScriptProvider {
+        turns: vec![
+            vec![approval_call("c1", "bash", input), approval_completed()],
+            vec![approval_completed()],
+        ],
+        next: std::cell::Cell::new(0),
+    };
+    let mut application = SiralosApplication::new(
+        &provider,
+        &registry,
+        bash_ask_policy(),
+        None,
+        None,
+    );
+    application
+        .set_approval_resolver(SharedApprovalResolver::new(|_| {
+            ApprovalVerdict::Approve
+        }))
+        .expect("resolver");
+    application
+        .send_prompt("run the failing command".to_owned())
+        .expect("prompt");
+    while application.poll_event().is_some() {}
+    let result = paired_tool_result(&application);
+    let siralos_core::provider::ToolExecutionResult::Failed { message } =
+        result
+    else {
+        panic!("a nonzero exit is a typed failure: {result:?}");
+    };
+    assert_eq!(message, "bash exited with status 3");
+    let _ = remove_dir_all(&root);
+}
+
+#[test]
+fn bash_permission_only_without_approval_never_spawns() {
+    use siralos_core::tool::{SiralosApplication, ToolRegistry};
+    let root = temporary_directory("bash-permission-no-approval");
+    let marker = "unapproved-spawn.txt";
+    let input = serde_json::json!({"command": marker_command(marker)});
+    let tool = permission_only_tool(&root, host_environment());
+    let registry = ToolRegistry::new(vec![
+        Box::new(tool) as Box<dyn siralos_core::tool::Tool>
+    ])
+    .unwrap();
+    let provider = ApprovalScriptProvider {
+        turns: vec![
+            vec![approval_call("c1", "bash", input), approval_completed()],
+            vec![approval_completed()],
+        ],
+        next: std::cell::Cell::new(0),
+    };
+    let mut application = SiralosApplication::new(
+        &provider,
+        &registry,
+        bash_ask_policy(),
+        None,
+        None,
+    );
+    application
+        .send_prompt("run without approval".to_owned())
+        .expect("prompt");
+    while application.poll_event().is_some() {}
+    let result = paired_tool_result(&application);
+    let siralos_core::provider::ToolExecutionResult::Denied { message } =
+        result
+    else {
+        panic!("an unapproved call is denied: {result:?}");
+    };
+    assert!(
+        message.contains("requires a one-time host approval"),
+        "{message:?}"
+    );
+    assert!(
+        !root.join(marker).exists(),
+        "no approval means no spawn on this platform"
+    );
+    let _ = remove_dir_all(&root);
+}
+
+#[test]
+fn bash_permission_only_policy_denial_never_spawns() {
+    use siralos_core::tool::{SiralosApplication, ToolRegistry};
+    let root = temporary_directory("bash-permission-policy-denied");
+    let marker = "policy-spawn.txt";
+    let input = serde_json::json!({"command": marker_command(marker)});
+    let tool = permission_only_tool(&root, host_environment());
+    let registry = ToolRegistry::new(vec![
+        Box::new(tool) as Box<dyn siralos_core::tool::Tool>
+    ])
+    .unwrap();
+    let provider = ApprovalScriptProvider {
+        turns: vec![
+            vec![approval_call("c1", "bash", input), approval_completed()],
+            vec![approval_completed()],
+        ],
+        next: std::cell::Cell::new(0),
+    };
+    let mut application = SiralosApplication::new(
+        &provider,
+        &registry,
+        bash_deny_policy(),
+        None,
+        None,
+    );
+    application
+        .send_prompt("run the denied command".to_owned())
+        .expect("prompt");
+    while application.poll_event().is_some() {}
+    let result = paired_tool_result(&application);
+    let siralos_core::provider::ToolExecutionResult::Denied { message } =
+        result
+    else {
+        panic!("a policy-denied call is denied: {result:?}");
+    };
+    assert!(message.contains("denied by policy"), "{message:?}");
+    assert!(!root.join(marker).exists(), "a policy-denied call never spawns");
+    let _ = remove_dir_all(&root);
+}
+
+#[test]
+fn bash_permission_only_child_receives_only_the_approved_environment() {
+    use siralos_core::tool::{
+        ApprovalVerdict, SharedApprovalResolver, SiralosApplication,
+        ToolRegistry,
+    };
+    let root = temporary_directory("bash-permission-environment");
+    let input = serde_json::json!({"command": environment_probe_command()});
+    let tool = permission_only_tool(&root, probe_environment());
+    let registry = ToolRegistry::new(vec![
+        Box::new(tool) as Box<dyn siralos_core::tool::Tool>
+    ])
+    .unwrap();
+    let provider = ApprovalScriptProvider {
+        turns: vec![
+            vec![approval_call("c1", "bash", input), approval_completed()],
+            vec![approval_completed()],
+        ],
+        next: std::cell::Cell::new(0),
+    };
+    let mut application = SiralosApplication::new(
+        &provider,
+        &registry,
+        bash_ask_policy(),
+        None,
+        None,
+    );
+    application
+        .set_approval_resolver(SharedApprovalResolver::new(|_| {
+            ApprovalVerdict::Approve
+        }))
+        .expect("resolver");
+    application
+        .send_prompt("inspect the environment".to_owned())
+        .expect("prompt");
+    while application.poll_event().is_some() {}
+    let result = paired_tool_result(&application);
+    let siralos_core::provider::ToolExecutionResult::Success {
+        output, ..
+    } = result
+    else {
+        panic!("the approved command runs: {result:?}");
+    };
+    let stdout = output["stdout"].as_str().unwrap_or("");
+    assert!(stdout.contains("LANG=siralos-approved"), "{stdout:?}");
+    assert!(stdout.contains("UNLISTED-ABSENT"), "{stdout:?}");
+    assert!(!stdout.contains("leak"), "{stdout:?}");
+    let _ = remove_dir_all(&root);
+}
+
+#[test]
+fn bash_permission_only_environment_swap_after_approval_never_spawns() {
+    use siralos_core::tool::{
+        ApprovalVerdict, SharedApprovalResolver, SiralosApplication,
+        ToolRegistry,
+    };
+    let root = temporary_directory("bash-permission-env-swap");
+    let marker = "swapped-spawn.txt";
+    let input = serde_json::json!({"command": marker_command(marker)});
+    let source = Rc::new(RefCell::new(probe_environment()));
+    let tool = siralos_adapters::tool::BashTool::with_backend_shell_and_env(
+        &root,
+        Box::new(
+            siralos_adapters::process::permission_backend::PermissionOnlyBackend::new(),
+        ),
+        Box::new(siralos_adapters::process::shell::PathShellResolver),
+        Box::new(SwappableTestEnvironment(Rc::clone(&source))),
+    )
+    .expect("permission-only bash tool");
+    let registry = ToolRegistry::new(vec![
+        Box::new(tool) as Box<dyn siralos_core::tool::Tool>
+    ])
+    .unwrap();
+    let provider = ApprovalScriptProvider {
+        turns: vec![
+            vec![approval_call("c1", "bash", input), approval_completed()],
+            vec![approval_completed()],
+        ],
+        next: std::cell::Cell::new(0),
+    };
+    let mut application = SiralosApplication::new(
+        &provider,
+        &registry,
+        bash_ask_policy(),
+        None,
+        None,
+    );
+    let source_for_resolver = Rc::clone(&source);
+    application
+        .set_approval_resolver(SharedApprovalResolver::new(move |_| {
+            for (name, value) in source_for_resolver.borrow_mut().iter_mut() {
+                if name == "LANG" {
+                    *value = "siralos-swapped".to_owned();
+                }
+            }
+            ApprovalVerdict::Approve
+        }))
+        .expect("resolver");
+    application
+        .send_prompt("run the rechecked command".to_owned())
+        .expect("prompt");
+    while application.poll_event().is_some() {}
+    let result = paired_tool_result(&application);
+    let siralos_core::provider::ToolExecutionResult::Denied { message } =
+        result
+    else {
+        panic!("the changed environment denies: {result:?}");
+    };
+    assert!(
+        message.contains("environment changed after preparation"),
+        "{message:?}"
+    );
+    assert!(
+        !root.join(marker).exists(),
+        "a recheck denial never spawns anything"
+    );
     let _ = remove_dir_all(&root);
 }
 

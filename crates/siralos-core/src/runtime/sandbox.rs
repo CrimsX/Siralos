@@ -7,7 +7,10 @@
 //! child is forbidden here by the architecture check — so only an
 //! adapter implements [`SandboxBackend`]. A skipped or failed live probe is
 //! never availability: [`SandboxAvailability::Available`] is
-//! constructed only from a passing [`probe`](SandboxBackend::probe).
+//! constructed only from a passing [`probe`](SandboxBackend::probe), and
+//! a backend that runs approved commands without OS isolation reports
+//! [`SandboxAvailability::PermissionOnly`] instead of an enforcement
+//! report it cannot prove.
 
 use std::path::PathBuf;
 
@@ -61,9 +64,9 @@ impl std::fmt::Display for SandboxUnavailableReason {
 
 impl std::error::Error for SandboxUnavailableReason {}
 
-/// What a passing probe proves, item by item. Every field must hold
-/// for [`SandboxAvailability::Available`]; the constructor below is
-/// the only one and refuses a partial report.
+/// What a passing enforcing probe proves, item by item. Every field
+/// must hold for [`SandboxAvailability::Available`]; the constructor
+/// below is the only one and refuses a partial report.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SandboxEnforcement {
     /// The backend grants exactly this execution's filesystem roots.
@@ -77,8 +80,8 @@ pub struct SandboxEnforcement {
 }
 
 impl SandboxEnforcement {
-    /// The full report a live probe must produce. A partial report
-    /// is not a weaker availability: it is unavailability.
+    /// The full report an enforcing live probe must produce. A partial
+    /// report is not a weaker availability: it is unavailability.
     #[must_use]
     pub fn full() -> Self {
         Self {
@@ -90,20 +93,72 @@ impl SandboxEnforcement {
     }
 }
 
-/// Whether sandboxed execution may run. There is no degraded or
-/// warn-but-usable state: anything short of a complete live report
-/// is [`SandboxAvailability::Unavailable`].
+/// What a permission-only backend can honestly promise: the approved
+/// invocation runs, and nothing more. The child holds the launching
+/// account's filesystem and network access, so no isolation is
+/// claimed; the supervisor kills the direct shell child on timeout or
+/// cancellation, and descendants are not guaranteed to follow.
+///
+/// This is a distinct state, never [`SandboxEnforcement::full`]: a
+/// backend that cannot isolate reports it instead of inventing an
+/// enforcement report it cannot prove.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PermissionOnlyReport {
+    /// The child runs with the launching account's filesystem access.
+    pub account_filesystem_access: bool,
+    /// The child runs with the launching account's network access.
+    pub account_network_access: bool,
+    /// Timeout and cancellation kill the direct shell child; the
+    /// process tree is not guaranteed to follow.
+    pub kills_direct_child_only: bool,
+}
+
+impl PermissionOnlyReport {
+    /// The only report a permission-only backend may make.
+    #[must_use]
+    pub fn account_access() -> Self {
+        Self {
+            account_filesystem_access: true,
+            account_network_access: true,
+            kills_direct_child_only: true,
+        }
+    }
+
+    /// The exact externally observable statement: what approval means
+    /// here, and what is not claimed.
+    #[must_use]
+    pub fn message(self) -> &'static str {
+        "permission-only (the approved command runs with the launching \
+         account's access; no filesystem, network, or process-tree \
+         isolation is claimed; timeout or cancellation kills the direct \
+         shell child only)"
+    }
+}
+
+/// Whether approved command execution may run, and what it enforces.
+///
+/// Three states, each honest:
+///
+/// - [`SandboxAvailability::Available`] - an enforcing backend's live
+///   probe proved every isolation item;
+/// - [`SandboxAvailability::PermissionOnly`] - the backend runs an
+///   approved invocation with the launching account's access and
+///   claims no isolation;
+/// - [`SandboxAvailability::Unavailable`] - execution is refused
+///   without spawning anything.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SandboxAvailability {
     /// A live probe proved every enforcement item.
     Available(SandboxEnforcement),
+    /// The backend runs an approved invocation without OS isolation.
+    PermissionOnly(PermissionOnlyReport),
     /// Execution is refused without spawning anything.
     Unavailable(SandboxUnavailableReason),
 }
 
-/// One sandboxed command: program plus argument words (never a shell
-/// string the backend must re-split), an explicit environment, and
-/// the confined working directory.
+/// One prepared command: program plus argument words (never a shell
+/// string the backend must re-split), an explicit environment, and the
+/// working directory the approval bound.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SandboxCommand {
     /// Executable name or absolute path, resolved by the backend.
@@ -113,16 +168,17 @@ pub struct SandboxCommand {
     /// Exact child environment (allowlist-built, never inherited
     /// verbatim).
     pub env: Vec<(String, String)>,
-    /// Directory the child starts in (sandbox-private or
-    /// read-only workspace, never an unconfined host path).
+    /// Directory the child starts in: the plan's canonical working
+    /// directory, never a re-derived default.
     pub workdir: PathBuf,
 }
 
 /// Execution bounds. Cancellation arrives separately through the
-/// signal; the timeout kills the whole tree when it wins.
+/// signal; the timeout kills the supervised child when it wins (and,
+/// under an enforcing backend, its tree).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SandboxLimits {
-    /// Wall-clock timeout in milliseconds; expiry kills the tree.
+    /// Wall-clock timeout in milliseconds; expiry kills the child.
     pub timeout_ms: u64,
     /// Retained stdout cap in bytes; excess sets truncation.
     pub stdout_max_bytes: usize,
@@ -157,23 +213,24 @@ pub struct SandboxOutput {
     pub stdout_truncated: bool,
     /// stderr exceeded its cap and was cut.
     pub stderr_truncated: bool,
-    /// The timeout killed the tree.
+    /// The timeout killed the supervised child.
     pub timed_out: bool,
     /// Cancellation won before completion.
     pub cancelled: bool,
 }
 
-/// Why a proven-available execution still failed. Unavailability
-/// never reaches this type through the tool path: the caller maps
-/// a failing probe to the typed refusal without calling `execute`.
+/// Why an authorized execution still failed. Unavailability never
+/// reaches this type through the tool path: the caller maps a failing
+/// probe to the typed refusal without calling `execute`.
 /// [`SandboxError::BackendUnavailable`] is the defense-in-depth
-/// refusal when `execute` is reached without a passing probe all
+/// refusal when `execute` is reached without a usable backend all
 /// the same: nothing was spawned.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SandboxError {
-    /// Spawn, kill, or wait faulted after enforcement was proven.
+    /// Spawn, kill, or wait faulted after the backend accepted the
+    /// invocation.
     ExecutionFailed,
-    /// Reached without a passing probe; nothing was spawned.
+    /// Reached without a usable backend; nothing was spawned.
     BackendUnavailable,
 }
 
@@ -183,10 +240,10 @@ impl SandboxError {
     pub fn message(self) -> &'static str {
         match self {
             Self::ExecutionFailed => {
-                "sandbox execution faulted after enforcement was proven"
+                "command execution faulted after the backend accepted it"
             }
             Self::BackendUnavailable => {
-                "sandbox execution was requested without proven enforcement"
+                "command execution was requested without a usable backend"
             }
         }
     }
@@ -203,21 +260,24 @@ impl std::fmt::Display for SandboxError {
 
 impl std::error::Error for SandboxError {}
 
-/// The sandbox backend port. Object-safe by construction (no
-/// generics, no `Self` in return position); the adapter owns the
-/// only implementation and every spawn it performs.
+/// The command-execution backend port. Object-safe by construction
+/// (no generics, no `Self` in return position); the adapter owns
+/// every spawn it performs.
 pub trait SandboxBackend {
-    /// Run the live conformance probe and report honestly. A probe
-    /// that cannot run, or that proves anything less than complete
-    /// enforcement, reports [`SandboxAvailability::Unavailable`].
+    /// Report the backend's honest execution state. A probe that
+    /// cannot run, or that proves anything less than complete
+    /// enforcement, reports [`SandboxAvailability::Unavailable`]; a
+    /// backend that can run an approved invocation without isolation
+    /// reports [`SandboxAvailability::PermissionOnly`] and never an
+    /// enforcement report it cannot prove.
     fn probe(&self) -> SandboxAvailability;
 
-    /// Execute one command under proven enforcement. The caller
-    /// consults [`probe`](SandboxBackend::probe) first and maps
-    /// unavailability to the typed refusal without calling this
-    /// method: `execute` runs only after a passing probe, and its
-    /// [`SandboxError`] covers faults after enforcement was proven,
-    /// never unavailability itself.
+    /// Execute one authorized command. The caller consults
+    /// [`probe`](SandboxBackend::probe) first and decides what its
+    /// state permits: an unavailable backend is refused without calling
+    /// this method, and a permission-only backend runs only after the
+    /// approval gate. [`SandboxError`] covers faults after the backend
+    /// accepted the invocation, never unavailability itself.
     ///
     /// # Cancellation
     ///
@@ -233,7 +293,10 @@ pub trait SandboxBackend {
 
 #[cfg(test)]
 mod tests {
-    use super::SandboxLimits;
+    use super::{
+        PermissionOnlyReport, SandboxAvailability, SandboxEnforcement,
+        SandboxLimits, SandboxUnavailableReason,
+    };
 
     #[test]
     fn default_tool_limits_bound_both_streams() {
@@ -241,5 +304,38 @@ mod tests {
         assert!(limits.timeout_ms > 0);
         assert!(limits.stdout_max_bytes > 0);
         assert!(limits.stderr_max_bytes > 0);
+    }
+
+    #[test]
+    fn permission_only_is_its_own_honest_state() {
+        let report = PermissionOnlyReport::account_access();
+        assert!(report.account_filesystem_access);
+        assert!(report.account_network_access);
+        assert!(report.kills_direct_child_only);
+        let availability = SandboxAvailability::PermissionOnly(report);
+        assert_ne!(
+            availability,
+            SandboxAvailability::Available(SandboxEnforcement::full()),
+            "permission-only is never reported as full enforcement"
+        );
+        assert!(
+            report.message().contains("no filesystem, network, or"),
+            "{}",
+            report.message()
+        );
+        assert!(
+            report.message().contains("launching account's access"),
+            "{}",
+            report.message()
+        );
+        assert!(
+            matches!(
+                SandboxAvailability::Unavailable(
+                    SandboxUnavailableReason::EnforcementUnsupported
+                ),
+                SandboxAvailability::Unavailable(_)
+            ),
+            "unavailability stays distinct from permission-only"
+        );
     }
 }

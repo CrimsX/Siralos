@@ -11,9 +11,11 @@ paths:
   - crates/siralos-core/src/tool/session.rs
   - crates/siralos-adapters/src/process/env_source.rs
   - crates/siralos-adapters/src/process/output_cap.rs
+  - crates/siralos-adapters/src/process/permission_backend.rs
   - crates/siralos-adapters/src/process/shell.rs
   - crates/siralos-adapters/src/tool/approval_audit.rs
   - crates/siralos-adapters/src/tool/bash_tool.rs
+  - crates/siralos-cli/src/interactive/session.rs
 supersedes: [ADR-0004]
 ---
 
@@ -40,9 +42,12 @@ refused on the only platform the project ships to.
 The owner directed the alternative that the harness-simplification audit had
 already described: permission-only execution. Its price is the audit's own
 sentence - approved programs run with the launching account's OS access, and
-the product must not claim isolation for them. Two slices of that change are
-implemented; the runtime itself is still present and still gates `bash`, so
-this record is the contract the remaining slices must satisfy.
+the product must not claim isolation for them. Slices a1, a2 and b are
+implemented: the plan binding, the post-grant recheck, the environment
+binding, the killing caps, the approval audit, and the permission-only
+backend that runs approved `bash` commands on Windows. The runtime itself is
+still present and still gates `bash` on Linux and macOS, so this record
+remains the contract the remaining slices must satisfy.
 
 ## Decision
 
@@ -103,17 +108,20 @@ it to be.
 > reads build scripts, package scripts, hooks and anything it downloads, and
 > none of that is re-validated after launch.
 
-### 6. What has not changed yet
+### 6. What has changed and what has not
 
-The plan, the recheck, the environment binding, the output supervisor and the
-audit are implemented. The Sandbox Runtime is still present and still gates
-`bash`; on Windows `bash` therefore still returns a typed `sandbox_unavailable`,
-and the host rule for `process.execute` is still `Ask`. The remaining slices
-enable the shell on Windows under this model, delete the runtime and its
-provisioning, amend the five corpus subjects with candidate-authored records,
-and rewrite the claims in SECURITY, AGENTS, ARCHITECTURE, README and ROADMAP.
-Until those land, no document may claim that an approved command is isolated,
-and no document may claim that it is unconstrained either.
+Slice (b) is implemented. On Windows the prepared, approved `bash` path runs
+through the permission-only backend, while the legacy direct (unapproved) path
+still returns its typed refusal and the host rule for `process.execute`
+remains `Ask`. The post-grant recheck still runs before every launch. On Linux
+and macOS the Sandbox Runtime still gates `bash` behind its live canary, and a
+configuration where it cannot prove enforcement still takes the host refusal.
+The runtime, its provisioning and its evidence remain until phase (c); the
+corpus subjects were not amended by slice (b) because the harness builds the
+tools directly rather than through session selection. No document may claim
+that an approved command is isolated, and no document may claim that it is
+unconstrained either: on Windows it is permission-only, with the launching
+account's access and no filesystem, network, or process-tree isolation.
 
 ## Consequences
 

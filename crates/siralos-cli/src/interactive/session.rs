@@ -1410,14 +1410,23 @@ fn compose_session_with_scope_inner<R>(
                 );
             }
         }
-        // ADR 0038 Phase C: the `bash` default tool joins the registry
-        // unconditionally (it needs no store). The production session
-        // prefers the pinned enforcing backend where its live canary
-        // passes right now, and takes the honest host refusal
-        // otherwise — registration makes the refusal reachable, and
-        // execution runs only under proven enforcement. The corpus
-        // keeps pinning the host refusal through `BashTool::new`, so
-        // this selection never perturbs byte-parity.
+        // ADR 0038 Phase C / ADR 0043 slice b: the `bash` default tool
+        // joins the registry unconditionally (it needs no store). On
+        // Windows the permission-only backend runs the prepared,
+        // approved command with the launching account's access and
+        // claims no isolation. Elsewhere the pinned enforcing backend
+        // runs where its live canary passes right now; otherwise the
+        // honest host refusal applies, because no unproven
+        // configuration is silently downgraded. The corpus keeps
+        // pinning the host refusal through `BashTool::new`, so this
+        // selection never perturbs byte-parity.
+        #[cfg(windows)]
+        let bash_backend: Box<
+            dyn siralos_core::runtime::sandbox::SandboxBackend,
+        > = Box::new(
+            siralos_adapters::process::permission_backend::PermissionOnlyBackend::new(),
+        );
+        #[cfg(not(windows))]
         let bash_backend: Box<
             dyn siralos_core::runtime::sandbox::SandboxBackend,
         > = {
@@ -1427,7 +1436,8 @@ fn compose_session_with_scope_inner<R>(
             let enforcing = siralos_adapters::process::enforcing_backend::SrtEnforcingBackend::new();
             match enforcing.probe() {
                 SandboxAvailability::Available(_) => Box::new(enforcing),
-                SandboxAvailability::Unavailable(_) => Box::new(
+                SandboxAvailability::PermissionOnly(_)
+                | SandboxAvailability::Unavailable(_) => Box::new(
                     siralos_adapters::process::sandbox_backend::HostSandboxBackend,
                 ),
             }

@@ -211,7 +211,8 @@ impl SandboxBackend for SrtEnforcingBackend {
         {
             match self.probe() {
                 SandboxAvailability::Available(_) => {}
-                SandboxAvailability::Unavailable(_) => {
+                SandboxAvailability::PermissionOnly(_)
+                | SandboxAvailability::Unavailable(_) => {
                     return Err(SandboxError::BackendUnavailable);
                 }
             }

@@ -111,10 +111,13 @@ their recorded bytes.
 
 `list`, `search`, and `read` are read-only. `write`/`edit` mutate behind
 containment, protected paths, revision revalidation, auto-checkpoint, and
-per-action approval, and no delete tool exists (D5). `bash` executes only under
-the pinned Sandbox Runtime where its live canary passes and reports typed
-`sandbox_unavailable` everywhere enforcement is unproven, including all of
-Windows by construction. Undo is a user command (`/undo`, `/undo <id>`,
+per-action approval, and no delete tool exists (D5). `bash` runs the exact
+approved invocation: on Linux and macOS under the pinned Sandbox Runtime where
+its live canary passes, with typed `sandbox_unavailable` wherever that
+enforcement is unproven; on Windows under the permission-only backend, where
+the approved command runs with the launching account's access and no
+filesystem, network, or process-tree isolation is claimed. Undo is a user
+command (`/undo`, `/undo <id>`,
 `/undo --last`), never a model tool. The approved-profile context opt-in
 reveals only the TUI's optional context pane; it registers no additional
 model-facing tools. Permission evaluation is allow / ask / deny
@@ -176,9 +179,10 @@ happens automatically on the approved `write`/`edit` path, with
 capacity-driven pruning.
 
 Two surfaces that used to sit here are live behind their own gates. `bash`
-executes only under the pinned Sandbox Runtime, where its live canary proves
-enforcement on that machine, and reports typed `sandbox_unavailable` wherever
-it does not — including all of Windows by construction. Undo is a user command:
+runs the exact approved invocation: on Linux and macOS under the pinned Sandbox
+Runtime, where its live canary proves enforcement on that machine, with typed
+`sandbox_unavailable` where it does not; on Windows under the permission-only
+backend (ADR 0043), which claims no isolation. Undo is a user command:
 `/undo`, `/undo <id>`, and `/undo --last` restore verified `write`/`edit`
 preimages byte-exactly behind an explicit confirmation, and the model gets no
 undo tool.

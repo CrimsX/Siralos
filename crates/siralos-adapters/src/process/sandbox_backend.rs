@@ -1,14 +1,15 @@
-//! Host sandbox backend over the core [`SandboxBackend`] port.
+//! Host refusal backend over the core [`SandboxBackend`] port.
 //!
-//! The backend answers the two questions honestly: the live probe
-//! reports what enforcement exists (none is pinned in this
-//! repository, so no probe passes), and `execute` re-checks the
+//! This is the honest refusal path for a genuinely unproven
+//! configuration: the live probe reports that this type cannot express
+//! the required enforcement on this host, and `execute` re-checks the
 //! probe before it would spawn anything, refusing without a child
-//! process when enforcement is unproven. No `Command::spawn` exists
-//! in this module. This module also owns the pure execution
-//! contracts the tool shares: the explicit environment allowlist
-//! builder (never the parent environment verbatim) and bounded
-//! stream truncation with explicit flags.
+//! process. The enforcing backend and the permission-only backend are
+//! the paths that run approved commands. No `Command::spawn` exists in
+//! this module. This module also owns the pure execution contracts the
+//! tool shares: the explicit environment allowlist builder (never the
+//! parent environment verbatim) and bounded stream truncation with
+//! explicit flags.
 
 use siralos_core::provider::CancellationSignal;
 use siralos_core::runtime::sandbox::{
@@ -166,18 +167,18 @@ pub fn truncate_bounded(bytes: &[u8], max_bytes: usize) -> (Vec<u8>, bool) {
     }
 }
 
-/// The host backend. Probing is real (it inspects the pinned
-/// enforcement) and honestly negative: this repository pins no
-/// enforcing backend, so no probe passes on any platform.
+/// The host refusal backend. Probing is a truthful negative: this
+/// type drives no enforcing mechanism and cannot express per-execution
+/// grants or a host-read allowlist, so it never reports availability
+/// and never spawns.
 pub struct HostSandboxBackend;
 
 impl SandboxBackend for HostSandboxBackend {
     fn probe(&self) -> SandboxAvailability {
-        // No backend binary or OS facility is pinned and driven by
-        // this repository, so per-execution filesystem grants and
-        // the host-read allowlist cannot be expressed. The probe
-        // reports exactly that instead of passing an unobserved
-        // enforcement.
+        // This type drives no backend binary or OS facility, so
+        // per-execution filesystem grants and the host-read allowlist
+        // cannot be expressed here. The probe reports exactly that
+        // instead of passing an unobserved enforcement.
         SandboxAvailability::Unavailable(
             SandboxUnavailableReason::EnforcementUnsupported,
         )
@@ -196,7 +197,8 @@ impl SandboxBackend for HostSandboxBackend {
             SandboxAvailability::Available(_) => {
                 Err(SandboxError::ExecutionFailed)
             }
-            SandboxAvailability::Unavailable(_) => {
+            SandboxAvailability::PermissionOnly(_)
+            | SandboxAvailability::Unavailable(_) => {
                 Err(SandboxError::BackendUnavailable)
             }
         }

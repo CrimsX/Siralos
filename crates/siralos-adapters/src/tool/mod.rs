@@ -2,9 +2,10 @@
 //!
 //! Read tools wrap the R4 read-only primitives; `write` and `edit`
 //! wrap the atomic staging and checkpoint lifecycle primitives;
-//! `bash` prepares one exact command plan for approval, wraps the
-//! sandbox backend port, and reports typed unavailability where
-//! enforcement is unproven. Each
+//! `bash` prepares one exact command plan for approval, runs the
+//! approved plan through the execution backend port (enforcing where
+//! its probe passes, permission-only where approval is the authority),
+//! and reports typed unavailability where execution is unproven. Each
 //! Tool owns input validation, returns the canonical R7.1
 //! `ToolExecutionResult`, and receives only the read-only
 //! `CancellationSignal`. Mutation authorization (per-action approval)

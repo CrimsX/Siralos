@@ -9,17 +9,21 @@
 //! post-grant recheck re-runs the same shell resolution the plan used,
 //! so a `PATH` swap denies instead of running another binary.
 //!
-//! This slice changes the identity, not the gate: the tool still
-//! probes the sandbox backend before any launch and reports the typed
-//! `sandbox_unavailable` refusal wherever enforcement is unproven
-//! (every platform today). Commands keep bounded streams with explicit
+//! This slice keeps the gate and adds the backend that can honour it:
+//! the prepared, approved call runs on an enforcing backend where its
+//! live probe passes, and on the permission-only backend (Windows)
+//! otherwise. The backend still probes before any launch and reports
+//! the typed `sandbox_unavailable` refusal wherever execution is
+//! unproven. The legacy direct (unapproved) path never runs on a
+//! permission-only backend: approval is the only authority, so that
+//! path keeps its refusal. Commands keep bounded streams with explicit
 //! truncation flags, the wall-clock timeout, cancellation, closed
 //! stdin, and the explicit environment allowlist.
 //!
-//! The approval preview renders the plan and states, in one sentence,
-//! that an approved command runs with the launching account's access:
-//! under the permission-only model approval is the authority, and it
-//! authorizes one exact invocation, not the repository state.
+//! The approval preview renders the plan and states what approval means
+//! and what it does not: an approved command runs with the launching
+//! account's access, and a permission-only backend claims no
+//! filesystem, network, or process-tree isolation.
 
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -67,6 +71,18 @@ pub const BASH_ENV_POLICY: &str = "siralos.bash-env.v1";
 /// does and does not mean (decision 183 §§1-2).
 pub const BASH_ACCOUNT_ACCESS_NOTICE: &str =
     "An approved command runs with the launching account's OS access.";
+/// What a permission-only backend does not provide, stated where the
+/// tool describes itself and rendered again in the approval preview
+/// when the probe reports that state (ADR 0043 §5).
+pub const BASH_PERMISSION_ONLY_NOTICE: &str = "A permission-only backend runs the approved command with the \
+     launching account's filesystem and network access; no filesystem, \
+     network, or process-tree isolation is claimed, and timeout or \
+     cancellation kills the direct shell child only.";
+/// The typed refusal for an unapproved call on a permission-only
+/// backend. The direct path never executes: approval is the authority.
+pub const BASH_DIRECT_PERMISSION_ONLY_REFUSAL: &str = "bash direct execution is refused: approval is the only authority \
+     for command execution, so an unapproved call never spawns. \
+     Approved commands run with the launching account's OS access.";
 
 fn bash_capability() -> CapabilityId {
     CapabilityId::parse(BASH_CAPABILITY)
@@ -78,7 +94,7 @@ fn env_policy() -> EnvPolicyId {
         .expect("the bash environment policy identifier is valid")
 }
 
-/// The exact typed refusal when enforcement is unproven. One
+/// The exact typed refusal when execution is unproven. One
 /// platform-stable text on every host: the differential corpus pins
 /// it byte-exactly, so per-platform detail lives in the unit tests
 /// and ADR 0038 §2, never in the refusal string.
@@ -129,10 +145,11 @@ impl BashPlanError {
 /// The default `bash` Tool: one approval-bound shell command.
 ///
 /// Requires a one-time host approval bound to the exact command plan,
-/// and reports typed `SandboxUnavailable` wherever enforcement is
+/// and reports typed `SandboxUnavailable` wherever execution is
 /// unproven. Registered in the interactive session tool set so the
-/// refusal is reachable; execution runs only under a backend whose
-/// live probe passes.
+/// refusal is reachable; the approved value runs on an enforcing
+/// backend whose live probe passes, or on the permission-only backend
+/// where approval is the authority and no isolation is claimed.
 pub struct BashTool {
     definition: ToolDefinition,
     capability: CapabilityId,
@@ -144,13 +161,12 @@ pub struct BashTool {
 
 impl BashTool {
     /// Construct the adapter over a canonicalized workspace root,
-    /// which becomes the confined working directory for commands
-    /// run under an enforcing backend. The host backend answers
-    /// every probe honestly negative, so this posture refuses
-    /// without spawning on every platform: the differential corpus
-    /// pins it byte-exactly through this constructor. Infallible
-    /// execution posture is unchanged: the backend probes lazily at
-    /// execution, never at construction.
+    /// which becomes the working directory every prepared plan binds.
+    /// The host backend answers every probe honestly negative, so this
+    /// constructor refuses without spawning on every platform: the
+    /// differential corpus pins it byte-exactly. Infallible execution
+    /// posture is unchanged: the backend probes lazily at execution,
+    /// never at construction.
     ///
     /// # Errors
     ///
@@ -161,14 +177,15 @@ impl BashTool {
     }
 
     /// Construct the adapter over an explicit backend: the
-    /// production session selects the enforcing backend
+    /// production session selects the permission-only backend
+    /// (`crate::process::permission_backend::PermissionOnlyBackend`)
+    /// on Windows, the enforcing backend
     /// (`crate::process::enforcing_backend::SrtEnforcingBackend`)
-    /// where its live probe passes (falling back to the host
-    /// refusal), and the differential harness drives scripted
-    /// backends through this constructor to pin the runner mapping
-    /// deterministically. The backend probes lazily at execution,
-    /// never at construction. Shell resolution stays the production
-    /// `PATH` resolver.
+    /// where its live probe passes, and the host refusal otherwise.
+    /// The differential harness drives scripted backends through
+    /// this constructor to pin the runner mapping deterministically.
+    /// The backend probes lazily at execution, never at construction.
+    /// Shell resolution stays the production `PATH` resolver.
     ///
     /// # Errors
     ///
@@ -232,15 +249,17 @@ impl BashTool {
         Ok(Self {
             definition: ToolDefinition {
                 name: BASH_TOOL_NAME.to_owned(),
-                description:
-                    "Run one shell command under sandbox enforcement. Requires a one-time host approval for the exact command; reports typed unavailable where enforcement is unproven."
-                        .to_owned(),
+                description: format!(
+                    "Run one shell command after a one-time host approval \
+                     for the exact command. Approval authorizes one \
+                     invocation. {BASH_PERMISSION_ONLY_NOTICE}"
+                ),
                 input_schema: json!({
                     "type": "object",
                     "properties": {
                         "command": {
                             "type": "string",
-                            "description": "Exact shell command to run under sandbox enforcement."
+                            "description": "Exact shell command to run after approval."
                         }
                     },
                     "required": ["command"],
@@ -310,11 +329,12 @@ impl Tool for BashTool {
     /// its preview, and its canonical binding: the Host executes that
     /// value, never a re-derived version of it.
     ///
-    /// The preview reports the backend's live enforcement, so an
+    /// The preview reports the backend's live execution state, so an
     /// approved call probes here (for the reviewer's report) and again
     /// at launch (for the decision). The launch never reuses the
     /// review-time observation: availability observed while a human
-    /// reads a prompt is not availability at execution.
+    /// reads a prompt is not availability at execution, and a
+    /// permission-only state appears in the preview exactly as it is.
     fn prepare_approval(
         &self,
         input: &Value,
@@ -406,6 +426,13 @@ impl Tool for BashTool {
                     &canonical_input,
                     cancellation,
                 )
+            }
+            SandboxAvailability::PermissionOnly(_) => {
+                // Approval is the only authority here: the direct
+                // (unapproved) path never spawns on this backend.
+                ToolExecutionResult::SandboxUnavailable {
+                    message: BASH_DIRECT_PERMISSION_ONLY_REFUSAL.to_owned(),
+                }
             }
             SandboxAvailability::Unavailable(reason) => {
                 ToolExecutionResult::SandboxUnavailable {
@@ -507,7 +534,12 @@ impl PreparedAction for BashPreparedAction {
             };
         }
         match self.backend.probe() {
-            SandboxAvailability::Available(_) => run_plan(
+            // The prepared value is the approved value, so both honest
+            // executable states run it: full enforcement where it was
+            // proven, and permission-only where approval is the
+            // authority.
+            SandboxAvailability::Available(_)
+            | SandboxAvailability::PermissionOnly(_) => run_plan(
                 self.backend.as_ref(),
                 &self.plan,
                 &self.canonical_input,
@@ -526,8 +558,9 @@ impl PreparedAction for BashPreparedAction {
 /// digests, the resolved shell program and argv policy, the canonical
 /// working directory, the environment policy, the limits, the
 /// account-access sentence, and the enforcement the backend's probe
-/// reports today. Read-only over the host backend; the enforcing
-/// backend's probe runs its live canary (a sandboxed no-op), never
+/// reports today. Read-only: the enforcing backend's probe runs its
+/// live canary (a sandboxed no-op), the permission-only backend
+/// reports its honest account-access state, and neither probe runs
 /// the proposed command.
 fn plan_preview(
     backend: &dyn SandboxBackend,
@@ -573,6 +606,15 @@ fn plan_preview(
     match backend.probe() {
         SandboxAvailability::Available(_) => {
             lines.push("enforcement: live probe passed".to_owned());
+        }
+        SandboxAvailability::PermissionOnly(report) => {
+            lines.push(bounded_line(&format!(
+                "enforcement: {}",
+                report.message()
+            )));
+            lines.push(bounded_line(
+                "no filesystem, network, or process-tree isolation is claimed; timeout or cancellation kills the direct shell child only",
+            ));
         }
         SandboxAvailability::Unavailable(reason) => {
             lines.push(format!("enforcement: {}", reason.message()));
@@ -703,26 +745,33 @@ fn run_plan(
 #[cfg(test)]
 mod tests {
     use super::{
-        BASH_ACCOUNT_ACCESS_NOTICE, BASH_ENV_POLICY, BASH_TOOL_NAME, BashTool,
-        MAX_APPROVAL_PREVIEW_LINE_CHARS, MAX_BASH_COMMAND_BYTES, bounded_line,
-        plan_preview, run_plan, unavailable_message,
+        BASH_ACCOUNT_ACCESS_NOTICE, BASH_DIRECT_PERMISSION_ONLY_REFUSAL,
+        BASH_ENV_POLICY, BASH_PERMISSION_ONLY_NOTICE, BASH_TOOL_NAME,
+        BashTool, MAX_APPROVAL_PREVIEW_LINE_CHARS, MAX_BASH_COMMAND_BYTES,
+        bounded_line, env_policy, plan_preview, run_plan, unavailable_message,
     };
     use crate::process::env_source::EnvironmentSource;
+    use crate::process::permission_backend::PermissionOnlyBackend;
+    use crate::process::sandbox_backend::build_sandbox_env;
     use crate::process::shell::{
-        SHELL_COMMAND_FLAG, ShellResolutionError, ShellResolver,
+        PathShellResolver, SHELL_COMMAND_FLAG, ShellResolutionError,
+        ShellResolver,
     };
     use serde_json::json;
     use siralos_core::provider::{CancellationToken, ToolExecutionResult};
-    use siralos_core::runtime::command::CommandPlan;
+    use siralos_core::runtime::command::{
+        CommandEnvironment, CommandLimits, CommandPlan,
+    };
     use siralos_core::runtime::sandbox::{
-        SandboxAvailability, SandboxBackend, SandboxCommand,
-        SandboxEnforcement, SandboxError, SandboxLimits, SandboxOutput,
-        SandboxUnavailableReason,
+        PermissionOnlyReport, SandboxAvailability, SandboxBackend,
+        SandboxCommand, SandboxEnforcement, SandboxError, SandboxLimits,
+        SandboxOutput, SandboxUnavailableReason,
     };
     use siralos_core::tool::{ApprovalPreparation, PreparedAction, Tool};
     use std::cell::{Cell, RefCell};
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
     use std::rc::Rc;
+    use std::time::{Duration, Instant};
 
     /// A resolver that always answers the same absolute program.
     struct FixedShell(PathBuf);
@@ -1256,12 +1305,12 @@ mod tests {
     }
 
     #[test]
-    fn constructed_command_is_shell_shaped_with_confined_workdir() {
+    fn constructed_command_is_shell_shaped_with_the_approved_workdir() {
         // The contract shape, asserted on the real construction path:
         // the resolved shell program is the program, the model
         // command is one argument word (never a re-split shell
         // string), and the workdir is the canonical workspace root
-        // (never an unconfined host default).
+        // (never an ambient host default).
         let seen: Rc<RefCell<Option<SandboxCommand>>> =
             Rc::new(RefCell::new(None));
         let tool = tool_with(
@@ -1470,5 +1519,329 @@ mod tests {
             "{outcome:?}"
         );
         assert_eq!(executed.get(), 0, "no backend execution without a probe");
+    }
+
+    /// A backend that reports permission-only and captures the exact
+    /// command it was asked to run.
+    struct PermissionOnlyScripted {
+        output: SandboxOutput,
+        seen: Rc<RefCell<Option<SandboxCommand>>>,
+    }
+
+    impl SandboxBackend for PermissionOnlyScripted {
+        fn probe(&self) -> SandboxAvailability {
+            SandboxAvailability::PermissionOnly(
+                PermissionOnlyReport::account_access(),
+            )
+        }
+
+        fn execute(
+            &self,
+            command: &SandboxCommand,
+            _limits: &SandboxLimits,
+            _cancellation: siralos_core::provider::CancellationSignal<'_>,
+        ) -> Result<SandboxOutput, SandboxError> {
+            *self.seen.borrow_mut() = Some(command.clone());
+            Ok(self.output.clone())
+        }
+    }
+
+    fn real_root(label: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!(
+            "siralos-bash-real-{label}-{}-{}",
+            std::process::id(),
+            crate::test_support::unique()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).expect("real root");
+        root
+    }
+
+    fn real_environment() -> CommandEnvironment {
+        CommandEnvironment::new(
+            env_policy(),
+            build_sandbox_env(&std::env::vars().collect::<Vec<_>>(), &[]),
+        )
+        .expect("plan environment")
+    }
+
+    fn real_plan(
+        root: &Path,
+        command: &str,
+        limits: CommandLimits,
+    ) -> CommandPlan {
+        let shell = PathShellResolver.resolve().expect("shell resolves");
+        CommandPlan::new(
+            command.as_bytes().to_vec(),
+            shell,
+            vec![SHELL_COMMAND_FLAG.to_owned(), command.to_owned()],
+            root.to_path_buf(),
+            real_environment(),
+            limits,
+        )
+        .expect("real plan")
+    }
+
+    fn default_real_limits() -> CommandLimits {
+        CommandLimits::new(30_000, 4_096, 4_096).expect("real limits")
+    }
+
+    fn real_flood(marker: &str) -> String {
+        if cfg!(windows) {
+            format!(
+                "(for /L %i in (1,1,100000) do @echo \
+                 0123456789012345678901234567890123456789) \
+                 & ping -n 6 127.0.0.1 >NUL & echo late>{marker}"
+            )
+        } else {
+            format!(
+                "i=0; while [ $i -lt 100000 ]; do echo \
+                 0123456789012345678901234567890123456789; \
+                 i=$((i+1)); done; sleep 5; echo late > {marker}"
+            )
+        }
+    }
+
+    fn real_long_sleep(marker: &str) -> String {
+        if cfg!(windows) {
+            format!("ping -n 30 127.0.0.1 >NUL & echo late>{marker}")
+        } else {
+            format!("sleep 30; echo late > {marker}")
+        }
+    }
+
+    #[test]
+    fn permission_only_is_rendered_honestly_and_the_direct_path_refuses() {
+        let seen: Rc<RefCell<Option<SandboxCommand>>> =
+            Rc::new(RefCell::new(None));
+        let tool = tool_with(
+            Box::new(PermissionOnlyScripted {
+                output: empty_output(),
+                seen: Rc::clone(&seen),
+            }),
+            Box::new(FixedShell(test_shell())),
+        );
+        let preview = prepared(&tool, "echo hi").preview();
+        let text = preview.lines.join("\n");
+        assert!(text.contains("enforcement: permission-only"), "{text}");
+        assert!(
+            text.contains("no filesystem, network, or process-tree isolation"),
+            "{text}"
+        );
+        assert!(
+            text.contains(
+                "timeout or cancellation kills the direct shell child only"
+            ),
+            "{text}"
+        );
+        assert!(
+            preview
+                .lines
+                .iter()
+                .all(|line| line.chars().count()
+                    <= MAX_APPROVAL_PREVIEW_LINE_CHARS),
+            "every preview line respects the shared bound: {preview:?}"
+        );
+        assert!(!text.contains("live probe passed"), "{text}");
+        assert!(text.contains(BASH_ACCOUNT_ACCESS_NOTICE), "{text}");
+        assert!(
+            tool.definition()
+                .description
+                .contains("no filesystem, network, or process-tree isolation"),
+            "the tool describes itself honestly: {}",
+            tool.definition().description
+        );
+        assert!(
+            BASH_PERMISSION_ONLY_NOTICE.contains("process-tree isolation"),
+            "{BASH_PERMISSION_ONLY_NOTICE}"
+        );
+        let refused = tool.execute(
+            &json!({"command": "echo never"}),
+            CancellationToken::new().signal(),
+        );
+        let ToolExecutionResult::SandboxUnavailable { message } = refused
+        else {
+            panic!("the direct path must refuse: {refused:?}");
+        };
+        assert_eq!(message, BASH_DIRECT_PERMISSION_ONLY_REFUSAL);
+        assert!(
+            seen.borrow().is_none(),
+            "the direct path never reaches the backend"
+        );
+    }
+
+    #[test]
+    fn prepared_action_on_a_permission_only_backend_runs_the_approved_plan() {
+        let seen: Rc<RefCell<Option<SandboxCommand>>> =
+            Rc::new(RefCell::new(None));
+        let tool = tool_with(
+            Box::new(PermissionOnlyScripted {
+                output: empty_output(),
+                seen: Rc::clone(&seen),
+            }),
+            Box::new(FixedShell(test_shell())),
+        );
+        let action = prepared(&tool, "echo hi");
+        let outcome = action.execute(CancellationToken::new().signal());
+        assert!(
+            matches!(outcome, ToolExecutionResult::Success { .. }),
+            "{outcome:?}"
+        );
+        let command = seen.borrow().clone().expect("the prepared plan ran");
+        assert_eq!(
+            command.args,
+            vec![SHELL_COMMAND_FLAG.to_owned(), "echo hi".to_owned()]
+        );
+    }
+
+    #[test]
+    fn a_real_permission_only_spawn_returns_the_command_output() {
+        let root = real_root("echo");
+        let plan = real_plan(&root, "echo hello", default_real_limits());
+        let outcome = run_plan(
+            &PermissionOnlyBackend,
+            &plan,
+            r#"{"command":"echo hello"}"#,
+            CancellationToken::new().signal(),
+        );
+        let ToolExecutionResult::Success { output, .. } = outcome else {
+            panic!("a real approved command succeeds: {outcome:?}");
+        };
+        assert_eq!(output["status"], 0);
+        assert!(
+            output["stdout"].as_str().unwrap_or("").contains("hello"),
+            "{output}"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_real_nonzero_exit_is_the_typed_failure_with_that_status() {
+        let root = real_root("status");
+        let exit = if cfg!(windows) { "exit /b 3" } else { "exit 3" };
+        let plan = real_plan(&root, exit, default_real_limits());
+        let outcome = run_plan(
+            &PermissionOnlyBackend,
+            &plan,
+            r#"{"command":"exit 3"}"#,
+            CancellationToken::new().signal(),
+        );
+        let ToolExecutionResult::Failed { message } = outcome else {
+            panic!("a nonzero exit is a typed failure: {outcome:?}");
+        };
+        assert_eq!(message, "bash exited with status 3");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_real_spawn_starts_in_the_approved_working_directory() {
+        let root = real_root("workdir");
+        let marker = "cwd-proof.txt";
+        let command = if cfg!(windows) {
+            format!("echo proof>{marker}")
+        } else {
+            format!("echo proof > {marker}")
+        };
+        let plan = real_plan(&root, &command, default_real_limits());
+        let outcome = run_plan(
+            &PermissionOnlyBackend,
+            &plan,
+            r#"{"command":"write the marker"}"#,
+            CancellationToken::new().signal(),
+        );
+        assert!(
+            matches!(outcome, ToolExecutionResult::Success { .. }),
+            "{outcome:?}"
+        );
+        assert!(
+            root.join(marker).exists(),
+            "the child ran in the approved working directory"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_real_stdout_flood_is_the_typed_output_limit_and_never_success() {
+        let root = real_root("cap");
+        let marker = "late-cap.txt";
+        let limits = CommandLimits::new(30_000, 128, 128).expect("small caps");
+        let plan = real_plan(&root, &real_flood(marker), limits);
+        let start = Instant::now();
+        let outcome = run_plan(
+            &PermissionOnlyBackend,
+            &plan,
+            r#"{"command":"flood"}"#,
+            CancellationToken::new().signal(),
+        );
+        let ToolExecutionResult::OutputLimit { message } = outcome else {
+            panic!("past-cap output is a typed limit: {outcome:?}");
+        };
+        assert!(message.contains("stdout"), "{message}");
+        assert!(message.contains("128-byte limit"), "{message}");
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "the cap ended the run: {:?}",
+            start.elapsed()
+        );
+        assert!(
+            !root.join(marker).exists(),
+            "the child was killed before its post-flood command"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_real_timeout_is_typed_and_kills_the_child() {
+        let root = real_root("timeout");
+        let marker = "late-timeout.txt";
+        let limits = CommandLimits::new(150, 4_096, 4_096).expect("limits");
+        let plan = real_plan(&root, &real_long_sleep(marker), limits);
+        let start = Instant::now();
+        let outcome = run_plan(
+            &PermissionOnlyBackend,
+            &plan,
+            r#"{"command":"sleep"}"#,
+            CancellationToken::new().signal(),
+        );
+        assert!(
+            matches!(outcome, ToolExecutionResult::TimedOut { .. }),
+            "{outcome:?}"
+        );
+        assert!(
+            start.elapsed() < Duration::from_secs(20),
+            "the timeout ended the run: {:?}",
+            start.elapsed()
+        );
+        assert!(!root.join(marker).exists(), "the child was killed");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_real_cancellation_is_typed_and_kills_the_child() {
+        let root = real_root("cancel");
+        let marker = "late-cancel.txt";
+        let plan =
+            real_plan(&root, &real_long_sleep(marker), default_real_limits());
+        let flag =
+            std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let token =
+            CancellationToken::with_external(std::sync::Arc::clone(&flag));
+        let setter = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(250));
+            flag.store(true, std::sync::atomic::Ordering::SeqCst);
+        });
+        let outcome = run_plan(
+            &PermissionOnlyBackend,
+            &plan,
+            r#"{"command":"sleep"}"#,
+            token.signal(),
+        );
+        setter.join().expect("the cancelling thread joins");
+        assert!(
+            matches!(outcome, ToolExecutionResult::Cancelled { .. }),
+            "{outcome:?}"
+        );
+        assert!(!root.join(marker).exists(), "the child was killed");
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
