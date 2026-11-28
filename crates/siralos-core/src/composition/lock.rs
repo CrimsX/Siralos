@@ -28,11 +28,11 @@ pub(crate) const MAX_LOCK_MODULE_IDENTITIES: usize = 16;
 /// Maximum lock identity id length in UTF-8 bytes.
 pub(crate) const MAX_LOCK_ID_BYTES: usize = 64;
 /// Maximum lock identity path length in UTF-8 bytes.
-pub(crate) const MAX_LOCK_PATH_BYTES: usize = 256;
+pub const MAX_LOCK_PATH_BYTES: usize = 256;
 /// Maximum number of declared build inputs in one build identity.
-pub(crate) const MAX_LOCK_BUILD_INPUTS: usize = 64;
+pub const MAX_LOCK_BUILD_INPUTS: usize = 64;
 /// Maximum declared build field (recipe, toolchain, target) length.
-pub(crate) const MAX_LOCK_BUILD_FIELD_BYTES: usize = 128;
+pub const MAX_LOCK_BUILD_FIELD_BYTES: usize = 128;
 /// The lock schema version this build writes for a composition that
 /// declares at least one build identity.
 pub(crate) const LOCK_SCHEMA_VERSION_V2: u64 = 2;
