@@ -18,52 +18,24 @@ use crate::workspace::fs::{
     BoundedFileRead, MUTATION_TEMP_PREFIX, read_complete_file_bounded,
 };
 use siralos_core::composition::lock::{
-    LockBuildIdentity, LockBuildInput, LockModuleIdentity, WorkspaceLock,
+    LockBuildIdentity, LockBuildInput, LockModuleIdentity,
+    MAX_LOCK_BUILD_INPUTS, MAX_LOCK_PATH_BYTES, WorkspaceLock,
     create_workspace_lock, create_workspace_lock_v2,
 };
 
+use crate::build_identity::verify_build_identity;
+
 /// Maximum `siralos.lock` size in bytes.
 pub const MAX_SIRALOS_LOCK_BYTES: usize = 64 * 1024;
-/// The typed notice for a lock written in the version-1 format.
-///
-/// Version 1 binds only the profile and module identities. A version-2
-/// lock also binds declared build identities, so a v1 file is reported as
-/// stale by format rather than silently upgraded on read: regeneration is
-/// an explicit user operation (ADR 0036 section 12).
-pub const LEGACY_LOCK_FORMAT_NOTICE: &str = "siralos.lock is an older lock format; regenerate it with `siralos profile lock`";
-
-/// The format the on-disk lock was written in.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LockFormat {
-    /// Version 1: profile identity plus module identities.
-    LegacyV1,
-    /// Version 2: also binds declared build identities.
-    CurrentV2,
-}
-
-impl LockFormat {
-    /// Whether the lock is the older format and should be regenerated.
-    pub fn is_legacy(self) -> bool {
-        matches!(self, Self::LegacyV1)
-    }
-
-    /// The typed notice for this format, when it needs regenerating.
-    pub fn notice(self) -> Option<&'static str> {
-        if self.is_legacy() { Some(LEGACY_LOCK_FORMAT_NOTICE) } else { None }
-    }
-}
 
 /// Module-count bound mirrored from the core lock model so untrusted
 /// arrays are rejected before their entries are cloned or traversed.
 const MAX_LOCK_MODULE_ENTRIES: usize = 16;
 /// Build-count bound mirrored from the core lock model.
 const MAX_LOCK_BUILD_ENTRIES: usize = 16;
-/// Build-input-count bound mirrored from the core lock model.
-const MAX_LOCK_BUILD_INPUT_ENTRIES: usize = 64;
 /// Identity-field bounds mirrored from the core lock model so invalid
 /// untrusted fields are refused before they are cloned.
 const MAX_LOCK_ID_BYTES: usize = 64;
-const MAX_LOCK_PATH_BYTES: usize = 256;
 const LOCK_DIGEST_BYTES: usize = 64;
 
 fn invalid_lock_identity() -> LockFailure {
@@ -128,24 +100,21 @@ pub enum LockVerification {
     },
 }
 
-/// Load and re-derive the workspace lock, reporting the format it was
-/// written in. `Ok(None)` means no lock file exists (a typed state, not an
-/// error).
+/// Load and re-derive the workspace lock. `Ok(None)` means no lock file
+/// exists (a typed state, not an error).
 ///
-/// A version-1 file is still accepted and re-derived against the version-1
-/// payload, so an existing advisory lock keeps verifying current until the
-/// user regenerates it. The returned [`LockFormat`] carries the typed
-/// "older lock format" notice for that case; a reader never rewrites the
-/// file it read.
+/// The schema marker is optional: a file written before the writer emitted
+/// `schemaVersion` is a version-1 lock, and a reader never rewrites the file
+/// it read.
 ///
 /// # Errors
 ///
 /// Returns [`LockFailure`] for unreadable/oversize/non-UTF-8 files,
 /// syntax errors, unknown fields, digest mismatches, and identity
 /// violations.
-pub fn load_workspace_lock_formatted(
+pub fn load_workspace_lock(
     root: &Path,
-) -> Result<Option<(WorkspaceLock, LockFormat)>, LockFailure> {
+) -> Result<Option<WorkspaceLock>, LockFailure> {
     let path = root.join(lock_file_name());
     match std::fs::symlink_metadata(&path) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -214,11 +183,6 @@ pub fn load_workspace_lock_formatted(
                 ));
             }
         },
-    };
-    let format = if schema_version == 2 {
-        LockFormat::CurrentV2
-    } else {
-        LockFormat::LegacyV1
     };
     let profile_digest = match value.get("profileDigest") {
         None => None,
@@ -310,19 +274,7 @@ pub fn load_workspace_lock_formatted(
             "The lock requires a lockDigest string.".to_owned(),
         ));
     }
-    Ok(Some((recomputed, format)))
-}
-
-/// Load and re-derive the workspace lock, discarding the format marker.
-///
-/// # Errors
-///
-/// Returns [`LockFailure`] for every reason
-/// [`load_workspace_lock_formatted`] refuses.
-pub fn load_workspace_lock(
-    root: &Path,
-) -> Result<Option<WorkspaceLock>, LockFailure> {
-    Ok(load_workspace_lock_formatted(root)?.map(|(lock, _format)| lock))
+    Ok(Some(recomputed))
 }
 
 /// Parse the `builds` array of a version-2 lock.
@@ -388,9 +340,9 @@ fn parse_lock_builds(
                             .to_owned(),
                     ));
                 };
-                if list.len() > MAX_LOCK_BUILD_INPUT_ENTRIES {
+                if list.len() > MAX_LOCK_BUILD_INPUTS {
                     return Err(failure(format!(
-                        "A lock build exceeds the {MAX_LOCK_BUILD_INPUT_ENTRIES}-input bound."
+                        "A lock build exceeds the {MAX_LOCK_BUILD_INPUTS}-input bound."
                     )));
                 }
                 let mut inputs = Vec::with_capacity(list.len());
@@ -533,6 +485,19 @@ pub fn write_workspace_lock(
         ));
     }
     let lock = &recomputed;
+    // The declared build is verified against the bytes in the workspace
+    // before anything is staged. This lives in the writer, not in one caller,
+    // so the invariant holds wherever the lock is written and on every
+    // platform that compiles it: a drifted input or output is refused with its
+    // typed code and path, and no file is created or replaced.
+    for identity in &lock.builds {
+        if let Err(drift) = verify_build_identity(root, identity) {
+            return Err(failure(format!(
+                "build drift: {} {}",
+                drift.code, drift.path
+            )));
+        }
+    }
     let mut document = toml::map::Map::new();
     document.insert(
         "lockDigest".to_owned(),
@@ -1009,14 +974,13 @@ mod lockfile_tests {
 #[cfg(test)]
 mod build_lock_tests {
     use super::{
-        LEGACY_LOCK_FORMAT_NOTICE, LockFormat, load_workspace_lock,
-        load_workspace_lock_formatted, verify_workspace_lock,
-        write_workspace_lock,
+        load_workspace_lock, verify_workspace_lock, write_workspace_lock,
     };
     use siralos_core::composition::lock::{
         LockBuildIdentity, LockBuildInput, LockModuleIdentity, WorkspaceLock,
         create_workspace_lock, create_workspace_lock_v2,
     };
+    use siralos_core::identity::sha256_hex;
 
     /// A fresh scratch directory. The sequence keeps two tests that start in
     /// the same clock tick from sharing one directory.
@@ -1046,7 +1010,26 @@ mod build_lock_tests {
         }]
     }
 
-    fn build() -> LockBuildIdentity {
+    /// Seed the declared inputs and output with real bytes, then return the
+    /// identity that pins them.
+    ///
+    /// The writer verifies declared bytes before it writes anything, so a
+    /// fixture with synthetic digests can only ever test the refusal path.
+    fn build(root: &std::path::Path) -> LockBuildIdentity {
+        for (path, bytes) in [
+            ("Cargo.toml", b"manifest-bytes".as_slice()),
+            ("Cargo.lock", b"lock-bytes".as_slice()),
+            (
+                "plugins/rust-outline/outline.wasm",
+                b"artifact-bytes".as_slice(),
+            ),
+        ] {
+            let full = root.join(path);
+            if let Some(parent) = full.parent() {
+                std::fs::create_dir_all(parent).expect("input dir");
+            }
+            std::fs::write(&full, bytes).expect("input bytes");
+        }
         LockBuildIdentity {
             module_id: "rust-outline".to_owned(),
             recipe: "cargo-vendored/1".to_owned(),
@@ -1055,15 +1038,15 @@ mod build_lock_tests {
             inputs: vec![
                 LockBuildInput {
                     path: "Cargo.toml".to_owned(),
-                    digest: hex(0x11),
+                    digest: sha256_hex(b"manifest-bytes"),
                 },
                 LockBuildInput {
                     path: "Cargo.lock".to_owned(),
-                    digest: hex(0x22),
+                    digest: sha256_hex(b"lock-bytes"),
                 },
             ],
             output_path: "plugins/rust-outline/outline.wasm".to_owned(),
-            output_digest: hex(0x33),
+            output_digest: sha256_hex(b"artifact-bytes"),
         }
     }
 
@@ -1079,13 +1062,10 @@ mod build_lock_tests {
     #[test]
     fn version_two_roundtrips_with_its_build_identity() {
         let root = workspace();
-        let lock = version_two(&build());
+        let lock = version_two(&build(&root));
         write_workspace_lock(&root, &lock).expect("write");
-        let (loaded, format) = load_workspace_lock_formatted(&root)
-            .expect("load")
-            .expect("present");
-        assert_eq!(format, LockFormat::CurrentV2);
-        assert_eq!(format.notice(), None);
+        let loaded =
+            load_workspace_lock(&root).expect("load").expect("present");
         assert_eq!(loaded, lock);
         assert_eq!(
             verify_workspace_lock(&root, &lock).expect("verify"),
@@ -1097,7 +1077,8 @@ mod build_lock_tests {
     #[test]
     fn the_writer_always_emits_a_schema_version() {
         let root = workspace();
-        write_workspace_lock(&root, &version_two(&build())).expect("write");
+        write_workspace_lock(&root, &version_two(&build(&root)))
+            .expect("write");
         let text =
             std::fs::read_to_string(root.join("siralos.lock")).expect("read");
         assert!(
@@ -1108,22 +1089,71 @@ mod build_lock_tests {
     }
 
     #[test]
-    fn a_version_one_file_reports_the_typed_legacy_notice() {
+    fn a_lock_without_a_schema_marker_is_version_one_and_current() {
         let root = workspace();
-        let legacy = create_workspace_lock(Some(&hex(0xaa)), &modules())
+        let version_one = create_workspace_lock(Some(&hex(0xaa)), &modules())
             .expect("v1 lock");
-        write_workspace_lock(&root, &legacy).expect("write");
-        let (loaded, format) = load_workspace_lock_formatted(&root)
-            .expect("load")
-            .expect("present");
-        assert_eq!(format, LockFormat::LegacyV1);
-        assert!(format.is_legacy());
-        assert_eq!(format.notice(), Some(LEGACY_LOCK_FORMAT_NOTICE));
-        assert_eq!(loaded, legacy, "a legacy file is still re-derived");
+        write_workspace_lock(&root, &version_one).expect("write");
+        // Strip the marker the writer emits: an older or hand-written file
+        // carries no `schemaVersion`, and must still load as version 1.
+        let path = root.join("siralos.lock");
+        let text = std::fs::read_to_string(&path).expect("read");
+        let without_marker = text
+            .lines()
+            .filter(|line| !line.starts_with("schemaVersion"))
+            .collect::<Vec<_>>()
+            .join("\n")
+            + "\n";
+        assert_ne!(text, without_marker, "the fixture must drop the marker");
+        std::fs::write(&path, without_marker).expect("rewrite");
+        let loaded =
+            load_workspace_lock(&root).expect("load").expect("present");
+        assert_eq!(loaded.schema_version, 1);
+        assert_eq!(loaded, version_one);
         assert_eq!(
-            load_workspace_lock(&root).expect("load").expect("present"),
-            legacy,
-            "the plain loader keeps its signature and meaning",
+            verify_workspace_lock(&root, &version_one).expect("verify"),
+            super::LockVerification::Current,
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_drifted_input_refuses_the_write_at_the_adapter() {
+        let root = workspace();
+        let lock = version_two(&build(&root));
+        std::fs::write(root.join("Cargo.toml"), b"changed-bytes")
+            .expect("drift");
+        let error = write_workspace_lock(&root, &lock)
+            .expect_err("a drifted input must refuse the write");
+        assert_eq!(error.message, "build drift: BUILD_INPUT_DRIFT Cargo.toml");
+        assert!(
+            !root.join("siralos.lock").exists(),
+            "a refused write creates no lock",
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_drifted_output_refuses_the_write_and_keeps_the_existing_lock() {
+        let root = workspace();
+        let lock = version_two(&build(&root));
+        write_workspace_lock(&root, &lock).expect("verified write");
+        let before = std::fs::read(root.join("siralos.lock")).expect("lock");
+        std::fs::write(
+            root.join("plugins/rust-outline/outline.wasm"),
+            b"rebuilt-differently",
+        )
+        .expect("drift");
+        let error = write_workspace_lock(&root, &lock)
+            .expect_err("a drifted output must refuse the write");
+        assert_eq!(
+            error.message,
+            "build drift: BUILD_OUTPUT_DRIFT plugins/rust-outline/outline.wasm",
+        );
+        assert_eq!(
+            std::fs::read(root.join("siralos.lock")).expect("lock"),
+            before,
+            "a refused write leaves the existing lock byte-identical",
         );
         let _ = std::fs::remove_dir_all(root);
     }
@@ -1166,8 +1196,9 @@ mod build_lock_tests {
     #[test]
     fn a_changed_input_digest_makes_the_stored_lock_stale() {
         let root = workspace();
-        write_workspace_lock(&root, &version_two(&build())).expect("write");
-        let mut drifted = build();
+        let pinned = build(&root);
+        write_workspace_lock(&root, &version_two(&pinned)).expect("write");
+        let mut drifted = pinned.clone();
         drifted.inputs[0].digest = hex(0x44);
         let current = version_two(&drifted);
         match verify_workspace_lock(&root, &current).expect("verify") {
@@ -1183,8 +1214,9 @@ mod build_lock_tests {
     #[test]
     fn a_changed_output_digest_makes_the_stored_lock_stale() {
         let root = workspace();
-        write_workspace_lock(&root, &version_two(&build())).expect("write");
-        let mut drifted = build();
+        let pinned = build(&root);
+        write_workspace_lock(&root, &version_two(&pinned)).expect("write");
+        let mut drifted = pinned.clone();
         drifted.output_digest = hex(0x55);
         let current = version_two(&drifted);
         assert!(matches!(
@@ -1197,10 +1229,11 @@ mod build_lock_tests {
     #[test]
     fn a_hand_edited_build_digest_is_typed_invalid() {
         let root = workspace();
-        write_workspace_lock(&root, &version_two(&build())).expect("write");
+        let pinned = build(&root);
+        write_workspace_lock(&root, &version_two(&pinned)).expect("write");
         let path = root.join("siralos.lock");
         let text = std::fs::read_to_string(&path).expect("read");
-        let tampered = text.replace(&hex(0x11), &hex(0x44));
+        let tampered = text.replace(&pinned.inputs[0].digest, &hex(0x44));
         assert_ne!(
             text, tampered,
             "the fixture must actually change a digest"
