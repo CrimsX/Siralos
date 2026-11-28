@@ -10656,3 +10656,56 @@ fn a_declaration_without_a_build_status_renders_exactly_as_before() {
     assert!(!plain.contains("build:"), "{plain}");
     let _ = remove_dir_all(root);
 }
+
+/// Opt-in acceptance for the reproducible-package path (Phase B2).
+///
+/// Drives the same scoped composition the TUI worker uses, against a real
+/// installed component and a real advisory lock, so the two advisory lines the
+/// session reports are exercised together. The caller supplies the workspace
+/// through `SIRALOS_B2_FIXTURE`, and the trusted user configuration through
+/// the ordinary `USERPROFILE` state-directory resolution (the same path the
+/// real CLI uses), so nothing is read from or written to the real home.
+#[cfg(windows)]
+#[test]
+#[ignore = "opt-in: set SIRALOS_B2_FIXTURE to a locked workspace with its component installed; run with --ignored --nocapture"]
+fn opt_in_scoped_launch_reports_a_current_lock_and_a_verified_build() {
+    use crate::session_worker::WorkerSession;
+    let workspace = std::env::var_os("SIRALOS_B2_FIXTURE").unwrap_or_else(|| {
+        panic!(
+            "set SIRALOS_B2_FIXTURE to the fixture workspace and USERPROFILE to its isolated home"
+        )
+    });
+    let root = std::path::PathBuf::from(workspace);
+    super::session::compose_session_with_scope_for_test(
+        InteractiveOptions { workspace_root: Some(&root), config_path: None },
+        Some(super::SessionReadScope {
+            denied_items: 0,
+            policy: siralos_core::tool::permission::ReadPolicy::allow_all(),
+        }),
+        super::model::ScriptedProvider::new(Vec::new()),
+        |session| {
+            assert!(
+                session.scoped_module.is_some(),
+                "the approved component must activate",
+            );
+            // The view must name the component the launch actually loads, so
+            // the displayed identity is tied to the installed bytes rather than
+            // to a literal in this test.
+            let component =
+                root.join("plugins/rust-outline/rust-outline.component.wasm");
+            let bytes =
+                std::fs::read(&component).expect("installed component");
+            let digest = siralos_core::identity::sha256_hex(&bytes);
+            let short: String = digest.chars().take(8).collect();
+            let report = session.modules_report();
+            println!("{report}");
+            assert!(
+                report.contains(&format!("digest {short}")),
+                "the view names the installed component: {report}",
+            );
+            assert!(report.contains("lock: current (advisory)"), "{report}");
+            assert!(report.contains("build: verified (advisory)"), "{report}");
+        },
+    )
+    .expect("scoped composition");
+}
