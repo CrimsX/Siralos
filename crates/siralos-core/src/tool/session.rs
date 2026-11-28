@@ -33,6 +33,7 @@ use crate::tool::approval::{
 use crate::tool::budget::RoundBudget;
 use crate::tool::capability::CapabilityId;
 use crate::tool::events::ToolLoopEvent;
+use crate::tool::failure::{FailureLedger, FailureObservation, FailureRecord};
 use crate::tool::permission::{
     PermissionDecision, PermissionPolicy, evaluate_permission,
 };
@@ -693,6 +694,17 @@ impl<'a, P: ModelProvider> ResponseMachine<'a, P> {
         self.token.cancel();
     }
 
+    /// Failures the active round observed since the last drain.
+    ///
+    /// The typed status exists only inside the round; the application
+    /// ledger owns the sequence number and the byte bounds.
+    fn take_failures(&mut self) -> Vec<FailureObservation> {
+        match &mut self.phase {
+            Phase::RunningRound { runner, .. } => runner.take_failures(),
+            _ => Vec::new(),
+        }
+    }
+
     fn next_event(
         &mut self,
         mut projection_service: Option<&mut ProjectionService>,
@@ -1118,6 +1130,9 @@ pub struct SiralosApplication<'a, P: ModelProvider> {
     /// The worker sets this once at composition; the provider's streaming
     /// read observes it while the response body is blocked.
     external_cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    /// Bounded ordered record of every failed Tool call this application
+    /// observed, with the typed status the event surface drops.
+    failures: FailureLedger,
 }
 
 impl<'a, P: ModelProvider> SiralosApplication<'a, P> {
@@ -1148,6 +1163,7 @@ impl<'a, P: ModelProvider> SiralosApplication<'a, P> {
             approvals: SharedApprovals::new(),
             approval_resolver: None,
             external_cancel: None,
+            failures: FailureLedger::new(),
         }
     }
 
@@ -1290,6 +1306,16 @@ impl<'a, P: ModelProvider> SiralosApplication<'a, P> {
         Ok(())
     }
 
+    /// The bounded failure ledger, oldest record first.
+    ///
+    /// Every failed Tool call the application observed is recorded here
+    /// with its typed status and Host sequence number, including calls a
+    /// Host gate denied before execution. Read-only: the ledger is
+    /// evidence and grants no authority.
+    pub fn failures(&self) -> &[FailureRecord] {
+        self.failures.records()
+    }
+
     /// Pull the next Tool-loop event, advancing at most one observable
     /// step.
     ///
@@ -1297,14 +1323,28 @@ impl<'a, P: ModelProvider> SiralosApplication<'a, P> {
     /// authoritative history and counters are restored to the
     /// application at that point.
     pub fn poll_event(&mut self) -> Option<ToolLoopEvent> {
-        let event = {
+        let (event, failures) = {
             let projection_service = self.projection_service.as_mut();
             match &mut self.state {
                 AppState::Idle => return None,
-                AppState::Responding(machine) => machine
-                    .next_event(projection_service, &self.projection_config),
+                AppState::Responding(machine) => {
+                    let event = machine.next_event(
+                        projection_service,
+                        &self.projection_config,
+                    );
+                    let failures = machine.take_failures();
+                    (event, failures)
+                }
             }
         };
+        for failure in failures {
+            self.failures.record(
+                failure.status(),
+                failure.call_id(),
+                failure.tool_name(),
+                failure.detail(),
+            );
+        }
         if event.is_none() {
             self.restore_machine();
         }

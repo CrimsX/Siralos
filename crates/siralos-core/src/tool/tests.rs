@@ -1867,3 +1867,130 @@ fn prepared_review_read_panic_pairs_generic_failed_result_without_execution() {
             if message == "The provider failed with an unknown error."
     ));
 }
+
+const DENIED_READ_MESSAGE: &str = "Path is denied by the Host read policy.";
+
+#[test]
+fn a_denied_read_records_the_typed_status_and_event_identity() {
+    let tool = FixedTool::new(
+        "read",
+        ToolExecutionResult::Denied {
+            message: DENIED_READ_MESSAGE.to_owned(),
+        },
+    );
+    let registry = registry(vec![boxed(tool)]);
+    let provider = TurnScriptProvider::new(vec![
+        vec![tool_call("c1", "read", json!({})), completed()],
+        vec![text("recovered"), completed()],
+    ]);
+    let mut app = SiralosApplication::new(
+        &provider,
+        &registry,
+        default_policy(),
+        None,
+        None,
+    );
+    app.send_prompt("hello".to_owned()).unwrap();
+    run_to_end(&mut app);
+
+    let failures = app.failures();
+    assert_eq!(failures.len(), 1, "{failures:?}");
+    let record = &failures[0];
+    assert_eq!(record.sequence(), 1);
+    assert_eq!(record.status(), "denied");
+    assert_eq!(record.tool_name(), "read");
+    assert_eq!(record.call_id(), "c1");
+    assert_eq!(record.detail(), DENIED_READ_MESSAGE);
+}
+
+#[test]
+fn a_policy_denied_read_is_recorded_before_execution() {
+    let tool = FixedTool::new("read", success_result());
+    let calls = tool.calls.clone();
+    let policy = PermissionPolicy::from_rules([PolicyRule {
+        capability: capability("workspace.read"),
+        rule: PermissionRule::Deny,
+    }]);
+    let registry = registry(vec![boxed(tool)]);
+    let provider = TurnScriptProvider::new(vec![
+        vec![tool_call("c1", "read", json!({})), completed()],
+        vec![text("recovered"), completed()],
+    ]);
+    let mut app =
+        SiralosApplication::new(&provider, &registry, policy, None, None);
+    app.send_prompt("hello".to_owned()).unwrap();
+    run_to_end(&mut app);
+
+    assert_eq!(calls.get(), 0, "a denied call never executes");
+    let failures = app.failures();
+    assert_eq!(failures.len(), 1, "{failures:?}");
+    let record = &failures[0];
+    assert_eq!(record.status(), "denied");
+    assert_eq!(record.tool_name(), "read");
+    assert_eq!(record.call_id(), "c1");
+    assert!(
+        record.detail().contains("is denied by policy"),
+        "{}",
+        record.detail()
+    );
+}
+
+#[test]
+fn an_invalid_retained_call_records_the_stable_invalid_input_status() {
+    let registry = registry(vec![]);
+    let provider = TurnScriptProvider::new(vec![
+        vec![tool_call("c1", "", json!({})), completed()],
+        vec![text("recovered"), completed()],
+    ]);
+    let mut app = SiralosApplication::new(
+        &provider,
+        &registry,
+        default_policy(),
+        None,
+        None,
+    );
+    app.send_prompt("hello".to_owned()).unwrap();
+    run_to_end(&mut app);
+
+    let failures = app.failures();
+    assert_eq!(failures.len(), 1, "{failures:?}");
+    let record = &failures[0];
+    assert_eq!(record.status(), "invalid_input");
+    assert_eq!(record.call_id(), "invalid-call-1");
+    assert_eq!(record.tool_name(), "<empty>");
+    assert_eq!(
+        record.detail(),
+        "Provider emitted a tool call with an empty call id or tool name."
+    );
+}
+
+#[test]
+fn a_cancelled_call_is_not_a_failure_record() {
+    let tool = FixedTool::new(
+        "stub.tool",
+        ToolExecutionResult::Cancelled {
+            message: "tool cancelled".to_owned(),
+        },
+    );
+    let registry = registry(vec![boxed(tool)]);
+    let provider = TurnScriptProvider::new(vec![
+        vec![tool_call("c1", "stub.tool", json!({})), completed()],
+        vec![completed()],
+    ]);
+    let mut app = SiralosApplication::new(
+        &provider,
+        &registry,
+        default_policy(),
+        None,
+        None,
+    );
+    app.send_prompt("hello".to_owned()).unwrap();
+    let events = run_to_end(&mut app);
+
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, ToolLoopEvent::ToolCancelled { .. }))
+    );
+    assert!(app.failures().is_empty(), "{:?}", app.failures());
+}

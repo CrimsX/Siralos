@@ -21,6 +21,7 @@ pub mod budget;
 pub mod capability;
 pub mod display_input;
 pub mod events;
+pub mod failure;
 pub mod permission;
 pub mod registry;
 pub mod round;
@@ -46,6 +47,11 @@ pub use display_input::{
     DisplayInput, MAX_DISPLAY_INPUT_LENGTH, to_display_input,
 };
 pub use events::ToolLoopEvent;
+pub use failure::{
+    FAILURE_TRUNCATION_MARKER, FailureLedger, FailureObservation,
+    FailureRecord, INVALID_INPUT_STATUS, MAX_FAILURE_DETAIL_BYTES,
+    MAX_FAILURE_RECORDS, MAX_FAILURE_TOOL_NAME_BYTES, OBSERVED_FAILURE_STATUS,
+};
 pub use permission::{
     PermissionDecision, PermissionPolicy, PermissionRule, PolicyRule,
     evaluate_permission,

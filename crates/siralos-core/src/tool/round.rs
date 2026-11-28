@@ -19,6 +19,7 @@ use crate::provider::{
 };
 use crate::tool::display_input::{DisplayInput, to_display_input};
 use crate::tool::events::ToolLoopEvent;
+use crate::tool::failure::FailureObservation;
 
 /// The deterministic skipped-call cancelled message.
 pub const CANCELLED_BEFORE_EXECUTION_MESSAGE: &str =
@@ -110,6 +111,9 @@ pub struct ToolRoundRunner<E: ToolCallExecutor> {
     calls: VecDeque<TurnToolCall>,
     transcript: Vec<ConversationItem>,
     pending_events: VecDeque<ToolLoopEvent>,
+    /// Failures this round observed, in call order, before the
+    /// application ledger assigns their Host sequence numbers.
+    pending_failures: Vec<FailureObservation>,
     finish_cancelled_after_events: bool,
     finished: bool,
     executor: E,
@@ -124,10 +128,21 @@ impl<E: ToolCallExecutor> ToolRoundRunner<E> {
             calls: calls.into(),
             transcript,
             pending_events: VecDeque::new(),
+            pending_failures: Vec::new(),
             finish_cancelled_after_events: false,
             finished: false,
             executor,
         }
+    }
+
+    /// Drain the failure observations this round produced.
+    ///
+    /// The typed result survives into the round, so this is where the
+    /// category is captured before the observable event narrows it to a
+    /// message. The application owns the ledger: it assigns each
+    /// observation its Host sequence number and its byte bounds.
+    pub fn take_failures(&mut self) -> Vec<FailureObservation> {
+        std::mem::take(&mut self.pending_failures)
     }
 
     /// Advance the round by one observable step.
@@ -170,6 +185,9 @@ impl<E: ToolCallExecutor> ToolRoundRunner<E> {
                     tool_name: tool_name.clone(),
                     message: message.clone(),
                 });
+                self.pending_failures.push(FailureObservation::invalid_input(
+                    &call_id, &tool_name, &message,
+                ));
                 self.transcript.push(ConversationItem::ToolResult {
                     call_id,
                     tool_name,
@@ -189,6 +207,13 @@ impl<E: ToolCallExecutor> ToolRoundRunner<E> {
                     cancellation.signal(),
                 );
                 self.pending_events.extend(execution.events);
+                if let Some(failure) = FailureObservation::from_result(
+                    &call_id,
+                    &tool_name,
+                    &execution.result,
+                ) {
+                    self.pending_failures.push(failure);
+                }
                 let cancelled = execution.result.status_str() == "cancelled";
                 self.transcript.push(ConversationItem::ToolResult {
                     call_id,
