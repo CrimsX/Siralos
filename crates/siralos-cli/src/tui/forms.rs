@@ -764,12 +764,13 @@ pub(super) fn validate_provider_name(value: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Validate api protocol — closed set: openai-completions (default), openai-responses, anthropic-messages.
+/// Validate api protocol against `Protocol::parse`: the three canonical names
+/// plus the legacy aliases the loader reads back.
 pub(super) fn validate_api_protocol(value: &str) -> Result<(), String> {
-    if value == "openai-completions"
-        || value == "openai-responses"
-        || value == "anthropic-messages"
-    {
+    // `Protocol::parse` is the one closed set; it also accepts the legacy
+    // aliases the loader reads back, so the form cannot refuse a value a
+    // config file may legally contain.
+    if siralos_core::composition::Protocol::parse(value).is_some() {
         return Ok(());
     }
     Err("The api protocol must be \"openai-completions\", \"openai-responses\", or \"anthropic-messages\"."
@@ -1273,5 +1274,23 @@ pub(super) fn advance_ui_spec_form(form: &mut UiSpecForm) {
                 Err(error) => form.error = Some(error),
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::validate_api_protocol;
+
+    /// The protocol closed set is defined once, by `Protocol::parse`: the
+    /// loader accepts the two legacy aliases, so the form must accept what the
+    /// loader reads back rather than a narrower set of its own.
+    #[test]
+    fn protocol_field_accepts_the_loader_aliases() {
+        assert!(validate_api_protocol("openai-compatible").is_ok());
+        assert!(validate_api_protocol("anthropic").is_ok());
+        assert!(validate_api_protocol("gopher").is_err());
+        let error = validate_api_protocol("gopher").unwrap_err();
+        assert!(error.contains("openai-completions"), "{error}");
+        assert!(error.contains("anthropic-messages"), "{error}");
     }
 }

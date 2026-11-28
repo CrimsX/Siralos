@@ -10,6 +10,7 @@ use super::{
     load_workspace_profile_write_token, read_complete_file_bounded,
     verify_workspace_lock,
 };
+use siralos_core::composition::Protocol;
 
 /// Machine-branchable class of a profile write failure. The
 /// `message` phrases stay stable for display and tests; control
@@ -426,17 +427,24 @@ fn write_profile_config_at_after_consumption(
             ));
         }
     }
-    if let Some(proto) = protocol {
-        if proto != "openai-completions"
-            && proto != "openai-responses"
-            && proto != "anthropic-messages"
-        {
-            return Err(profile_error(
-                ProfileWriteErrorKind::InvalidProfile,
-                "The protocol must be \"openai-completions\", \"openai-responses\", or \"anthropic-messages\".",
-            ));
-        }
-    }
+    // The write boundary accepts exactly what the loader accepts and stores the
+    // canonical spelling. `Protocol::parse` owns the closed set (three canonical
+    // names plus the legacy aliases `openai-compatible` and `anthropic`); a
+    // narrower set here would refuse a value the loader reads back, and storing
+    // the alias verbatim would make the staged-output check below compare a
+    // canonical enum against a legacy spelling.
+    let protocol: Option<&'static str> = match protocol {
+        Some(proto) => match Protocol::parse(proto) {
+            Some(parsed) => Some(parsed.as_str()),
+            None => {
+                return Err(profile_error(
+                    ProfileWriteErrorKind::InvalidProfile,
+                    "The protocol must be \"openai-completions\", \"openai-responses\", or \"anthropic-messages\".",
+                ));
+            }
+        },
+        None => None,
+    };
     if let Some(display) = model_display_name {
         if !display.is_empty() {
             if display.len()
@@ -688,6 +696,8 @@ fn write_profile_config_at_after_consumption(
             // Ensure the applied record carries every written value (verbatim
             // credential; comparison is local and never rendered).
             let expected_credential = credential_env.map(str::to_owned);
+            // `protocol` is the canonical spelling chosen at the write
+            // boundary above, so this compares canonical to canonical.
             let expected_protocol = protocol.unwrap_or("openai-completions");
             let expected_display = model_display_name
                 .filter(|value| !value.is_empty())
@@ -1236,4 +1246,153 @@ pub fn remove_profile_config_at(
         ),
     })?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use super::{unique_scratch_name, write_profile_config};
+
+    fn scratch_directory(label: &str) -> PathBuf {
+        let path = std::env::temp_dir().join(unique_scratch_name(label));
+        std::fs::create_dir_all(&path).expect("scratch directory");
+        path
+    }
+
+    /// A 67-character `env:` name is 71 bytes with the prefix, so the
+    /// whole-value bound and the name rule both fail. The write boundary
+    /// reports the name rule; core must report the same rule for the same
+    /// input, or one value gets two different accounts of what is wrong.
+    #[test]
+    fn credential_env_name_rule_is_reported_before_the_whole_value_bound() {
+        let root = scratch_directory("profile-credential-order");
+        let credential = format!("env:{}", "A".repeat(67));
+        let error = write_profile_config(
+            &root,
+            "openai",
+            "gpt-4o",
+            Some(&credential),
+            Some("https://api.example.com/v1"),
+            None,
+            None,
+        )
+        .expect_err("a 67-character env name is refused");
+        assert!(
+            error.contains("[A-Z0-9_]{1,64}"),
+            "the write boundary reports the name rule, got: {error}"
+        );
+        assert!(!error.contains("70-byte"), "got: {error}");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn protocol_alias_is_written_as_the_canonical_default() {
+        let root = scratch_directory("profile-protocol-alias-default");
+        write_profile_config(
+            &root,
+            "openai",
+            "gpt-4o",
+            None,
+            Some("https://api.example.com/v1"),
+            Some("openai-compatible"),
+            None,
+        )
+        .expect("the legacy alias is accepted at the write boundary");
+        let text =
+            std::fs::read_to_string(root.join("siralos.toml")).expect("read");
+        assert!(
+            !text.contains("protocol"),
+            "the canonical default is omitted from the file: {text}"
+        );
+        // The argument is honoured: a canonical non-default protocol is
+        // written, so the omission above is the canonical-default rule rather
+        // than an ignored parameter.
+        let control = scratch_directory("profile-protocol-control");
+        write_profile_config(
+            &control,
+            "openai",
+            "gpt-4o",
+            None,
+            Some("https://api.example.com/v1"),
+            Some("openai-responses"),
+            None,
+        )
+        .expect("a canonical protocol is accepted");
+        let control_text =
+            std::fs::read_to_string(control.join("siralos.toml"))
+                .expect("read");
+        assert!(
+            control_text.contains("protocol = \"openai-responses\""),
+            "the canonical protocol is written: {control_text}"
+        );
+        let _ = std::fs::remove_dir_all(control);
+        match siralos_adapters::profile_config::load_workspace_profile(&root) {
+            siralos_adapters::profile_config::WorkspaceProfileLoad::Record(
+                record,
+            ) => assert_eq!(
+                record.protocol,
+                siralos_core::composition::Protocol::OpenAiCompletions
+            ),
+            other => panic!("expected an applied record, got: {other:?}"),
+        }
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn protocol_alias_is_stored_under_its_canonical_name() {
+        let root = scratch_directory("profile-protocol-alias-anthropic");
+        write_profile_config(
+            &root,
+            "openai",
+            "gpt-4o",
+            None,
+            Some("https://api.example.com/v1"),
+            Some("anthropic"),
+            None,
+        )
+        .expect("the legacy alias is accepted at the write boundary");
+        let text =
+            std::fs::read_to_string(root.join("siralos.toml")).expect("read");
+        assert!(
+            text.contains("protocol = \"anthropic-messages\""),
+            "the canonical name is stored: {text}"
+        );
+        match siralos_adapters::profile_config::load_workspace_profile(&root) {
+            siralos_adapters::profile_config::WorkspaceProfileLoad::Record(
+                record,
+            ) => assert_eq!(
+                record.protocol,
+                siralos_core::composition::Protocol::AnthropicMessages
+            ),
+            other => panic!("expected an applied record, got: {other:?}"),
+        }
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn unknown_protocol_is_still_refused() {
+        let root = scratch_directory("profile-protocol-unknown");
+        let error = write_profile_config(
+            &root,
+            "openai",
+            "gpt-4o",
+            None,
+            Some("https://api.example.com/v1"),
+            Some("gopher"),
+            None,
+        )
+        .expect_err("an unknown protocol is refused");
+        assert!(error.contains("openai-completions"), "got: {error}");
+        assert!(
+            !root.join("siralos.toml").exists(),
+            "a refused protocol must not stage or commit a profile"
+        );
+        assert_eq!(
+            std::fs::read_dir(&root).expect("read dir").count(),
+            0,
+            "a refused protocol must leave no temporary file behind"
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
 }
