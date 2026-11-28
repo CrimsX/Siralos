@@ -785,9 +785,9 @@ later session needs must appear here or in a commit.
   - **A workspace record path can no longer drive rendering.** `validate_record`
     (`crates/siralos-adapters/src/module/manifest.rs:974`) and
     `validate_declaration` (`:944`) refuse any path carrying a control character
-    (commit `3705d3f`), and `format_modules`
-    (`crates/siralos-cli/src/output.rs:349`) renders both the id and the path
-    through `safe_module_label` (`:331`), which replaces a control-bearing label
+    (commit `3705d3f`), and the modules view
+    (`crates/siralos-cli/src/output.rs`) renders both the id and the path
+    through `safe_module_label`, which replaces a control-bearing label
     with `[REDACTED]` (commit `de6f668`). The rest of the original finding still
     holds: ESC is swallowed and `\r` is caret-escaped, the path is never resolved
     against the filesystem — it is hashed into the lock as a string
