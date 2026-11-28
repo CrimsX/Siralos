@@ -764,12 +764,40 @@ later session needs must appear here or in a commit.
   resolution, and the crate is unbuildable for the reason above anyway. The refresh belongs
   in the same reviewed change that resolves `corpus_scenario`.
 
+- **Two of the three validation divergences this section recorded as reproduced
+  and unrepaired were closed in the 2026-10-04 hardening pass, and the record was
+  not corrected until 2026-11-27.** Commits `3705d3f` (*centralize redaction,
+  protected paths and profile integrity*) and `de6f668` (*gate dangerous profiles,
+  mask output and bound the session lifecycle*) repaired them the same day, so no
+  owner decision is outstanding for either; the other two divergences stay under
+  Remaining.
+  - **The adapter's `key:` branch is no longer laxer than core's.**
+    `HostCredential::from_credential_str`
+    (`crates/siralos-adapters/src/provider/credential.rs:29`) now refuses an empty
+    value, a value over `MAX_PROFILE_CREDENTIAL_KEY_BYTES` (4096) and a value
+    containing NUL — the same three refusals `validate_credential_field`
+    (`crates/siralos-core/src/composition.rs:627`) applies. The boundaries still
+    differ in message text, deliberately, and in clause order only for an input
+    that cannot occur: the adapter is reached from an applied profile, which has
+    already passed `ProfileRecord::validate`.
+  - **A workspace record path can no longer drive rendering.** `validate_record`
+    (`crates/siralos-adapters/src/module/manifest.rs:974`) and
+    `validate_declaration` (`:944`) refuse any path carrying a control character
+    (commit `3705d3f`), and `format_modules`
+    (`crates/siralos-cli/src/output.rs:349`) renders both the id and the path
+    through `safe_module_label` (`:331`), which replaces a control-bearing label
+    with `[REDACTED]` (commit `de6f668`). The rest of the original finding still
+    holds: ESC is swallowed and `\r` is caret-escaped, the path is never resolved
+    against the filesystem — it is hashed into the lock as a string
+    (`crates/siralos-core/src/composition/lock.rs:139`) — and `siralos.toml` is
+    workspace-local (`.gitignore:43`).
+
 ### Remaining
 
 1. **W5.2 — `/cost`.** Reconciles to the accounting inputs on a fixture; the
    command does not exist today.
 
-2. **Three validation divergences reproduced and deliberately not repaired.**
+2. **Two validation divergences reproduced and deliberately not repaired.**
    Each changes behaviour and needs its own reviewed decision:
    - **Credential ordering.** `env:` plus a 67-character name yields
      `The credential exceeds the 70-byte bound.` from `ProfileRecord::validate`
@@ -777,12 +805,6 @@ later session needs must appear here or in a commit.
      `A credential env name must match [A-Z0-9_]{1,64} after "env:".` from
      `write_profile_config` (`crates/siralos-cli/src/interactive.rs:2956`, name
      before bound): one input, a different error on each path.
-   - **The adapter's `key:` branch is laxer than core's.**
-     `HostCredential::from_credential_str`
-     (`crates/siralos-adapters/src/provider/credential.rs:29`) accepts a `key:`
-     value of any length and one containing NUL, while `validate_credential_field`
-     (`crates/siralos-core/src/composition.rs:462`) refuses both through the
-     4096-byte bound and the NUL check.
    - **The writer rejects protocol values the loader accepts.** `Protocol::parse`
      (`crates/siralos-core/src/composition.rs:165`) accepts the legacy aliases
      `openai-compatible` and `anthropic`, but `write_profile_config`
@@ -790,21 +812,23 @@ later session needs must appear here or in a commit.
      (`crates/siralos-cli/src/tui.rs:3074`) accept only the three canonical names,
      so a value the loader reads back is one the writer refuses to store.
 
-3. **The record path's rendering claim.** `validate_record`
-   (`crates/siralos-adapters/src/module/manifest.rs:606`) rejects an empty path, a
-   NUL and an absolute path, and its doc comment read as if that were enough that a
-   crafted `siralos.toml` "cannot drive arbitrary rendering". It is not:
-   `format_modules` (`crates/siralos-cli/src/output.rs:211`) renders `record.path`
-   verbatim, and the terminal sanitizer wrapping it
-   (`crates/siralos-cli/src/interactive.rs:1118`) keeps `\n` and `\t` by design
-   (`crates/siralos-cli/src/sanitize.rs:67`), so a path with a newline in it forges
-   extra lines inside the `/modules` view. What is _not_ reachable: ESC is swallowed
-   and `\r` is caret-escaped, the path is never resolved against the filesystem — it
-   is hashed into the lock as a string
-   (`crates/siralos-core/src/composition/lock.rs:131`) — and `siralos.toml` is
-   workspace-local (`.gitignore:33`). The doc comment now states only what the checks
-   deliver; rejecting control characters in the path would change behaviour, so it
-   needs its own reviewed decision.
+3. **A declaration-id rendering channel of the same class as the closed
+   record-path claim.** That claim is closed — see
+   [Settled by decision](#settled-by-decision). What remains is the diagnostic
+   path. `load_module_declarations` keeps the unvalidated table key in
+   `ModuleDeclarationFailure`
+   (`crates/siralos-adapters/src/module/manifest.rs:784`) after
+   `validate_declaration` has already refused it through `ModulePackageId::parse`
+   (`crates/siralos-core/src/module/package.rs:48`), and both `/modules`
+   (`crates/siralos-cli/src/interactive/modules.rs:79`) and `/rebuild` (`:199`)
+   render that id through `sanitize_for_display`, which keeps `\n` and `\t` by
+   design (`crates/siralos-cli/src/sanitize.rs:67`). A quoted TOML key such as
+   `[modules."a\nb"]` would therefore forge a line in the `/modules` view. No
+   test has exercised an escaped key, so the channel is recorded as unproven
+   rather than reproduced; `sanitize_path_for_display`
+   (`crates/siralos-cli/src/sanitize.rs:140`) already escapes exactly these
+   characters, and one test at the `render_modules` boundary would settle both
+   the premise and the fix.
 
 4. **The default-tools campaign (ADR 0038) lands in phases; `write`/`edit`, undo, and `bash` enforcement are wired.** `read`/`write`/`edit` are registered default tools
    behind their gates (containment, protected paths, atomic writers,
