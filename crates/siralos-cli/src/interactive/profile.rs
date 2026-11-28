@@ -394,10 +394,7 @@ pub(super) fn lock_workspace_profile_at(
 /// Runs on exactly the identities the lock binds, so the check and the write
 /// cannot disagree about which builds are being asserted. The message carries
 /// the typed code and the drifted path.
-#[cfg_attr(
-    all(not(windows), not(test)),
-    allow(dead_code, reason = "used by the Windows lock writer and by tests")
-)]
+#[cfg(any(windows, test))]
 pub(super) fn verify_declared_builds(
     workspace_root: &Path,
     lock: &siralos_core::composition::WorkspaceLock,
@@ -418,10 +415,7 @@ pub(super) fn verify_declared_builds(
 ///
 /// The product's only lock-write sequence: a drift refuses with the typed code
 /// and drifted path, and nothing is staged, replaced, or created.
-#[cfg_attr(
-    all(not(windows), not(test)),
-    allow(dead_code, reason = "used by the Windows lock writer and by tests")
-)]
+#[cfg(any(windows, test))]
 pub(crate) fn write_verified_workspace_lock(
     workspace_root: &Path,
     lock: &siralos_core::composition::WorkspaceLock,
