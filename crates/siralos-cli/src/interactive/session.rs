@@ -1126,7 +1126,42 @@ pub(crate) fn compose_session_with_scope<R>(
     scope: Option<SessionReadScope>,
     run: impl for<'s> FnOnce(SessionComposition<'s>) -> R,
 ) -> Result<R, InteractiveError> {
-    compose_session_with_scope_inner(options, scope, None, run)
+    compose_session_with_scope_and_audit(
+        options,
+        scope,
+        None,
+        trusted_approval_audit_root(),
+        run,
+    )
+}
+
+/// Resolve the trusted user state directory for the approval audit.
+///
+/// The store appends beneath this root; a resolution failure is reported
+/// as a startup notice and leaves the session without an audit sink.
+pub(super) fn trusted_approval_audit_root() -> Option<std::path::PathBuf> {
+    siralos_adapters::paths::state_dir().ok()
+}
+
+/// Compose one session with an explicit approval-audit root source.
+///
+/// Production passes the trusted state directory; tests pass an explicit
+/// root so the install block runs without touching the real home.
+fn compose_session_with_scope_and_audit<R>(
+    options: InteractiveOptions<'_>,
+    scope: Option<SessionReadScope>,
+    test_provider: Option<SessionProvider>,
+    audit_root: Option<std::path::PathBuf>,
+    run: impl for<'s> FnOnce(SessionComposition<'s>) -> R,
+) -> Result<R, InteractiveError> {
+    compose_session_with_scope_inner(
+        options,
+        scope,
+        test_provider,
+        true,
+        audit_root,
+        run,
+    )
 }
 
 /// Test-only composition entry that substitutes a scripted provider.
@@ -1146,6 +1181,8 @@ pub(crate) fn compose_session_with_scope_for_test<R>(
         options,
         scope,
         Some(SessionProvider::Test(provider)),
+        false,
+        None,
         run,
     )
 }
@@ -1161,6 +1198,29 @@ pub(crate) fn compose_session_with_provider_for_test<R>(
         options,
         None,
         Some(SessionProvider::Test(provider)),
+        false,
+        None,
+        run,
+    )
+}
+
+/// Compose with an explicit approval-audit root.
+///
+/// Tests exercise the production install path without writing beneath the
+/// real trusted user state directory.
+#[cfg(test)]
+pub(crate) fn compose_session_with_audit_root_for_test<R>(
+    options: InteractiveOptions<'_>,
+    scope: Option<SessionReadScope>,
+    provider: ScriptedProvider,
+    audit_root: std::path::PathBuf,
+    run: impl for<'s> FnOnce(SessionComposition<'s>) -> R,
+) -> Result<R, InteractiveError> {
+    compose_session_with_scope_and_audit(
+        options,
+        scope,
+        Some(SessionProvider::Test(provider)),
+        Some(audit_root),
         run,
     )
 }
@@ -1248,6 +1308,8 @@ fn compose_session_with_scope_inner<R>(
     options: InteractiveOptions<'_>,
     scope: Option<SessionReadScope>,
     test_provider: Option<SessionProvider>,
+    approval_audit: bool,
+    approval_audit_root: Option<std::path::PathBuf>,
     run: impl for<'s> FnOnce(SessionComposition<'s>) -> R,
 ) -> Result<R, InteractiveError> {
     let scoped = scope.is_some();
@@ -1827,7 +1889,7 @@ fn compose_session_with_scope_inner<R>(
     let tool_definitions: Vec<
         siralos_core::tool::registry::RegisteredToolInfo,
     > = registry.definitions();
-    let application = SiralosApplication::new(
+    let mut application = SiralosApplication::new(
         &session_provider,
         &registry,
         policy.clone(),
@@ -1839,6 +1901,23 @@ fn compose_session_with_scope_inner<R>(
         Some(f64::from(siralos_core::tool::budget::MAX_TOOL_ROUNDS)),
     )
     .with_projection(ProjectionService::new(), projection_config);
+    if approval_audit {
+        match approval_audit_root {
+            Some(root) => {
+                let audit: Rc<dyn siralos_core::tool::ApprovalAudit> =
+                    Rc::new(
+                        siralos_adapters::tool::approval_audit::ApprovalAuditLog::at(
+                            &root,
+                        ),
+                    );
+                application = application.with_approval_audit(audit);
+            }
+            None => startup_notices.push(
+                "siralos: approval audit unavailable: the trusted user state directory could not be resolved"
+                    .to_owned(),
+            ),
+        }
+    }
     if let Some(scope) = &scope {
         startup_notices.push(format!(
             "siralos: read scope active: {} item(s) denied; Edit off for this run",
