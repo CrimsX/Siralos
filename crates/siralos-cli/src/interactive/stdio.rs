@@ -11,11 +11,11 @@ use super::{
     execute_ui_remove, io, is_unknown_slash_command,
     load_workspace_profile_snapshot, model_listing_diagnostic,
     model_listing_gate, parse_slash_command, read_approval_via_input_queue,
-    render_context_segment, render_evolve_lines, render_model_line,
-    render_modules, render_provider_line, render_startup_notices,
-    render_tools_segment, render_ui_list_text, render_ui_preview_text,
-    safe_alias_for_display, sanitize_for_display, slash_command_catalog,
-    verify_session_lock,
+    render_context_segment, render_cost_segment, render_evolve_lines,
+    render_model_line, render_modules, render_provider_line,
+    render_startup_notices, render_tools_segment, render_ui_list_text,
+    render_ui_preview_text, safe_alias_for_display, sanitize_for_display,
+    slash_command_catalog, verify_session_lock,
 };
 /// Run the default interactive session over process stdin/stdout.
 pub fn run_interactive_stdio() -> Result<(), InteractiveError> {
@@ -214,10 +214,18 @@ where
                         task,
                     ) {
                         Ok(()) => {
+                            // A `/skill` turn is a provider turn: its rounds
+                            // are accounted for like any other prompt's.
+                            let mut harvest = || {
+                                session.live_provider.harvest_round(
+                                    &mut session.session_metrics,
+                                );
+                                false
+                            };
                             drain_events(
                                 &mut session.application,
                                 &writer,
-                                &mut || false,
+                                &mut harvest,
                                 &mut |_| {},
                             )?;
                             let _ = session
@@ -263,6 +271,21 @@ where
                     }
                     continue;
                 }
+                if matches!(command, SlashCommand::Cost) {
+                    // The accumulated accounting lives on the session — the
+                    // same `SessionMetrics` the TUI footer renders — so this
+                    // is answered here rather than through the dispatcher,
+                    // exactly as `/reload` is. Both frontends call the one
+                    // renderer, so the bytes cannot drift.
+                    let rendered = sanitize_for_display(&render_cost_segment(
+                        &session.session_metrics,
+                    ));
+                    writer
+                        .borrow_mut()
+                        .write_all(rendered.as_bytes())
+                        .map_err(InteractiveError::Io)?;
+                    continue;
+                }
                 if dispatch_stdio_command(
                     &command,
                     &session.workspace_root,
@@ -278,6 +301,7 @@ where
                     session.context_control.as_ref(),
                     session.applied_provider.as_deref(),
                     session.live_provider,
+                    &mut session.session_metrics,
                     &mut session.applied_model,
                     &mut session.applied_model_display_name,
                     &mut session.applied_credential_raw,
@@ -394,6 +418,7 @@ pub(super) fn dispatch_stdio_command<P, W, R>(
     context_control: Option<&ContextPolicy>,
     provider: Option<&str>,
     live_provider: &SessionProvider,
+    metrics: &mut crate::tui::SessionMetrics,
     applied_model: &mut Option<String>,
     applied_model_display_name: &mut Option<String>,
     applied_credential_raw: &mut Option<String>,
@@ -763,6 +788,15 @@ where
                 .write_all(b"reload requires the session loop\n")
                 .map_err(InteractiveError::Io)?;
         }
+        SlashCommand::Cost => {
+            // Intercepted by the stdio loop, which owns the session's
+            // accumulated accounting; a raw dispatcher has no metrics to
+            // report. Reached only by a caller that bypasses the loop.
+            writer
+                .borrow_mut()
+                .write_all(b"cost requires the session loop\n")
+                .map_err(InteractiveError::Io)?;
+        }
         SlashCommand::Evolve => {
             let rendered = sanitize_for_display(&render_evolve_lines());
             writer
@@ -822,7 +856,16 @@ where
                     InteractiveError::Io(io::Error::other(error.to_string()))
                 },
             )?;
-            drain_events(application, writer, &mut || false, &mut |_| {})?;
+            // The turn's rounds ARE the accounting input: attribute each one
+            // as the drain polls it, through the shared harvest definition.
+            // Take-once cells make this exactly one attribution per round;
+            // harvesting after the drain instead would keep only the last
+            // round of a tool loop (decision 181 §4).
+            let mut harvest = || {
+                live_provider.harvest_round(metrics);
+                false
+            };
+            drain_events(application, writer, &mut harvest, &mut |_| {})?;
         }
     }
     Ok(false)

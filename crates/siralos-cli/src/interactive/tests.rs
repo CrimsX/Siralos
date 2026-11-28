@@ -3145,6 +3145,8 @@ fn t4_dispatch_same_parse_both_loops_call() {
     for (line, expected) in [
         ("/context", SlashCommand::Context),
         ("/tools", SlashCommand::Tools),
+        ("/cost", SlashCommand::Cost),
+        ("/cost extra", SlashCommand::Prompt("/cost extra")),
         ("/modules", SlashCommand::Modules),
         ("/rebuild", SlashCommand::Rebuild),
         ("/rebuild extra", SlashCommand::Prompt("/rebuild extra")),
@@ -3631,6 +3633,338 @@ fn a_multi_round_tool_turn_accumulates_every_round_of_usage() {
     let _ = remove_dir_all(root);
 }
 
+/// One recorded provider response plus its accounting identity (W5.2).
+///
+/// The body's usage object and the identity's token fields are the TWO
+/// accounting inputs the recorder persists; the reconciliation test asserts
+/// they agree rather than assuming it (the replay provider reports from the
+/// body, so a hand-written record can carry both).
+fn cost_recording(
+    body: &str,
+    input: Option<u64>,
+    output: Option<u64>,
+    cached: Option<u64>,
+) -> siralos_core::determinism::ReplayRecording {
+    use siralos_core::determinism::{
+        ProviderResponseIdentity, ReplayRecording,
+    };
+    ReplayRecording {
+        identity: ProviderResponseIdentity {
+            provider_id: "example-vendor".to_owned(),
+            model: "example/model-a".to_owned(),
+            status: Some(200),
+            body_sha256: siralos_core::identity::sha256_hex(body.as_bytes()),
+            body_bytes: body.len() as u64,
+            observed_at_ms: Some(1000),
+            input_tokens: input,
+            output_tokens: output,
+            cached_tokens: cached,
+        },
+        body: body.to_owned(),
+        request_sha256: None,
+    }
+}
+
+/// A replay workspace whose store serves `recordings` (W5.2 fixtures).
+fn cost_replay_workspace(
+    label: &str,
+    recordings: &[siralos_core::determinism::ReplayRecording],
+) -> PathBuf {
+    let root = temporary_directory(label);
+    write(
+        root.join("siralos.toml"),
+        "[profile]\nname = \"default\"\nprovider = \"example-vendor\"\nmodel = \"example/model-a\"\nprotocol = \"openai-completions\"\nreplay = true\n",
+    )
+    .expect("profile");
+    let store_path = root.join(".siralos").join("replay-store.json");
+    create_dir_all(store_path.parent().expect("parent")).expect("mkdir");
+    siralos_adapters::replay_store::write_replay_store(
+        &store_path,
+        recordings,
+    )
+    .expect("write");
+    root
+}
+
+/// The exact `/cost` bytes for the two-round fixture (13 in, 6 out, no cache).
+const COST_REPORT_13_6: &str = "Session accounting (provider-reported tokens):\n  input  13\n  output 6\n  cached not reported\ntokens, not currency: no pricing table is configured\n";
+
+#[test]
+fn the_cost_report_reaches_stdio_from_the_session_totals() {
+    // W5.2 red-first gate: the SAME two-round turn
+    // `a_multi_round_tool_turn_accumulates_every_round_of_usage` proves at the
+    // composition seam (10/4 then 3/2), driven through the REAL stdio loop.
+    // The stdio frontend drains events through `SiralosApplication`, which
+    // cannot see the provider's take-once usage cell, so this test is also
+    // the accounting regression for that frontend: the numbers must reach
+    // `/cost` from the same accumulator the footer renders.
+    let tool_body = r#"{"choices":[{"message":{"tool_calls":[{"id":"call_1","type":"function","function":{"name":"workspace_list","arguments":"{}"}}]}}],"usage":{"prompt_tokens":10,"completion_tokens":4}}"#;
+    let final_body = r#"{"choices":[{"message":{"content":"final answer"}}],"usage":{"prompt_tokens":3,"completion_tokens":2}}"#;
+    let recs = vec![
+        cost_recording(tool_body, Some(10), Some(4), None),
+        cost_recording(final_body, Some(3), Some(2), None),
+    ];
+    let root = cost_replay_workspace("stdio-cost-report", &recs);
+
+    let output = run("list the workspace\n/cost\n/exit\n", &root, None);
+    assert!(
+        output.contains("Session accounting"),
+        "the /cost report is missing from the stdio output: {output}"
+    );
+    assert!(
+        output.contains("  input  13\n"),
+        "both rounds must reconcile (10 + 3), got: {output}"
+    );
+    assert!(
+        output.contains("  output 6\n"),
+        "both rounds must reconcile (4 + 2), got: {output}"
+    );
+    assert!(
+        output.contains("  cached not reported\n"),
+        "an unreported dimension stays literal, got: {output}"
+    );
+    assert!(
+        !output.contains("unknown command"),
+        "the command must be dispatched, not refused: {output}"
+    );
+    let _ = remove_dir_all(root);
+}
+
+#[test]
+fn a_cost_report_reconciles_with_the_reported_rounds() {
+    // W5.2 acceptance: the report IS the accounting. The fixture declares two
+    // rounds; the provider parses their bodies; the recorder would persist
+    // their identities. All three must agree, and the renderer must print
+    // exactly that total -- never the last round alone.
+    use crate::session_worker::WorkerSession;
+    use siralos_core::determinism::provider_replay::parse_provider_usage_observation;
+
+    let tool_body = r#"{"choices":[{"message":{"tool_calls":[{"id":"call_1","type":"function","function":{"name":"workspace_list","arguments":"{}"}}]}}],"usage":{"prompt_tokens":10,"completion_tokens":4}}"#;
+    let final_body = r#"{"choices":[{"message":{"content":"final answer"}}],"usage":{"prompt_tokens":3,"completion_tokens":2}}"#;
+    let rows =
+        [(tool_body, Some(10), Some(4)), (final_body, Some(3), Some(2))];
+    let recs: Vec<_> = rows
+        .iter()
+        .map(|(body, input, output)| {
+            cost_recording(body, *input, *output, None)
+        })
+        .collect();
+
+    // (1) The declared fixture rows are what the provider's parser sees. The
+    // expected totals are PLAIN ARITHMETIC on those declarations, deliberately
+    // not the product's own accumulator, so this cannot be satisfied by
+    // reusing the code under test.
+    let expected = crate::tui::SessionMetrics {
+        input_tokens: Some(10 + 3),
+        output_tokens: Some(4 + 2),
+        cached_tokens: None,
+        ..crate::tui::SessionMetrics::default()
+    };
+    for (body, input, output) in rows {
+        let observed = parse_provider_usage_observation(body)
+            .expect("a fixture body carries its usage object");
+        assert_eq!(observed.input_tokens, input, "fixture input: {body}");
+        assert_eq!(observed.output_tokens, output, "fixture output: {body}");
+    }
+    // (2) The persisted identities agree with those parsed bodies.
+    for recording in &recs {
+        let parsed = parse_provider_usage_observation(&recording.body)
+            .expect("a fixture body carries its usage object");
+        assert_eq!(recording.identity.input_tokens, parsed.input_tokens);
+        assert_eq!(recording.identity.output_tokens, parsed.output_tokens);
+    }
+
+    let root = cost_replay_workspace("cost-reconcile", &recs);
+    let config = write_test_profile_approval(&root);
+    compose_session(
+        InteractiveOptions {
+            workspace_root: Some(&root),
+            config_path: Some(&config),
+        },
+        |mut session| {
+            session.send_prompt("list the workspace").expect("prompt");
+            while session.poll_event().is_some() {}
+            let metrics = session.status().metrics;
+            assert_eq!(metrics.input_tokens, expected.input_tokens);
+            assert_eq!(metrics.output_tokens, expected.output_tokens);
+            assert_eq!(metrics.cached_tokens, expected.cached_tokens);
+            assert_eq!(
+                super::render_cost_segment(&metrics),
+                COST_REPORT_13_6,
+                "the report must be exactly the reconciled totals"
+            );
+        },
+    )
+    .expect("compose");
+    let _ = remove_dir_all(root);
+}
+
+#[test]
+fn cost_reports_no_usage_without_inventing_a_zero() {
+    let report =
+        super::render_cost_segment(&crate::tui::SessionMetrics::default());
+    assert_eq!(
+        report,
+        "Session accounting: no provider usage observed in this session.\n"
+    );
+    assert!(
+        !report.chars().any(|character| character.is_ascii_digit()),
+        "nothing numeric may appear before a provider reports: {report}"
+    );
+}
+
+#[test]
+fn cost_reports_each_reported_dimension_and_marks_the_rest() {
+    let partial = crate::tui::SessionMetrics {
+        input_tokens: Some(5),
+        ..crate::tui::SessionMetrics::default()
+    };
+    assert_eq!(
+        super::render_cost_segment(&partial),
+        "Session accounting (provider-reported tokens):\n  input  5\n  output not reported\n  cached not reported\ntokens, not currency: no pricing table is configured\n"
+    );
+    // A real zero prints 0; an absent count stays literal.
+    let zero = crate::tui::SessionMetrics {
+        input_tokens: Some(0),
+        cached_tokens: Some(0),
+        ..crate::tui::SessionMetrics::default()
+    };
+    let report = super::render_cost_segment(&zero);
+    assert!(report.contains("  input  0\n"), "{report}");
+    assert!(report.contains("  cached 0\n"), "{report}");
+    assert!(report.contains("  output not reported\n"), "{report}");
+}
+
+#[test]
+fn the_cost_report_is_not_the_projection_estimate() {
+    // Compaction and trimming change what the model sees; the accounting is
+    // what the provider reported. The projection estimate is a different
+    // number and must never appear in this report.
+    let metrics = crate::tui::SessionMetrics {
+        input_tokens: Some(13),
+        output_tokens: Some(6),
+        context_use: Some(crate::tui::ContextUse {
+            estimated_tokens: 999,
+            working_maximum: 1000,
+            blocked: false,
+            stale: false,
+        }),
+        ..crate::tui::SessionMetrics::default()
+    };
+    let report = super::render_cost_segment(&metrics);
+    assert!(
+        !report.contains("999"),
+        "the projection estimate is not accounting: {report}"
+    );
+    assert!(report.contains("  input  13\n"), "{report}");
+}
+
+#[test]
+fn the_cost_report_keeps_exact_numbers_where_the_footer_compacts() {
+    let metrics = crate::tui::SessionMetrics {
+        input_tokens: Some(12_345),
+        output_tokens: Some(6_789),
+        ..crate::tui::SessionMetrics::default()
+    };
+    assert_eq!(
+        metrics.tokens_segment().as_deref(),
+        Some("12.3k/6.8k"),
+        "the footer compacts the same struct"
+    );
+    let report = super::render_cost_segment(&metrics);
+    assert!(report.contains("  input  12345\n"), "{report}");
+    assert!(report.contains("  output 6789\n"), "{report}");
+}
+
+#[test]
+fn a_round_that_reported_nothing_leaves_the_totals_untouched() {
+    // The unreported path at the harvest seam (a failed or usage-less round):
+    // both take-once cells are read, and nothing is added.
+    let provider =
+        SessionProvider::Test(super::model::ScriptedProvider::new(Vec::new()));
+    let mut metrics = crate::tui::SessionMetrics {
+        input_tokens: Some(10),
+        output_tokens: Some(4),
+        ..crate::tui::SessionMetrics::default()
+    };
+    provider.harvest_round(&mut metrics);
+    assert_eq!(metrics.input_tokens, Some(10));
+    assert_eq!(metrics.output_tokens, Some(4));
+    assert_eq!(metrics.cached_tokens, None);
+}
+
+#[test]
+fn a_failed_second_turn_keeps_the_first_rounds_accounting() {
+    // The provider-error path with a REAL provider seam: the replay store
+    // serves one recording, so the second turn fails ("recording exhausted")
+    // and its call clears the take-once cell. The first round's reported
+    // usage must stand -- no reset, and no fabricated round for the failure.
+    let body = r#"{"choices":[{"message":{"content":"first answer"}}],"usage":{"prompt_tokens":10,"completion_tokens":4}}"#;
+    let root = cost_replay_workspace(
+        "cost-failed-turn",
+        &[cost_recording(body, Some(10), Some(4), None)],
+    );
+    let output =
+        run("first question\nsecond question\n/cost\n/exit\n", &root, None);
+    assert!(
+        output.contains("Response failed"),
+        "the second turn must fail, not silently pass: {output}"
+    );
+    assert!(
+        output.contains("  input  10\n"),
+        "the first round stands: {output}"
+    );
+    assert!(
+        output.contains("  output 4\n"),
+        "the first round stands: {output}"
+    );
+    assert!(
+        !output.contains("  input  11\n") && !output.contains("  input  20\n"),
+        "a failed round adds nothing: {output}"
+    );
+    let _ = remove_dir_all(root);
+}
+
+#[test]
+fn the_tui_cost_report_renders_the_same_numbers_as_the_footer() {
+    let root = temporary_directory("tui-cost-report");
+    let mut tui = ScriptedTui::new();
+    {
+        let mut state = tui.state.borrow_mut();
+        state.provider = Some("example-vendor".to_owned());
+        state.model = Some("example/model-a".to_owned());
+        state.metrics = crate::tui::SessionMetrics {
+            input_tokens: Some(12_345),
+            output_tokens: Some(6_789),
+            cached_tokens: Some(1_000),
+            ..crate::tui::SessionMetrics::default()
+        };
+    }
+    let mut ticks = 0usize;
+    let exit = tui.dispatch(&SlashCommand::Cost, &root, &mut ticks);
+    assert!(!exit, "/cost is not an exit");
+    assert_eq!(tui.command(), None, "/cost must not ask the worker");
+    let transcript = tui.transcript();
+    assert!(transcript.contains("  input  12345\n"), "{transcript:?}");
+    assert!(transcript.contains("  output 6789\n"), "{transcript:?}");
+    assert!(transcript.contains("  cached 1000\n"), "{transcript:?}");
+    // The footer renders the same struct and compacts it; the ledger does not.
+    let metrics = tui.state.borrow().metrics.clone();
+    let footer = crate::tui::compose_bottom_row(
+        80,
+        Some("example-vendor"),
+        Some("example/model-a"),
+        &metrics,
+    );
+    let footer_text: String =
+        footer.spans.iter().map(|span| span.content.as_ref()).collect();
+    assert!(
+        footer_text.contains("12.3k/6.8k"),
+        "the footer compacts the same numbers: {footer_text}"
+    );
+    let _ = remove_dir_all(root);
+}
+
 #[test]
 fn session_replay_store_hermetic() {
     use siralos_adapters::replay_store::{
@@ -3848,7 +4182,8 @@ fn slash_command_catalog_lists_provider_model_evolve() {
     assert!(names.contains(&"/undo <id>"));
     assert!(names.contains(&"/undo --last"));
     assert!(names.contains(&"/skill <name> <task>"));
-    assert_eq!(names.len(), 23);
+    assert!(names.contains(&"/cost"));
+    assert_eq!(names.len(), 24);
 }
 
 #[test]
@@ -6890,6 +7225,9 @@ fn dispatch_prompt(
     let mut applied_endpoint = None;
     let mut applied_credential = None;
     let mut authority_revoked = false;
+    // The dispatcher now attributes provider rounds to the session metrics;
+    // this helper drives one approval path, so a local accumulator is enough.
+    let mut metrics = crate::tui::SessionMetrics::default();
     let effective = siralos_core::composition::compose_effective_policy(
         &[],
         &siralos_core::composition::DeclaredProfile::Absent,
@@ -6911,6 +7249,7 @@ fn dispatch_prompt(
         None,
         None,
         live_provider,
+        &mut metrics,
         &mut applied_model,
         &mut applied_model_display_name,
         &mut applied_credential_raw,

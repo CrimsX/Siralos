@@ -12,6 +12,8 @@ pub(super) enum SlashCommand<'a> {
     Context,
     /// `/tools` — no arguments.
     Tools,
+    /// `/cost` — no arguments: this session's provider-reported token use.
+    Cost,
     /// `/modules` - no arguments.
     Modules,
     /// `/rebuild` - re-read and apply declarative module declarations.
@@ -76,6 +78,7 @@ pub fn slash_command_catalog() -> Vec<(&'static str, &'static str)> {
     vec![
         ("/context", "Show context projection"),
         ("/tools", "List available tools"),
+        ("/cost", "Show this session's provider-reported token usage"),
         ("/modules", "List declared modules"),
         ("/rebuild", "Apply declared modules"),
         ("/permissions", "Change workspace Read rules"),
@@ -123,6 +126,7 @@ pub(super) fn parse_slash_command(input: &str) -> SlashCommand<'_> {
     match input {
         "/context" => SlashCommand::Context,
         "/tools" => SlashCommand::Tools,
+        "/cost" => SlashCommand::Cost,
         "/modules" => SlashCommand::Modules,
         "/rebuild" => SlashCommand::Rebuild,
         "/permissions" => SlashCommand::Permissions,

@@ -145,6 +145,7 @@ use display::redacted_credential_token;
 use display::render_answer;
 use display::render_approval_request;
 use display::render_context_segment;
+use display::render_cost_segment;
 use display::render_model_line;
 use display::render_provider_line;
 use display::render_provider_line_display;

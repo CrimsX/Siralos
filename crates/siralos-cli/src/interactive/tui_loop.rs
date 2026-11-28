@@ -11,11 +11,12 @@ use super::{
     is_unknown_slash_command, load_sourced_user_specs,
     load_workspace_profile_write_token, model_listing_diagnostic,
     model_listing_gate, open_model_picker_via_worker, parse_slash_command,
-    relay_suspended_turn, render_answer, render_evolve_lines,
-    render_model_line, render_modules, render_provider_line_display,
-    render_ui_list_text, resolve_workspace_root, safe_alias_for_display,
-    sanitize_for_display, slash_command_catalog, spawn_tui_worker,
-    switch_model_via_worker, transient_status, write_profile_config_at,
+    relay_suspended_turn, render_answer, render_cost_segment,
+    render_evolve_lines, render_model_line, render_modules,
+    render_provider_line_display, render_ui_list_text, resolve_workspace_root,
+    safe_alias_for_display, sanitize_for_display, slash_command_catalog,
+    spawn_tui_worker, switch_model_via_worker, transient_status,
+    write_profile_config_at,
 };
 
 /// Whether the running turn is suspended on trusted input or approval.
@@ -310,6 +311,17 @@ pub(super) fn dispatch_tui_command(
                 Until::Answer,
             )?;
             render_answer(answer, sink)?;
+        }
+        SlashCommand::Cost => {
+            // The frontend mirrors the worker's metrics on every `Ready` —
+            // the same `SessionMetrics` the footer row renders — so the
+            // report comes from that mirror and cannot disagree with it. No
+            // worker round-trip: the value is already here.
+            let rendered = {
+                let guard = state.borrow();
+                render_cost_segment(&guard.metrics)
+            };
+            let _ = sink.write_all(sanitize_for_display(&rendered).as_bytes());
         }
         SlashCommand::Modules => {
             // Display only. A scoped session owns the resolved module record

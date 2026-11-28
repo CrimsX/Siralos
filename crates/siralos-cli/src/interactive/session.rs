@@ -399,11 +399,10 @@ impl<'a> SessionComposition<'a> {
     /// is fabricated when a round reported nothing.
     fn poll_application_event(&mut self) -> Option<ToolLoopEvent> {
         let event = self.application.poll_event()?;
-        let usage = self.live_provider.take_usage_observation();
-        let millis = self.live_provider.take_round_millis();
-        if let Some(usage) = usage {
-            self.session_metrics.accumulate_round(millis, &usage);
-        }
+        // The one harvest definition (`SessionProvider::harvest_round`): the
+        // stdio dispatcher's drain calls the same one, so neither frontend can
+        // lose a round the other counts.
+        self.live_provider.harvest_round(&mut self.session_metrics);
         Some(event)
     }
 }

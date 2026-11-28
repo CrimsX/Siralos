@@ -368,6 +368,43 @@ where
     sanitize_for_display(&out)
 }
 
+/// Render the `/cost` report: this session's provider-reported token totals.
+///
+/// Units are tokens, never currency. No pricing table exists anywhere in the
+/// product — HAR-019 records cost accounting as not committed — so a money
+/// figure would be invented; the closing line states the unit instead of
+/// leaving it ambiguous. `input` is the whole prompt: the provider seam has
+/// already folded an Anthropic reply's cache reads and writes into it.
+///
+/// A dimension the provider never reported prints `not reported`, never a
+/// fabricated zero, and `0` prints only for a real zero (decision 102's rule).
+/// Exact integers, not the footer's `k`/`M` compaction: this is a ledger, the
+/// footer is a glance. The currency note prints only when a number exists that
+/// could be misread as money.
+pub(super) fn render_cost_segment(
+    metrics: &crate::tui::SessionMetrics,
+) -> String {
+    let rows = [
+        ("input", metrics.input_tokens),
+        ("output", metrics.output_tokens),
+        ("cached", metrics.cached_tokens),
+    ];
+    if rows.iter().all(|(_, tokens)| tokens.is_none()) {
+        return "Session accounting: no provider usage observed in this session.\n"
+            .to_owned();
+    }
+    let mut out =
+        String::from("Session accounting (provider-reported tokens):\n");
+    for (label, tokens) in rows {
+        match tokens {
+            Some(tokens) => out.push_str(&format!("  {label:<6} {tokens}\n")),
+            None => out.push_str(&format!("  {label:<6} not reported\n")),
+        }
+    }
+    out.push_str("tokens, not currency: no pricing table is configured\n");
+    out
+}
+
 /// Render the answer one request command received (C2 step 3).
 ///
 /// The wording is the shared bridge's, so a refusal cannot look like success

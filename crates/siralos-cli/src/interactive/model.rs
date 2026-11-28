@@ -356,6 +356,26 @@ impl SessionProvider {
             Self::Test(_) => None,
         }
     }
+
+    /// Attribute one completed provider round to the session metrics.
+    ///
+    /// This is the SINGLE harvest definition: the TUI worker's poll path and
+    /// the stdio dispatcher's drain both call it, so a round is counted the
+    /// same way whichever frontend observed it. Both take-once cells are read
+    /// on every call — the same order the worker path always used — and only a
+    /// reported observation is added: a round that measured wall time but
+    /// reported no usage contributes neither (decision 102's rule, unchanged
+    /// by the extraction).
+    pub(super) fn harvest_round(
+        &self,
+        metrics: &mut crate::tui::SessionMetrics,
+    ) {
+        let usage = self.take_usage_observation();
+        let millis = self.take_round_millis();
+        if let Some(usage) = usage {
+            metrics.accumulate_round(millis, &usage);
+        }
+    }
 }
 
 impl siralos_core::provider::ModelProvider for SessionProvider {
