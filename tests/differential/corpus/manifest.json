@@ -1,7 +1,7 @@
 {
   "schemaVersion": 3,
-  "corpusVersion": 96,
-  "corpusSha256": "840997196eed0d41b82406445b9efc6ba5888b4db71fc072d39173e2396db027",
+  "corpusVersion": 97,
+  "corpusSha256": "7f78179f2fab2b3ca62ec4a0ce1f25f1474643e23b4361d1e5b5cd0fd8cacfdb",
   "scenarios": [
     {
       "file": "capability-doctor-injected.json",
@@ -28,12 +28,12 @@
       "sha256": "d163c153db0e3d27f224818b077620ff3f57ea9bee461cb06bcd14531bc1172e"
     },
     {
-      "file": "cli-session-set.json",
-      "sha256": "12683848ae05215c0a1787d91915f26c9b7f0c81050087f4825fc9d6a12e812c"
+      "file": "cli-session-set.permission-only.json",
+      "sha256": "49f081a5d247d3b5d7d2e8f9cb373085bedd1af07af6d57727232b885196390d"
     },
     {
-      "file": "command-catalog-snapshot.json",
-      "sha256": "1029c31cbbca1d7f9da4fd142b66df32052736e3645642d283c7c35c96818f4c"
+      "file": "command-catalog-snapshot.permission-only.json",
+      "sha256": "5e80f4023af27ed08e650bc524899d6ed8f4107addeaa0f28e26f19947569b19"
     },
     {
       "file": "composition-context-control.frozen-stale.json",
@@ -1172,8 +1172,8 @@
       "sha256": "2ea1a98a35eeb4fa3c19fa24bad4f745b3083814d6eee525e62acedf8a9d9497"
     },
     {
-      "file": "user-config-matrix.json",
-      "sha256": "5c50ed7508faa104a8f186043c0ba076c32f97bd8f3c9470fda5bdaeea94ad7f"
+      "file": "user-config-matrix.permission-only.json",
+      "sha256": "afa0bbe863e54acf8412fae9c51be8073340d2c11916f0e5feceb7451a3db4cf"
     },
     {
       "file": "user-config-symlink.posix.json",

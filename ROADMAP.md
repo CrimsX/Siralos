@@ -864,35 +864,27 @@ later session needs must appear here or in a commit.
    approval prompt are in. Checkpoint undo is a user operation (`/undo`,
    `/undo <id>`, `/undo --last`) restoring `write`/`edit` preimages
    byte-exactly behind an explicit confirmation (corpus v87, thirteen
-   `undo` subjects). `bash` runs the exact approved invocation. On Linux
-   and macOS that is under the pinned Sandbox Runtime (`0.0.70`) where its
-   live canary passes: version-pinned resolution, per-execution offline
-   settings (deny-root-re-allow grants), argv-mode invocation, bounded
-   streams, timeout/cancel kill, and a typed refusal wherever enforcement
-   is unproven. On Windows it runs under the permission-only backend
-   (ADR 0043, decision 183): the approval binds the command bytes, the
-   resolved shell and argv, the working directory, the resolved
-   environment and the limits into one digest; the post-grant recheck
-   refuses if any of them changed; the supervisor kills the child when
-   either stream passes its cap; and every decision is audited under the
-   trusted state directory. No filesystem, network or process-tree
-   isolation is claimed for an approved command, and the unapproved direct
-   path still refuses. Extending that backend to every platform, deleting
-   the runtime, amending the corpus and finishing the claim rewrite are
-   the remaining slices. The runner
+   `undo` subjects). `bash` runs the exact approved invocation on every
+   platform under the permission-only backend (ADR 0043, decision 183):
+   the approval binds the command bytes, the resolved shell and argv, the
+   working directory, the resolved environment and the limits into one
+   digest; the post-grant recheck refuses if any of them changed; the
+   supervisor kills the child when either stream passes its cap; and every
+   decision is audited under the trusted state directory. No filesystem,
+   network or process-tree isolation is claimed for an approved command,
+   and the unapproved direct path still refuses with a typed
+   `sandbox_unavailable`. The pinned Sandbox Runtime, its probe and canary,
+   its CI provisioning and the `sandbox.backend` configuration key were
+   deleted in corpus v97; the Phase 2b offline wasm proof is withdrawn with
+   a dated record. The runner
    mapping is pinned by four `bash-executes` corpus subjects (stub
    backend, v88, `platforms: ["*"]` because the stub runner is
-   host-injected and platform-independent); live enforcement rows
-   (grandchild reaping, timeout/cancel kill, loopback denial,
-   allowlist env, closed stdin, workdir confinement) are
-   `#[ignore]`d Unix tests that demand selection (`--ignored` under
-   `SIRALOS_PROVE_SRT=1`) so an unrun check is never a green pass,
-   and CI now installs the pinned runtime (registry integrity digest
-   echoed) and runs the rows on the Linux gate and the macOS
-   platform job, each proven row printing `PROVEN <row>
-platform=<os> srt@0.0.70=<version>` — first pressing pending
-   until those jobs execute. What stays closed: file deletion (D5, no
-   delete tool), private run directories, Git inspection, and
+   host-injected and platform-independent); real-spawn coverage —
+   stdout and stderr cap kills, timeout and cancel kill, stdin EOF, the
+   exact bound environment, the approved working directory, and one audit
+   record per decision — runs as ordinary tests on this host, so an unrun
+   check is still never a green pass. What stays closed: file deletion (D5,
+   no delete tool), private run directories, Git inspection, and
    Godot surfaces. Corpus v88 (350 scenarios) pins the new behavior
    with candidate-authored `default-tools`, `ui-components`, and `undo` expectation records and a
    printed audit; no frozen record was edited.
@@ -1444,8 +1436,9 @@ locate work and evidence.
 3. **Scoped Edit and controlled builds** (Phases 2a and 2b). Prove the Windows
    scoped mutation effect before enabling Edit. Resume the selected live
    Linux build proof when that verification is available. Host file
-   permissions govern Host tools. Commands and builds require an enforcing
-   backend with verified limits on the claimed platform. The owner parked
+   permissions govern Host tools. Commands require a prepared, digest-bound
+   approval; there is no enforcing backend and no confinement claim behind it
+   (ADR 0043). The owner parked
    production Windows scoped Edit at the recorded Windows full gate (1,773
    total Rust tests passed, 4 ignored, 304/304 applicable differential) and moved
    independent package and known-good module recovery evidence forward in
@@ -2784,6 +2777,12 @@ Applies: deny `src/private.txt`, recheck it while `src/` allows Read, then deny
 read), and `src/public.txt` remained denied. The regression
 `rechecking_a_child_before_denying_its_parent_stays_inherited` fails on the
 previous composition and passes here.
+
+> **Withdrawn 2026-11-28 (ADR 0043 slice (c)).** The Sandbox Runtime and this
+> proof were deleted together: the test no longer exists in this tree, the
+> runtime is gone, and the proof was never executed from this tree — its live
+> result was always `unknown`. The record below is kept as history; the dated
+> withdrawal note lives in `tests/domain-conformance/README.md`.
 
 Implemented the Phase 2b developer-only Linux x86-64 build proof. The opt-in
 `live_phase_2b_linux_build_proof` test stages the guest source, `Cargo.lock`,

@@ -85,7 +85,7 @@ import {
   validateUndoResult,
 } from "./workspace-ops.mjs";
 
-function validateCompletedResult(record, label) {
+function validateCompletedResult(record, label, options = {}) {
   if (!isObject(record.result)) {
     throw new Error(`${label}.result must be an object`);
   }
@@ -200,7 +200,9 @@ function validateCompletedResult(record, label) {
     return;
   }
   if (record.subject === "user-config") {
-    validateUserConfigResult(record, label);
+    // Only this subject has a shape that the freeze amendment changed; every
+    // other branch validates one shape for both sides of the compare.
+    validateUserConfigResult(record, label, options);
     return;
   }
   if (
@@ -682,22 +684,30 @@ function validateCompletedResult(record, label) {
   }
 }
 
-/** Validate one semantic outcome record and return it unchanged. */
-export function validateOutcomeRecord(record, source, expectedScenario = undefined) {
+/**
+ * Validate one semantic outcome record and return it unchanged.
+ *
+ * `options.historical` selects the shape of evidence that predates the corpus
+ * amendment which bounds the shape (currently only the frozen oracle's
+ * user-config records); candidate output and post-freeze expectations are
+ * always validated in the current shape.
+ */
+export function validateOutcomeRecord(record, source, expectedScenario = undefined, options = {}) {
   const label = `${source} record`;
   if (!isObject(record)) {
     throw new Error(`malformed ${label}: expected an object`);
   }
   // Retired subjects stay parseable here so the frozen oracle bundle —
-  // which keeps every retired record byte-identical — still loads. They
-  // can never execute: the corpus contract (ALLOWED_SUBJECTS) no longer
-  // admits them, and the retirement list binds each absence by digest.
-  // Keep both sets in step: removing a subject from ALLOWED_SUBJECTS
-  // without retiring it fails the orphan-frozen gate instead. The
+  // which keeps every retired record byte-identical — still loads. A
+  // retired subject is not necessarily a gone subject: retiring one
+  // scenario of a live subject (ADR 0043 slice (c)) puts that subject in
+  // this set while successor scenarios keep exercising it. The retirement
+  // list binds each retired record's absence by digest, and the
   // retired-subject binding check in check-supersessions.mjs fails the
-  // gate when this set diverges from the digest-bound list: do not
-  // extend this set by hand.
+  // gate when this set diverges from the digest-bound list: do not extend
+  // this set by hand.
   const RETIRED_SUBJECTS = new Set([
+    "command-catalog",
     "godot-scene-resolve",
     "godot-discovery",
     "godot-knowledge",
@@ -707,6 +717,8 @@ export function validateOutcomeRecord(record, source, expectedScenario = undefin
     "godot-mutation-prepare",
     "godot-develop-plan",
     "knowledge-revisions",
+    "cli-session",
+    "user-config",
   ]);
   if (
     typeof record.subject !== "string" ||
@@ -726,7 +738,7 @@ export function validateOutcomeRecord(record, source, expectedScenario = undefin
   }
   if (record.outcome === SCENARIO_OUTCOME.COMPLETED) {
     assertExactKeys(record, ["scenarioId", "subject", "outcome", "result"], label);
-    validateCompletedResult(record, label);
+    validateCompletedResult(record, label, options);
   } else {
     assertExactKeys(record, ["scenarioId", "subject", "outcome", "error"], label);
     validateCategory(record.error, label);
@@ -750,7 +762,7 @@ export function canonicalRecordDocument(records) {
 }
 
 /** Parse a bounded runner-protocol document and validate every record. */
-export function parseCanonicalRecordDocument(text, source) {
+export function parseCanonicalRecordDocument(text, source, options = {}) {
   if (Buffer.byteLength(text, "utf8") > CONTRACT_LIMITS.recordsBytes) {
     throw new Error(`${source} record file exceeds the harness byte bound`);
   }
@@ -779,7 +791,7 @@ export function parseCanonicalRecordDocument(text, source) {
     throw new Error(`${source} record file is not exact canonical JSON with one trailing newline`);
   }
   for (const record of document.records) {
-    validateOutcomeRecord(record, source);
+    validateOutcomeRecord(record, source, undefined, options);
   }
   return document.records;
 }

@@ -116,7 +116,7 @@ fn setup_user_config_case(
 fn user_config_content(mode: &str) -> Option<String> {
     let content = match mode {
         "full" => json!({
-            "sandbox": { "profile": "develop-offline", "backend": "anthropic-runtime" },
+            "sandbox": { "profile": "develop-offline" },
             "godot": {
                 "activeInstallation": "stable",
                 "discoverOnPath": false,
@@ -133,7 +133,9 @@ fn user_config_content(mode: &str) -> Option<String> {
         "unknown-top" => json!({ "permissions": {} }).to_string(),
         "unknown-nested" => json!({ "sandbox": { "credential": "secret" } }).to_string(),
         "invalid-profile" => json!({ "sandbox": { "profile": "full-access" } }).to_string(),
-        "invalid-backend" => json!({ "sandbox": { "backend": "docker" } }).to_string(),
+        // ADR 0043 slice (c): the schema has no backend branch, so the
+        // retired selection key is refused as an unknown nested field.
+        "invalid-backend" => json!({ "sandbox": { "backend": "auto" } }).to_string(),
         "invalid-edition" => json!({
             "godot": { "installations": { "stable": { "path": "/opt/godot", "editionHint": "mono" } } }
         }).to_string(),
@@ -203,7 +205,6 @@ fn user_config_value(config: &siralos_adapters::config::UserConfig) -> Value {
     json!({
         "sandbox": {
             "profile": config.sandbox.profile.as_str(),
-            "backend": config.sandbox.backend.as_str(),
         },
         "godot": {
             "activeInstallation": config.godot.active_installation,

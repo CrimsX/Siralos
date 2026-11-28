@@ -1,5 +1,5 @@
 {
-  "id": "cli-session-set",
+  "id": "cli-session-set.permission-only",
   "subject": "cli-session",
   "platforms": ["*"],
   "parity": "required",

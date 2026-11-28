@@ -687,10 +687,13 @@ pub fn config_schema_summary() -> Value {
     json!([
         {
             "name": "sandbox",
-            "description": "Session sandbox profile and backend selection.",
+            // ADR 0043 slice (c) deleted the enforcing backend, so there is
+            // no per-backend selection to advertise: the key list is the
+            // profile alone, and a configuration that names a backend is
+            // refused as an unknown field (see the adapters' config parser).
+            "description": "Session sandbox profile selection.",
             "keys": [
-                { "name": "profile", "description": "Session sandbox profile.", "allowed": ["inspect", "develop-offline"], "shape": "string" },
-                { "name": "backend", "description": "Sandbox backend selection.", "allowed": ["auto", "anthropic-runtime"], "shape": "string" }
+                { "name": "profile", "description": "Session sandbox profile.", "allowed": ["inspect", "develop-offline"], "shape": "string" }
             ]
         },
         {

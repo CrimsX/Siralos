@@ -6,11 +6,17 @@
 //! (command, limits, outcome). Core launches nothing — spawning a
 //! child is forbidden here by the architecture check — so only an
 //! adapter implements [`SandboxBackend`]. A skipped or failed live probe is
-//! never availability: [`SandboxAvailability::Available`] is
-//! constructed only from a passing [`probe`](SandboxBackend::probe), and
-//! a backend that runs approved commands without OS isolation reports
-//! [`SandboxAvailability::PermissionOnly`] instead of an enforcement
-//! report it cannot prove.
+//! never availability, and a backend that runs approved commands without
+//! OS isolation reports [`SandboxAvailability::PermissionOnly`] instead of
+//! an enforcement report it cannot prove.
+//!
+//! ADR 0043 slice (c) deleted the enforcing backend, so every production
+//! backend reports [`SandboxAvailability::PermissionOnly`] or
+//! [`SandboxAvailability::Unavailable`]. [`SandboxAvailability::Available`]
+//! and [`SandboxEnforcement`] survive for the one caller that still
+//! constructs them: the differential harness's scripted backend, which
+//! pins the runner mapping without spawning anything. No product code
+//! claims enforcement any more.
 
 use std::path::PathBuf;
 
@@ -139,11 +145,14 @@ impl PermissionOnlyReport {
 ///
 /// Three states, each honest:
 ///
-/// - [`SandboxAvailability::Available`] - an enforcing backend's live
-///   probe proved every isolation item;
+/// - [`SandboxAvailability::Available`] - a live probe proved every
+///   isolation item. No production backend reports it since ADR 0043
+///   slice (c) deleted the enforcing backend; the differential harness's
+///   scripted backend constructs it to pin the runner mapping.
 /// - [`SandboxAvailability::PermissionOnly`] - the backend runs an
 ///   approved invocation with the launching account's access and
-///   claims no isolation;
+///   claims no isolation. This is the only executing state in the
+///   product.
 /// - [`SandboxAvailability::Unavailable`] - execution is refused
 ///   without spawning anything.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -174,8 +183,9 @@ pub struct SandboxCommand {
 }
 
 /// Execution bounds. Cancellation arrives separately through the
-/// signal; the timeout kills the supervised child when it wins (and,
-/// under an enforcing backend, its tree).
+/// signal; the timeout kills the supervised child when it wins, and the
+/// direct shell child is all that is guaranteed to die (no process-tree
+/// confinement is claimed).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SandboxLimits {
     /// Wall-clock timeout in milliseconds; expiry kills the child.

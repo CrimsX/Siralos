@@ -4,12 +4,13 @@
 //! configuration: the live probe reports that this type cannot express
 //! the required enforcement on this host, and `execute` re-checks the
 //! probe before it would spawn anything, refusing without a child
-//! process. The enforcing backend and the permission-only backend are
-//! the paths that run approved commands. No `Command::spawn` exists in
-//! this module. This module also owns the pure execution contracts the
-//! tool shares: the explicit environment allowlist builder (never the
-//! parent environment verbatim) and bounded stream truncation with
-//! explicit flags.
+//! process. Since ADR 0043 slice (c) the permission-only backend is the
+//! only path that runs an approved command; this type answers the direct
+//! callers that construct it (`BashTool::new`) and never spawns. No
+//! `Command::spawn` exists in this module. This module also owns the pure
+//! execution contracts the tool shares: the explicit environment allowlist
+//! builder (never the parent environment verbatim) and bounded stream
+//! truncation with explicit flags.
 
 use siralos_core::provider::CancellationSignal;
 use siralos_core::runtime::sandbox::{
@@ -57,9 +58,9 @@ fn env_name_eq(left: &str, right: &str) -> bool {
 /// Whether one name belongs to the plan environment vocabulary: a kept
 /// parent name or a fixed Siralos value.
 ///
-/// The enforcing backend uses this to refuse a direct SandboxCommand
-/// whose environment was not allowlist-built, so the credential
-/// allowlist cannot be bypassed below the plan builder.
+/// The permission-only backend uses this to refuse a direct
+/// SandboxCommand whose environment was not allowlist-built, so the
+/// credential allowlist cannot be bypassed below the plan builder.
 #[must_use]
 pub fn is_plan_env_name(name: &str) -> bool {
     SANDBOX_KEPT_ENV.iter().any(|kept| env_name_eq(kept, name))

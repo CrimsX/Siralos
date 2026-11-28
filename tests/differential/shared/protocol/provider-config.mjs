@@ -193,13 +193,29 @@ function validateUserConfigDiagnostics(diagnostics, label) {
   }
 }
 
-function validateUserConfigValue(config, label) {
+/**
+ * Validate one resolved user configuration in its declared shape.
+ *
+ * ADR 0043 slice (c) deleted the execution-backend selection, so the live shape
+ * carries `profile` only and the retired `backend` key is refused as an
+ * unknown field (the corpus pins that refusal). The frozen TypeScript oracle is
+ * immutable historical evidence and still records the retired key, so
+ * oracle-side validation passes `historical: true` to admit exactly the
+ * historical shape. Both shapes are asserted exactly: a candidate record that
+ * reintroduced `backend` is malformed, and a frozen record that dropped it
+ * could not have come from the oracle it is bound to.
+ */
+function validateUserConfigValue(config, label, { historical = false } = {}) {
   assertExactKeys(config, ["sandbox", "godot", "quality", "references"], label);
-  assertExactKeys(config.sandbox, ["profile", "backend"], `${label}.sandbox`);
-  if (
-    !["inspect", "develop-offline"].includes(config.sandbox.profile) ||
-    !["auto", "anthropic-runtime"].includes(config.sandbox.backend)
-  ) {
+  assertExactKeys(
+    config.sandbox,
+    historical ? ["backend", "profile"] : ["profile"],
+    `${label}.sandbox`,
+  );
+  if (!["inspect", "develop-offline"].includes(config.sandbox.profile)) {
+    throw new Error(`${label}.sandbox is invalid`);
+  }
+  if (historical && !["auto", "anthropic-runtime"].includes(config.sandbox.backend)) {
     throw new Error(`${label}.sandbox is invalid`);
   }
   assertExactKeys(
@@ -271,7 +287,7 @@ function validateUserConfigValue(config, label) {
   }
 }
 
-function validateUserConfigResult(record, label) {
+function validateUserConfigResult(record, label, options = {}) {
   assertExactKeys(record.result, ["cases"], `${label}.result`);
   if (!Array.isArray(record.result.cases) || record.result.cases.length > 64) {
     throw new Error(`${label}.result.cases must be a bounded array`);
@@ -287,7 +303,7 @@ function validateUserConfigResult(record, label) {
         ["status", "config", "reviewProviderId", "referenceConfigError", "diagnostics"],
         caseLabel,
       );
-      validateUserConfigValue(entry.config, `${caseLabel}.config`);
+      validateUserConfigValue(entry.config, `${caseLabel}.config`, options);
       if (entry.reviewProviderId !== "deterministic-fake") {
         throw new Error(`${caseLabel}.reviewProviderId is invalid`);
       }

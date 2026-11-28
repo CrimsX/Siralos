@@ -10,13 +10,16 @@ supersedes: []
 
 Status: accepted
 
-> **Status note (2026-11-28).** The sandbox decision in this ADR is superseded by
-> [ADR 0043](0043-permission-only-command-execution.md): the Sandbox Runtime is
-> being retired in favour of permission-only execution. What survives is the
-> capability model, the pure permission evaluator, the core/adapter boundary and
-> the environment allowlist. What is retired is this ADR's choice of the runtime
-> as the first backend, its live-conformance gate, and its
-> fail-closed-on-unavailable rule.
+> **Status note (2026-11-28, revised the same day when slice (c) landed).** The
+> sandbox decision in this ADR is superseded by
+> [ADR 0043](0043-permission-only-command-execution.md): the Sandbox Runtime was
+> **retired and deleted** (ADR 0043 slice (c), 2026-11-28), and command execution
+> is permission-only on every platform. What survives is the capability model,
+> the pure permission evaluator, the core/adapter boundary and the environment
+> allowlist. What is retired is this ADR's choice of the runtime as the first
+> backend, its live-conformance gate, and its fail-closed-on-unavailable rule;
+> nothing in this record authorizes an enforcing backend today, because none
+> exists.
 
 ## Context
 

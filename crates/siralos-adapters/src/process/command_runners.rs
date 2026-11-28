@@ -1,9 +1,12 @@
 //! Command runner adapters (Stage 3R R13.1).
 //!
-//! Mirrors the TypeScript reference command-runner surface: the pinned
-//! sandbox runtime cannot bind node-script or npm-script execution to the
-//! approved bytes, so both runners report truthful unavailability and
-//! never launch a process. Status display reads [`is_available`];
+//! Mirrors the TypeScript reference command-runner surface: neither
+//! runner can bind node-script or npm-script execution to the approved
+//! bytes, so both report truthful unavailability and never launch a
+//! process. That was a ported-parity decision in the TypeScript era and it
+//! survives the Sandbox Runtime's deletion (ADR 0043 slice c): the pinned
+//! refusals are unchanged. Status display reads
+//! [`node_script_is_available`] and [`npm_script_is_available`];
 //! preparation refuses before any effect.
 
 /// The node-script runner definition id.

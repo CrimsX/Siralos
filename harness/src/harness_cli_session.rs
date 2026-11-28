@@ -172,7 +172,6 @@ fn format_help() -> String {
         "  /status            Show provider, session, and workspace status",
         "  /clear             Clear the terminal (conversation is kept)",
         "  /tools             List the available tools",
-        "  /sandbox           Show the sandbox backend status",
         "  /permissions       Show capability rules",
         "  /commands          Show command runners and command status",
         "  /cancel            Cancel the running command",
@@ -250,10 +249,6 @@ fn node_platform() -> &'static str {
     } else {
         "linux"
     }
-}
-
-fn sandbox_platform() -> &'static str {
-    std::env::consts::OS
 }
 
 fn format_godot_summary() -> String {
@@ -376,17 +371,6 @@ fn format_review_running() -> String {
 
 fn format_review_failed() -> String {
     "Independent review failed: No eligible development change exists; start a /develop workflow and apply an approved change set first.".to_owned()
-}
-
-fn format_sandbox_checking() -> String {
-    "Checking sandbox\u{2026}\n".to_owned()
-}
-
-fn format_sandbox_status() -> String {
-    let p = sandbox_platform();
-    format!(
-        "Profile: inspect\nBackend: anthropic-runtime\nPlatform: {p}\nState: setup-required\nVersion: 0.0.71\nFilesystem read restriction: no\nFilesystem write restriction: no\nNetwork restriction: no\nProcess-tree restriction: no\nViolation reporting: no\nNetwork: denied\nEnvironment: minimal\nSetup: Windows sandbox needs a one-time install (one UAC prompt):\n  npx sandbox-runtime windows-install\n  \u{2014} or call installWindowsSandbox(), or run `srt-win.exe install` directly.\nNo logout is needed: the WFP filter keys on the dedicated `srt-sandbox` user's SID, so your network is unaffected.\nWarning: the native Windows backend is alpha; do not treat it as secure until Siralos conformance passes.\n"
-    )
 }
 
 fn format_permissions() -> String {
@@ -678,10 +662,10 @@ fn run_session_lines(
                         capture.write(&format_review_running());
                         capture.write(&format_review_failed());
                     }
-                    "sandbox" => {
-                        capture.write(&format_sandbox_checking());
-                        capture.write(&format_sandbox_status());
-                    }
+                    // No "sandbox" arm: ADR 0043 slice (c) removed the
+                    // command from the replay vocabulary, so parse_input
+                    // reports it as unknown before dispatch, and the frozen
+                    // sandbox renderers went with it.
                     "permissions" => {
                         capture.write(&format_permissions());
                     }
@@ -930,6 +914,10 @@ fn system_commands_unavailable_case() -> Result<Value, HarnessError> {
     let capture = with_temp_workspace(|root, cfg| {
         run_session_lines(
             vec![
+                // ADR 0043 slice (c) retired the only backend, so /sandbox is
+                // no longer part of the replay vocabulary: this input now
+                // records the unknown-command path where the status block used
+                // to render. The pinned record is amended in slice (d).
                 "/sandbox".to_owned(),
                 "/permissions".to_owned(),
                 "/git-status".to_owned(),

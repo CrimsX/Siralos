@@ -14,11 +14,6 @@
           "type": "string",
           "enum": ["inspect", "develop-offline"],
           "description": "Session sandbox profile. Defaults to inspect."
-        },
-        "backend": {
-          "type": "string",
-          "enum": ["auto", "anthropic-runtime"],
-          "description": "Sandbox backend selection. Defaults to auto."
         }
       }
     },

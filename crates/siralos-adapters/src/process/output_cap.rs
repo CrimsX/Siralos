@@ -8,9 +8,9 @@
 //! child. A success status can therefore never coexist with a truncated
 //! stream, and no byte past the cap is retained.
 //!
-//! The module is portable. The Unix enforcing backend uses it for the
-//! real launch path; the adversarial tests spawn a real child on every
-//! platform and prove the child is terminated, not merely unread.
+//! The module is portable. The permission-only backend uses it for the
+//! real launch path on every platform; the adversarial tests spawn a
+//! real child and prove the child is terminated, not merely unread.
 //!
 //! The bounded readers run on detached threads: a grandchild that
 //! inherits a pipe write end can keep it open after the child is reaped,

@@ -4,12 +4,12 @@
 //! non-Git workspaces stay fully valid, Git never broadens the
 //! workspace root, and no Git mutation surface exists (add, commit,
 //! reset, restore, checkout, clean, stash, branch, worktree, remote,
-//! hooks, config mutation are all absent). Git processes may only
-//! execute inside an enforcing sandbox boundary; until the Rust
-//! candidate has that boundary, inspection reports typed unavailable
-//! and Git is never spawned. Core carries only the typed result/error
-//! contract; process execution belongs to adapters behind the
-//! enforcing boundary.
+//! hooks, config mutation are all absent). Git inspection needs
+//! Siralos-owned private run directories, and this build does not
+//! create them, so inspection reports typed unavailable and Git is
+//! never spawned; no enforcing backend remains to spawn it inside
+//! (ADR 0043 slice (c)). Core carries only the typed result/error
+//! contract; process execution belongs to adapters.
 
 /// Canonical Git inspection error codes (reference `GitError` codes).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -74,7 +74,7 @@ mod tests {
     fn unavailable_disposition_is_typed_and_fail_closed() {
         let disposition = GitInspectionDisposition::Unavailable {
             code: GitErrorCode::GitUnavailable,
-            reason: "no enforcing process boundary",
+            reason: "Git inspection requires Siralos-owned private run directories",
         };
         assert!(disposition.is_unavailable());
         assert_eq!(disposition, disposition.clone());

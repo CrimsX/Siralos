@@ -75,13 +75,14 @@ What that buys you:
   ([ADR 0036](docs/adr/0036-lean-product-composition-and-extension-model.md)).
 - **Not a state owner.** Task state is host-owned; model completion is a request
   the host evaluates against its own acceptance evidence.
-- **Not an OS sandbox on Windows.** The architecture checks in this repository
-  are developer guardrails, not a process boundary. Approved `bash` commands do
-  run: on Linux and macOS under the pinned Sandbox Runtime where its live canary
-  passes, and on Windows under a permission-only backend that executes the exact
+- **Not an OS sandbox.** The architecture checks in this repository are
+  developer guardrails, not a process boundary. Approved `bash` commands do run,
+  on every platform under a permission-only backend that executes the exact
   approved invocation with the launching account's filesystem and network access
-  and claims no filesystem, network, or process-tree isolation. Effects whose
-  security boundary is not mechanically enforced still report `unavailable`.
+  and claims no filesystem, network, or process-tree isolation; the confining
+  backend and its pinned runtime were deleted (ADR 0043, slice (c)). Effects
+  whose security boundary is not mechanically enforced still report
+  `unavailable`.
   [SECURITY.md](SECURITY.md) records the current and future boundaries.
 - **Not a general desktop application.** The terminal remains the default
   frontend and the only cross-platform UI. On Windows, the opt-in built-in
@@ -315,8 +316,8 @@ written before this block existed still loads; a workspace that now declares a
 build recomputes as version 2 and reports the lock stale until it is
 regenerated ([ADR 0042](docs/adr/0042-declared-build-identity-and-lock-v2.md)).
 The check establishes integrity over declared bytes, not OS-enforced build
-control: Windows command execution is permission-only, so the preflight is an
-integrity check rather than a sandbox.
+control: command execution is permission-only on every platform, so the
+preflight is an integrity check rather than a sandbox.
 
 `/rebuild` applies module declarations only. It never re-applies `[profile]`,
 never edits `siralos.toml`, and never writes `siralos.lock`. Lock files, when
@@ -341,10 +342,10 @@ startup notice; move that selection to `[modules.<id>]`.
 
 Effects that cannot be enforced are reported as a typed `unavailable` before
 execution, approval, or cleanup — never after. Approved `write`/`edit`
-mutations create their checkpoint automatically first. The Windows `bash`
-backend is the deliberate exception: it is reported as permission-only, runs
-only an approved invocation, and claims no isolation. The closed surfaces are
-listed in [ARCHITECTURE.md](ARCHITECTURE.md) and [SECURITY.md](SECURITY.md).
+mutations create their checkpoint automatically first. The `bash` backend is
+the deliberate exception: on every platform it is reported as permission-only,
+runs only an approved invocation, and claims no isolation. The closed surfaces
+are listed in [ARCHITECTURE.md](ARCHITECTURE.md) and [SECURITY.md](SECURITY.md).
 
 ## Optional Godot support
 
@@ -464,9 +465,9 @@ and the [project context](docs/development/PROJECT_CONTEXT.md) first.
 
 The model cannot grant itself authority. Effects are host-controlled, approvals
 bind only to exact prepared operations, and missing enforcement fails closed.
-On Windows, approved command execution is explicitly permission-only: it runs
-with the launching account's access and no isolation is claimed, and the
-unapproved path refuses. Repository content, provider output, and tool output
+Approved command execution is explicitly permission-only on every platform: it
+runs with the launching account's filesystem and network access, no isolation is
+claimed, and the unapproved path refuses. Repository content, provider output, and tool output
 are untrusted data, not policy. Read [SECURITY.md](SECURITY.md) before changing an authority or process
 boundary, or before reporting a vulnerability.
 

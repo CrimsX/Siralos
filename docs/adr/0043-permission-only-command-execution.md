@@ -42,12 +42,13 @@ refused on the only platform the project ships to.
 The owner directed the alternative that the harness-simplification audit had
 already described: permission-only execution. Its price is the audit's own
 sentence - approved programs run with the launching account's OS access, and
-the product must not claim isolation for them. Slices a1, a2 and b are
+the product must not claim isolation for them. Slices a1, a2, b and c are
 implemented: the plan binding, the post-grant recheck, the environment
-binding, the killing caps, the approval audit, and the permission-only
-backend that runs approved `bash` commands on Windows. The runtime itself is
-still present and still gates `bash` on Linux and macOS, so this record
-remains the contract the remaining slices must satisfy.
+binding, the killing caps, the approval audit, the permission-only backend, and
+the deletion of the enforcing backend, its pinned runtime, its provisioning and
+its live rows. The permission-only backend is now selected on every platform,
+and the corpus amendment that re-authors the three superseded records is slice
+(d), recorded in §6.
 
 ## Decision
 
@@ -110,18 +111,69 @@ it to be.
 
 ### 6. What has changed and what has not
 
-Slice (b) is implemented. On Windows the prepared, approved `bash` path runs
-through the permission-only backend, while the legacy direct (unapproved) path
-still returns its typed refusal and the host rule for `process.execute`
-remains `Ask`. The post-grant recheck still runs before every launch. On Linux
-and macOS the Sandbox Runtime still gates `bash` behind its live canary, and a
-configuration where it cannot prove enforcement still takes the host refusal.
-The runtime, its provisioning and its evidence remain until phase (c); the
-corpus subjects were not amended by slice (b) because the harness builds the
-tools directly rather than through session selection. No document may claim
-that an approved command is isolated, and no document may claim that it is
-unconstrained either: on Windows it is permission-only, with the launching
-account's access and no filesystem, network, or process-tree isolation.
+**Slice (c) landed (2026-11-28).** The Anthropic Sandbox Runtime is deleted: the
+enforcing backend module (`mod`, resolution, settings, run, canary, tests), its
+declaration and exports, the pinned distribution and version (`0.0.70`), the
+`srt` binary name, the `SRT_DEBUG` handling, the settings builder, the version
+reader, the `PATH` resolver and the `SIRALOS_PROVE_SRT` live rows are gone,
+along with the CI provisioning in both platform jobs and the `phase2b_live`
+workflow input. The Phase 2b offline wasm build proof is withdrawn with a dated
+record, not deleted quietly. Selection collapses: **every platform** now selects
+the permission-only backend, so it is the only executing path in production.
+`SandboxAvailability::Available` and `SandboxEnforcement` survive, unused by
+any product backend, because the differential harness constructs the scripted
+backend directly and pins the runner mapping through it; the permission-only and
+unavailable states are what the product reports. The host refusal
+(`HostSandboxBackend`) also survives: `BashTool::new` still constructs it, and
+the corpus pins that typed `sandbox_unavailable` refusal byte-exactly. The
+trusted configuration lost its `sandbox.backend` key and schema branch, and the
+harness's frozen `/sandbox` transcript entry is removed.
+
+**What remains for slice (d) — the corpus amendment.** Three pinned scenarios
+still record the deleted vocabulary, and slice (c) could not touch them: the
+corpus and its evidence must stay byte-identical. Measured on this working tree
+by running the harness per scenario and comparing against the assembled
+reference set (frozen oracle minus supersessions, plus the post-freeze
+expectations and the supersession replacements), **306 of 309 required
+applicable scenarios match**. The three deviations and their exact shape:
+
+- `user-config-matrix`: `config.sandbox.backend` is absent in five cases
+  ("auto" four times, "anthropic-runtime" once).
+- `command-catalog-snapshot`: 51 entries become 50, the entries after
+  `/tools` shift, and the catalog revision digest changes.
+- `cli-session-set`: `catalogParse` 51 → 50, the frozen help text loses the
+  `/sandbox` line, and the `system-commands-unavailable` case drops from ten
+  writes to nine because `/sandbox` now renders "Unknown command".
+
+Slice (d) must therefore amend **two** things, not one. First, the three
+candidate-authored supersession records in
+`tests/differential/evidence/post-freeze/supersessions.json`. Second — and this
+is the part that cannot be deferred to a record edit — the shared protocol
+validator `tests/differential/shared/protocol/provider-config.mjs`, which
+asserts that a user-config record's `sandbox` object has exactly the keys
+`["profile", "backend"]` and that `backend` is one of `auto` /
+`anthropic-runtime`. While it still demands the removed key,
+`npm run check:differential` would stop at protocol validation with exit 2 (a
+harness error) rather than exit 1 (a deviation), because the validator checks
+the candidate record before the comparison runs. A reviewed amendment that the
+harness builder runs on a host where process spawning works must re-author the
+records, narrow that validator, and re-run the pinned differential to a printed
+audit. One further record is pinned but **does not deviate**: `default-tools.bash-unavailable`
+carries the direct-path refusal text, which still reads "No enforcing backend is
+pinned in this repository (ADR 0038 §2)". That sentence is true again — no
+enforcing backend is pinned — so the record needs no amendment; a wording pass
+that retires the ADR 0038 cross-reference belongs with slice (d) if it is ever
+taken. No frozen record was edited by slice (c).
+
+Earlier slices: (b) made the prepared, approved `bash` path run through the
+permission-only backend on Windows while the legacy direct (unapproved) path
+keeps its typed refusal and the host rule for `process.execute` remains `Ask`;
+the post-grant recheck still runs before every launch.
+
+No document may claim that an approved command is isolated, and no document may
+claim that it is unconstrained either: on every platform it is permission-only,
+with the launching account's filesystem and network access and no filesystem,
+network, or process-tree isolation.
 
 ## Consequences
 

@@ -1,5 +1,5 @@
 {
-  "id": "command-catalog-snapshot",
+  "id": "command-catalog-snapshot.permission-only",
   "subject": "command-catalog",
   "platforms": ["*"],
   "parity": "required",

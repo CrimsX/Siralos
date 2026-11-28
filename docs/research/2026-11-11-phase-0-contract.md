@@ -104,7 +104,12 @@ The first build target and terminal UI are implementation choices for this
 plan. The platform matrix describes source behavior and target scope.
 
 [Permission and explorer requirements](2026-11-04-overhaul-phases.md#L249),
-[current execution backend](../../crates/siralos-adapters/src/process/enforcing_backend/mod.rs).
+the current execution backend (which was
+`crates/siralos-adapters/src/process/permission_backend.rs`'s predecessor under
+`crates/siralos-adapters/src/process/` when this plan was written;
+**deleted 2026-11-28** by ADR 0043 slice (c), so the path no longer resolves — the
+permission-only backend under `crates/siralos-adapters/src/process/permission_backend.rs` is what
+runs approved commands now).
 
 ## Fixed baseline workload
 

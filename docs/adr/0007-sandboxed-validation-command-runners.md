@@ -10,6 +10,21 @@ supersedes: []
 
 Status: accepted
 
+> **Status note (2026-11-28 — ADR 0043 slice (c), decision 183).** Two parts of
+> this record survive: the **runner shape** (a Siralos-owned runner with
+> structured fields, never a provider-supplied shell string, executable path,
+> environment, writable path, or stdin) and the **approval binding** (one exact
+> immutable plan, digest-bound one-time approval, revalidation before launch,
+> the executed value is the approved value). The **sandbox enforcement
+> substance does not survive**: there is no Sandbox Runtime, no
+> `validation-offline` confinement, no deny-by-default host-read allowlist, no
+> Siralos-private run directory, and no process-tree confinement. The pinned
+> runtime and its configuration lifecycle are deleted; an approved command runs
+> with the launching account's filesystem and network access and no isolation
+> is claimed ([ADR 0043](0043-permission-only-command-execution.md)). The
+> structured runners themselves remain typed `unavailable` (see the
+> fail-closed note below), so no command reaches either path today.
+>
 > **Status note (fail-closed).** The `node-script` design in this ADR is **not offered**. The frozen oracle deliberately pins both validation runners as unavailable; this is a ported-parity choice, not a limitation of Node, Rust, or another implementation language, and flipping it requires a reviewed oracle amendment. The mechanical requirements for any reopening remain: bind execution to the approved script bytes, prevent interpreter-reachable internals such as `process.binding` (e.g. `spawn_sync`) from spawning an unconstrained interpreter, and protect the staged private copy from same-user substitution in the verify-to-launch window. `node-script` therefore fails closed as `unavailable`, exactly like `npm-script`: `isAvailable()` returns false for both runners, every command request is refused during preparation before any approval, and no validation command can execute at this stage. **Correction (2026-09-24):** an earlier status note attributed the closed surface to the pinned Node runtime's missing binding primitive; that language attribution is historical and superseded by this correction. This ADR documents the design for a future binding mechanism.
 
 ## Context

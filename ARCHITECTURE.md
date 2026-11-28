@@ -112,11 +112,12 @@ their recorded bytes.
 `list`, `search`, and `read` are read-only. `write`/`edit` mutate behind
 containment, protected paths, revision revalidation, auto-checkpoint, and
 per-action approval, and no delete tool exists (D5). `bash` runs the exact
-approved invocation: on Linux and macOS under the pinned Sandbox Runtime where
-its live canary passes, with typed `sandbox_unavailable` wherever that
-enforcement is unproven; on Windows under the permission-only backend, where
-the approved command runs with the launching account's access and no
-filesystem, network, or process-tree isolation is claimed. Undo is a user
+approved invocation on every platform under the permission-only backend
+(ADR 0043, slice (c)): the approved command runs with the launching account's
+filesystem and network access, no filesystem, network, or process-tree
+isolation is claimed, and a backend that cannot run reports typed
+`sandbox_unavailable` without spawning. No enforcing backend and no
+confinement gate remain. Undo is a user
 command (`/undo`, `/undo <id>`,
 `/undo --last`), never a model tool. The approved-profile context opt-in
 reveals only the TUI's optional context pane; it registers no additional
@@ -152,13 +153,17 @@ staging replacements before removing the old module
 ([ADR 0040](docs/adr/0040-declarative-module-application.md)). Skills are
 declarative, digest-bound model guidance holding **no authority**.
 
-## Sandbox enforcement
+## Command execution and enforcement
 
-`SandboxBackend` owns enforcement capability, and enforcement is distinct from
-availability: a backend that cannot enforce must be reported as unavailable, and
-a skipped live probe is never a pass. The backend is pinned, so availability
-claims are per-platform, not general. [SECURITY.md](SECURITY.md) owns the
-contract; this document claims only the ownership.
+`SandboxBackend` owns execution capability. Since ADR 0043 slice (c) there is
+no enforcing backend and no confinement gate: the permission-only backend is the
+only executing path on every platform, an approved command holds the launching
+account's filesystem and network access, and no filesystem, network, or
+process-tree isolation is claimed. A backend that cannot run reports a typed
+unavailable state and spawns nothing — a skipped check is never a pass, and no
+availability claim is made on behalf of a mechanism that no longer exists.
+[SECURITY.md](SECURITY.md) owns the contract; this document claims only the
+ownership.
 
 ## Verification
 
@@ -179,10 +184,11 @@ happens automatically on the approved `write`/`edit` path, with
 capacity-driven pruning.
 
 Two surfaces that used to sit here are live behind their own gates. `bash`
-runs the exact approved invocation: on Linux and macOS under the pinned Sandbox
-Runtime, where its live canary proves enforcement on that machine, with typed
-`sandbox_unavailable` where it does not; on Windows under the permission-only
-backend (ADR 0043), which claims no isolation. Undo is a user command:
+runs the exact approved invocation on every platform under the permission-only
+backend (ADR 0043, slice (c)), which claims no isolation: approval is the
+authority, the approved command holds the launching account's filesystem and
+network access, and a backend that cannot run reports typed
+`sandbox_unavailable`. Undo is a user command:
 `/undo`, `/undo <id>`, and `/undo --last` restore verified `write`/`edit`
 preimages byte-exactly behind an explicit confirmation, and the model gets no
 undo tool.

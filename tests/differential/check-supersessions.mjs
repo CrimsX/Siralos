@@ -235,6 +235,7 @@ function runPureEvidenceChecks() {
     validateRawRecordSet(pinnedRecords, "pinned oracle", {
       requiredIds,
       orderedIds: requiredIds,
+      historical: true,
     });
   } catch (error) {
     failures.push(`valid pinned evidence was rejected: ${error?.code ?? "unexpected-error"}`);
@@ -248,6 +249,7 @@ function runPureEvidenceChecks() {
         validateRawRecordSet(duplicate, "pinned oracle", {
           requiredIds,
           orderedIds: requiredIds,
+          historical: true,
         }),
       "EVIDENCE_DUPLICATE_RECORD",
     ),
@@ -263,6 +265,7 @@ function runPureEvidenceChecks() {
         validateRawRecordSet(unknown, "pinned oracle", {
           requiredIds,
           orderedIds: requiredIds,
+          historical: true,
         }),
       "EVIDENCE_UNKNOWN_RECORD",
     ),
@@ -275,6 +278,7 @@ function runPureEvidenceChecks() {
         validateRawRecordSet(pinnedRecords.slice(1), "pinned oracle", {
           requiredIds,
           orderedIds: requiredIds,
+          historical: true,
         }),
       "EVIDENCE_MISSING_RECORD",
     ),
@@ -292,6 +296,7 @@ function runPureEvidenceChecks() {
           requiredIds,
           orderedIds: requiredIds,
           scenarioById,
+          historical: true,
         }),
       "EVIDENCE_PROTOCOL_MALFORMED",
     ),

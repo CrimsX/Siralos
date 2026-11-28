@@ -102,33 +102,37 @@ validation, state transitions). There is no repository-wide percentage
 objective; generated/error-only boilerplate is not artificially tested.
 Results are recorded per milestone in the R2.5 report.
 
-## Bash enforcement adversarial coverage
+## Bash coverage after the runtime's deletion
 
-The `bash` surface ([ADR 0038](../adr/0038-default-mutable-execution-tools.md),
-Phase C) is covered in three layers. Unit-pinned on every host:
-refusal without enforcement (host and enforcing backends, marker
-file absent), the `package.json` version gate (never `--version`),
-offline settings shape (deny-all network, deny-root-re-allow
-grants, relative workdirs refused), CLI-marker infrastructure
-mapping versus child-status passthrough, and stub-supervisor rows
-for argv shaping, exit passthrough, settings cleanup, timeout
-kill, and cancel kill. Corpus-pinned deterministically (v88):
-four `bash-executes` subjects (success, nonzero exit, timeout,
-cancellation) through the stub backend, plus the unchanged
-`bash-unavailable` host-refusal record. Live rows (Unix-only,
-`#[ignore]`d so an unrun check is never a green pass, selected with
-`--ignored` under `SIRALOS_PROVE_SRT=1`; a selected row without the
-variable or with a refusing probe fails loudly, and a proven row
-prints `PROVEN <row> platform=<os> srt@0.0.70=<resolved>`):
-grandchild reaping, timeout/cancel kill, loopback denial against a
-live listener, allowlist environment, closed stdin, and workdir
-confinement. Status on this Windows working tree: every live row is
-`unknown` (the Windows inventory test records all seven as
-unrun-unknown); CI installs the pinned runtime (registry integrity
-digest echoed) and runs the rows on the Linux gate and the macOS
-platform job, with the first pressing pending until those jobs
-execute. No live enforcement is claimed for a run whose log does
-not hold the printed rows.
+**Changed 2026-11-28 (ADR 0043 slice (c), decision 183).** The enforcing
+backend, its live rows, and the CI provisioning are deleted, so the
+sections that described them are gone rather than restated. What remains
+is the permission-only path, covered on every host by the live
+`permission_backend` suite: the probe reports the account-access state
+and never full enforcement, the bound program and status come back
+unchanged, exactly the bound environment and working directory are used
+(a name outside the plan vocabulary refuses before the spawn), stdin is
+closed, a stdout or stderr overflow kills the child and flags
+truncation, the wall-clock timeout kills the child, and cancellation
+kills the child. The plan binding itself is covered by the
+`bash_tool` adversarial suite: a prepared approval carries the exact
+command and plan digests, a shell or environment swap between
+preparation and launch denies, and the direct (unapproved) path refuses
+without spawning.
+
+Corpus-pinned deterministically (v88): four `bash-executes` subjects
+(success, nonzero exit, timeout, cancellation) through the stub backend,
+plus the unchanged `bash-unavailable` host-refusal record. Those five
+records describe the runner mapping and the host refusal; none of them
+claims OS isolation, and none of them is affected by the deletion.
+
+The withdrawn live rows — grandchild reaping, timeout/cancel kill,
+loopback denial, allowlist environment, closed stdin, workdir
+confinement — were the only confined-execution evidence this repository
+ever produced. They are recorded as **withdrawn 2026-11-28**, not as
+passing: every one of them ran only under a deleted runtime, and no
+replacement confinement claim exists. A future confinement decision
+would need its own proof and its own adversarial suite.
 
 ## UI component adversarial coverage
 

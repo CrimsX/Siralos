@@ -111,9 +111,9 @@ function readJson(path, label, maximumBytes) {
   }
 }
 
-function validateRecordDocument(text, source, label) {
+function validateRecordDocument(text, source, label, options = {}) {
   try {
-    return parseCanonicalRecordDocument(text, source);
+    return parseCanonicalRecordDocument(text, source, options);
   } catch {
     fail("EVIDENCE_PROTOCOL_MALFORMED", `${label} is not a canonical record document`);
   }
@@ -128,7 +128,13 @@ function validateRecordDocument(text, source, label) {
 export function validateRawRecordSet(
   records,
   source,
-  { requiredIds = null, allowedIds = null, orderedIds = null, scenarioById = null } = {},
+  {
+    requiredIds = null,
+    allowedIds = null,
+    orderedIds = null,
+    scenarioById = null,
+    historical = false,
+  } = {},
 ) {
   if (!Array.isArray(records)) {
     fail("EVIDENCE_PROTOCOL_MALFORMED", `${source} records must be an array`);
@@ -136,7 +142,7 @@ export function validateRawRecordSet(
   const seen = new Set();
   for (const record of records) {
     try {
-      validateOutcomeRecord(record, source);
+      validateOutcomeRecord(record, source, undefined, { historical });
     } catch {
       fail("EVIDENCE_PROTOCOL_MALFORMED", `${source} contains a malformed record`);
     }
@@ -151,7 +157,7 @@ export function validateRawRecordSet(
         fail("EVIDENCE_UNKNOWN_RECORD", `${source} contains a scenario absent from the corpus`);
       }
       try {
-        validateOutcomeRecord(record, source, scenario);
+        validateOutcomeRecord(record, source, scenario, { historical });
       } catch {
         fail(
           "EVIDENCE_PROTOCOL_MALFORMED",
@@ -322,19 +328,28 @@ export function loadPinnedEvidence(
     "pinned oracle",
     CONTRACT_LIMITS.recordsBytes,
   );
+  // The frozen oracle is historical evidence: its user-config records carry
+  // the retired sandbox backend key, so they validate in the historical shape.
   const oracleRecords = validateRecordDocument(
     oracleDocument.text,
     "pinned oracle",
     "pinned oracle",
+    {
+      historical: true,
+    },
   );
   const requiredIds = scenarioIds;
-  validateRawRecordSet(oracleRecords, "pinned oracle", { requiredIds, orderedIds: requiredIds });
+  validateRawRecordSet(oracleRecords, "pinned oracle", {
+    requiredIds,
+    orderedIds: requiredIds,
+    historical: true,
+  });
   if (currentScenarios !== null) {
     const scenarioById = new Map(currentScenarios.map((scenario) => [scenario.id, scenario]));
     const presentOracleRecords = oracleRecords.filter(
       (record) => !retiredIds.has(record.scenarioId),
     );
-    validateRawRecordSet(presentOracleRecords, "pinned oracle", { scenarioById });
+    validateRawRecordSet(presentOracleRecords, "pinned oracle", { scenarioById, historical: true });
   }
 
   const oracleRecordsSha256 = sha256Hex(canonicalRecordDocument(oracleRecords));

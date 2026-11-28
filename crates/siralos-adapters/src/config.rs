@@ -66,33 +66,14 @@ impl UserSandboxProfileId {
     }
 }
 
-/// Built-in sandbox backend identifiers accepted by user configuration.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum UserSandboxBackendId {
-    /// Select the host's pinned backend policy.
-    Auto,
-    /// Name the pinned Anthropic Sandbox Runtime backend.
-    AnthropicRuntime,
-}
-
-impl UserSandboxBackendId {
-    /// Return the external configuration spelling.
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Auto => "auto",
-            Self::AnthropicRuntime => "anthropic-runtime",
-        }
-    }
-}
-
 /// User-supplied sandbox selection. It selects only built-in host profiles;
-/// it cannot grant capabilities or make an unavailable backend executable.
+/// it cannot grant capabilities or choose an execution backend: ADR 0043
+/// slice (c) deleted the enforcing backend, so the permission-only backend
+/// is the only executing path and per-backend selection no longer exists.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UserSandboxConfig {
     /// Built-in profile selection.
     pub profile: UserSandboxProfileId,
-    /// Built-in backend selection.
-    pub backend: UserSandboxBackendId,
 }
 
 /// User-supplied Godot edition hint. It is only a hint and is not engine
@@ -319,7 +300,6 @@ impl Default for UserConfig {
         Self {
             sandbox: UserSandboxConfig {
                 profile: UserSandboxProfileId::Inspect,
-                backend: UserSandboxBackendId::Auto,
             },
             godot: UserGodotConfig {
                 active_installation: None,
@@ -722,11 +702,7 @@ fn string_value<'a>(
 
 fn parse_sandbox(value: &Value) -> Result<UserSandboxConfig, ConfigError> {
     let object = object(value, "Siralos configuration section \"sandbox\"")?;
-    reject_unknown(
-        object,
-        &["profile", "backend"],
-        "Siralos sandbox configuration",
-    )?;
+    reject_unknown(object, &["profile"], "Siralos sandbox configuration")?;
     let profile = match object.get("profile") {
         None => UserSandboxProfileId::Inspect,
         Some(value) => match string_value(value, "sandbox.profile")? {
@@ -741,21 +717,7 @@ fn parse_sandbox(value: &Value) -> Result<UserSandboxConfig, ConfigError> {
             }
         },
     };
-    let backend = match object.get("backend") {
-        None => UserSandboxBackendId::Auto,
-        Some(value) => match string_value(value, "sandbox.backend")? {
-            "auto" => UserSandboxBackendId::Auto,
-            "anthropic-runtime" => UserSandboxBackendId::AnthropicRuntime,
-            _other => {
-                return Err(ConfigError::new(
-                    ConfigErrorCategory::InvalidValue,
-                    "Unknown sandbox backend; expected auto or anthropic-runtime."
-                        .to_owned(),
-                ));
-            }
-        },
-    };
-    Ok(UserSandboxConfig { profile, backend })
+    Ok(UserSandboxConfig { profile })
 }
 
 fn parse_quality(value: &Value) -> Result<UserQualityConfig, ConfigError> {
@@ -1364,9 +1326,9 @@ fn normalize_repository_origin(input: &str) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        MAX_CONFIG_FILE_BYTES, UserRepositoryRef, UserSandboxBackendId,
-        UserSandboxProfileId, default_user_config_path, is_absolute_path,
-        load_user_config, parse_user_config, reference_configuration_error,
+        MAX_CONFIG_FILE_BYTES, UserRepositoryRef, UserSandboxProfileId,
+        default_user_config_path, is_absolute_path, load_user_config,
+        parse_user_config, reference_configuration_error,
     };
     use serde_json::json;
     use std::fs::{create_dir, remove_dir_all, remove_file, write};
@@ -1386,7 +1348,6 @@ mod tests {
         let path = temp_path("missing").join("config.json");
         let config = load_user_config(&path).expect("missing config defaults");
         assert_eq!(config.sandbox.profile, UserSandboxProfileId::Inspect);
-        assert_eq!(config.sandbox.backend, UserSandboxBackendId::Auto);
         assert!(!path.exists());
         let _ = remove_dir_all(path.parent().expect("parent"));
     }
@@ -1400,7 +1361,7 @@ mod tests {
     #[test]
     fn parses_full_config_and_keeps_deterministic_maps() {
         let config = parse_user_config(&json!({
-            "sandbox": { "profile": "develop-offline", "backend": "anthropic-runtime" },
+            "sandbox": { "profile": "develop-offline" },
             "godot": {
                 "activeInstallation": "stable",
                 "discoverOnPath": false,
@@ -1515,8 +1476,11 @@ mod tests {
             )
             .is_err()
         );
+        // Slice (c) deleted per-backend selection: the key is no longer part
+        // of the schema, so an old configuration naming a backend is refused
+        // as an unknown field rather than silently honoured.
         assert!(
-            parse_user_config(&json!({ "sandbox": { "backend": "docker" } }))
+            parse_user_config(&json!({ "sandbox": { "backend": "auto" } }))
                 .is_err()
         );
         assert!(parse_user_config(&json!({

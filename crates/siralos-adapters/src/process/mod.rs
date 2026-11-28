@@ -3,21 +3,20 @@
 //! generic controlled runtime execution adapter, which still reports
 //! unavailable when the identity-bound primitive is absent. ADR 0038
 //! adds the sandbox backend port implementation, whose live probe
-//! reports the honest enforcement state, and Phase C adds the
-//! enforcing backend over the pinned Sandbox Runtime CLI: it spawns
-//! only after its live canary proves enforcement on this machine right
-//! now.
+//! reports the honest execution state.
 //!
-//! ADR 0043 slice b adds the permission-only backend: it spawns the
-//! approved plan exactly, claims no OS isolation, and is selected on
-//! Windows where the pinned runtime cannot prove enforcement.
+//! ADR 0043 slices b and c make the permission-only backend the only
+//! executing path: it spawns the approved plan exactly, claims no OS
+//! isolation, and is selected on every platform now that the enforcing
+//! backend and its pinned runtime are deleted. The host refusal
+//! implements the port for the direct callers that construct it
+//! (`BashTool::new`), so no approved command is silently downgraded.
 //!
 //! [`shell`] adds the one host-side shell resolution seam the `bash`
 //! command plan binds (decision 183, slice a1): resolution answers
 //! which program a launch would run, never whether one may run.
 
 pub mod command_runners;
-pub mod enforcing_backend;
 pub mod env_source;
 pub mod output_cap;
 pub mod permission_backend;

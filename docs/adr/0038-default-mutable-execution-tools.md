@@ -15,6 +15,29 @@ supersedes: []
 
 # ADR 0038 — Default Mutable and Execution Tools
 
+> **Status note (2026-11-28 — ADR 0043 slice (c), decision 183).** What
+> survives: the four default tools, the tool-loop shape, and the approval
+> binding — `bash` prepares one exact `CommandPlan` (command bytes, resolved
+> shell program, argv words, canonical working directory, resolved
+> environment, limits), the Host owns that value across the gate, the
+> post-grant recheck re-runs the same shell resolution and environment
+> construction and refuses on any change, the executed value is the approved
+> value, and every decision is audited. Bounded streams with hard caps,
+> closed stdin, the wall-clock timeout and cancellation also survive. What
+> does **not** survive: the sandbox enforcement substance — §2's enforcement
+> matrix, the pinned Anthropic Sandbox Runtime and its live canary, the
+> `SIRALOS_PROVE_SRT` live rows, the per-platform availability gate, and the
+> Phase 2b Linux build proof (withdrawn; its dated record is
+> [tests/domain-conformance/README.md](../../tests/domain-conformance/README.md)
+> and §6 of [ADR 0043](0043-permission-only-command-execution.md)).
+> The runtime, its pin and its whole vocabulary are deleted. Approved
+> commands run under the permission-only backend on every platform
+> ([ADR 0043](0043-permission-only-command-execution.md)): with the launching
+> account's filesystem and network access, and no filesystem, network, or
+> process-tree isolation claimed. Read the sections below as the record of a
+> design that was implemented and then partly retired — never as today's
+> contract.
+
 - Status: accepted (owner directive 2026-10-10)
 - Date: 2026-10-10
 - Related: ADR 0036 (lean product, composition, extension model),

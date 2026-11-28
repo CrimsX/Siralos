@@ -44,9 +44,16 @@ Status: authoritative (pre-Stage-4 assurance, contract Part 20 / Part 21).
 | ---------------------------------------------- | -------------------------------------------- | -------------------------------------- | ---------------------------------------------------------------- |
 | Differential corpus manifest                   | `tests/differential/corpus/manifest.json`    | `schemaVersion: 1`, `corpusVersion: 1` | hard incompatible                                                |
 | Differential outcome records                   | emitted by both runners                      | tied to corpus schema                  | hard incompatible                                                |
-| User configuration schema                      | `schemas/user-config.schema.json`            | draft 2020-12 `$id`                    | backward compatible (additive)                                   |
+| User configuration schema                      | `schemas/user-config.schema.json`            | draft 2020-12 `$id`                    | additive only, except one dated removal (below)                  |
 | Module ABI world (R6, ADR 0034)                | `crates/siralos-adapters/wit/module-abi.wit` | `siralos:domain-abi@1.0.0`             | hard incompatible (exact equality; unknown versions fail closed) |
 | Cargo manifest / package.json version identity | differential `version.identity` scenario     | product version                        | parity-gated                                                     |
+
+**One dated exception (2026-11-28).** ADR 0043 slice (c) removed the
+`sandbox.backend` key from the user configuration schema, so a configuration
+that still carries it is refused as an unknown field instead of being accepted
+and ignored. That is a deliberate narrowing, not an additive change: the rule
+above holds for every other schema, and a future removal of a trusted key needs
+its own dated record in this table.
 
 ## Host/module contracts
 

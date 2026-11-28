@@ -59,47 +59,34 @@ update the digest constants in the conformance test file in the same
 change. The standalone guest lockfiles are audited with the shared
 dependency policy exactly like the retained experiments.
 
-## Phase 2b controlled build proof (developer-only)
+## Phase 2b controlled build proof (WITHDRAWN 2026-11-28)
 
-The first build proof targets Linux x86-64 and builds this guest for
-`wasm32-wasip2` offline with the repo-pinned toolchain. The live test is
-`live_phase_2b_linux_build_proof` in
-`crates/siralos-adapters/src/process/enforcing_backend/tests.rs`. It is
-Linux x86-64-only and `#[ignore]`d; run it with `SIRALOS_PROVE_SRT=1`,
-`srt@0.0.70` on `PATH`, the `wasm32-wasip2` target installed, Node.js (resolved
-from the host `PATH` and granted explicitly) for the direct TCP probe, and a
-cargo registry available for the pre-run `cargo vendor` staging step:
+> **Withdrawn 2026-11-28 (ADR 0043 slice (c), decision 183 §3).** This proof is
+> no longer offered, and no part of it is claimed. It was recorded here as a
+> developer-only, Linux x86-64-only, `#[ignore]`d test
+> (`live_phase_2b_linux_build_proof`) that built this guest for
+> `wasm32-wasip2` offline under the pinned Anthropic Sandbox Runtime, selected
+> with `SIRALOS_PROVE_SRT=1` and `srt@0.0.70` on `PATH`. The runtime, the
+> backend module that hosted the test, its CI steps and the
+> `workflow_dispatch` `phase2b_live` input are deleted. It was never executed
+> on a Linux x86-64 runner from this working tree, so its live result was always
+> `unknown`; withdrawal does not convert that into a pass or a failure. The
+> record is kept so the absence is explicable: the offline-build containment it
+> would have demonstrated was a property of the deleted runtime, and no
+> replacement isolation is claimed. The product build route remains unavailable
+> for its own reasons, recorded in [SECURITY.md](../../SECURITY.md). The plugin
+> API and package format remain Phase 3 work.
 
-```text
-cargo test --locked -p siralos-adapters --lib \
-  live_phase_2b_linux_build_proof -- --ignored
-```
-
-A selected run fails if any prerequisite or check is missing; only the
-non-Linux inventory test prints `UNKNOWN`. The test stages the guest source,
-`Cargo.lock`, and production WIT; vendors the locked dependencies before the
-sandbox with the pinned cargo; gives the supervisor disjoint read-only input
-and writable output roots plus a fixed Host-supplied Cargo environment; and
-runs:
-
-```text
-cargo build --locked --offline --release --target wasm32-wasip2 \
-  --manifest-path repo/tests/domain-conformance/guest/Cargo.toml
-```
-
-It proves a fresh artifact in the output root, an unchanged input digest, a
-denied write to a disposable input, and a denied read of an undeclared fixture
-file. The network check is one direct TCP connect: a host control proves the
-same Node binary and script reach a disposable listener, then the confined run
-must print `DENIED`. Missing Node, supervisor errors, and inconclusive output
-fail the selected proof. The existing live timeout/cancel rows remain the
-supervisor coverage; this test does not duplicate them. The product build route
-remains unavailable until this proof passes on a live Linux runner. The plugin
-API and package format remain Phase 3 work.
-
-Status on the current Windows host: **runnable test present; live result
-unknown** because no Linux x86-64 runner is available. No artifact or digest
-is claimed here.
+What the withdrawn test did, for a future reader: it staged the guest source,
+`Cargo.lock`, and production WIT; vendored the locked dependencies before the
+sandbox with the pinned cargo; gave the supervisor disjoint read-only input and
+writable output roots plus a fixed Host-supplied Cargo environment; and ran
+`cargo build --locked --offline --release --target wasm32-wasip2 --manifest-path
+repo/tests/domain-conformance/guest/Cargo.toml`. It would have proved a fresh
+artifact in the output root, an unchanged input digest, a denied write to a
+disposable input, a denied read of an undeclared fixture file, and a denied
+direct TCP connect. Any future version of this proof needs a new decision and a
+new confinement mechanism, not the deleted runtime.
 
 ## What the conformance tests prove
 

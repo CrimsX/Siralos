@@ -595,7 +595,9 @@ If the permission-only option is selected, its design should cover:
   dependency/setup, sandbox-specific platform claims, and corresponding CI
   provisioning once the replacement is verified. Review
   [SandboxBackend](../../crates/siralos-core/src/runtime/sandbox.rs#L234),
-  [the enforcing backend](../../crates/siralos-adapters/src/process/enforcing_backend/mod.rs#L1),
+  the enforcing backend (a module under `crates/siralos-adapters/src/process/`, since this audit's
+  recommendation was executed: **deleted 2026-11-28**, ADR 0043 slice (c), so that module path no
+  longer resolves),
   [session backend selection](../../crates/siralos-cli/src/interactive/session.rs#L786),
   and backend-specific test/corpus expectations as one coherent change.
 - Retain independent controls that still serve the new model: one-time approvals

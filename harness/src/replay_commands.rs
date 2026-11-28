@@ -43,7 +43,7 @@ pub struct CommandCatalogEntry {
 }
 
 /// The single source of truth for the interactive command surface.
-pub const COMMAND_CATALOG: [CommandCatalogEntry; 51] = [
+pub const COMMAND_CATALOG: [CommandCatalogEntry; 50] = [
     CommandCatalogEntry {
         id: "help",
         description: "Show this help",
@@ -67,11 +67,6 @@ pub const COMMAND_CATALOG: [CommandCatalogEntry; 51] = [
     CommandCatalogEntry {
         id: "tools",
         description: "List the available tools",
-        group: COMMAND_CATALOG_GROUP_INSPECTION,
-    },
-    CommandCatalogEntry {
-        id: "sandbox",
-        description: "Show the sandbox backend status",
         group: COMMAND_CATALOG_GROUP_INSPECTION,
     },
     CommandCatalogEntry {
@@ -325,9 +320,12 @@ mod tests {
 
     #[test]
     fn catalog_shape_is_stable() {
-        assert_eq!(COMMAND_CATALOG.len(), 51);
+        assert_eq!(COMMAND_CATALOG.len(), 50);
         assert_eq!(command_catalog_ids()[0], "help");
-        assert_eq!(command_catalog_ids()[50], "siralos");
+        assert_eq!(command_catalog_ids()[49], "siralos");
+        // ADR 0043 slice (c) retired the sandbox backend, so its status
+        // command is not part of the frozen vocabulary any more.
+        assert!(catalog_entry("sandbox").is_none());
         assert_eq!(
             command_catalog_ids().len(),
             command_catalog_ids()

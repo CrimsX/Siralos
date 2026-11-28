@@ -9,16 +9,17 @@
 //! post-grant recheck re-runs the same shell resolution the plan used,
 //! so a `PATH` swap denies instead of running another binary.
 //!
-//! This slice keeps the gate and adds the backend that can honour it:
-//! the prepared, approved call runs on an enforcing backend where its
-//! live probe passes, and on the permission-only backend (Windows)
-//! otherwise. The backend still probes before any launch and reports
-//! the typed `sandbox_unavailable` refusal wherever execution is
-//! unproven. The legacy direct (unapproved) path never runs on a
-//! permission-only backend: approval is the only authority, so that
-//! path keeps its refusal. Commands keep bounded streams with explicit
-//! truncation flags, the wall-clock timeout, cancellation, closed
-//! stdin, and the explicit environment allowlist.
+//! Approval is the authority (ADR 0043, decision 183). Since slice (c)
+//! the prepared, approved call runs on the permission-only backend on
+//! every platform: the child holds the launching account's filesystem
+//! and network access, and the tool claims no more than that. The
+//! backend still probes before any launch, and a backend that reports
+//! unavailability takes the typed `sandbox_unavailable` refusal. The
+//! legacy direct (unapproved) path never runs on a permission-only
+//! backend: approval is the only authority, so that path keeps its
+//! refusal. Commands keep bounded streams with explicit truncation
+//! flags, the wall-clock timeout, cancellation, closed stdin, and the
+//! explicit environment allowlist.
 //!
 //! The approval preview renders the plan and states what approval means
 //! and what it does not: an approved command runs with the launching
@@ -145,10 +146,9 @@ impl BashPlanError {
 /// The default `bash` Tool: one approval-bound shell command.
 ///
 /// Requires a one-time host approval bound to the exact command plan,
-/// and reports typed `SandboxUnavailable` wherever execution is
-/// unproven. Registered in the interactive session tool set so the
-/// refusal is reachable; the approved value runs on an enforcing
-/// backend whose live probe passes, or on the permission-only backend
+/// and reports typed `SandboxUnavailable` when its backend cannot run.
+/// Registered in the interactive session tool set so that refusal is
+/// reachable; the approved value runs on the permission-only backend,
 /// where approval is the authority and no isolation is claimed.
 pub struct BashTool {
     definition: ToolDefinition,
@@ -179,13 +179,12 @@ impl BashTool {
     /// Construct the adapter over an explicit backend: the
     /// production session selects the permission-only backend
     /// (`crate::process::permission_backend::PermissionOnlyBackend`)
-    /// on Windows, the enforcing backend
-    /// (`crate::process::enforcing_backend::SrtEnforcingBackend`)
-    /// where its live probe passes, and the host refusal otherwise.
-    /// The differential harness drives scripted backends through
-    /// this constructor to pin the runner mapping deterministically.
-    /// The backend probes lazily at execution, never at construction.
-    /// Shell resolution stays the production `PATH` resolver.
+    /// on every platform (ADR 0043 slice c), and the host refusal
+    /// answers `BashTool::new` directly. The differential harness
+    /// drives scripted backends through this constructor to pin the
+    /// runner mapping deterministically. The backend probes lazily at
+    /// execution, never at construction. Shell resolution stays the
+    /// production `PATH` resolver.
     ///
     /// # Errors
     ///
@@ -557,11 +556,10 @@ impl PreparedAction for BashPreparedAction {
 /// Reviewable preview of one prepared plan: the exact command, both
 /// digests, the resolved shell program and argv policy, the canonical
 /// working directory, the environment policy, the limits, the
-/// account-access sentence, and the enforcement the backend's probe
-/// reports today. Read-only: the enforcing backend's probe runs its
-/// live canary (a sandboxed no-op), the permission-only backend
-/// reports its honest account-access state, and neither probe runs
-/// the proposed command.
+/// account-access sentence, and the execution state the backend's
+/// probe reports today. Read-only: the permission-only backend reports
+/// its honest account-access state, an unavailable backend reports its
+/// typed reason, and no probe ever runs the proposed command.
 fn plan_preview(
     backend: &dyn SandboxBackend,
     plan: &CommandPlan,

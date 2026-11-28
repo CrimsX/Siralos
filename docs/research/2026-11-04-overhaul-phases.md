@@ -102,7 +102,9 @@ Source anchors for that comparison:
   [live Host rules](../../crates/siralos-cli/src/interactive/config.rs#L485),
   [approval interface](../../crates/siralos-core/src/tool/registry.rs#L39),
   [workspace path semantics](../../crates/siralos-core/src/workspace/path.rs).
-- [SRT execution implementation and platform limits](../../crates/siralos-adapters/src/process/enforcing_backend/mod.rs#L1),
+- The SRT execution implementation and its platform limits
+  (a module under `crates/siralos-adapters/src/process/`, **deleted 2026-11-28** by
+  ADR 0043 slice (c), so that module path no longer resolves),
   [shell command dispatch](../../crates/siralos-adapters/src/tool/bash_tool.rs#L287).
 - [Module manifest](../../crates/siralos-adapters/src/module/manifest.rs#L59),
   [current WIT exports](../../crates/siralos-adapters/wit/module-abi.wit#L18),
@@ -313,8 +315,11 @@ affected command/build processes and close granted handles before confirming
 revocation as effective. Static filesystem grants issued at process launch do
 not disappear because the policy table changed. If termination cannot be
 proven, stop the affected run and report revocation as incomplete.
-The current [launch-time settings and cancellation loop](../../crates/siralos-adapters/src/process/enforcing_backend/run.rs#L144)
-illustrate why changing Host policy alone does not revoke a running child.
+The former launch-time settings and cancellation loop
+(`crates/siralos-adapters/src/process/`, whose enforcing run loop was **deleted 2026-11-28** by ADR 0043
+slice (c)) illustrated why changing Host policy alone does not revoke a running child. No
+subprocess now receives an OS policy at launch, so the observation survives as a design lesson,
+not as a current mechanism.
 
 Filter raw historical tool results as well as summaries, caches and other
 derived context from subsequent projections. If source lineage is incomplete,
@@ -741,7 +746,7 @@ audit's trusted unsandboxed option does not meet the later file-control promise.
 | Criterion                                                            | Direct evidence / check                                                                                                         | Initial result and correction                                                                                                                                               | Current disposition                                           |
 | -------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------- |
 | Live wiring claims and candidate counts are accurate                 | `git rev-parse HEAD`; targeted `Get-Content`/`rg -n` on linked sources; `python -` tracked-file census in the review transcript | Independent checks confirm the named source paths and 22 + 4 + 8 + 1 files / 24,051 physical lines                                                                          | pass at source level                                          |
-| Permission changes cover in-flight access and retained data          | Independent inspection of launch-time settings in `enforcing_backend/run.rs` and Phase 2                                        | Initially incomplete; now requires dispatch stop, policy revision, effect/result fencing, child cancellation/reaping, and raw-history filtering before effective revocation | pass at requirements level; independently rechecked in loop 2 |
+| Permission changes cover in-flight access and retained data          | Independent inspection of launch-time settings in the (since deleted 2026-11-28) enforcing-backend run loop and Phase 2         | Initially incomplete; now requires dispatch stop, policy revision, effect/result fencing, child cancellation/reaping, and raw-history filtering before effective revocation | pass at requirements level; independently rechecked in loop 2 |
 | Reconstructed composition identifies the implementation and guidance | Independent comparison with ADR 0036 and Phase 4                                                                                | Initially omitted exact base/guidance identities; now binds Host/base, adapters, stable guidance, context policy and relevant resolved configuration                        | pass at requirements level; independently rechecked in loop 2 |
 | Build proof exercises transitive and hidden inputs                   | Phase 3 exit compared with the package/dependency requirement                                                                   | Initially allowed empty dependencies and shared ambient inputs; now requires a real transitive chain and isolated/perturbed input-control exercises                         | pass at requirements level; independently rechecked in loop 2 |
 | Dependencies allow useful parallel delivery                          | Compare Phase 2/5/6 prose with the Mermaid graph                                                                                | Initially inconsistent; now separates 2a Host-policy readiness from 2b target execution proof                                                                               | pass at requirements level; independently rechecked in loop 2 |
