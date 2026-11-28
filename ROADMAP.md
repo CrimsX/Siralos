@@ -3182,7 +3182,7 @@ malformed digest, a duplicate input, or an output that is also an input is
 refused with `BUILD_DECLARATION_INVALID` (commits `2e9d8ed`, `feb6bbd`). The
 lock binds that declaration as `LockBuildIdentity` in
 `crates/siralos-core/src/composition/lock.rs` and records `schemaVersion = 2`
-in `crates/siralos-adapters/src/lockfile.rs`; a v1 lock keeps loading with its
+in `crates/siralos-adapters/src/lockfile.rs` ([ADR 0042](docs/adr/0042-declared-build-identity-and-lock-v2.md)); a v1 lock keeps loading with its
 v1 digest unchanged; the eight pre-existing composition-lock records are
 untouched, and the unit-level frozen pins still match (`bb549c6`, `0d15465`). `siralos profile lock` now verifies the
 declared build before writing: it re-reads and hashes each input, re-hashes
