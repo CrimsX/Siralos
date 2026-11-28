@@ -29,8 +29,8 @@ use siralos_core::provider::{
     CancellationSignal, ToolDefinition, ToolExecutionResult,
 };
 use siralos_core::runtime::command::{
-    CommandLimits, CommandPlan, CommandPlanError, EnvPolicyId,
-    MAX_COMMAND_PLAN_BYTES,
+    CommandEnvironment, CommandLimits, CommandPlan, CommandPlanError,
+    EnvPolicyId, MAX_COMMAND_PLAN_BYTES,
 };
 use siralos_core::runtime::sandbox::{
     SandboxAvailability, SandboxBackend, SandboxCommand, SandboxLimits,
@@ -41,6 +41,7 @@ use siralos_core::tool::{
     canonical_input_json,
 };
 
+use crate::process::env_source::{EnvironmentSource, ProcessEnvironment};
 use crate::process::sandbox_backend::{
     HostSandboxBackend, build_sandbox_env, truncate_bounded,
 };
@@ -58,9 +59,9 @@ pub const BASH_CAPABILITY: &str = "process.execute";
 pub const MAX_BASH_COMMAND_BYTES: usize = MAX_COMMAND_PLAN_BYTES;
 /// The one environment policy this build implements.
 ///
-/// The identifier is recorded in the plan (and therefore in the
-/// approval digest); the environment itself is still built at
-/// execution, and the env-construction slice moves it into the plan.
+/// The identifier is recorded beside the resolved environment in the
+/// plan (and therefore in the approval digest); the launch passes the
+/// bound pairs, never a re-derived list.
 pub const BASH_ENV_POLICY: &str = "siralos.bash-env.v1";
 /// The one sentence the approval preview states about what approval
 /// does and does not mean (decision 183 §§1-2).
@@ -137,6 +138,7 @@ pub struct BashTool {
     capability: CapabilityId,
     backend: Rc<dyn SandboxBackend>,
     shell: Rc<dyn ShellResolver>,
+    env: Rc<dyn EnvironmentSource>,
     workdir: PathBuf,
 }
 
@@ -201,6 +203,32 @@ impl BashTool {
         backend: Box<dyn SandboxBackend>,
         shell: Box<dyn ShellResolver>,
     ) -> Result<Self, WorkspaceRootError> {
+        Self::with_backend_shell_and_env(
+            root,
+            backend,
+            shell,
+            Box::new(ProcessEnvironment),
+        )
+    }
+
+    /// Construct the adapter over an explicit backend, shell resolution,
+    /// and environment source.
+    ///
+    /// The environment source is the seam preparation and the post-grant
+    /// recheck both read, so a test can change what the host would launch
+    /// without touching the real process environment. Production uses
+    /// [`ProcessEnvironment`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`WorkspaceRootError`] when the root cannot be
+    /// canonicalized.
+    pub fn with_backend_shell_and_env(
+        root: &Path,
+        backend: Box<dyn SandboxBackend>,
+        shell: Box<dyn ShellResolver>,
+        env: Box<dyn EnvironmentSource>,
+    ) -> Result<Self, WorkspaceRootError> {
         Ok(Self {
             definition: ToolDefinition {
                 name: BASH_TOOL_NAME.to_owned(),
@@ -222,6 +250,7 @@ impl BashTool {
             capability: bash_capability(),
             backend: Rc::from(backend),
             shell: Rc::from(shell),
+            env: Rc::from(env),
             workdir: resolve_workspace_root(root)?,
         })
     }
@@ -236,6 +265,11 @@ impl BashTool {
             .shell
             .resolve()
             .map_err(|_error| BashPlanError::ShellUnresolved)?;
+        let environment = CommandEnvironment::new(
+            env_policy(),
+            build_sandbox_env(&self.env.snapshot(), &[]),
+        )
+        .map_err(BashPlanError::InvalidPlan)?;
         let tool_limits = SandboxLimits::default_tool_limits();
         let limits = CommandLimits::new(
             tool_limits.timeout_ms,
@@ -248,7 +282,7 @@ impl BashTool {
             shell_program,
             vec![SHELL_COMMAND_FLAG.to_owned(), command.to_owned()],
             self.workdir.clone(),
-            env_policy(),
+            environment,
             limits,
         )
         .map_err(BashPlanError::InvalidPlan)
@@ -311,14 +345,17 @@ impl Tool for BashTool {
         };
         let preview = plan_preview(self.backend.as_ref(), &plan);
         let binding = plan.binding();
+        let plan_digest = plan.digest();
         let canonical_input = canonical_input_json(input);
         ApprovalPreparation::Prepared(Box::new(BashPreparedAction {
             plan,
             backend: Rc::clone(&self.backend),
             shell: Rc::clone(&self.shell),
+            env: Rc::clone(&self.env),
             canonical_input,
             preview,
             binding,
+            plan_digest,
         }))
     }
 
@@ -385,9 +422,11 @@ struct BashPreparedAction {
     plan: CommandPlan,
     backend: Rc<dyn SandboxBackend>,
     shell: Rc<dyn ShellResolver>,
+    env: Rc<dyn EnvironmentSource>,
     canonical_input: String,
     preview: ApprovalPreview,
     binding: String,
+    plan_digest: String,
 }
 
 impl BashPreparedAction {
@@ -410,6 +449,27 @@ impl BashPreparedAction {
             }
         }
     }
+
+    /// Rebuild the environment the plan bound and compare it exactly.
+    ///
+    /// A different resolved list means the launch would receive an
+    /// environment the approval did not cover, so the call refuses. The
+    /// plan is never rewritten.
+    fn recheck_environment(&self) -> Result<(), String> {
+        let current = build_sandbox_env(&self.env.snapshot(), &[]);
+        if current.as_slice() == self.plan.environment().vars() {
+            Ok(())
+        } else {
+            Err("the resolved environment changed after preparation"
+                .to_owned())
+        }
+    }
+
+    /// Both resolution checks, in a stable order.
+    fn recheck_resolutions(&self) -> Result<(), String> {
+        self.recheck_shell()?;
+        self.recheck_environment()
+    }
 }
 
 impl PreparedAction for BashPreparedAction {
@@ -421,8 +481,12 @@ impl PreparedAction for BashPreparedAction {
         self.binding.clone()
     }
 
+    fn plan_digest(&self) -> Option<&str> {
+        Some(&self.plan_digest)
+    }
+
     fn recheck(&self) -> Result<(), String> {
-        self.recheck_shell()
+        self.recheck_resolutions()
     }
 
     fn execute(
@@ -435,9 +499,9 @@ impl PreparedAction for BashPreparedAction {
                     .to_owned(),
             };
         }
-        // Defense in depth: the same resolution is rechecked at the
+        // Defense in depth: the same resolutions are rechecked at the
         // launch boundary, and the plan is what runs either way.
-        if let Err(reason) = self.recheck_shell() {
+        if let Err(reason) = self.recheck_resolutions() {
             return ToolExecutionResult::Denied {
                 message: format!("bash denied before launch: {reason}."),
             };
@@ -487,10 +551,11 @@ fn plan_preview(
             plan.shell_args().len()
         ),
         format!("cwd: {}", bounded_line(plan.working_directory_text())),
-        format!(
-            "env: {} (allowlist applied at launch from the parent environment)",
-            plan.env_policy().as_str()
-        ),
+        bounded_line(&env_preview_line(plan)),
+        bounded_line(&format!(
+            "env: policy {}; values bound, never shown; HOME/USERPROFILE and TEMP/TMP pass through (no private run directory)",
+            plan.environment().policy().as_str()
+        )),
         format!(
             "limits: timeout {} ms, stdout {} bytes, stderr {} bytes",
             plan.limits().timeout_ms(),
@@ -519,6 +584,19 @@ fn plan_preview(
     }
 }
 
+/// The environment preview: variable names only, never a value.
+///
+/// Values are bound into the plan digest and passed to the launch, but
+/// they are plan material only: no frontend, log, or audit record sees
+/// one. The policy identifier and the pass-through statement render on
+/// their own line so the name list is not crowded out of its bound.
+fn env_preview_line(plan: &CommandPlan) -> String {
+    let names: Vec<&str> = plan.environment().names().collect();
+    let listed =
+        if names.is_empty() { "none".to_owned() } else { names.join(", ") };
+    format!("env names: {listed}")
+}
+
 /// Bound one host-supplied preview line to the shared character cap,
 /// marking a cut explicitly instead of showing a silent prefix.
 fn bounded_line(text: &str) -> String {
@@ -541,29 +619,12 @@ fn sandbox_limits(limits: CommandLimits) -> SandboxLimits {
     }
 }
 
-/// Build the child environment for one plan's policy.
-///
-/// The plan records the policy identifier, never the environment. This
-/// build implements exactly one policy; an identifier it does not
-/// implement receives no environment at all (fail closed) rather than
-/// the parent environment.
-fn plan_env(policy: &EnvPolicyId) -> Vec<(String, String)> {
-    match policy.as_str() {
-        BASH_ENV_POLICY => {
-            let parent: Vec<(String, String)> = std::env::vars().collect();
-            // No private run directories exist yet, so no controlled
-            // home/temp overrides are supplied: the fixed values still
-            // apply, and the parent contributes allowlist names only.
-            build_sandbox_env(&parent, &[])
-        }
-        _ => Vec::new(),
-    }
-}
-
 /// Run exactly one prepared plan: the plan's program, argv, working
-/// directory, environment policy, and limits, never a re-derivation.
+/// directory, bound environment, and limits, never a re-derivation.
 /// Cancellation observed before the outcome is recorded wins over
-/// completion.
+/// completion. A stream that exceeds its cap is a typed output-limit
+/// failure: the backend stopped the child, the retained bytes stop at
+/// the cap, and success is unreachable beside truncation.
 fn run_plan(
     backend: &dyn SandboxBackend,
     plan: &CommandPlan,
@@ -571,7 +632,7 @@ fn run_plan(
     cancellation: CancellationSignal<'_>,
 ) -> ToolExecutionResult {
     let limits = sandbox_limits(plan.limits());
-    let env = plan_env(plan.env_policy());
+    let env = plan.environment().vars().to_vec();
     let outcome = match backend.execute(
         &SandboxCommand {
             program: plan.shell_program_text().to_owned(),
@@ -599,26 +660,37 @@ fn run_plan(
             message: "Command exceeded its wall-clock limit.".to_owned(),
         };
     }
-    let (stdout, stdout_truncated) =
+    let (stdout, cut_stdout) =
         truncate_bounded(&outcome.stdout, limits.stdout_max_bytes);
-    let (stderr, stderr_truncated) =
+    let (stderr, cut_stderr) =
         truncate_bounded(&outcome.stderr, limits.stderr_max_bytes);
+    let stdout_truncated = cut_stdout || outcome.stdout_truncated;
+    let stderr_truncated = cut_stderr || outcome.stderr_truncated;
+    if stdout_truncated || stderr_truncated {
+        let (stream, cap) = if stdout_truncated {
+            ("stdout", limits.stdout_max_bytes)
+        } else {
+            ("stderr", limits.stderr_max_bytes)
+        };
+        return ToolExecutionResult::OutputLimit {
+            message: format!(
+                "bash {stream} output exceeded its {cap}-byte limit; the command was stopped and no further output was retained."
+            ),
+        };
+    }
     let digest = action_digest(BASH_TOOL_NAME, canonical_input, None);
     let status = outcome.status_code;
-    let mut summary = match status {
+    let summary = match status {
         Some(0) => "bash exited with status 0".to_owned(),
         Some(code) => format!("bash exited with status {code}"),
         None => "bash ended without a status code".to_owned(),
     };
-    if stdout_truncated || stderr_truncated {
-        summary.push_str(" (output truncated)");
-    }
     let output = json!({
         "command_digest": digest.as_str(),
         "status": status,
         "timed_out": outcome.timed_out,
-        "stdout_truncated": stdout_truncated,
-        "stderr_truncated": stderr_truncated,
+        "stdout_truncated": false,
+        "stderr_truncated": false,
         "stdout": String::from_utf8_lossy(&stdout),
         "stderr": String::from_utf8_lossy(&stderr),
     });
@@ -635,6 +707,7 @@ mod tests {
         MAX_APPROVAL_PREVIEW_LINE_CHARS, MAX_BASH_COMMAND_BYTES, bounded_line,
         plan_preview, run_plan, unavailable_message,
     };
+    use crate::process::env_source::EnvironmentSource;
     use crate::process::shell::{
         SHELL_COMMAND_FLAG, ShellResolutionError, ShellResolver,
     };
@@ -667,6 +740,16 @@ mod tests {
     impl ShellResolver for SwappableShell {
         fn resolve(&self) -> Result<PathBuf, ShellResolutionError> {
             self.0.borrow().clone().ok_or(ShellResolutionError::NotFound)
+        }
+    }
+
+    /// An environment source whose snapshot a test can swap.
+    #[derive(Clone)]
+    struct SwappableEnvironment(Rc<RefCell<Vec<(String, String)>>>);
+
+    impl EnvironmentSource for SwappableEnvironment {
+        fn snapshot(&self) -> Vec<(String, String)> {
+            self.0.borrow().clone()
         }
     }
 
@@ -776,6 +859,27 @@ mod tests {
     ) -> BashTool {
         BashTool::with_backend_and_shell(&std::env::temp_dir(), backend, shell)
             .expect("test root resolves")
+    }
+
+    fn tool_with_env(
+        backend: Box<dyn SandboxBackend>,
+        shell: Box<dyn ShellResolver>,
+        env: Box<dyn EnvironmentSource>,
+    ) -> BashTool {
+        BashTool::with_backend_shell_and_env(
+            &std::env::temp_dir(),
+            backend,
+            shell,
+            env,
+        )
+        .expect("test root resolves")
+    }
+
+    fn fixed_environment() -> Rc<RefCell<Vec<(String, String)>>> {
+        Rc::new(RefCell::new(vec![
+            ("HOME".to_owned(), "/home/reviewer".to_owned()),
+            ("TEMP".to_owned(), "/tmp/parent".to_owned()),
+        ]))
     }
 
     fn tool() -> BashTool {
@@ -905,7 +1009,12 @@ mod tests {
 
     #[test]
     fn preview_renders_the_plan_elements_and_the_account_notice() {
-        let tool = tool();
+        let source = fixed_environment();
+        let tool = tool_with_env(
+            Box::new(CountingBackend::unavailable()),
+            Box::new(FixedShell(test_shell())),
+            Box::new(SwappableEnvironment(Rc::clone(&source))),
+        );
         let plan = plan_for(&tool, "echo hi");
         let backend = CountingBackend::unavailable();
         let preview = plan_preview(&backend, &plan);
@@ -920,8 +1029,10 @@ mod tests {
             format!("shell: {}", plan.shell_program_text()),
             format!("argv: 2 words: {SHELL_COMMAND_FLAG}"),
             format!("cwd: {}", plan.working_directory_text()),
+            "env names: HOME, TEMP, NO_COLOR, FORCE_COLOR, TERM, GIT_TERMINAL_PROMPT"
+                .to_owned(),
             format!(
-                "env: {BASH_ENV_POLICY} (allowlist applied at launch from the parent environment)"
+                "env: policy {BASH_ENV_POLICY}; values bound, never shown; HOME/USERPROFILE and TEMP/TMP pass through (no private run directory)"
             ),
             format!(
                 "limits: timeout {} ms, stdout {} bytes, stderr {} bytes",
@@ -936,6 +1047,10 @@ mod tests {
 {text}"
             );
         }
+        assert!(
+            !text.contains("/home/reviewer") && !text.contains("/tmp/parent"),
+            "the preview never renders an environment value: {text}"
+        );
         assert!(
             preview
                 .lines
@@ -989,6 +1104,9 @@ mod tests {
             "siralos.command-plan.v1".to_owned(),
             format!("shell:{}:", test_shell().to_string_lossy().len()),
             format!("env.policy:{}:{BASH_ENV_POLICY}", BASH_ENV_POLICY.len()),
+            "env.count:".to_owned(),
+            "env.0.name:".to_owned(),
+            "env.0.value:".to_owned(),
         ] {
             assert!(
                 binding.contains(&expected),
@@ -1176,16 +1294,18 @@ mod tests {
     #[test]
     fn prepared_action_executes_the_approved_plan() {
         // The executed command is exactly the prepared plan's: the
-        // program, argv, and working directory the approval bound are
-        // the ones the backend receives.
+        // program, argv, working directory, and environment the approval
+        // bound are the ones the backend receives.
         let seen: Rc<RefCell<Option<SandboxCommand>>> =
             Rc::new(RefCell::new(None));
-        let tool = tool_with(
+        let source = fixed_environment();
+        let tool = tool_with_env(
             Box::new(Scripted {
                 output: empty_output(),
                 seen: Rc::clone(&seen),
             }),
             Box::new(FixedShell(test_shell())),
+            Box::new(SwappableEnvironment(Rc::clone(&source))),
         );
         let plan = plan_for(&tool, "echo hi");
         let action = prepared(&tool, "echo hi");
@@ -1198,6 +1318,17 @@ mod tests {
         assert_eq!(command.program, plan.shell_program_text());
         assert_eq!(command.args, plan.shell_args().to_vec());
         assert_eq!(command.workdir, plan.working_directory().to_path_buf());
+        assert_eq!(command.env, plan.environment().vars().to_vec());
+        let kept = |name: &str| {
+            command
+                .env
+                .iter()
+                .find(|(kept_name, _)| kept_name == name)
+                .map(|(_, value)| value.as_str())
+        };
+        assert_eq!(kept("HOME"), Some("/home/reviewer"));
+        assert_eq!(kept("TEMP"), Some("/tmp/parent"));
+        assert_eq!(kept("TERM"), Some("dumb"), "fixed values still win");
     }
 
     #[test]
@@ -1212,6 +1343,118 @@ mod tests {
             "the cut respects the shared cap"
         );
         assert!(bounded.ends_with('…'), "the cut is explicit: {bounded:?}");
+    }
+
+    #[test]
+    fn environment_is_bound_and_a_source_change_after_preparation_denies() {
+        // The resolved environment is part of the plan identity. The
+        // same source re-preparation binds identically; a source change
+        // between preparation and launch denies at the recheck, and the
+        // preview names the variables without ever rendering a value.
+        let source = fixed_environment();
+        let tool = tool_with_env(
+            Box::new(CountingBackend::unavailable()),
+            Box::new(FixedShell(test_shell())),
+            Box::new(SwappableEnvironment(Rc::clone(&source))),
+        );
+        let first = prepared(&tool, "echo hi");
+        let first_binding = first.binding();
+        let first_plan = first.plan_digest().expect("bash binds a plan");
+        let second = prepared(&tool, "echo hi");
+        assert_eq!(
+            first_binding,
+            second.binding(),
+            "the same source binds identically"
+        );
+        assert_eq!(first_plan, second.plan_digest().expect("plan digest"));
+        assert_eq!(first.recheck(), Ok(()), "an unchanged source accepts");
+        let preview = first.preview().lines.join("\n");
+        assert!(preview.contains("HOME"), "{preview}");
+        assert!(preview.contains("TEMP"), "{preview}");
+        assert!(!preview.contains("/home/reviewer"), "{preview}");
+        assert!(!preview.contains("/tmp/parent"), "{preview}");
+        source.borrow_mut().push(("PATH".to_owned(), "/usr/bin".to_owned()));
+        let reason = first.recheck().expect_err("the change must refuse");
+        assert!(
+            reason.contains("environment changed after preparation"),
+            "{reason:?}"
+        );
+        assert_eq!(
+            first.binding(),
+            first_binding,
+            "the refusal never rewrites the prepared binding"
+        );
+        let third = prepared(&tool, "echo hi");
+        let fourth = prepared(&tool, "echo hi");
+        assert_eq!(
+            third.binding(),
+            fourth.binding(),
+            "re-preparing against the same source binds identically"
+        );
+        assert_ne!(
+            third.binding(),
+            first_binding,
+            "the changed environment changes the plan identity"
+        );
+    }
+
+    #[test]
+    fn output_past_a_cap_is_a_typed_limit_and_never_success() {
+        let tool = tool();
+        let plan = plan_for(&tool, "echo hi");
+        let input = r#"{"command":"echo hi"}"#;
+        let over_cap = vec![b'x'; plan.limits().stdout_max_bytes() + 1];
+        let overflowed = run_plan(
+            &Scripted {
+                output: SandboxOutput { stdout: over_cap, ..empty_output() },
+                seen: Rc::new(RefCell::new(None)),
+            },
+            &plan,
+            input,
+            CancellationToken::new().signal(),
+        );
+        let ToolExecutionResult::OutputLimit { message } = overflowed else {
+            panic!("over-cap output must be a typed limit: {overflowed:?}");
+        };
+        assert!(message.contains("stdout"), "{message}");
+        assert!(message.contains("limit"), "{message}");
+        // A backend that reports truncation beside status 0 is still a
+        // typed limit: success never coexists with a truncated stream.
+        let flagged = run_plan(
+            &Scripted {
+                output: SandboxOutput {
+                    stdout_truncated: true,
+                    ..empty_output()
+                },
+                seen: Rc::new(RefCell::new(None)),
+            },
+            &plan,
+            input,
+            CancellationToken::new().signal(),
+        );
+        assert!(
+            matches!(flagged, ToolExecutionResult::OutputLimit { .. }),
+            "{flagged:?}"
+        );
+        // Under the cap the same status is success, with flags that are
+        // structurally false.
+        let ok = run_plan(
+            &Scripted {
+                output: SandboxOutput {
+                    stdout: b"ok".to_vec(),
+                    ..empty_output()
+                },
+                seen: Rc::new(RefCell::new(None)),
+            },
+            &plan,
+            input,
+            CancellationToken::new().signal(),
+        );
+        let ToolExecutionResult::Success { output, .. } = ok else {
+            panic!("under-cap output must succeed: {ok:?}");
+        };
+        assert_eq!(output["stdout_truncated"], false);
+        assert_eq!(output["stderr_truncated"], false);
     }
 
     #[test]

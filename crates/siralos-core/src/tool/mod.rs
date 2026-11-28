@@ -17,6 +17,7 @@
 //! threads, locks, or shared synchronization are introduced.
 
 pub mod approval;
+pub mod audit;
 pub mod budget;
 pub mod capability;
 pub mod display_input;
@@ -38,6 +39,10 @@ pub use approval::{
     MAX_APPROVAL_PREVIEW_LINE_CHARS, MAX_APPROVAL_PREVIEW_LINES,
     PreparedAction, SharedApprovalResolver, SharedApprovals, action_digest,
     canonical_input_json, prepared_action_digest,
+};
+pub use audit::{
+    ApprovalAudit, ApprovalAuditError, ApprovalAuditRecord,
+    ApprovalAuditVerdict, MAX_AUDIT_STATUS_BYTES, MAX_AUDIT_TOOL_BYTES,
 };
 pub use budget::{DEFAULT_MAX_TOOL_ROUNDS, MAX_TOOL_ROUNDS, RoundBudget};
 pub use capability::{

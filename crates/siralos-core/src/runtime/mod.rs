@@ -60,8 +60,10 @@ pub use budget::{
     request_cancellation,
 };
 pub use command::{
-    CommandLimits, CommandPlan, CommandPlanError, EnvPolicyId,
-    MAX_COMMAND_PLAN_BYTES, MAX_ENV_POLICY_BYTES,
+    CommandEnvironment, CommandLimits, CommandPlan, CommandPlanError,
+    EnvPolicyId, MAX_COMMAND_ENV_BYTES, MAX_COMMAND_ENV_VARS,
+    MAX_COMMAND_PLAN_BYTES, MAX_ENV_NAME_BYTES, MAX_ENV_POLICY_BYTES,
+    MAX_ENV_VALUE_BYTES,
 };
 pub use doctor::{DoctorCapabilities, build_runtime_readiness_diagnostic};
 pub use evidence::{

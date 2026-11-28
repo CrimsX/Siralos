@@ -14,10 +14,14 @@
 
 pub mod command_runners;
 pub mod enforcing_backend;
+pub mod env_source;
+pub mod output_cap;
 pub mod runtime_execution;
 pub mod sandbox_backend;
 pub mod shell;
 
+pub use env_source::{EnvironmentSource, ProcessEnvironment};
+pub use output_cap::{BoundedRun, SuperviseFault, supervise_child};
 pub use runtime_execution::{
     RUNTIME_EXECUTION_UNAVAILABLE_REASON, decide_adapter_runtime_execution,
     is_runtime_execution_available,

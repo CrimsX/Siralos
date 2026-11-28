@@ -386,6 +386,17 @@ pub trait PreparedAction {
     /// where applicable. It must stay stable for the value's lifetime.
     fn binding(&self) -> String;
 
+    /// The execution-plan digest this preparation binds, when the
+    /// tool binds one.
+    ///
+    /// A command tool returns the digest of its prepared command plan,
+    /// so the Host can record the plan identity beside the approval
+    /// digest in the approval audit. Tools without an execution plan
+    /// keep the default `None`.
+    fn plan_digest(&self) -> Option<&str> {
+        None
+    }
+
     /// Re-verify the host resolution this preparation depended on.
     ///
     /// The Host calls this exactly once, after the grant and before

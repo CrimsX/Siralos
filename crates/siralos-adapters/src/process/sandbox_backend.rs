@@ -19,12 +19,19 @@ use siralos_core::runtime::sandbox::{
 /// Parent environment names kept for the child, matched
 /// case-insensitively (Windows names are case-insensitive; the
 /// conservative match applies everywhere).
+///
+/// The home and temporary-directory names pass through unchanged:
+/// decision 183 retired the private run directory, so there is no
+/// Siralos-controlled HOME or TEMP to substitute. `USERPROFILE` is the
+/// Windows home name; `HOME` covers the POSIX form.
 const SANDBOX_KEPT_ENV: &[&str] = &[
     "PATH",
     "SystemRoot",
     "WINDIR",
     "COMSPEC",
     "PATHEXT",
+    "HOME",
+    "USERPROFILE",
     "TEMP",
     "TMP",
     "TMPDIR",
@@ -44,6 +51,18 @@ const SANDBOX_FIXED_ENV: &[(&str, &str)] = &[
 /// Case-insensitive name equality for environment matching.
 fn env_name_eq(left: &str, right: &str) -> bool {
     left.eq_ignore_ascii_case(right)
+}
+
+/// Whether one name belongs to the plan environment vocabulary: a kept
+/// parent name or a fixed Siralos value.
+///
+/// The enforcing backend uses this to refuse a direct SandboxCommand
+/// whose environment was not allowlist-built, so the credential
+/// allowlist cannot be bypassed below the plan builder.
+#[must_use]
+pub fn is_plan_env_name(name: &str) -> bool {
+    SANDBOX_KEPT_ENV.iter().any(|kept| env_name_eq(kept, name))
+        || SANDBOX_FIXED_ENV.iter().any(|(fixed, _)| env_name_eq(fixed, name))
 }
 
 /// Whether an environment name is denied under the SECURITY.md
@@ -92,10 +111,15 @@ pub fn is_denied_env_name(name: &str) -> bool {
 }
 
 /// Build the exact child environment: kept parent names minus
-/// denied names, then caller-controlled overrides (sandbox-private
-/// home/temp), then the fixed Siralos values. Later layers replace
-/// same-name entries; nothing else survives. Pure over injected
-/// pairs, so tests never touch the real process environment.
+/// denied names, then caller-controlled overrides, then the fixed
+/// Siralos values. Later layers replace same-name entries; nothing else
+/// survives. Pure over injected pairs, so tests never touch the real
+/// process environment.
+///
+/// Decision 183 removed the private run directory: no override supplies a
+/// controlled home or temporary directory, so an allowlisted HOME and
+/// TEMP/TMP pass through from the parent unchanged. Controlled overrides
+/// remain a seam for a later decision that reintroduces one.
 #[must_use]
 pub fn build_sandbox_env(
     parent: &[(String, String)],
@@ -183,7 +207,7 @@ impl SandboxBackend for HostSandboxBackend {
 mod tests {
     use super::{
         HostSandboxBackend, build_sandbox_env, is_denied_env_name,
-        truncate_bounded,
+        is_plan_env_name, truncate_bounded,
     };
     use siralos_core::provider::CancellationToken;
     use siralos_core::runtime::sandbox::{
@@ -241,6 +265,54 @@ mod tests {
         // A denied controlled name cannot smuggle itself in either.
         let smuggled = build_sandbox_env(&[], &[pair("AWS_KEY", "x")]);
         assert!(smuggled.iter().all(|(name, _)| name != "AWS_KEY"));
+    }
+
+    #[test]
+    fn home_and_temp_pass_through_without_a_private_run_directory() {
+        let parent = [
+            pair("HOME", "/home/reviewer"),
+            pair("USERPROFILE", "C:/Users/reviewer"),
+            pair("TEMP", "/tmp/parent"),
+            pair("TMP", "/tmp/parent"),
+            pair("TMPDIR", "/tmp/parent"),
+        ];
+        let env = build_sandbox_env(&parent, &[]);
+        let get = |name: &str| {
+            env.iter()
+                .find(|(kept, _)| kept == name)
+                .map(|(_, value)| value.as_str())
+        };
+        assert_eq!(get("HOME"), Some("/home/reviewer"));
+        assert_eq!(get("USERPROFILE"), Some("C:/Users/reviewer"));
+        assert_eq!(get("TEMP"), Some("/tmp/parent"));
+        assert_eq!(get("TMP"), Some("/tmp/parent"));
+        assert_eq!(get("TMPDIR"), Some("/tmp/parent"));
+        // No Siralos-controlled replacement is invented for either.
+        assert!(env.iter().all(|(name, _)| !name.starts_with("SIRALOS_")));
+    }
+
+    #[test]
+    fn plan_environment_vocabulary_is_kept_plus_fixed_names() {
+        for name in [
+            "PATH",
+            "HOME",
+            "USERPROFILE",
+            "TEMP",
+            "TMP",
+            "TERM",
+            "NO_COLOR",
+            "GIT_TERMINAL_PROMPT",
+        ] {
+            assert!(is_plan_env_name(name), "{name}");
+        }
+        for name in [
+            "AWS_SECRET_ACCESS_KEY",
+            "SIRALOS_TEST_API_KEY",
+            "HTTP_PROXY",
+            "UNRELATED_VAR",
+        ] {
+            assert!(!is_plan_env_name(name), "{name}");
+        }
     }
 
     #[test]

@@ -9,9 +9,11 @@
 //! receives the typed `AlreadyResponding` rejection. No async runtime,
 //! thread, lock, or shared synchronization is introduced.
 
+use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::fmt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::rc::Rc;
 
 use crate::projection::{
     LastProjection, ProjectedRequest, ProjectionInput, ProjectionService,
@@ -29,6 +31,9 @@ use crate::tool::approval::{
     ApprovalRequest, ApprovalVerdict, PreparedAction, SharedApprovalResolver,
     SharedApprovals, action_digest, canonical_input_json,
     prepared_action_digest,
+};
+use crate::tool::audit::{
+    ApprovalAudit, ApprovalAuditRecord, ApprovalAuditVerdict,
 };
 use crate::tool::budget::RoundBudget;
 use crate::tool::capability::CapabilityId;
@@ -176,16 +181,44 @@ fn read_prepared_review_state(
     Ok((preview, binding))
 }
 
+/// Read the plan digest under the same panic guard as the review state.
+///
+/// A panicking read is a Host programming defect, never a decision: the
+/// caller returns the existing generic failed outcome and drops the
+/// prepared value.
+fn read_prepared_plan_digest(
+    prepared: &dyn PreparedAction,
+) -> Result<Option<String>, ()> {
+    catch_unwind(AssertUnwindSafe(|| {
+        prepared.plan_digest().map(str::to_owned)
+    }))
+    .map_err(|_| ())
+}
+
+/// The plan and approval identity one prepared decision is audited
+/// against.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PreparedAudit {
+    tool_name: String,
+    call_id: String,
+    plan_digest: Option<String>,
+    approval_digest: String,
+    task_revision: Option<u64>,
+}
+
 /// Outcome of the per-action approval gate for one dispatch.
 enum ApprovalGate {
     /// Legacy path: invoke the Tool's normal `execute`.
     Execute,
-    /// Exact prepared action: invoke the preparation instead.
-    Prepared(Box<dyn PreparedAction>),
-    /// Deny with the exact Host message.
-    Denied(String),
-    /// Stop with the exact Host cancellation message.
-    Cancelled(String),
+    /// Exact prepared action: invoke the preparation instead, with the
+    /// identity the audit ties the decision and terminal status to.
+    Prepared(Box<dyn PreparedAction>, PreparedAudit),
+    /// Deny with the exact Host message, plus an audit-write diagnostic
+    /// when the record could not be appended.
+    Denied { message: String, audit_failure: Option<String> },
+    /// Stop with the exact Host cancellation message, plus an
+    /// audit-write diagnostic when the record could not be appended.
+    Cancelled { message: String, audit_failure: Option<String> },
     /// Stop with the existing generic failed-tool outcome.
     Failed,
 }
@@ -210,6 +243,11 @@ struct HostToolExecutor<'a> {
     /// (see [`SharedApprovalResolver`]). `None` everywhere else:
     /// headless, harness, and evaluation deny without asking.
     resolver: Option<SharedApprovalResolver>,
+    /// Host-owned approval audit sink; `None` writes nothing.
+    audit: Option<Rc<dyn ApprovalAudit>>,
+    /// Bounded diagnostics shared with the application: an audit write
+    /// failure is reported here and lands in the failure ledger.
+    audit_diagnostics: Rc<RefCell<Vec<FailureObservation>>>,
 }
 
 impl HostToolExecutor<'_> {
@@ -264,9 +302,10 @@ impl HostToolExecutor<'_> {
                     prepared,
                     cancellation,
                 ),
-            ApprovalPreparation::Refused(reason) => ApprovalGate::Denied(
-                preparation_refused_denial(capability, &reason),
-            ),
+            ApprovalPreparation::Refused(reason) => ApprovalGate::Denied {
+                message: preparation_refused_denial(capability, &reason),
+                audit_failure: None,
+            },
         }
     }
 
@@ -291,7 +330,10 @@ impl HostToolExecutor<'_> {
             return ApprovalGate::Execute;
         }
         let Some(preview) = tool.approval_preview(call.input) else {
-            return ApprovalGate::Denied(unreviewable_denial(capability));
+            return ApprovalGate::Denied {
+                message: unreviewable_denial(capability),
+                audit_failure: None,
+            };
         };
         match self.resolve_and_mint_approval(
             capability,
@@ -300,7 +342,9 @@ impl HostToolExecutor<'_> {
             preview,
         ) {
             Ok(_) => ApprovalGate::Execute,
-            Err(message) => ApprovalGate::Denied(message),
+            Err(message) => {
+                ApprovalGate::Denied { message, audit_failure: None }
+            }
         }
     }
 
@@ -346,16 +390,75 @@ impl HostToolExecutor<'_> {
         }
     }
 
+    /// Append one audit record, returning the bounded diagnostic when
+    /// the record could not be written.
+    ///
+    /// The failure is queued on the existing failure ledger and also
+    /// returned so the caller can mark the Tool result: the call keeps
+    /// its own outcome, and an unrecorded approval is never silent.
+    fn record_audit(
+        &self,
+        subject: &PreparedAudit,
+        verdict: ApprovalAuditVerdict,
+        terminal_status: &'static str,
+    ) -> Option<String> {
+        let audit = self.audit.as_ref()?;
+        let record = match ApprovalAuditRecord::new(
+            &subject.tool_name,
+            subject.plan_digest.as_deref(),
+            &subject.approval_digest,
+            subject.task_revision,
+            verdict,
+            terminal_status,
+        ) {
+            Ok(record) => record,
+            Err(error) => {
+                return Some(
+                    self.report_audit_failure(subject, error.message()),
+                );
+            }
+        };
+        match audit.record(&record) {
+            Ok(()) => None,
+            Err(reason) => Some(self.report_audit_failure(subject, &reason)),
+        }
+    }
+
+    /// Report one audit failure on the existing diagnostic surfaces:
+    /// the bounded failure ledger, plus the returned text the caller
+    /// adds to the Tool result.
+    fn report_audit_failure(
+        &self,
+        subject: &PreparedAudit,
+        reason: &str,
+    ) -> String {
+        let detail =
+            format!("approval audit record could not be written: {reason}");
+        self.audit_diagnostics.borrow_mut().push(
+            FailureObservation::host_diagnostic(
+                &subject.call_id,
+                &subject.tool_name,
+                &detail,
+            ),
+        );
+        detail
+    }
+
     /// The exact prepared approval path.
     ///
     /// Preparation already succeeded and the value is owned by this
-    /// gate. The preview and binding are captured, the prepared digest
-    /// is computed, and only then is the ledger consulted. After the
-    /// grant, the review state is read again and the preparation's
-    /// `recheck` re-verifies any external resolution it bound. Every
-    /// exit other than `Prepared` drops the value, which is the cleanup
-    /// seam. New preparation, review-state reads, and the recheck are
-    /// panic-contained and produce the existing generic failed outcome.
+    /// gate. The preview, binding, and plan digest are captured, the
+    /// prepared digest is computed, and only then is the ledger
+    /// consulted. After the grant, the review state is read again and
+    /// the preparation rechecks every external resolution it bound.
+    /// Every exit other than Prepared drops the value, which is the
+    /// cleanup seam. New preparation, review-state reads, and the
+    /// recheck are panic-contained and produce the existing generic
+    /// failed outcome.
+    ///
+    /// Exactly one audit record is written per decision: approved plus
+    /// the terminal status at execution, denied, recheck-denied, or
+    /// cancelled.
     fn prepared_approval_gate(
         &mut self,
         capability: &CapabilityId,
@@ -363,27 +466,45 @@ impl HostToolExecutor<'_> {
         prepared: Box<dyn PreparedAction>,
         cancellation: crate::provider::CancellationSignal<'_>,
     ) -> ApprovalGate {
-        if cancellation.is_cancelled() {
-            return ApprovalGate::Cancelled(
-                PREPARED_CANCELLED_MESSAGE.to_owned(),
-            );
-        }
         let (preview, binding) =
             match read_prepared_review_state(prepared.as_ref()) {
                 Ok(state) => state,
                 Err(()) => return ApprovalGate::Failed,
             };
         if binding.trim().is_empty() {
-            return ApprovalGate::Denied(prepared_missing_binding_denial(
-                capability,
-            ));
+            return ApprovalGate::Denied {
+                message: prepared_missing_binding_denial(capability),
+                audit_failure: None,
+            };
         }
+        let plan_digest = match read_prepared_plan_digest(prepared.as_ref()) {
+            Ok(digest) => digest,
+            Err(()) => return ApprovalGate::Failed,
+        };
         let digest = prepared_action_digest(
             call.tool_name,
             &canonical_input_json(call.input),
             self.task_revision,
             &binding,
         );
+        let subject = PreparedAudit {
+            tool_name: call.tool_name.to_owned(),
+            call_id: call.call_id.to_owned(),
+            plan_digest,
+            approval_digest: digest.as_str().to_owned(),
+            task_revision: self.task_revision,
+        };
+        if cancellation.is_cancelled() {
+            let audit_failure = self.record_audit(
+                &subject,
+                ApprovalAuditVerdict::Cancelled,
+                "cancelled",
+            );
+            return ApprovalGate::Cancelled {
+                message: PREPARED_CANCELLED_MESSAGE.to_owned(),
+                audit_failure,
+            };
+        }
         let grant = if self
             .approvals
             .take(call.tool_name, &digest, self.task_revision)
@@ -399,13 +520,26 @@ impl HostToolExecutor<'_> {
             )
         };
         if cancellation.is_cancelled() {
-            return ApprovalGate::Cancelled(
-                PREPARED_CANCELLED_MESSAGE.to_owned(),
+            let audit_failure = self.record_audit(
+                &subject,
+                ApprovalAuditVerdict::Cancelled,
+                "cancelled",
             );
+            return ApprovalGate::Cancelled {
+                message: PREPARED_CANCELLED_MESSAGE.to_owned(),
+                audit_failure,
+            };
         }
         let preview = match grant {
             Ok(preview) => preview,
-            Err(message) => return ApprovalGate::Denied(message),
+            Err(message) => {
+                let audit_failure = self.record_audit(
+                    &subject,
+                    ApprovalAuditVerdict::Denied,
+                    "denied",
+                );
+                return ApprovalGate::Denied { message, audit_failure };
+            }
         };
         let (current_preview, current_binding) =
             match read_prepared_review_state(prepared.as_ref()) {
@@ -413,25 +547,38 @@ impl HostToolExecutor<'_> {
                 Err(()) => return ApprovalGate::Failed,
             };
         if current_binding != binding || current_preview != preview {
-            return ApprovalGate::Denied(prepared_review_mismatch_denial(
-                capability,
-            ));
+            let audit_failure = self.record_audit(
+                &subject,
+                ApprovalAuditVerdict::Denied,
+                "denied",
+            );
+            return ApprovalGate::Denied {
+                message: prepared_review_mismatch_denial(capability),
+                audit_failure,
+            };
         }
         // Post-grant resolution recheck: a preparation that binds an
-        // external resolution (a resolved executable path) re-runs that
-        // resolution through the same seam the preparation used, so a
-        // swap between approval and launch denies here instead of
-        // running a different program.
+        // external resolution (a resolved executable path or the
+        // resolved environment) re-runs that resolution through the
+        // same seam the preparation used, so a swap between approval
+        // and launch denies here instead of running another program or
+        // another environment.
         match catch_unwind(AssertUnwindSafe(|| prepared.recheck())) {
             Ok(Ok(())) => {}
             Ok(Err(reason)) => {
-                return ApprovalGate::Denied(prepared_recheck_denial(
-                    capability, &reason,
-                ));
+                let audit_failure = self.record_audit(
+                    &subject,
+                    ApprovalAuditVerdict::RecheckDenied,
+                    "denied",
+                );
+                return ApprovalGate::Denied {
+                    message: prepared_recheck_denial(capability, &reason),
+                    audit_failure,
+                };
             }
             Err(_) => return ApprovalGate::Failed,
         }
-        ApprovalGate::Prepared(prepared)
+        ApprovalGate::Prepared(prepared, subject)
     }
 }
 
@@ -518,10 +665,28 @@ impl ToolCallExecutor for HostToolExecutor<'_> {
                 }
             }
         };
-        let prepared = match gate {
-            ApprovalGate::Execute => None,
-            ApprovalGate::Prepared(prepared) => Some(prepared),
-            ApprovalGate::Denied(message) => {
+        let result = match gate {
+            ApprovalGate::Execute => {
+                execute_guarded(tool, call.input, cancellation)
+            }
+            ApprovalGate::Prepared(prepared, subject) => {
+                let result = execute_prepared_guarded(prepared, cancellation);
+                if self
+                    .record_audit(
+                        &subject,
+                        ApprovalAuditVerdict::Approved,
+                        result.status_str(),
+                    )
+                    .is_some()
+                {
+                    mark_audit_failure(result)
+                } else {
+                    result
+                }
+            }
+            ApprovalGate::Denied { message, audit_failure } => {
+                let message =
+                    with_audit_failure_marker(message, audit_failure);
                 events.push(failure_event(
                     call.call_id,
                     call.tool_name,
@@ -532,7 +697,9 @@ impl ToolCallExecutor for HostToolExecutor<'_> {
                     result: ToolExecutionResult::Denied { message },
                 };
             }
-            ApprovalGate::Cancelled(message) => {
+            ApprovalGate::Cancelled { message, audit_failure } => {
+                let message =
+                    with_audit_failure_marker(message, audit_failure);
                 events.push(ToolLoopEvent::ToolCancelled {
                     call_id: call.call_id.to_owned(),
                     tool_name: call.tool_name.to_owned(),
@@ -551,10 +718,6 @@ impl ToolCallExecutor for HostToolExecutor<'_> {
                 ));
                 return ToolCallExecution { events, result };
             }
-        };
-        let result = match prepared {
-            Some(prepared) => execute_prepared_guarded(prepared, cancellation),
-            None => execute_guarded(tool, call.input, cancellation),
         };
         events.push(outcome_event(call.call_id, call.tool_name, &result));
         ToolCallExecution { events, result }
@@ -634,6 +797,90 @@ fn outcome_event(
     }
 }
 
+/// Marker appended to a Tool result when its approval audit record was
+/// not written. The call keeps its own typed outcome; the marker keeps
+/// the missing record visible on the same surface as every other Tool
+/// result.
+const AUDIT_FAILURE_MARKER: &str =
+    " (approval audit record could not be written)";
+
+/// Append the audit diagnostic marker to one gate message.
+fn with_audit_failure_marker(
+    message: String,
+    audit_failure: Option<String>,
+) -> String {
+    match audit_failure {
+        Some(_) => format!("{message}{AUDIT_FAILURE_MARKER}"),
+        None => message,
+    }
+}
+
+/// Append the audit diagnostic marker to a Tool result message.
+fn mark_audit_failure(result: ToolExecutionResult) -> ToolExecutionResult {
+    match result {
+        ToolExecutionResult::Success { output, summary } => {
+            ToolExecutionResult::Success {
+                output,
+                summary: format!("{summary}{AUDIT_FAILURE_MARKER}"),
+            }
+        }
+        ToolExecutionResult::InvalidInput { message } => {
+            ToolExecutionResult::InvalidInput {
+                message: format!("{message}{AUDIT_FAILURE_MARKER}"),
+            }
+        }
+        ToolExecutionResult::Denied { message } => {
+            ToolExecutionResult::Denied {
+                message: format!("{message}{AUDIT_FAILURE_MARKER}"),
+            }
+        }
+        ToolExecutionResult::Conflict { message } => {
+            ToolExecutionResult::Conflict {
+                message: format!("{message}{AUDIT_FAILURE_MARKER}"),
+            }
+        }
+        ToolExecutionResult::Failed { message } => {
+            ToolExecutionResult::Failed {
+                message: format!("{message}{AUDIT_FAILURE_MARKER}"),
+            }
+        }
+        ToolExecutionResult::Cancelled { message } => {
+            ToolExecutionResult::Cancelled {
+                message: format!("{message}{AUDIT_FAILURE_MARKER}"),
+            }
+        }
+        ToolExecutionResult::TimedOut { message } => {
+            ToolExecutionResult::TimedOut {
+                message: format!("{message}{AUDIT_FAILURE_MARKER}"),
+            }
+        }
+        ToolExecutionResult::OutputLimit { message } => {
+            ToolExecutionResult::OutputLimit {
+                message: format!("{message}{AUDIT_FAILURE_MARKER}"),
+            }
+        }
+        ToolExecutionResult::SandboxDenied { message } => {
+            ToolExecutionResult::SandboxDenied {
+                message: format!("{message}{AUDIT_FAILURE_MARKER}"),
+            }
+        }
+        ToolExecutionResult::SandboxUnavailable { message } => {
+            ToolExecutionResult::SandboxUnavailable {
+                message: format!("{message}{AUDIT_FAILURE_MARKER}"),
+            }
+        }
+        ToolExecutionResult::WorkspaceViolation { message } => {
+            ToolExecutionResult::WorkspaceViolation {
+                message: format!("{message}{AUDIT_FAILURE_MARKER}"),
+            }
+        }
+        ToolExecutionResult::Unavailable { message } => {
+            ToolExecutionResult::Unavailable {
+                message: format!("{message}{AUDIT_FAILURE_MARKER}"),
+            }
+        }
+    }
+}
 /// One collected successful provider turn pending text replay and Tool
 /// Round handling.
 struct CollectedTurn {
@@ -1164,6 +1411,14 @@ pub struct SiralosApplication<'a, P: ModelProvider> {
     /// Bounded ordered record of every failed Tool call this application
     /// observed, with the typed status the event surface drops.
     failures: FailureLedger,
+    /// Host-owned approval audit sink installed by the interactive
+    /// frontend. `None` in headless, harness, evaluation, and unit
+    /// tests: no sink means no audit record is attempted.
+    audit: Option<Rc<dyn ApprovalAudit>>,
+    /// Bounded diagnostics shared with every per-prompt executor: an
+    /// audit write failure is reported through the failure ledger, never
+    /// silently dropped.
+    audit_diagnostics: Rc<RefCell<Vec<FailureObservation>>>,
 }
 
 impl<'a, P: ModelProvider> SiralosApplication<'a, P> {
@@ -1195,6 +1450,8 @@ impl<'a, P: ModelProvider> SiralosApplication<'a, P> {
             approval_resolver: None,
             external_cancel: None,
             failures: FailureLedger::new(),
+            audit: None,
+            audit_diagnostics: Rc::new(RefCell::new(Vec::new())),
         }
     }
 
@@ -1222,6 +1479,20 @@ impl<'a, P: ModelProvider> SiralosApplication<'a, P> {
         approvals: SharedApprovals,
     ) -> Self {
         self.approvals = approvals;
+        self
+    }
+
+    /// Install the host-owned approval audit sink.
+    ///
+    /// The interactive frontend installs a file-backed sink under the
+    /// trusted user state directory; every prepared approval decision
+    /// then appends exactly one bounded record. Without a sink, no audit
+    /// record is attempted (headless, harness, evaluation, unit tests).
+    pub fn with_approval_audit(
+        mut self,
+        audit: Rc<dyn ApprovalAudit>,
+    ) -> Self {
+        self.audit = Some(audit);
         self
     }
 
@@ -1322,6 +1593,8 @@ impl<'a, P: ModelProvider> SiralosApplication<'a, P> {
             approvals: self.approvals.clone(),
             task_revision: self.projection_config.task_revision,
             resolver: self.approval_resolver.clone(),
+            audit: self.audit.clone(),
+            audit_diagnostics: Rc::clone(&self.audit_diagnostics),
         };
         let mut machine = ResponseMachine::new(
             self.provider,
@@ -1368,7 +1641,11 @@ impl<'a, P: ModelProvider> SiralosApplication<'a, P> {
                 }
             }
         };
-        for failure in failures {
+        let audit_diagnostics = {
+            let mut queue = self.audit_diagnostics.borrow_mut();
+            std::mem::take(&mut *queue)
+        };
+        for failure in failures.into_iter().chain(audit_diagnostics) {
             self.failures.record(
                 failure.status(),
                 failure.call_id(),

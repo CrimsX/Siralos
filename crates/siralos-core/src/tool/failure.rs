@@ -85,6 +85,25 @@ impl FailureObservation {
         }
     }
 
+    /// The observation for one Host diagnostic tied to a call.
+    ///
+    /// Used by the approval audit path when a record cannot be
+    /// persisted: the call's own result is unchanged, and the failure
+    /// is reported through this bounded ledger with the generic
+    /// observed-failure class.
+    pub(crate) fn host_diagnostic(
+        call_id: &str,
+        tool_name: &str,
+        detail: &str,
+    ) -> Self {
+        Self {
+            status: OBSERVED_FAILURE_STATUS,
+            tool_name: tool_name.to_owned(),
+            call_id: call_id.to_owned(),
+            detail: detail.to_owned(),
+        }
+    }
+
     /// The observation for one invalid retained call.
     pub fn invalid_input(
         call_id: &str,

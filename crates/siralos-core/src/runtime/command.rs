@@ -1,14 +1,21 @@
-//! Approval-bound command identity (decision 183, slice a1).
+//! Approval-bound command identity (decision 183, slices a1-a2).
 //!
 //! [`CommandPlan`] is the exact description of one host-prepared
 //! command invocation: the command bytes, the host-resolved shell
 //! program, the argv words the host will pass, the canonical working
-//! directory, the environment policy identifier, and the execution
-//! limits. Approval binds exactly those elements and nothing else:
-//! [`CommandPlan::binding`] renders them as canonical
+//! directory, the resolved environment the launch will pass, and the
+//! execution limits. Approval binds exactly those elements and
+//! nothing else: [`CommandPlan::binding`] renders them as canonical
 //! length-prefixed text, [`CommandPlan::digest`] is that text's
 //! SHA-256 identity, and [`CommandPlan::command_digest`] is the
 //! identity of the command bytes alone.
+//!
+//! The environment element is the resolved ordered name/value list
+//! the allowlist builder produced, plus the policy identifier that
+//! explains it. Values are bound and never rendered or logged; the
+//! approval preview lists names only. With no private run directory,
+//! `HOME` and `TEMP` pass through from the parent environment, and
+//! the preview says so rather than implying a controlled home.
 //!
 //! The type is data only. Core resolves no program, reads no
 //! environment, and launches nothing: the adapter that owns the
@@ -29,6 +36,18 @@ pub const MAX_COMMAND_PLAN_BYTES: usize = 32_768;
 
 /// Maximum bytes of one environment policy identifier.
 pub const MAX_ENV_POLICY_BYTES: usize = 64;
+
+/// Maximum environment variables one plan may bind.
+pub const MAX_COMMAND_ENV_VARS: usize = 64;
+
+/// Maximum bytes of one bound environment variable name.
+pub const MAX_ENV_NAME_BYTES: usize = 64;
+
+/// Maximum bytes of one bound environment variable value.
+pub const MAX_ENV_VALUE_BYTES: usize = 32_768;
+
+/// Maximum aggregate name-plus-value bytes one environment may bind.
+pub const MAX_COMMAND_ENV_BYTES: usize = 65_536;
 
 /// Domain separator for the canonical plan binding text.
 const PLAN_BINDING_DOMAIN: &str = "siralos.command-plan.v1";
@@ -70,6 +89,111 @@ impl EnvPolicyId {
     #[must_use]
     pub fn as_str(&self) -> &str {
         &self.0
+    }
+}
+
+/// The resolved environment one launch will pass.
+///
+/// The pairs are the exact ordered list the host's allowlist builder
+/// produced: names and values, never the parent environment verbatim.
+/// The policy identifier explains how the list was derived; it is
+/// bound with the list so a policy change re-prompts even when the
+/// current pairs happen to match.
+///
+/// Values are plan material, never presentation: the approval preview
+/// lists names only, and the Debug rendering below shows names with the
+/// values redacted, so an accidental debug log cannot leak one.
+#[derive(Clone, PartialEq, Eq)]
+pub struct CommandEnvironment {
+    policy: EnvPolicyId,
+    vars: Vec<(String, String)>,
+}
+
+impl CommandEnvironment {
+    /// Validate one resolved environment.
+    ///
+    /// Names are 1 to [`MAX_ENV_NAME_BYTES`] bytes of ASCII letters,
+    /// digits, and underscores, are unique case-insensitively, and
+    /// carry no path separators. Values are NUL-free and bounded; the
+    /// aggregate of names plus values is bounded by
+    /// [`MAX_COMMAND_ENV_BYTES`].
+    ///
+    /// # Errors
+    ///
+    /// Returns the matching [`CommandPlanError`] for a malformed or
+    /// duplicate name, a NUL-bearing or oversized value, or an
+    /// oversized environment.
+    pub fn new(
+        policy: EnvPolicyId,
+        vars: Vec<(String, String)>,
+    ) -> Result<Self, CommandPlanError> {
+        if vars.len() > MAX_COMMAND_ENV_VARS {
+            return Err(CommandPlanError::EnvironmentTooLarge);
+        }
+        let mut total = 0_usize;
+        let mut seen: Vec<&str> = Vec::with_capacity(vars.len());
+        for (name, value) in &vars {
+            if name.is_empty()
+                || name.len() > MAX_ENV_NAME_BYTES
+                || !name
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+            {
+                return Err(CommandPlanError::InvalidEnvName);
+            }
+            if value.len() > MAX_ENV_VALUE_BYTES
+                || value.as_bytes().contains(&0)
+            {
+                return Err(CommandPlanError::InvalidEnvValue);
+            }
+            total =
+                total.saturating_add(name.len()).saturating_add(value.len());
+            if total > MAX_COMMAND_ENV_BYTES {
+                return Err(CommandPlanError::EnvironmentTooLarge);
+            }
+            if seen.iter().any(|existing| existing.eq_ignore_ascii_case(name))
+            {
+                return Err(CommandPlanError::DuplicateEnvName);
+            }
+            seen.push(name);
+        }
+        Ok(Self { policy, vars })
+    }
+
+    /// The policy identifier that explains the list.
+    #[must_use]
+    pub fn policy(&self) -> &EnvPolicyId {
+        &self.policy
+    }
+
+    /// The resolved ordered name/value pairs.
+    ///
+    /// These values are bound into the plan digest and passed to the
+    /// launch exactly as they appear here.
+    #[must_use]
+    pub fn vars(&self) -> &[(String, String)] {
+        &self.vars
+    }
+
+    /// The variable names in binding order. The preview renders these
+    /// and never a value.
+    pub fn names(&self) -> impl Iterator<Item = &str> {
+        self.vars.iter().map(|(name, _)| name.as_str())
+    }
+}
+
+impl std::fmt::Debug for CommandEnvironment {
+    fn fmt(
+        &self,
+        formatter: &mut std::fmt::Formatter<'_>,
+    ) -> std::fmt::Result {
+        let names: Vec<&str> = self.names().collect();
+        formatter
+            .debug_struct("CommandEnvironment")
+            .field("policy", &self.policy)
+            .field("names", &names)
+            .field("values", &"<bound, never rendered>")
+            .finish()
     }
 }
 
@@ -140,6 +264,14 @@ pub enum CommandPlanError {
     NonUtf8Path,
     /// The environment policy identifier is malformed.
     InvalidEnvPolicy,
+    /// An environment variable name is malformed.
+    InvalidEnvName,
+    /// An environment variable value is oversized or contains a NUL.
+    InvalidEnvValue,
+    /// Two environment variable names collide case-insensitively.
+    DuplicateEnvName,
+    /// The environment exceeds its variable or byte bound.
+    EnvironmentTooLarge,
     /// One execution limit is zero.
     ZeroLimit,
 }
@@ -165,6 +297,18 @@ impl CommandPlanError {
             Self::InvalidEnvPolicy => {
                 "the environment policy identifier is malformed"
             }
+            Self::InvalidEnvName => {
+                "an environment variable name is malformed"
+            }
+            Self::InvalidEnvValue => {
+                "an environment variable value is malformed"
+            }
+            Self::DuplicateEnvName => {
+                "two environment variable names collide case-insensitively"
+            }
+            Self::EnvironmentTooLarge => {
+                "the environment exceeds its plan bound"
+            }
             Self::ZeroLimit => "an execution limit is zero",
         }
     }
@@ -186,7 +330,7 @@ impl std::error::Error for CommandPlanError {}
 /// Every constructed plan is internally consistent: the command is
 /// bounded and NUL-free, the shell program and working directory are
 /// absolute and valid UTF-8, the argv is non-empty and NUL-free, the
-/// environment policy identifier is validated, and every limit is
+/// environment is a validated resolved list, and every limit is
 /// positive. The fields are private because a plan that changes after
 /// approval must not exist.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -195,7 +339,7 @@ pub struct CommandPlan {
     shell_program: PathBuf,
     shell_args: Vec<String>,
     working_directory: PathBuf,
-    env_policy: EnvPolicyId,
+    environment: CommandEnvironment,
     limits: CommandLimits,
 }
 
@@ -206,11 +350,12 @@ impl CommandPlan {
     /// canonical executable path chosen by the host); `shell_args`
     /// are the argv words after the program, never a shell string the
     /// launch boundary would re-split; `working_directory` is the
-    /// caller's already-canonicalized workspace directory. Canonicality
-    /// is a caller contract because this type performs no filesystem
-    /// work: the plan binds the exact bytes it is given, so a second
-    /// spelling of one directory would be a second plan, and approval
-    /// for one never covers the other.
+    /// caller's already-canonicalized workspace directory;
+    /// `environment` is the resolved list the launch will pass.
+    /// Canonicality is a caller contract because this type performs no
+    /// filesystem work: the plan binds the exact bytes it is given, so
+    /// a second spelling of one directory would be a second plan, and
+    /// approval for one never covers the other.
     ///
     /// # Errors
     ///
@@ -223,7 +368,7 @@ impl CommandPlan {
         shell_program: PathBuf,
         shell_args: Vec<String>,
         working_directory: PathBuf,
-        env_policy: EnvPolicyId,
+        environment: CommandEnvironment,
         limits: CommandLimits,
     ) -> Result<Self, CommandPlanError> {
         if command.len() > MAX_COMMAND_PLAN_BYTES {
@@ -254,7 +399,7 @@ impl CommandPlan {
             shell_program,
             shell_args,
             working_directory,
-            env_policy,
+            environment,
             limits,
         })
     }
@@ -302,10 +447,10 @@ impl CommandPlan {
         path_text(&self.working_directory)
     }
 
-    /// The environment policy identifier.
+    /// The resolved environment the launch will pass.
     #[must_use]
-    pub fn env_policy(&self) -> &EnvPolicyId {
-        &self.env_policy
+    pub fn environment(&self) -> &CommandEnvironment {
+        &self.environment
     }
 
     /// The execution limits.
@@ -337,7 +482,22 @@ impl CommandPlan {
             push_field(&mut binding, &format!("argv.{index}"), word);
         }
         push_field(&mut binding, "cwd", self.working_directory_text());
-        push_field(&mut binding, "env.policy", self.env_policy.as_str());
+        push_field(
+            &mut binding,
+            "env.policy",
+            self.environment.policy().as_str(),
+        );
+        push_field(
+            &mut binding,
+            "env.count",
+            &self.environment.vars().len().to_string(),
+        );
+        for (index, (name, value)) in
+            self.environment.vars().iter().enumerate()
+        {
+            push_field(&mut binding, &format!("env.{index}.name"), name);
+            push_field(&mut binding, &format!("env.{index}.value"), value);
+        }
         push_field(
             &mut binding,
             "limits.timeout_ms",
@@ -400,8 +560,8 @@ fn lower_hex(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        CommandLimits, CommandPlan, CommandPlanError, EnvPolicyId,
-        MAX_COMMAND_PLAN_BYTES,
+        CommandEnvironment, CommandLimits, CommandPlan, CommandPlanError,
+        EnvPolicyId, MAX_COMMAND_ENV_VARS, MAX_COMMAND_PLAN_BYTES,
     };
     use std::path::PathBuf;
 
@@ -440,13 +600,31 @@ mod tests {
         EnvPolicyId::parse("siralos.bash-env.v1").expect("policy")
     }
 
+    fn pairs() -> Vec<(String, String)> {
+        vec![
+            ("HOME".to_owned(), "/home/reviewer".to_owned()),
+            ("PATH".to_owned(), "/usr/bin".to_owned()),
+        ]
+    }
+
+    fn environment() -> CommandEnvironment {
+        CommandEnvironment::new(policy(), pairs()).expect("environment")
+    }
+
+    fn environment_with(
+        policy: EnvPolicyId,
+        vars: Vec<(String, String)>,
+    ) -> CommandEnvironment {
+        CommandEnvironment::new(policy, vars).expect("environment")
+    }
+
     fn plan(command: &[u8]) -> CommandPlan {
         CommandPlan::new(
             command.to_vec(),
             sh(),
             vec!["-c".to_owned(), "echo hi".to_owned()],
             workspace(),
-            policy(),
+            environment(),
             limits(),
         )
         .expect("plan")
@@ -465,6 +643,11 @@ mod tests {
             "argv.1:7:echo hi",
             "cwd:",
             "env.policy:19:siralos.bash-env.v1",
+            "env.count:1:2",
+            "env.0.name:4:HOME",
+            "env.0.value:14:/home/reviewer",
+            "env.1.name:4:PATH",
+            "env.1.value:8:/usr/bin",
             "limits.timeout_ms:6:120000",
             "limits.stdout_max_bytes:7:1048576",
             "limits.stderr_max_bytes:6:262144",
@@ -484,6 +667,12 @@ mod tests {
             plan.command_digest(),
             crate::identity::sha256_hex(b"echo hi")
         );
+        // The names are exposed for the preview; values stay in the
+        // bound environment only.
+        assert_eq!(
+            plan.environment().names().collect::<Vec<_>>(),
+            ["HOME", "PATH"]
+        );
     }
 
     #[test]
@@ -497,6 +686,20 @@ mod tests {
     #[test]
     fn every_changed_element_changes_the_digest() {
         let base = plan(b"echo hi");
+        let reordered = environment_with(
+            policy(),
+            vec![
+                ("PATH".to_owned(), "/usr/bin".to_owned()),
+                ("HOME".to_owned(), "/home/reviewer".to_owned()),
+            ],
+        );
+        let changed_value = environment_with(
+            policy(),
+            vec![
+                ("HOME".to_owned(), "/home/reviewer".to_owned()),
+                ("PATH".to_owned(), "/usr/local/bin".to_owned()),
+            ],
+        );
         let variants = [
             plan(b"echo hi "),
             CommandPlan::new(
@@ -504,7 +707,7 @@ mod tests {
                 abs(&["usr", "bin", "sh"]),
                 vec!["-c".to_owned(), "echo hi".to_owned()],
                 workspace(),
-                policy(),
+                environment(),
                 limits(),
             )
             .expect("plan"),
@@ -517,7 +720,7 @@ mod tests {
                     "extra".to_owned(),
                 ],
                 workspace(),
-                policy(),
+                environment(),
                 limits(),
             )
             .expect("plan"),
@@ -526,7 +729,7 @@ mod tests {
                 sh(),
                 vec!["-c".to_owned(), "echo hi".to_owned()],
                 workspace().join("sub"),
-                policy(),
+                environment(),
                 limits(),
             )
             .expect("plan"),
@@ -535,7 +738,9 @@ mod tests {
                 sh(),
                 vec!["-c".to_owned(), "echo hi".to_owned()],
                 workspace(),
-                EnvPolicyId::parse("siralos.bash-env.v2").expect("policy"),
+                EnvPolicyId::parse("siralos.bash-env.v2")
+                    .map(|policy| environment_with(policy, pairs()))
+                    .expect("policy"),
                 limits(),
             )
             .expect("plan"),
@@ -544,7 +749,25 @@ mod tests {
                 sh(),
                 vec!["-c".to_owned(), "echo hi".to_owned()],
                 workspace(),
-                policy(),
+                reordered,
+                limits(),
+            )
+            .expect("plan"),
+            CommandPlan::new(
+                b"echo hi".to_vec(),
+                sh(),
+                vec!["-c".to_owned(), "echo hi".to_owned()],
+                workspace(),
+                changed_value,
+                limits(),
+            )
+            .expect("plan"),
+            CommandPlan::new(
+                b"echo hi".to_vec(),
+                sh(),
+                vec!["-c".to_owned(), "echo hi".to_owned()],
+                workspace(),
+                environment(),
                 CommandLimits::new(1, 1_048_576, 262_144).expect("limits"),
             )
             .expect("plan"),
@@ -562,7 +785,7 @@ mod tests {
             sh(),
             vec!["-c".to_owned(), "a b".to_owned()],
             workspace(),
-            policy(),
+            environment(),
             limits(),
         )
         .expect("plan");
@@ -571,7 +794,7 @@ mod tests {
             sh(),
             vec!["-c".to_owned(), "a".to_owned(), "b".to_owned()],
             workspace(),
-            policy(),
+            environment(),
             limits(),
         )
         .expect("plan");
@@ -583,7 +806,7 @@ mod tests {
             sh(),
             vec!["-c".to_owned(), "echo hi".to_owned()],
             workspace(),
-            policy(),
+            environment(),
             limits(),
         )
         .expect("plan");
@@ -592,11 +815,43 @@ mod tests {
             sh(),
             vec!["-c".to_owned(), "echo hi".to_owned()],
             workspace_with_newline_leaf(),
-            policy(),
+            environment(),
             limits(),
         )
         .expect("plan");
         assert_ne!(newline.digest(), split.digest());
+        // An environment value containing a newline stays inside its
+        // own length-prefixed field too.
+        let with_newline = environment_with(
+            policy(),
+            vec![("HOME".to_owned(), "a\nb".to_owned())],
+        );
+        let with_pair = environment_with(
+            policy(),
+            vec![
+                ("HOME".to_owned(), "a".to_owned()),
+                ("PATH".to_owned(), "b".to_owned()),
+            ],
+        );
+        let newline_env = CommandPlan::new(
+            b"run".to_vec(),
+            sh(),
+            vec!["-c".to_owned(), "echo hi".to_owned()],
+            workspace(),
+            with_newline,
+            limits(),
+        )
+        .expect("plan");
+        let pair_env = CommandPlan::new(
+            b"run".to_vec(),
+            sh(),
+            vec!["-c".to_owned(), "echo hi".to_owned()],
+            workspace(),
+            with_pair,
+            limits(),
+        )
+        .expect("plan");
+        assert_ne!(newline_env.digest(), pair_env.digest());
     }
 
     #[test]
@@ -616,7 +871,7 @@ mod tests {
                     sh(),
                     vec!["-c".to_owned()],
                     workspace(),
-                    policy(),
+                    environment(),
                     limits(),
                 ),
                 CommandPlanError::CommandTooLarge,
@@ -627,7 +882,7 @@ mod tests {
                     sh(),
                     vec!["-c".to_owned()],
                     workspace(),
-                    policy(),
+                    environment(),
                     limits(),
                 ),
                 CommandPlanError::CommandContainsNul,
@@ -638,7 +893,7 @@ mod tests {
                     PathBuf::from("sh"),
                     vec!["-c".to_owned()],
                     workspace(),
-                    policy(),
+                    environment(),
                     limits(),
                 ),
                 CommandPlanError::ShellProgramNotAbsolute,
@@ -649,7 +904,7 @@ mod tests {
                     sh(),
                     Vec::new(),
                     workspace(),
-                    policy(),
+                    environment(),
                     limits(),
                 ),
                 CommandPlanError::ShellArgvEmpty,
@@ -660,7 +915,7 @@ mod tests {
                     sh(),
                     vec!["-c\0".to_owned()],
                     workspace(),
-                    policy(),
+                    environment(),
                     limits(),
                 ),
                 CommandPlanError::ShellArgumentContainsNul,
@@ -671,7 +926,7 @@ mod tests {
                     sh(),
                     vec!["-c".to_owned()],
                     PathBuf::from("workspace"),
-                    policy(),
+                    environment(),
                     limits(),
                 ),
                 CommandPlanError::WorkingDirectoryNotAbsolute,
@@ -680,6 +935,74 @@ mod tests {
         for (result, expected) in cases {
             assert_eq!(result.err(), Some(expected));
         }
+    }
+
+    #[test]
+    fn environment_validation_bounds() {
+        assert_eq!(
+            CommandEnvironment::new(
+                policy(),
+                vec![(String::new(), "x".to_owned())],
+            )
+            .err(),
+            Some(CommandPlanError::InvalidEnvName)
+        );
+        assert_eq!(
+            CommandEnvironment::new(
+                policy(),
+                vec![("BAD NAME".to_owned(), "x".to_owned())],
+            )
+            .err(),
+            Some(CommandPlanError::InvalidEnvName)
+        );
+        assert_eq!(
+            CommandEnvironment::new(
+                policy(),
+                vec![("A/B".to_owned(), "x".to_owned())],
+            )
+            .err(),
+            Some(CommandPlanError::InvalidEnvName)
+        );
+        assert_eq!(
+            CommandEnvironment::new(
+                policy(),
+                vec![("HOME".to_owned(), "a\0b".to_owned())],
+            )
+            .err(),
+            Some(CommandPlanError::InvalidEnvValue)
+        );
+        assert_eq!(
+            CommandEnvironment::new(
+                policy(),
+                vec![
+                    ("HOME".to_owned(), "a".to_owned()),
+                    ("home".to_owned(), "b".to_owned()),
+                ],
+            )
+            .err(),
+            Some(CommandPlanError::DuplicateEnvName)
+        );
+        let too_many = (0..=MAX_COMMAND_ENV_VARS)
+            .map(|index| (format!("V{index}"), "x".to_owned()))
+            .collect();
+        assert_eq!(
+            CommandEnvironment::new(policy(), too_many).err(),
+            Some(CommandPlanError::EnvironmentTooLarge)
+        );
+        // A valid list preserves its exact order.
+        assert_eq!(
+            environment().names().collect::<Vec<_>>(),
+            ["HOME", "PATH"]
+        );
+    }
+
+    #[test]
+    fn debug_rendering_names_variables_and_redacts_values() {
+        let rendered = format!("{:?}", environment());
+        assert!(rendered.contains("HOME"), "{rendered}");
+        assert!(rendered.contains("PATH"), "{rendered}");
+        assert!(!rendered.contains("/home/reviewer"), "{rendered}");
+        assert!(!rendered.contains("/usr/bin"), "{rendered}");
     }
 
     #[test]
@@ -727,7 +1050,7 @@ mod tests {
                     path,
                     vec!["-c".to_owned()],
                     workspace(),
-                    policy(),
+                    environment(),
                     limits(),
                 )
                 .err(),

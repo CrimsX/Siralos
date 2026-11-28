@@ -11,7 +11,10 @@ use super::resolution::read_srt_version;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 use super::run::run_srt_with_env;
 #[cfg(unix)]
-use super::run::{SrtRun, classify_run, is_srt_infra_failure, run_srt};
+use super::run::{
+    SrtRun, SrtSpawnFault, classify_run, is_srt_infra_failure, run_srt,
+    run_srt_with_environment,
+};
 use super::{
     PINNED_SRT_DISTRIBUTION, PINNED_SRT_VERSION, SrtEnforcingBackend,
 };
@@ -171,6 +174,8 @@ fn classification_maps_timeout_cancel_fault_and_status() {
                 status_code: Some(1),
                 stdout: Vec::new(),
                 stderr: b"Error: no settings\n".to_vec(),
+                stdout_truncated: false,
+                stderr_truncated: false,
                 timed_out: false,
                 cancelled: false,
             },
@@ -178,12 +183,14 @@ fn classification_maps_timeout_cancel_fault_and_status() {
         ),
         Err(SandboxError::ExecutionFailed)
     );
-    // Child statuses pass through with explicit truncation.
+    // A child status under the cap passes through.
     let mapped = classify_run(
         &SrtRun {
             status_code: Some(3),
-            stdout: b"0123456789abcdef".to_vec(),
+            stdout: b"abc".to_vec(),
             stderr: Vec::new(),
+            stdout_truncated: false,
+            stderr_truncated: false,
             timed_out: false,
             cancelled: false,
         },
@@ -191,8 +198,42 @@ fn classification_maps_timeout_cancel_fault_and_status() {
     )
     .expect("child status maps");
     assert_eq!(mapped.status_code, Some(3));
-    assert!(mapped.stdout_truncated);
-    assert_eq!(mapped.stdout.len(), 8);
+    assert!(!mapped.stdout_truncated);
+    // Truncation stops the child and never leaves a success status.
+    let truncated = classify_run(
+        &SrtRun {
+            status_code: Some(0),
+            stdout: b"0123456789abcdef".to_vec(),
+            stderr: Vec::new(),
+            stdout_truncated: false,
+            stderr_truncated: false,
+            timed_out: false,
+            cancelled: false,
+        },
+        &limits(),
+    )
+    .expect("truncated run maps");
+    assert!(truncated.stdout_truncated);
+    assert_eq!(truncated.stdout.len(), 8);
+    assert_eq!(
+        truncated.status_code, None,
+        "a success status can never coexist with a truncated stream"
+    );
+    let flagged = classify_run(
+        &SrtRun {
+            status_code: Some(0),
+            stdout: b"abc".to_vec(),
+            stderr: Vec::new(),
+            stdout_truncated: true,
+            stderr_truncated: false,
+            timed_out: false,
+            cancelled: false,
+        },
+        &limits(),
+    )
+    .expect("flagged run maps");
+    assert!(flagged.stdout_truncated);
+    assert_eq!(flagged.status_code, None);
 }
 
 #[cfg(unix)]
@@ -201,6 +242,8 @@ fn timed_run() -> SrtRun {
         status_code: None,
         stdout: Vec::new(),
         stderr: Vec::new(),
+        stdout_truncated: false,
+        stderr_truncated: false,
         timed_out: true,
         cancelled: false,
     }
@@ -227,6 +270,74 @@ fn stub_supervisor(label: &str, script: &str) -> std::path::PathBuf {
     permissions.set_mode(0o755);
     std::fs::set_permissions(&stub, permissions).expect("exec");
     base
+}
+
+#[cfg(unix)]
+#[test]
+fn a_direct_command_with_a_non_allowlisted_environment_is_refused() {
+    // The plan builder produces the allowlist vocabulary. A direct
+    // caller that skips it must not smuggle a credential name past the
+    // backend, and nothing may spawn.
+    let base = stub_supervisor("env-refused", "#!/bin/sh\nexit 0\n");
+    let stub = base.join("srt");
+    let workdir = base.join("work");
+    std::fs::create_dir_all(&workdir).expect("work");
+    let settings = build_srt_settings(&workdir).expect("settings build");
+    let env = vec![("AWS_SECRET_ACCESS_KEY".to_owned(), "canary".to_owned())];
+    let result = run_srt_with_environment(
+        &stub,
+        &settings,
+        &["sh".to_owned(), "-c".to_owned(), "true".to_owned()],
+        &workdir,
+        &SandboxLimits::default_tool_limits(),
+        CancellationToken::new().signal(),
+        &env,
+    );
+    match result {
+        Err(SrtSpawnFault::Environment) => {}
+        Err(other) => {
+            panic!("expected the environment refusal, got {other:?}")
+        }
+        Ok(_) => panic!("a non-allowlisted environment must not run"),
+    }
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[cfg(unix)]
+#[test]
+fn stub_supervisor_receives_the_exact_plan_environment() {
+    // The product launch path must pass the plan-bound pairs verbatim:
+    // no parent environment is re-derived at spawn, so the environment
+    // the approval covered is the environment the child sees.
+    let base = stub_supervisor(
+        "exact-env",
+        "#!/bin/sh\nprintf 'HOME=%s\\n' \"$HOME\"\nprintf 'COLOR=%s\\n' \"$NO_COLOR\"\nprintf 'PATH=%s\\n' \"$PATH\"\n",
+    );
+    let stub = base.join("srt");
+    let workdir = base.join("work");
+    std::fs::create_dir_all(&workdir).expect("work");
+    let settings = build_srt_settings(&workdir).expect("settings build");
+    let env = vec![
+        ("HOME".to_owned(), "/plan/home".to_owned()),
+        ("NO_COLOR".to_owned(), "plan-color".to_owned()),
+        ("PATH".to_owned(), "/plan/bin".to_owned()),
+    ];
+    let run = run_srt_with_environment(
+        &stub,
+        &settings,
+        &["sh".to_owned(), "-c".to_owned(), "true".to_owned()],
+        &workdir,
+        &SandboxLimits::default_tool_limits(),
+        CancellationToken::new().signal(),
+        &env,
+    )
+    .expect("stub runs");
+    assert_eq!(run.status_code, Some(0));
+    assert_eq!(
+        run.stdout,
+        b"HOME=/plan/home\nCOLOR=plan-color\nPATH=/plan/bin\n"
+    );
+    let _ = std::fs::remove_dir_all(&base);
 }
 
 #[cfg(unix)]
@@ -478,7 +589,13 @@ fn row_command(
     SandboxCommand {
         program: program.to_owned(),
         args: vec!["-c".to_owned(), word.to_owned()],
-        env: Vec::new(),
+        // The backend passes the environment verbatim (the product
+        // passes the plan-bound list), so the live row must supply the
+        // allowlist layer its shell needs.
+        env: crate::process::sandbox_backend::build_sandbox_env(
+            &std::env::vars().collect::<Vec<_>>(),
+            &[],
+        ),
         workdir: workdir.to_path_buf(),
     }
 }

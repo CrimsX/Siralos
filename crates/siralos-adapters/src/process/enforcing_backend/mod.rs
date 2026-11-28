@@ -66,7 +66,7 @@ use siralos_core::runtime::sandbox::{
 use canary::run_canary;
 use resolution::{read_srt_version, resolve_on_path};
 #[cfg(unix)]
-use run::{SrtSpawnFault, classify_run, run_srt};
+use run::{SrtSpawnFault, classify_run, run_srt_with_environment};
 #[cfg(unix)]
 mod canary;
 mod resolution;
@@ -227,13 +227,14 @@ impl SandboxBackend for SrtEnforcingBackend {
                 Vec::with_capacity(command.args.len().saturating_add(1));
             argv.push(command.program.clone());
             argv.extend(command.args.iter().cloned());
-            match run_srt(
+            match run_srt_with_environment(
                 &binary,
                 &settings,
                 &argv,
                 &command.workdir,
                 limits,
                 cancellation,
+                &command.env,
             ) {
                 Ok(run) => classify_run(&run, limits),
                 // A spawn fault names its stage locally
@@ -243,7 +244,8 @@ impl SandboxBackend for SrtEnforcingBackend {
                     SrtSpawnFault::Settings
                     | SrtSpawnFault::Spawn
                     | SrtSpawnFault::Pipes
-                    | SrtSpawnFault::Wait,
+                    | SrtSpawnFault::Wait
+                    | SrtSpawnFault::Environment,
                 ) => Err(SandboxError::ExecutionFailed),
             }
         }

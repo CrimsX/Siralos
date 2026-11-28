@@ -10,6 +10,7 @@
 //! `CancellationSignal`. Mutation authorization (per-action approval)
 //! is decided by the Host application executor, never here.
 
+pub mod approval_audit;
 pub mod bash_tool;
 pub mod mutation_tools;
 pub mod workspace_tools;
@@ -30,6 +31,7 @@ mod rust_outline_proof;
 #[cfg(windows)]
 pub(crate) mod outside_read;
 
+pub use approval_audit::ApprovalAuditLog;
 pub use bash_tool::BashTool;
 pub use mutation_tools::{EditTool, WriteTool};
 #[cfg(windows)]
