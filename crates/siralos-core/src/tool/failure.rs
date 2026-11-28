@@ -44,9 +44,10 @@ pub const INVALID_INPUT_STATUS: &str = "invalid_input";
 
 /// The closed vocabulary's generic failure class.
 ///
-/// A presentation layer that observes only the `ToolFailed` event (the
-/// typed status is captured on the application ledger) records this
-/// class rather than inventing one it was never given.
+/// A Host diagnostic with no retained typed result to read a status from
+/// (the approval-audit write path) records this class rather than
+/// inventing one it was never given. Tool failures keep their typed
+/// status on the application ledger.
 pub const OBSERVED_FAILURE_STATUS: &str = "failed";
 
 /// One failure the Tool Round observed, before the application ledger
