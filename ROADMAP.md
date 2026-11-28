@@ -743,6 +743,30 @@ later session needs must appear here or in a commit.
   `Delete` belong to the workspace mutation capability the fail-closed posture refuses to
   exercise, so deleting them would delete preparation, not redundancy.
 
+- **2026-11-27 — the withheld surface was deleted on the owner's direction
+  (commit `3c8a040`).** The three bullets above recorded what was kept because
+  withdrawing public API is the owner's decision; that decision is now made. The
+  deletion used the compiler rather than a name sweep: a scratch copy narrowed
+  every public declaration in `siralos-core` to crate visibility, both
+  workspaces were built, and anything that failed as a re-export or a consumer
+  use was restored. 111 items were left uncalled and removed — 48 files, 60
+  insertions, 1,739 deletions — covering methods and associated functions, free
+  functions, constants, two structs whose every field was unread, and one enum
+  variant. Eighteen tests that exercised only deleted items were removed with
+  them and twenty-one were adapted; no `dead_code` suppression was added. Core
+  tests fell from 567 to 549 as a direct consequence; the adapters, CLI and
+  harness counts are unchanged. This supersedes the earlier counts (40
+  functions, 20 constants, 20 members): the compiler also found items that share
+  a name with live API (`parse`, `as_str`, `is_empty`, `new`), which name
+  counting cannot see.
+
+  Two follow-ups are recorded rather than silently dropped. Five calibration
+  types in `projection/calibration.rs` are now constructed and read by nobody
+  but were outside the member-level mandate; whole-type removal is a separate
+  decision. And two re-exported types lost their only constructors
+  (`SeededRandomSource`, `RuntimeArtifactRef`), so they remain exported but are
+  no longer constructible in-tree.
+
 - **The fuzz crate has never been built successfully, and two of its three targets were broken.**
   `fuzz/` is excluded from the workspace and needs nightly, so ordinary gates do not
   build it. All six recorded scheduled assurance attempts failed; the latest failed at
@@ -872,11 +896,11 @@ platform=<os> srt@0.0.70=<version>` — first pressing pending
 
 ### Owner decisions pending
 
-- **The two visibility findings above are decisions, not history.**
-  [Settled by decision](#settled-by-decision) records the sweep, so the 40 core functions
-  no consumer names and the 20 dead members inside 17 public types are written up there —
-  but what both need is a decision: delete them, or keep them as intended surface. This is
-  the list a later session reads, so they are named here too.
+- **The two visibility findings are resolved: the surface was deleted**
+  (owner-directed 2026-11-27, commit `3c8a040`). The sweep they came from records
+  what was kept and why, the compiler-driven deletion of 111 uncalled items, and
+  the two follow-ups — five calibration types now dead as whole types, and two
+  re-exported types that lost their only constructors.
 - **A regression budget for the measured workloads.**
   `docs/development/performance-baseline.md` defines budgets for version parsing only, and
   says enforceable gates need a stable same-machine history that does not exist yet. The
