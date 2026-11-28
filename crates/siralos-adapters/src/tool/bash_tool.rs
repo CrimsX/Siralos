@@ -1,32 +1,51 @@
-//! The `bash` default Tool adapter over the sandbox backend port.
+//! The `bash` default Tool adapter: one approval-bound shell command.
 //!
-//! `bash` runs one general shell command under sandbox enforcement:
-//! digest-bound per-action approval (decided by the Host application
-//! executor, never here), an explicit environment allowlist (never
-//! the parent environment verbatim), network denial, closed stdin,
-//! process-tree confinement, wall-clock timeout kill, bounded
-//! stdout/stderr with explicit truncation flags, cancellation
-//! mid-run, and all output through the terminal sanitizer at the
-//! display boundary. The tool launches nothing itself: it probes
-//! the backend first and reports the typed refusal wherever a live
-//! probe does not prove enforcement — today that is every platform,
-//! because no enforcing backend is pinned in this repository.
+//! Every call prepares one exact [`CommandPlan`]: the command bytes,
+//! the host-resolved shell program, the argv words the host will pass,
+//! the canonical working directory, the environment policy identifier,
+//! and the execution limits. The Host owns that prepared value across
+//! the approval gate, and it is the value that executes - nothing
+//! re-derives the argv between grant and launch - while the gate's
+//! post-grant recheck re-runs the same shell resolution the plan used,
+//! so a `PATH` swap denies instead of running another binary.
+//!
+//! This slice changes the identity, not the gate: the tool still
+//! probes the sandbox backend before any launch and reports the typed
+//! `sandbox_unavailable` refusal wherever enforcement is unproven
+//! (every platform today). Commands keep bounded streams with explicit
+//! truncation flags, the wall-clock timeout, cancellation, closed
+//! stdin, and the explicit environment allowlist.
+//!
+//! The approval preview renders the plan and states, in one sentence,
+//! that an approved command runs with the launching account's access:
+//! under the permission-only model approval is the authority, and it
+//! authorizes one exact invocation, not the repository state.
 
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use serde_json::{Value, json};
-use siralos_core::identity::sha256_hex;
 use siralos_core::provider::{
     CancellationSignal, ToolDefinition, ToolExecutionResult,
 };
-use siralos_core::runtime::sandbox::{SandboxAvailability, SandboxBackend};
+use siralos_core::runtime::command::{
+    CommandLimits, CommandPlan, CommandPlanError, EnvPolicyId,
+    MAX_COMMAND_PLAN_BYTES,
+};
+use siralos_core::runtime::sandbox::{
+    SandboxAvailability, SandboxBackend, SandboxCommand, SandboxLimits,
+};
 use siralos_core::tool::{
-    ApprovalPreview, CapabilityId, MAX_APPROVAL_PREVIEW_LINE_CHARS, Tool,
-    action_digest, canonical_input_json,
+    ApprovalPreparation, ApprovalPreview, CapabilityId,
+    MAX_APPROVAL_PREVIEW_LINE_CHARS, PreparedAction, Tool, action_digest,
+    canonical_input_json,
 };
 
 use crate::process::sandbox_backend::{
     HostSandboxBackend, build_sandbox_env, truncate_bounded,
+};
+use crate::process::shell::{
+    PathShellResolver, SHELL_COMMAND_FLAG, ShellResolver,
 };
 use crate::workspace::root::{WorkspaceRootError, resolve_workspace_root};
 
@@ -35,28 +54,27 @@ pub const BASH_TOOL_NAME: &str = "bash";
 /// Capability guarding command execution.
 pub const BASH_CAPABILITY: &str = "process.execute";
 /// Maximum accepted command bytes: proposals are bounded before any
-/// approval, probe, or execution.
-pub const MAX_BASH_COMMAND_BYTES: usize = 32_768;
-/// Fixed shell program: the model supplies the command word, never
-/// the executable. The backend resolves the program; it never
-/// re-splits a shell string.
-#[cfg(windows)]
-const SHELL_PROGRAM: &str = "cmd";
-/// Shell flag taking the single command word.
-#[cfg(windows)]
-const SHELL_FLAG: &str = "/c";
-/// Fixed shell program: the model supplies the command word, never
-/// the executable. The backend resolves the program; it never
-/// re-splits a shell string.
-#[cfg(not(windows))]
-const SHELL_PROGRAM: &str = "sh";
-/// Shell flag taking the single command word.
-#[cfg(not(windows))]
-const SHELL_FLAG: &str = "-c";
+/// resolution, approval, probe, or execution.
+pub const MAX_BASH_COMMAND_BYTES: usize = MAX_COMMAND_PLAN_BYTES;
+/// The one environment policy this build implements.
+///
+/// The identifier is recorded in the plan (and therefore in the
+/// approval digest); the environment itself is still built at
+/// execution, and the env-construction slice moves it into the plan.
+pub const BASH_ENV_POLICY: &str = "siralos.bash-env.v1";
+/// The one sentence the approval preview states about what approval
+/// does and does not mean (decision 183 §§1-2).
+pub const BASH_ACCOUNT_ACCESS_NOTICE: &str =
+    "An approved command runs with the launching account's OS access.";
 
 fn bash_capability() -> CapabilityId {
     CapabilityId::parse(BASH_CAPABILITY)
         .expect("process.execute is a valid capability id")
+}
+
+fn env_policy() -> EnvPolicyId {
+    EnvPolicyId::parse(BASH_ENV_POLICY)
+        .expect("the bash environment policy identifier is valid")
 }
 
 /// The exact typed refusal when enforcement is unproven. One
@@ -87,52 +105,38 @@ fn parse_command(input: &Value) -> Result<String, ToolExecutionResult> {
     }
 }
 
-/// Reviewable preview of a `bash` proposal: the exact command, its
-/// content identity, and the enforcement the backend's probe
-/// reports today. Read-only over the host backend; the enforcing
-/// backend's probe runs its live canary (a sandboxed no-op), never
-/// the proposed command.
-fn bash_preview(
-    backend: &dyn SandboxBackend,
-    command: &str,
-) -> ApprovalPreview {
-    let hex = sha256_hex(command.as_bytes());
-    // Character bound is the shared core approval bound; the marker
-    // wording stays unit-accurate per tool (characters here, lines
-    // in the mutation previews).
-    let shown = command
-        .chars()
-        .take(MAX_APPROVAL_PREVIEW_LINE_CHARS)
-        .collect::<String>();
-    let mut lines = vec![format!("command: {shown}"), format!("sha256 {hex}")];
-    if command.chars().count() > MAX_APPROVAL_PREVIEW_LINE_CHARS {
-        lines.push(format!(
-            "({} more characters)",
-            command.chars().count() - MAX_APPROVAL_PREVIEW_LINE_CHARS
-        ));
-    }
-    match backend.probe() {
-        SandboxAvailability::Available(_) => {
-            lines.push("enforcement: live probe passed".to_owned());
-        }
-        SandboxAvailability::Unavailable(reason) => {
-            lines.push(format!("enforcement: {reason}"));
-        }
-    }
-    ApprovalPreview { title: format!("bash {}", &hex[..8]), lines }
+/// Why one `bash` call could not become a command plan.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BashPlanError {
+    /// The fixed shell program is not resolvable on `PATH`.
+    ShellUnresolved,
+    /// The resolved invocation violates the plan invariants.
+    InvalidPlan(CommandPlanError),
 }
 
-/// The default `bash` Tool: one sandboxed shell command.
+impl BashPlanError {
+    fn message(self) -> &'static str {
+        match self {
+            Self::ShellUnresolved => {
+                "the shell program is not resolvable on PATH"
+            }
+            Self::InvalidPlan(error) => error.message(),
+        }
+    }
+}
+
+/// The default `bash` Tool: one approval-bound shell command.
 ///
-/// Requires a one-time host approval for the exact command digest;
-/// reports typed `SandboxUnavailable` wherever enforcement is
+/// Requires a one-time host approval bound to the exact command plan,
+/// and reports typed `SandboxUnavailable` wherever enforcement is
 /// unproven. Registered in the interactive session tool set so the
 /// refusal is reachable; execution runs only under a backend whose
 /// live probe passes.
 pub struct BashTool {
     definition: ToolDefinition,
     capability: CapabilityId,
-    backend: Box<dyn SandboxBackend>,
+    backend: Rc<dyn SandboxBackend>,
+    shell: Rc<dyn ShellResolver>,
     workdir: PathBuf,
 }
 
@@ -161,7 +165,8 @@ impl BashTool {
     /// refusal), and the differential harness drives scripted
     /// backends through this constructor to pin the runner mapping
     /// deterministically. The backend probes lazily at execution,
-    /// never at construction.
+    /// never at construction. Shell resolution stays the production
+    /// `PATH` resolver.
     ///
     /// # Errors
     ///
@@ -170,6 +175,31 @@ impl BashTool {
     pub fn with_backend(
         root: &Path,
         backend: Box<dyn SandboxBackend>,
+    ) -> Result<Self, WorkspaceRootError> {
+        Self::with_backend_and_shell(
+            root,
+            backend,
+            Box::new(PathShellResolver),
+        )
+    }
+
+    /// Construct the adapter over an explicit backend and an explicit
+    /// shell resolution seam.
+    ///
+    /// The seam is the same one preparation and the post-grant recheck
+    /// use, so a test can drive a resolution change between the two
+    /// without touching the host environment. The backend and the
+    /// resolver probe lazily at their call sites, never at
+    /// construction.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`WorkspaceRootError`] when the root cannot be
+    /// canonicalized.
+    pub fn with_backend_and_shell(
+        root: &Path,
+        backend: Box<dyn SandboxBackend>,
+        shell: Box<dyn ShellResolver>,
     ) -> Result<Self, WorkspaceRootError> {
         Ok(Self {
             definition: ToolDefinition {
@@ -190,9 +220,38 @@ impl BashTool {
                 }),
             },
             capability: bash_capability(),
-            backend,
+            backend: Rc::from(backend),
+            shell: Rc::from(shell),
             workdir: resolve_workspace_root(root)?,
         })
+    }
+
+    /// Build the one plan a command is approved and executed as.
+    ///
+    /// Resolution happens here, once, and the result is carried in the
+    /// plan: execution never resolves again, so the program that runs
+    /// is the program the approval bound.
+    fn plan_for(&self, command: &str) -> Result<CommandPlan, BashPlanError> {
+        let shell_program = self
+            .shell
+            .resolve()
+            .map_err(|_error| BashPlanError::ShellUnresolved)?;
+        let tool_limits = SandboxLimits::default_tool_limits();
+        let limits = CommandLimits::new(
+            tool_limits.timeout_ms,
+            tool_limits.stdout_max_bytes,
+            tool_limits.stderr_max_bytes,
+        )
+        .map_err(BashPlanError::InvalidPlan)?;
+        CommandPlan::new(
+            command.as_bytes().to_vec(),
+            shell_program,
+            vec![SHELL_COMMAND_FLAG.to_owned(), command.to_owned()],
+            self.workdir.clone(),
+            env_policy(),
+            limits,
+        )
+        .map_err(BashPlanError::InvalidPlan)
     }
 }
 
@@ -209,12 +268,58 @@ impl Tool for BashTool {
         true
     }
 
-    fn approval_preview(&self, input: &Value) -> Option<ApprovalPreview> {
-        let command = parse_command(input).ok()?;
+    /// Prepare the exact invocation the approval binds.
+    ///
+    /// Invalid, oversized, or unresolvable input is refused here, so
+    /// no approval prompt and no probe ever happens for a call that
+    /// could not run. On success the returned value carries the plan,
+    /// its preview, and its canonical binding: the Host executes that
+    /// value, never a re-derived version of it.
+    ///
+    /// The preview reports the backend's live enforcement, so an
+    /// approved call probes here (for the reviewer's report) and again
+    /// at launch (for the decision). The launch never reuses the
+    /// review-time observation: availability observed while a human
+    /// reads a prompt is not availability at execution.
+    fn prepare_approval(
+        &self,
+        input: &Value,
+        _cancellation: CancellationSignal<'_>,
+    ) -> ApprovalPreparation {
+        let command = match parse_command(input) {
+            Ok(command) => command,
+            Err(result) => {
+                return ApprovalPreparation::Refused(
+                    result.message().to_owned(),
+                );
+            }
+        };
         if command.len() > MAX_BASH_COMMAND_BYTES {
-            return None;
+            return ApprovalPreparation::Refused(format!(
+                "Command is too large ({} bytes; limit {}).",
+                command.len(),
+                MAX_BASH_COMMAND_BYTES
+            ));
         }
-        Some(bash_preview(&*self.backend, &command))
+        let plan = match self.plan_for(&command) {
+            Ok(plan) => plan,
+            Err(error) => {
+                return ApprovalPreparation::Refused(
+                    error.message().to_owned(),
+                );
+            }
+        };
+        let preview = plan_preview(self.backend.as_ref(), &plan);
+        let binding = plan.binding();
+        let canonical_input = canonical_input_json(input);
+        ApprovalPreparation::Prepared(Box::new(BashPreparedAction {
+            plan,
+            backend: Rc::clone(&self.backend),
+            shell: Rc::clone(&self.shell),
+            canonical_input,
+            preview,
+            binding,
+        }))
     }
 
     fn execute(
@@ -222,76 +327,257 @@ impl Tool for BashTool {
         input: &Value,
         cancellation: CancellationSignal<'_>,
     ) -> ToolExecutionResult {
-        execute_bash(&*self.backend, &self.workdir, input, cancellation)
-    }
-}
-
-/// Shared execution behind `bash`: validate, honor cancellation,
-/// probe enforcement, and only then run bounded.
-fn execute_bash(
-    backend: &dyn SandboxBackend,
-    workdir: &Path,
-    input: &Value,
-    cancellation: CancellationSignal<'_>,
-) -> ToolExecutionResult {
-    let command = match parse_command(input) {
-        Ok(command) => command,
-        Err(result) => return result,
-    };
-    if command.len() > MAX_BASH_COMMAND_BYTES {
-        return ToolExecutionResult::InvalidInput {
-            message: format!(
-                "Command is too large ({} bytes; limit {}).",
-                command.len(),
-                MAX_BASH_COMMAND_BYTES
-            ),
+        let command = match parse_command(input) {
+            Ok(command) => command,
+            Err(result) => return result,
         };
-    }
-    if cancellation.is_cancelled() {
-        return ToolExecutionResult::Cancelled {
-            message: "Command was cancelled.".to_owned(),
-        };
-    }
-    let availability = backend.probe();
-    match availability {
-        SandboxAvailability::Available(_) => {
-            // Unreachable while no probe passes: the arm below runs
-            // only under proven enforcement. It is implemented (not
-            // stubbed) so the day a backend exists, the bounds
-            // already hold.
-            run_bounded(backend, workdir, input, &command, cancellation)
+        if command.len() > MAX_BASH_COMMAND_BYTES {
+            return ToolExecutionResult::InvalidInput {
+                message: format!(
+                    "Command is too large ({} bytes; limit {}).",
+                    command.len(),
+                    MAX_BASH_COMMAND_BYTES
+                ),
+            };
         }
-        SandboxAvailability::Unavailable(reason) => {
-            ToolExecutionResult::SandboxUnavailable {
-                message: unavailable_message(reason.message()),
+        if cancellation.is_cancelled() {
+            return ToolExecutionResult::Cancelled {
+                message: "Command was cancelled.".to_owned(),
+            };
+        }
+        // The direct (unapproved) path keeps the established order
+        // exactly: probe first, then resolve and run. The corpus pins
+        // this posture through `BashTool::new` and the scripted
+        // backends.
+        match self.backend.probe() {
+            SandboxAvailability::Available(_) => {
+                let plan = match self.plan_for(&command) {
+                    Ok(plan) => plan,
+                    Err(error) => {
+                        return ToolExecutionResult::Failed {
+                            message: format!(
+                                "bash could not prepare its command plan: {}.",
+                                error.message()
+                            ),
+                        };
+                    }
+                };
+                let canonical_input = canonical_input_json(input);
+                run_plan(
+                    self.backend.as_ref(),
+                    &plan,
+                    &canonical_input,
+                    cancellation,
+                )
+            }
+            SandboxAvailability::Unavailable(reason) => {
+                ToolExecutionResult::SandboxUnavailable {
+                    message: unavailable_message(reason.message()),
+                }
             }
         }
     }
 }
 
-/// Run under proven enforcement with explicit environment, limits,
-/// and truncation flags. Cancellation observed before the outcome
-/// is recorded wins over completion.
-fn run_bounded(
+/// The prepared form of one `bash` call: the exact plan, its preview,
+/// and its binding, owned by the Host from preparation to execution.
+struct BashPreparedAction {
+    plan: CommandPlan,
+    backend: Rc<dyn SandboxBackend>,
+    shell: Rc<dyn ShellResolver>,
+    canonical_input: String,
+    preview: ApprovalPreview,
+    binding: String,
+}
+
+impl BashPreparedAction {
+    /// Re-run the shell resolution the plan used and compare.
+    ///
+    /// A different answer means the host would now launch something
+    /// other than the approved program, so the call refuses. The
+    /// recorded program is never replaced: this is a denial check, not
+    /// a re-resolution.
+    fn recheck_shell(&self) -> Result<(), String> {
+        match self.shell.resolve() {
+            Ok(program) if program == self.plan.shell_program() => Ok(()),
+            Ok(_) => {
+                Err("the resolved shell program changed after preparation"
+                    .to_owned())
+            }
+            Err(_) => {
+                Err("the shell program is no longer resolvable on PATH"
+                    .to_owned())
+            }
+        }
+    }
+}
+
+impl PreparedAction for BashPreparedAction {
+    fn preview(&self) -> ApprovalPreview {
+        self.preview.clone()
+    }
+
+    fn binding(&self) -> String {
+        self.binding.clone()
+    }
+
+    fn recheck(&self) -> Result<(), String> {
+        self.recheck_shell()
+    }
+
+    fn execute(
+        self: Box<Self>,
+        cancellation: CancellationSignal<'_>,
+    ) -> ToolExecutionResult {
+        if cancellation.is_cancelled() {
+            return ToolExecutionResult::Cancelled {
+                message: "The prepared action was cancelled before execution."
+                    .to_owned(),
+            };
+        }
+        // Defense in depth: the same resolution is rechecked at the
+        // launch boundary, and the plan is what runs either way.
+        if let Err(reason) = self.recheck_shell() {
+            return ToolExecutionResult::Denied {
+                message: format!("bash denied before launch: {reason}."),
+            };
+        }
+        match self.backend.probe() {
+            SandboxAvailability::Available(_) => run_plan(
+                self.backend.as_ref(),
+                &self.plan,
+                &self.canonical_input,
+                cancellation,
+            ),
+            SandboxAvailability::Unavailable(reason) => {
+                ToolExecutionResult::SandboxUnavailable {
+                    message: unavailable_message(reason.message()),
+                }
+            }
+        }
+    }
+}
+
+/// Reviewable preview of one prepared plan: the exact command, both
+/// digests, the resolved shell program and argv policy, the canonical
+/// working directory, the environment policy, the limits, the
+/// account-access sentence, and the enforcement the backend's probe
+/// reports today. Read-only over the host backend; the enforcing
+/// backend's probe runs its live canary (a sandboxed no-op), never
+/// the proposed command.
+fn plan_preview(
     backend: &dyn SandboxBackend,
-    workdir: &Path,
-    input: &Value,
-    command: &str,
+    plan: &CommandPlan,
+) -> ApprovalPreview {
+    let command =
+        plan.command_text().unwrap_or("<command bytes are not UTF-8>");
+    let command_chars = command.chars().count();
+    // Character bound is the shared core approval bound; the marker
+    // wording stays unit-accurate per tool (characters here, lines
+    // in the mutation previews).
+    let shown: String =
+        command.chars().take(MAX_APPROVAL_PREVIEW_LINE_CHARS).collect();
+    let mut lines = vec![
+        format!("command: {shown}"),
+        format!("command sha256 {}", plan.command_digest()),
+        format!("plan sha256 {}", plan.digest()),
+        format!("shell: {}", bounded_line(plan.shell_program_text())),
+        format!(
+            "argv: {} words: {SHELL_COMMAND_FLAG}, then the command word (never re-split)",
+            plan.shell_args().len()
+        ),
+        format!("cwd: {}", bounded_line(plan.working_directory_text())),
+        format!(
+            "env: {} (allowlist applied at launch from the parent environment)",
+            plan.env_policy().as_str()
+        ),
+        format!(
+            "limits: timeout {} ms, stdout {} bytes, stderr {} bytes",
+            plan.limits().timeout_ms(),
+            plan.limits().stdout_max_bytes(),
+            plan.limits().stderr_max_bytes()
+        ),
+        BASH_ACCOUNT_ACCESS_NOTICE.to_owned(),
+    ];
+    if command_chars > MAX_APPROVAL_PREVIEW_LINE_CHARS {
+        lines.push(format!(
+            "({} more characters)",
+            command_chars - MAX_APPROVAL_PREVIEW_LINE_CHARS
+        ));
+    }
+    match backend.probe() {
+        SandboxAvailability::Available(_) => {
+            lines.push("enforcement: live probe passed".to_owned());
+        }
+        SandboxAvailability::Unavailable(reason) => {
+            lines.push(format!("enforcement: {}", reason.message()));
+        }
+    }
+    ApprovalPreview {
+        title: format!("bash {}", &plan.command_digest()[..8]),
+        lines,
+    }
+}
+
+/// Bound one host-supplied preview line to the shared character cap,
+/// marking a cut explicitly instead of showing a silent prefix.
+fn bounded_line(text: &str) -> String {
+    if text.chars().count() <= MAX_APPROVAL_PREVIEW_LINE_CHARS {
+        return text.to_owned();
+    }
+    let kept: String = text
+        .chars()
+        .take(MAX_APPROVAL_PREVIEW_LINE_CHARS.saturating_sub(1))
+        .collect();
+    format!("{kept}…")
+}
+
+/// The backend limits the plan's bounds map onto for this slice.
+fn sandbox_limits(limits: CommandLimits) -> SandboxLimits {
+    SandboxLimits {
+        timeout_ms: limits.timeout_ms(),
+        stdout_max_bytes: limits.stdout_max_bytes(),
+        stderr_max_bytes: limits.stderr_max_bytes(),
+    }
+}
+
+/// Build the child environment for one plan's policy.
+///
+/// The plan records the policy identifier, never the environment. This
+/// build implements exactly one policy; an identifier it does not
+/// implement receives no environment at all (fail closed) rather than
+/// the parent environment.
+fn plan_env(policy: &EnvPolicyId) -> Vec<(String, String)> {
+    match policy.as_str() {
+        BASH_ENV_POLICY => {
+            let parent: Vec<(String, String)> = std::env::vars().collect();
+            // No private run directories exist yet, so no controlled
+            // home/temp overrides are supplied: the fixed values still
+            // apply, and the parent contributes allowlist names only.
+            build_sandbox_env(&parent, &[])
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// Run exactly one prepared plan: the plan's program, argv, working
+/// directory, environment policy, and limits, never a re-derivation.
+/// Cancellation observed before the outcome is recorded wins over
+/// completion.
+fn run_plan(
+    backend: &dyn SandboxBackend,
+    plan: &CommandPlan,
+    canonical_input: &str,
     cancellation: CancellationSignal<'_>,
 ) -> ToolExecutionResult {
-    use siralos_core::runtime::sandbox::SandboxLimits;
-    let limits = SandboxLimits::default_tool_limits();
-    let parent: Vec<(String, String)> = std::env::vars().collect();
-    // No private run directories exist yet, so no controlled
-    // home/temp overrides are supplied: the fixed values still
-    // apply, and the parent contributes allowlist names only.
-    let env = build_sandbox_env(&parent, &[]);
+    let limits = sandbox_limits(plan.limits());
+    let env = plan_env(plan.env_policy());
     let outcome = match backend.execute(
-        &siralos_core::runtime::sandbox::SandboxCommand {
-            program: SHELL_PROGRAM.to_owned(),
-            args: vec![SHELL_FLAG.to_owned(), command.to_owned()],
+        &SandboxCommand {
+            program: plan.shell_program_text().to_owned(),
+            args: plan.shell_args().to_vec(),
             env,
-            workdir: workdir.to_path_buf(),
+            workdir: plan.working_directory().to_path_buf(),
         },
         &limits,
         cancellation,
@@ -317,8 +603,7 @@ fn run_bounded(
         truncate_bounded(&outcome.stdout, limits.stdout_max_bytes);
     let (stderr, stderr_truncated) =
         truncate_bounded(&outcome.stderr, limits.stderr_max_bytes);
-    let digest =
-        action_digest(BASH_TOOL_NAME, &canonical_input_json(input), None);
+    let digest = action_digest(BASH_TOOL_NAME, canonical_input, None);
     let status = outcome.status_code;
     let mut summary = match status {
         Some(0) => "bash exited with status 0".to_owned(),
@@ -346,14 +631,189 @@ fn run_bounded(
 #[cfg(test)]
 mod tests {
     use super::{
-        BASH_TOOL_NAME, BashTool, MAX_BASH_COMMAND_BYTES, unavailable_message,
+        BASH_ACCOUNT_ACCESS_NOTICE, BASH_ENV_POLICY, BASH_TOOL_NAME, BashTool,
+        MAX_APPROVAL_PREVIEW_LINE_CHARS, MAX_BASH_COMMAND_BYTES, bounded_line,
+        plan_preview, run_plan, unavailable_message,
+    };
+    use crate::process::shell::{
+        SHELL_COMMAND_FLAG, ShellResolutionError, ShellResolver,
     };
     use serde_json::json;
     use siralos_core::provider::{CancellationToken, ToolExecutionResult};
-    use siralos_core::tool::Tool;
+    use siralos_core::runtime::command::CommandPlan;
+    use siralos_core::runtime::sandbox::{
+        SandboxAvailability, SandboxBackend, SandboxCommand,
+        SandboxEnforcement, SandboxError, SandboxLimits, SandboxOutput,
+        SandboxUnavailableReason,
+    };
+    use siralos_core::tool::{ApprovalPreparation, PreparedAction, Tool};
+    use std::cell::{Cell, RefCell};
+    use std::path::PathBuf;
+    use std::rc::Rc;
+
+    /// A resolver that always answers the same absolute program.
+    struct FixedShell(PathBuf);
+
+    impl ShellResolver for FixedShell {
+        fn resolve(&self) -> Result<PathBuf, ShellResolutionError> {
+            Ok(self.0.clone())
+        }
+    }
+
+    /// A resolver whose answer a test can swap, or unset.
+    #[derive(Clone)]
+    struct SwappableShell(Rc<RefCell<Option<PathBuf>>>);
+
+    impl ShellResolver for SwappableShell {
+        fn resolve(&self) -> Result<PathBuf, ShellResolutionError> {
+            self.0.borrow().clone().ok_or(ShellResolutionError::NotFound)
+        }
+    }
+
+    /// A resolver that counts its calls and always fails.
+    #[derive(Clone, Default)]
+    struct CountingResolve(Rc<Cell<usize>>);
+
+    impl ShellResolver for CountingResolve {
+        fn resolve(&self) -> Result<PathBuf, ShellResolutionError> {
+            self.0.set(self.0.get() + 1);
+            Err(ShellResolutionError::NotFound)
+        }
+    }
+
+    /// A backend that records every probe and execution.
+    struct CountingBackend {
+        probes: Rc<Cell<usize>>,
+        executed: Rc<Cell<usize>>,
+        availability: SandboxAvailability,
+    }
+
+    impl CountingBackend {
+        fn available() -> Self {
+            Self {
+                probes: Rc::new(Cell::new(0)),
+                executed: Rc::new(Cell::new(0)),
+                availability: SandboxAvailability::Available(
+                    SandboxEnforcement::full(),
+                ),
+            }
+        }
+
+        fn unavailable() -> Self {
+            Self {
+                probes: Rc::new(Cell::new(0)),
+                executed: Rc::new(Cell::new(0)),
+                availability: SandboxAvailability::Unavailable(
+                    SandboxUnavailableReason::EnforcementUnsupported,
+                ),
+            }
+        }
+    }
+
+    impl SandboxBackend for CountingBackend {
+        fn probe(&self) -> SandboxAvailability {
+            self.probes.set(self.probes.get() + 1);
+            self.availability
+        }
+
+        fn execute(
+            &self,
+            _command: &SandboxCommand,
+            _limits: &SandboxLimits,
+            _cancellation: siralos_core::provider::CancellationSignal<'_>,
+        ) -> Result<SandboxOutput, SandboxError> {
+            self.executed.set(self.executed.get() + 1);
+            Err(SandboxError::ExecutionFailed)
+        }
+    }
+
+    /// A backend that replays one canned outcome under full
+    /// enforcement and captures the exact command it received.
+    struct Scripted {
+        output: SandboxOutput,
+        seen: Rc<RefCell<Option<SandboxCommand>>>,
+    }
+
+    impl SandboxBackend for Scripted {
+        fn probe(&self) -> SandboxAvailability {
+            SandboxAvailability::Available(SandboxEnforcement::full())
+        }
+
+        fn execute(
+            &self,
+            command: &SandboxCommand,
+            _limits: &SandboxLimits,
+            _cancellation: siralos_core::provider::CancellationSignal<'_>,
+        ) -> Result<SandboxOutput, SandboxError> {
+            *self.seen.borrow_mut() = Some(command.clone());
+            Ok(self.output.clone())
+        }
+    }
+
+    fn empty_output() -> SandboxOutput {
+        SandboxOutput {
+            status_code: Some(0),
+            stdout: Vec::new(),
+            stderr: Vec::new(),
+            stdout_truncated: false,
+            stderr_truncated: false,
+            timed_out: false,
+            cancelled: false,
+        }
+    }
+
+    fn test_shell() -> PathBuf {
+        std::env::temp_dir().join("siralos-test-shell")
+    }
+
+    fn other_shell() -> PathBuf {
+        std::env::temp_dir().join("siralos-other-shell")
+    }
+
+    fn tool_with(
+        backend: Box<dyn SandboxBackend>,
+        shell: Box<dyn ShellResolver>,
+    ) -> BashTool {
+        BashTool::with_backend_and_shell(&std::env::temp_dir(), backend, shell)
+            .expect("test root resolves")
+    }
 
     fn tool() -> BashTool {
-        BashTool::new(&std::env::temp_dir()).expect("test root resolves")
+        tool_with(
+            Box::new(CountingBackend::unavailable()),
+            Box::new(FixedShell(test_shell())),
+        )
+    }
+
+    fn plan_for(tool: &BashTool, command: &str) -> CommandPlan {
+        tool.plan_for(command).expect("plan builds")
+    }
+
+    fn prepared(tool: &BashTool, command: &str) -> Box<dyn PreparedAction> {
+        let token = CancellationToken::new();
+        match tool
+            .prepare_approval(&json!({"command": command}), token.signal())
+        {
+            ApprovalPreparation::Prepared(prepared) => prepared,
+            other => {
+                panic!("expected a prepared action, got {}", kind(&other))
+            }
+        }
+    }
+
+    fn kind(preparation: &ApprovalPreparation) -> &'static str {
+        match preparation {
+            ApprovalPreparation::Unprepared => "unprepared",
+            ApprovalPreparation::Prepared(_) => "prepared",
+            ApprovalPreparation::Refused(_) => "refused",
+        }
+    }
+
+    fn refusal(preparation: ApprovalPreparation) -> String {
+        match preparation {
+            ApprovalPreparation::Refused(reason) => reason,
+            other => panic!("expected a refusal, got {}", kind(&other)),
+        }
     }
 
     #[test]
@@ -370,19 +830,52 @@ mod tests {
     }
 
     #[test]
-    fn malformed_inputs_are_invalid_before_any_probe() {
-        let tool = tool();
+    fn malformed_inputs_are_invalid_before_any_resolution_or_probe() {
+        let resolve_calls = Rc::new(Cell::new(0));
+        let backend = CountingBackend::unavailable();
+        let probes = Rc::clone(&backend.probes);
+        let tool = tool_with(
+            Box::new(backend),
+            Box::new(CountingResolve(Rc::clone(&resolve_calls))),
+        );
         let token = CancellationToken::new();
         for input in [json!({}), json!({"command": 42}), json!("bash")] {
-            assert!(
-                matches!(
-                    tool.execute(&input, token.signal()),
-                    ToolExecutionResult::InvalidInput { .. }
-                ),
-                "{input}"
+            let invalid = match tool.execute(&input, token.signal()) {
+                ToolExecutionResult::InvalidInput { message } => message,
+                other => {
+                    panic!("expected invalid input for {input}: {other:?}")
+                }
+            };
+            let reason =
+                refusal(tool.prepare_approval(&input, token.signal()));
+            assert_eq!(
+                reason, invalid,
+                "preparation refuses with the exact input message"
             );
-            assert!(tool.approval_preview(&input).is_none());
         }
+        assert_eq!(
+            resolve_calls.get(),
+            0,
+            "malformed input never reaches shell resolution"
+        );
+        assert_eq!(probes.get(), 0, "malformed input never probes");
+        let oversize = "x".repeat(MAX_BASH_COMMAND_BYTES + 1);
+        assert!(matches!(
+            tool.execute(&json!({"command": oversize}), token.signal()),
+            ToolExecutionResult::InvalidInput { .. }
+        ));
+        let oversize_reason =
+            refusal(tool.prepare_approval(
+                &json!({"command": oversize}),
+                token.signal(),
+            ));
+        assert!(oversize_reason.contains("too large"), "{oversize_reason}");
+        assert_eq!(
+            resolve_calls.get(),
+            0,
+            "an oversized command never reaches shell resolution"
+        );
+        assert_eq!(probes.get(), 0);
         // Unknown fields are ignored, exactly like the mutation
         // tools: the schema documents the contract, the parser reads
         // the known fields, and nothing unknown influences execution.
@@ -394,32 +887,167 @@ mod tests {
             ),
             "{with_extra}"
         );
-        let oversize = "x".repeat(MAX_BASH_COMMAND_BYTES + 1);
-        assert!(matches!(
-            tool.execute(&json!({"command": oversize}), token.signal()),
-            ToolExecutionResult::InvalidInput { .. }
-        ));
-        assert!(
-            tool.approval_preview(&json!({"command": oversize})).is_none()
-        );
+        assert_eq!(probes.get(), 1, "a valid call reaches the probe");
     }
 
     #[test]
     fn preview_binds_the_exact_command_bytes() {
         let tool = tool();
-        let preview = tool
-            .approval_preview(&json!({"command": "echo hi"}))
-            .expect("reviewable");
-        let text = preview.lines.join("\n");
+        let preview = prepared(&tool, "echo hi").preview();
+        let text = preview.lines.join(
+            "
+",
+        );
         assert!(text.contains("echo hi"), "{text:?}");
         assert!(text.contains("sha256"), "{text:?}");
         assert!(text.contains("enforcement:"), "{text:?}");
     }
 
     #[test]
-    fn cancelled_calls_refuse_before_any_probe() {
-        use siralos_core::provider::CancellationToken;
+    fn preview_renders_the_plan_elements_and_the_account_notice() {
         let tool = tool();
+        let plan = plan_for(&tool, "echo hi");
+        let backend = CountingBackend::unavailable();
+        let preview = plan_preview(&backend, &plan);
+        let text = preview.lines.join(
+            "
+",
+        );
+        for expected in [
+            "command: echo hi".to_owned(),
+            format!("command sha256 {}", plan.command_digest()),
+            format!("plan sha256 {}", plan.digest()),
+            format!("shell: {}", plan.shell_program_text()),
+            format!("argv: 2 words: {SHELL_COMMAND_FLAG}"),
+            format!("cwd: {}", plan.working_directory_text()),
+            format!(
+                "env: {BASH_ENV_POLICY} (allowlist applied at launch from the parent environment)"
+            ),
+            format!(
+                "limits: timeout {} ms, stdout {} bytes, stderr {} bytes",
+                plan.limits().timeout_ms(),
+                plan.limits().stdout_max_bytes(),
+                plan.limits().stderr_max_bytes()
+            ),
+        ] {
+            assert!(
+                text.contains(&expected),
+                "{expected:?}
+{text}"
+            );
+        }
+        assert!(
+            preview
+                .lines
+                .iter()
+                .any(|line| line == BASH_ACCOUNT_ACCESS_NOTICE),
+            "the account-access sentence renders verbatim: {text}"
+        );
+        assert!(
+            BASH_ACCOUNT_ACCESS_NOTICE
+                .contains("launching account's OS access"),
+            "the sentence states whose access applies"
+        );
+        assert!(
+            text.contains(
+                SandboxUnavailableReason::EnforcementUnsupported.message()
+            ),
+            "the honest refusal stays visible: {text}"
+        );
+        // The title stays the command-identity prefix the frontends
+        // already show.
+        assert_eq!(
+            preview.title,
+            format!("bash {}", &plan.command_digest()[..8])
+        );
+        // A passing probe reports availability instead of a reason.
+        let available = CountingBackend::available();
+        let passed = plan_preview(&available, &plan);
+        assert!(
+            passed
+                .lines
+                .iter()
+                .any(|line| line == "enforcement: live probe passed"),
+            "{:?}",
+            passed.lines
+        );
+    }
+
+    #[test]
+    fn prepared_approval_carries_the_exact_plan_binding() {
+        let tool = tool();
+        let first = prepared(&tool, "echo hi");
+        let second = prepared(&tool, "echo hi");
+        assert_eq!(
+            first.binding(),
+            second.binding(),
+            "the same resolution and command bind identically"
+        );
+        assert_eq!(first.preview(), second.preview());
+        let binding = first.binding();
+        for expected in [
+            "siralos.command-plan.v1".to_owned(),
+            format!("shell:{}:", test_shell().to_string_lossy().len()),
+            format!("env.policy:{}:{BASH_ENV_POLICY}", BASH_ENV_POLICY.len()),
+        ] {
+            assert!(
+                binding.contains(&expected),
+                "{expected:?}
+{binding}"
+            );
+        }
+        let other = prepared(&tool, "echo mutated");
+        assert_ne!(
+            other.binding(),
+            binding,
+            "a different command binds differently"
+        );
+    }
+
+    #[test]
+    fn prepared_recheck_rejects_a_shell_swap() {
+        let shell: Rc<RefCell<Option<PathBuf>>> =
+            Rc::new(RefCell::new(Some(test_shell())));
+        let tool = tool_with(
+            Box::new(CountingBackend::unavailable()),
+            Box::new(SwappableShell(Rc::clone(&shell))),
+        );
+        let action = prepared(&tool, "echo hi");
+        assert_eq!(action.recheck(), Ok(()), "the same resolution accepts");
+        let binding = action.binding();
+        *shell.borrow_mut() = Some(other_shell());
+        let reason = action.recheck().expect_err("the swap must refuse");
+        assert!(reason.contains("changed after preparation"), "{reason:?}");
+        assert_eq!(
+            action.binding(),
+            binding,
+            "the refusal never rewrites the prepared binding"
+        );
+        // A resolution that disappears is refused the same way.
+        *shell.borrow_mut() = None;
+        let reason = action.recheck().expect_err("the loss must refuse");
+        assert!(reason.contains("no longer resolvable"), "{reason:?}");
+    }
+
+    #[test]
+    fn prepare_refuses_when_the_shell_cannot_be_resolved() {
+        let tool = tool_with(
+            Box::new(CountingBackend::unavailable()),
+            Box::new(CountingResolve(Rc::new(Cell::new(0)))),
+        );
+        let reason = refusal(tool.prepare_approval(
+            &json!({"command": "echo hi"}),
+            CancellationToken::new().signal(),
+        ));
+        assert!(reason.contains("not resolvable on PATH"), "{reason:?}");
+    }
+
+    #[test]
+    fn cancelled_calls_refuse_before_any_probe() {
+        let backend = CountingBackend::unavailable();
+        let probes = Rc::clone(&backend.probes);
+        let tool =
+            tool_with(Box::new(backend), Box::new(FixedShell(test_shell())));
         let token = CancellationToken::new();
         token.cancel();
         assert!(matches!(
@@ -429,11 +1057,12 @@ mod tests {
             ),
             ToolExecutionResult::Cancelled { .. }
         ));
+        assert_eq!(probes.get(), 0, "cancellation precedes the probe");
     }
 
     #[test]
     fn execution_without_enforcement_is_typed_unavailable() {
-        let tool = tool();
+        let tool = BashTool::new(&std::env::temp_dir()).expect("tool");
         let token = CancellationToken::new();
         let refused = tool
             .execute(&json!({"command": "echo never-runs"}), token.signal());
@@ -457,96 +1086,50 @@ mod tests {
 
     #[test]
     fn outcome_mapping_flags_truncation_and_timeout() {
-        use siralos_core::runtime::sandbox::{
-            SandboxBackend, SandboxCommand, SandboxLimits, SandboxOutput,
-        };
-        struct Scripted(SandboxOutput);
-        impl SandboxBackend for Scripted {
-            fn probe(
-                &self,
-            ) -> siralos_core::runtime::sandbox::SandboxAvailability
-            {
-                siralos_core::runtime::sandbox::SandboxAvailability::Available(
-                    siralos_core::runtime::sandbox::SandboxEnforcement::full(),
-                )
-            }
-            fn execute(
-                &self,
-                _command: &SandboxCommand,
-                _limits: &SandboxLimits,
-                _cancellation: siralos_core::provider::CancellationSignal<'_>,
-            ) -> Result<
-                SandboxOutput,
-                siralos_core::runtime::sandbox::SandboxError,
-            > {
-                Ok(SandboxOutput {
-                    status_code: self.0.status_code,
-                    stdout: self.0.stdout.clone(),
-                    stderr: self.0.stderr.clone(),
-                    stdout_truncated: self.0.stdout_truncated,
-                    stderr_truncated: self.0.stderr_truncated,
-                    timed_out: self.0.timed_out,
-                    cancelled: self.0.cancelled,
-                })
-            }
-        }
-        let token = CancellationToken::new();
-        let input = json!({"command": "echo hi"});
+        let tool = tool();
+        let plan = plan_for(&tool, "echo hi");
+        let input = r#"{"command":"echo hi"}"#;
         // Timeout wins over status.
-        let timed = super::run_bounded(
-            &Scripted(SandboxOutput {
-                status_code: Some(0),
-                stdout: b"partial".to_vec(),
-                stderr: Vec::new(),
-                stdout_truncated: false,
-                stderr_truncated: false,
-                timed_out: true,
-                cancelled: false,
-            }),
-            &std::env::temp_dir(),
-            &input,
-            "echo hi",
-            token.signal(),
+        let timed = run_plan(
+            &Scripted {
+                output: SandboxOutput { timed_out: true, ..empty_output() },
+                seen: Rc::new(RefCell::new(None)),
+            },
+            &plan,
+            input,
+            CancellationToken::new().signal(),
         );
         assert!(
             matches!(timed, ToolExecutionResult::TimedOut { .. }),
             "{timed:?}"
         );
         // Nonzero status fails even with exact bytes.
-        let failed = super::run_bounded(
-            &Scripted(SandboxOutput {
-                status_code: Some(3),
-                stdout: b"out".to_vec(),
-                stderr: Vec::new(),
-                stdout_truncated: false,
-                stderr_truncated: false,
-                timed_out: false,
-                cancelled: false,
-            }),
-            &std::env::temp_dir(),
-            &input,
-            "echo hi",
-            token.signal(),
+        let failed = run_plan(
+            &Scripted {
+                output: SandboxOutput {
+                    status_code: Some(3),
+                    stdout: b"out".to_vec(),
+                    ..empty_output()
+                },
+                seen: Rc::new(RefCell::new(None)),
+            },
+            &plan,
+            input,
+            CancellationToken::new().signal(),
         );
         assert!(
             matches!(failed, ToolExecutionResult::Failed { .. }),
             "{failed:?}"
         );
         // Cancellation observed at the boundary wins.
-        let cancelled = super::run_bounded(
-            &Scripted(SandboxOutput {
-                status_code: Some(0),
-                stdout: b"out".to_vec(),
-                stderr: Vec::new(),
-                stdout_truncated: false,
-                stderr_truncated: false,
-                timed_out: false,
-                cancelled: true,
-            }),
-            &std::env::temp_dir(),
-            &input,
-            "echo hi",
-            token.signal(),
+        let cancelled = run_plan(
+            &Scripted {
+                output: SandboxOutput { cancelled: true, ..empty_output() },
+                seen: Rc::new(RefCell::new(None)),
+            },
+            &plan,
+            input,
+            CancellationToken::new().signal(),
         );
         assert!(
             matches!(cancelled, ToolExecutionResult::Cancelled { .. }),
@@ -556,81 +1139,93 @@ mod tests {
 
     #[test]
     fn constructed_command_is_shell_shaped_with_confined_workdir() {
-        // The contract shape, asserted on the real construction
-        // path: the fixed shell is the program, the model command
-        // is one argument word (never a re-split shell string), and
-        // the workdir is the workspace root (never an unconfined
-        // host default). This code runs at the enforcement
-        // milestone; it must be right before then.
-        use std::cell::RefCell;
-        use std::rc::Rc;
-
-        use siralos_core::runtime::sandbox::{
-            SandboxBackend, SandboxCommand, SandboxEnforcement, SandboxLimits,
-            SandboxOutput,
-        };
-        struct Capturing {
-            seen: Rc<RefCell<Option<SandboxCommand>>>,
-        }
-        impl SandboxBackend for Capturing {
-            fn probe(
-                &self,
-            ) -> siralos_core::runtime::sandbox::SandboxAvailability
-            {
-                siralos_core::runtime::sandbox::SandboxAvailability::Available(
-                    SandboxEnforcement::full(),
-                )
-            }
-            fn execute(
-                &self,
-                command: &SandboxCommand,
-                _limits: &SandboxLimits,
-                _cancellation: siralos_core::provider::CancellationSignal<'_>,
-            ) -> Result<
-                SandboxOutput,
-                siralos_core::runtime::sandbox::SandboxError,
-            > {
-                *self.seen.borrow_mut() = Some(command.clone());
-                Ok(SandboxOutput {
-                    status_code: Some(0),
-                    stdout: Vec::new(),
-                    stderr: Vec::new(),
-                    stdout_truncated: false,
-                    stderr_truncated: false,
-                    timed_out: false,
-                    cancelled: false,
-                })
-            }
-        }
+        // The contract shape, asserted on the real construction path:
+        // the resolved shell program is the program, the model
+        // command is one argument word (never a re-split shell
+        // string), and the workdir is the canonical workspace root
+        // (never an unconfined host default).
         let seen: Rc<RefCell<Option<SandboxCommand>>> =
             Rc::new(RefCell::new(None));
-        let backend = Capturing { seen: Rc::clone(&seen) };
-        let root = std::env::temp_dir().join("siralos-bash-shape");
-        std::fs::create_dir_all(&root).expect("shape fixture");
-        let canonical =
-            std::fs::canonicalize(&root).expect("shape root resolves");
-        let token = CancellationToken::new();
-        let input = json!({"command": "echo hi"});
-        let outcome = super::run_bounded(
-            &backend,
-            &canonical,
-            &input,
-            "echo hi",
-            token.signal(),
+        let tool = tool_with(
+            Box::new(Scripted {
+                output: empty_output(),
+                seen: Rc::clone(&seen),
+            }),
+            Box::new(FixedShell(test_shell())),
+        );
+        let outcome = tool.execute(
+            &json!({"command": "echo hi"}),
+            CancellationToken::new().signal(),
         );
         assert!(
             matches!(outcome, ToolExecutionResult::Success { .. }),
             "{outcome:?}"
         );
+        let plan = plan_for(&tool, "echo hi");
         let command = seen.borrow().clone().expect("backend ran");
-        assert_eq!(command.program, super::SHELL_PROGRAM);
+        assert_eq!(command.program, plan.shell_program_text());
         assert_eq!(
             command.args,
-            vec![super::SHELL_FLAG.to_owned(), "echo hi".to_owned()]
+            vec![SHELL_COMMAND_FLAG.to_owned(), "echo hi".to_owned()]
         );
         assert_ne!(command.program, "echo hi");
-        assert_eq!(command.workdir, canonical);
+        assert_eq!(command.workdir, plan.working_directory().to_path_buf());
         assert_ne!(command.workdir, std::env::temp_dir());
-        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn prepared_action_executes_the_approved_plan() {
+        // The executed command is exactly the prepared plan's: the
+        // program, argv, and working directory the approval bound are
+        // the ones the backend receives.
+        let seen: Rc<RefCell<Option<SandboxCommand>>> =
+            Rc::new(RefCell::new(None));
+        let tool = tool_with(
+            Box::new(Scripted {
+                output: empty_output(),
+                seen: Rc::clone(&seen),
+            }),
+            Box::new(FixedShell(test_shell())),
+        );
+        let plan = plan_for(&tool, "echo hi");
+        let action = prepared(&tool, "echo hi");
+        let outcome = action.execute(CancellationToken::new().signal());
+        assert!(
+            matches!(outcome, ToolExecutionResult::Success { .. }),
+            "{outcome:?}"
+        );
+        let command = seen.borrow().clone().expect("backend ran");
+        assert_eq!(command.program, plan.shell_program_text());
+        assert_eq!(command.args, plan.shell_args().to_vec());
+        assert_eq!(command.workdir, plan.working_directory().to_path_buf());
+    }
+
+    #[test]
+    fn preview_lines_are_bounded_with_an_explicit_cut() {
+        let short = "a".repeat(MAX_APPROVAL_PREVIEW_LINE_CHARS);
+        assert_eq!(bounded_line(&short), short);
+        let long = "b".repeat(MAX_APPROVAL_PREVIEW_LINE_CHARS + 20);
+        let bounded = bounded_line(&long);
+        assert_eq!(
+            bounded.chars().count(),
+            MAX_APPROVAL_PREVIEW_LINE_CHARS,
+            "the cut respects the shared cap"
+        );
+        assert!(bounded.ends_with('…'), "the cut is explicit: {bounded:?}");
+    }
+
+    #[test]
+    fn prepared_action_keeps_the_enforcement_gate() {
+        let backend = CountingBackend::unavailable();
+        let executed = Rc::clone(&backend.executed);
+        let tool =
+            tool_with(Box::new(backend), Box::new(FixedShell(test_shell())));
+        let action = prepared(&tool, "echo hi");
+        let outcome = action.execute(CancellationToken::new().signal());
+        assert!(
+            matches!(outcome, ToolExecutionResult::SandboxUnavailable { .. }),
+            "{outcome:?}"
+        );
+        assert_eq!(executed.get(), 0, "no backend execution without a probe");
     }
 }

@@ -7,13 +7,22 @@
 //! enforcing backend over the pinned Sandbox Runtime CLI: the only
 //! adapter that spawns, and only after its live canary proves
 //! enforcement on this machine right now.
+//!
+//! [`shell`] adds the one host-side shell resolution seam the `bash`
+//! command plan binds (decision 183, slice a1): resolution answers
+//! which program a launch would run, never whether one may run.
 
 pub mod command_runners;
 pub mod enforcing_backend;
 pub mod runtime_execution;
 pub mod sandbox_backend;
+pub mod shell;
 
 pub use runtime_execution::{
     RUNTIME_EXECUTION_UNAVAILABLE_REASON, decide_adapter_runtime_execution,
     is_runtime_execution_available,
+};
+pub use shell::{
+    PathShellResolver, SHELL_COMMAND_FLAG, SHELL_PROGRAM_NAME,
+    ShellResolutionError, ShellResolver,
 };
