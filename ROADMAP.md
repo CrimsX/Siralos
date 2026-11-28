@@ -1350,11 +1350,25 @@ passed, 2 failed, 3 ignored; the two failures are
 `NtSetInformationFile`, which this session's execution sandbox answers with
 `STATUS_ACCESS_DENIED` — the file is byte-identical to `d0f459b`, and those
 rows are unverified here, not repaired. The harness suite reports 95 passed and
-1 ignored. The differential, supersession, documentation-truth,
-public-hygiene, secret-hygiene, lint and link gates are **unrun**: they spawn
-subprocesses this sandbox denies with `EPERM` before any scenario executes,
-and the escalated attempt did not complete. No claim of a green complete gate
-is made for this tree; the numbers above are the observed subset.
+1 ignored. The documentation-link, secret-hygiene, identity,
+project-context and reachability checks pass when run directly. The official
+differential runner, the supersession audit rows, documentation truth and
+public hygiene are **unrun**: each spawns subprocesses this sandbox denies with
+`EPERM`, and the escalated attempt did not complete.
+
+Parity was therefore replayed directly, without the runner: the harness binary
+was invoked once per scenario with the runner's own arguments
+(`run --corpus … --root … --out … --scenario <id>`), and every emitted record
+was compared canonically against its pinned oracle record, its supersession
+replacement, or its candidate-authored expectation, using the repository's own
+corpus, evidence and canonical modules. All 314 current scenarios ran: 313
+records are byte-identical, and the one difference is
+`state-dir.unset.windows`, whose scenario declares `parity: informational` and
+whose `stateDirSha256` reflects this machine's state path. No required
+scenario deviated. What remains unrun is the runner's own audit, provenance and
+metadata output, the eight supersession rows that require it, and the two
+spawn-dependent document checks. No claim of a green complete gate is made for
+this tree.
 
 ## 11. Harness overhaul
 
