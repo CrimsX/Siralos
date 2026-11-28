@@ -2,13 +2,15 @@
 //! observed-byte-consumption writes, model switching, and removal.
 
 use super::{
-    BoundedFileRead, EffectiveRunPolicy, LockModuleIdentity, LockVerification,
-    LockVerificationDecision, Path, SessionProvider, StoredLockDigest,
+    BoundedFileRead, EffectiveRunPolicy, LockBuildIdentity, LockBuildInput,
+    LockModuleIdentity, LockVerification, LockVerificationDecision,
+    ModuleDeclaration, Path, SessionProvider, StoredLockDigest,
     WorkspaceProfileLoad, WorkspaceProfileWriteToken,
     create_effective_policy_evidence, create_workspace_lock,
-    decide_lock_verification, display_field_redacted, io,
+    create_workspace_lock_v2, decide_lock_verification,
+    display_field_redacted, io, load_module_declarations,
     load_workspace_profile_write_token, read_complete_file_bounded,
-    verify_workspace_lock,
+    verify_build_identity, verify_workspace_lock,
 };
 use siralos_core::composition::Protocol;
 
@@ -60,6 +62,129 @@ fn profile_error(
     ProfileWriteError { kind, message: message.into() }
 }
 
+/// Advisory build state of one declared module.
+///
+/// The declaration names the inputs and the output; verification compares
+/// those declared digests against the bytes on disk. The state is advisory:
+/// it never gates activation or authority, and it is computed from the same
+/// derivation the lock writer uses.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum BuildStatus {
+    /// Every declared input and the output match their digests.
+    Verified,
+    /// A declared path does not match its digest.
+    Drift {
+        /// The typed drift code (`BUILD_INPUT_DRIFT`, `BUILD_OUTPUT_DRIFT`,
+        /// or `BUILD_DECLARATION_INVALID`).
+        code: &'static str,
+        /// The workspace-relative path that drifted, escaped for display.
+        path: String,
+    },
+}
+
+impl BuildStatus {
+    /// Render the advisory text shown beside the module in `/modules`.
+    pub(crate) fn render(&self) -> String {
+        match self {
+            Self::Verified => "verified (advisory)".to_owned(),
+            Self::Drift { code, path } => {
+                format!("drift {code} {path} (advisory)")
+            }
+        }
+    }
+}
+
+/// Map one declaration's build block to the lock identity shape.
+///
+/// Declaration digests are spelled `sha256:<hex>`; the lock identity carries
+/// bare lowercase hex, so the prefix is stripped here rather than at each
+/// call site. `None` means the declaration declares no build.
+pub(crate) fn build_identity_of(
+    declaration: &ModuleDeclaration,
+) -> Option<LockBuildIdentity> {
+    let build = declaration.build.as_ref()?;
+    Some(LockBuildIdentity {
+        module_id: declaration.id.clone(),
+        recipe: build.recipe.clone(),
+        toolchain: build.toolchain.clone(),
+        target: build.target.clone(),
+        inputs: build
+            .inputs
+            .iter()
+            .map(|input| LockBuildInput {
+                path: input.path.clone(),
+                digest: input
+                    .digest
+                    .strip_prefix("sha256:")
+                    .unwrap_or(&input.digest)
+                    .to_owned(),
+            })
+            .collect(),
+        output_path: build.output_path.clone(),
+        output_digest: build
+            .output_digest
+            .strip_prefix("sha256:")
+            .unwrap_or(&build.output_digest)
+            .to_owned(),
+    })
+}
+
+/// The declared build identities for the modules this composition resolved.
+///
+/// This is the ONE derivation: startup verification and the explicit
+/// `profile lock` writer both call it with the record set they hold, and it
+/// reads the same workspace declarations, so the two can never disagree about
+/// which builds are bound. Declarations whose shape failed validation are not
+/// in the loaded set, so they bind nothing and their failure stays reported
+/// through the existing declaration-failure path.
+///
+/// An unreadable declaration document is an error, not an empty set: silently
+/// dropping the build identities would compute a different lock and report
+/// drift that has nothing to do with the declaration.
+pub(crate) fn declared_build_identities(
+    workspace_root: &Path,
+    records: &[siralos_adapters::module::ModuleRecord],
+) -> Result<Vec<LockBuildIdentity>, String> {
+    let loaded =
+        load_module_declarations(workspace_root).map_err(|failure| {
+            format!("module declarations rejected (code {})", failure.code())
+        })?;
+    Ok(loaded
+        .declarations
+        .iter()
+        .filter(|declaration| {
+            records.iter().any(|record| record.id == declaration.id)
+        })
+        .filter_map(build_identity_of)
+        .collect())
+}
+
+/// The advisory build state of one identity.
+pub(crate) fn build_status_of_identity(
+    workspace_root: &Path,
+    identity: &LockBuildIdentity,
+) -> BuildStatus {
+    match verify_build_identity(workspace_root, identity) {
+        Ok(()) => BuildStatus::Verified,
+        Err(drift) => BuildStatus::Drift {
+            code: drift.code,
+            path: super::sanitize_for_display(
+                &crate::sanitize::sanitize_path_for_display(Some(&drift.path)),
+            ),
+        },
+    }
+}
+
+/// The advisory build state of one declaration, or `None` when it declares
+/// no build.
+pub(crate) fn build_status_of(
+    workspace_root: &Path,
+    declaration: &ModuleDeclaration,
+) -> Option<BuildStatus> {
+    let identity = build_identity_of(declaration)?;
+    Some(build_status_of_identity(workspace_root, &identity))
+}
+
 /// Stage 5.9 (decision 55): verify the on-disk `siralos.lock` against
 /// the recomputed current lock. The current lock is recomputed from the
 /// applied profile's effective-policy identity and the installed module
@@ -79,7 +204,18 @@ pub(super) fn verify_session_lock(
     effective: &EffectiveRunPolicy,
     records: &[siralos_adapters::module::ModuleRecord],
 ) -> LockVerificationDecision {
-    match current_session_lock(effective, records) {
+    decide_from_current(
+        workspace_root,
+        current_session_lock(workspace_root, effective, records),
+    )
+}
+
+/// Turn one computed (or refused) current lock into the advisory decision.
+fn decide_from_current(
+    workspace_root: &Path,
+    current: Result<siralos_core::composition::WorkspaceLock, String>,
+) -> LockVerificationDecision {
+    match current {
         Ok(current_lock) => {
             let stored =
                 match verify_workspace_lock(workspace_root, &current_lock) {
@@ -104,6 +240,27 @@ pub(super) fn verify_session_lock(
     }
 }
 
+/// The scoped session's lock decision and advisory build state from ONE
+/// derivation.
+///
+/// The build status is read from the identities the lock itself binds, so a
+/// concurrent declaration edit cannot make the displayed state and the locked
+/// state describe different bytes, and the workspace document is read once.
+/// A declaration failure yields no build state and an untrusted lock, which is
+/// where that failure is reported.
+pub(crate) fn scoped_lock_and_build(
+    workspace_root: &Path,
+    effective: &EffectiveRunPolicy,
+    records: &[siralos_adapters::module::ModuleRecord],
+) -> (LockVerificationDecision, Option<BuildStatus>) {
+    let current = current_session_lock(workspace_root, effective, records);
+    let build =
+        current.as_ref().ok().and_then(|lock| lock.builds.first()).map(
+            |identity| build_status_of_identity(workspace_root, identity),
+        );
+    (decide_from_current(workspace_root, current), build)
+}
+
 /// Stable identity for presentation preferences bound to the effective
 /// Profile.
 ///
@@ -126,11 +283,20 @@ pub(crate) fn effective_profile_identity(
         .map(|evidence| evidence.effective_digest)
 }
 
-/// Compute the lock the current authority and module records describe.
+/// Compute the lock the current authority, module records, and declared
+/// build identities describe.
 ///
 /// Kept separate from verification so the explicit `siralos profile lock`
-/// command can write exactly the lock the verifier recomputes.
+/// command can write exactly the lock the verifier recomputes. Both paths call
+/// this one function, which is why they cannot derive different build sets.
+///
+/// A composition that declares no build binds the version-1 payload exactly as
+/// before, so an existing advisory lock stays current until the workspace
+/// actually declares a build. A declared build moves the lock to version 2 and
+/// is bound inside the payload, so any drift in a build field changes the one
+/// digest the user holds.
 pub(super) fn current_session_lock(
+    workspace_root: &Path,
     effective: &EffectiveRunPolicy,
     records: &[siralos_adapters::module::ModuleRecord],
 ) -> Result<siralos_core::composition::WorkspaceLock, String> {
@@ -156,8 +322,18 @@ pub(super) fn current_session_lock(
                 .to_owned(),
         })
         .collect();
-    create_workspace_lock(lock_profile_digest.as_deref(), &lock_identities)
+    let builds = declared_build_identities(workspace_root, records)?;
+    if builds.is_empty() {
+        create_workspace_lock(lock_profile_digest.as_deref(), &lock_identities)
+            .map_err(|error| error.message)
+    } else {
+        create_workspace_lock_v2(
+            lock_profile_digest.as_deref(),
+            &lock_identities,
+            &builds,
+        )
         .map_err(|error| error.message)
+    }
 }
 
 /// Write the advisory `siralos.lock` for the current scoped composition.
@@ -205,9 +381,53 @@ pub(super) fn lock_workspace_profile_at(
     let Some((_tool, record)) = activation else {
         return Err("no rust_outline module is declared".to_owned());
     };
-    let lock =
-        current_session_lock(&effective, std::slice::from_ref(&record))?;
-    siralos_adapters::lockfile::write_workspace_lock(workspace_root, &lock)
+    let lock = current_session_lock(
+        workspace_root,
+        &effective,
+        std::slice::from_ref(&record),
+    )?;
+    write_verified_workspace_lock(workspace_root, &lock)
+}
+
+/// Refuse a drifted declared build before any lock write.
+///
+/// Runs on exactly the identities the lock binds, so the check and the write
+/// cannot disagree about which builds are being asserted. The message carries
+/// the typed code and the drifted path.
+#[cfg_attr(
+    all(not(windows), not(test)),
+    allow(dead_code, reason = "used by the Windows lock writer and by tests")
+)]
+pub(super) fn verify_declared_builds(
+    workspace_root: &Path,
+    lock: &siralos_core::composition::WorkspaceLock,
+) -> Result<(), String> {
+    for identity in &lock.builds {
+        if let Err(drift) = verify_build_identity(workspace_root, identity) {
+            return Err(format!(
+                "build drift: {} {}",
+                drift.code,
+                crate::sanitize::sanitize_path_for_display(Some(&drift.path)),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Verify the declared build bytes, then write the lock.
+///
+/// The product's only lock-write sequence: a drift refuses with the typed code
+/// and drifted path, and nothing is staged, replaced, or created.
+#[cfg_attr(
+    all(not(windows), not(test)),
+    allow(dead_code, reason = "used by the Windows lock writer and by tests")
+)]
+pub(crate) fn write_verified_workspace_lock(
+    workspace_root: &Path,
+    lock: &siralos_core::composition::WorkspaceLock,
+) -> Result<(), String> {
+    verify_declared_builds(workspace_root, lock)?;
+    siralos_adapters::lockfile::write_workspace_lock(workspace_root, lock)
         .map_err(|failure| failure.message)
 }
 

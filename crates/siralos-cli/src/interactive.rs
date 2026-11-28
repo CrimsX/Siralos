@@ -12,10 +12,11 @@ use std::path::Path;
 
 use std::collections::{BTreeMap, VecDeque};
 
+use siralos_adapters::build_identity::verify_build_identity;
 use siralos_adapters::lockfile::{LockVerification, verify_workspace_lock};
 use siralos_adapters::module::{
-    ModuleHost, ModuleHostBounds, ModuleManifest, ModuleRecord,
-    ResolvedModuleDeclaration, load_module_declarations,
+    ModuleDeclaration, ModuleHost, ModuleHostBounds, ModuleManifest,
+    ModuleRecord, ResolvedModuleDeclaration, load_module_declarations,
     resolve_module_declaration,
 };
 use siralos_adapters::profile_config::{
@@ -40,8 +41,10 @@ use siralos_adapters::workspace::root::{
     WorkspaceRootError, resolve_workspace_root,
 };
 use siralos_core::composition::lock::{
-    LockModuleIdentity, create_workspace_lock,
+    LockBuildIdentity, LockBuildInput, LockModuleIdentity,
+    create_workspace_lock, create_workspace_lock_v2,
 };
+
 use siralos_core::composition::{
     DeclaredProfile, EffectiveRunPolicy, LockVerificationDecision,
     StoredLockDigest, compose_effective_policy,
@@ -73,8 +76,8 @@ use crate::configuration::{
     load_user_configuration,
 };
 use crate::output::{
-    format_context_status, format_modules, format_tool_projection,
-    format_tools,
+    format_context_status, format_modules_with_build_status,
+    format_tool_projection, format_tools,
 };
 use crate::tui::TuiState;
 // `EventSource` is imported for its `cancel`: the relay cancels through the
@@ -89,6 +92,9 @@ use crate::session_worker::{
 // public surface at `crate::interactive::*` through explicit
 // re-exports below.
 mod approval;
+pub(crate) use profile::{
+    BuildStatus, build_status_of, scoped_lock_and_build,
+};
 mod commands;
 mod config;
 mod display;

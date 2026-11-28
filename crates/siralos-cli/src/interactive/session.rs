@@ -277,6 +277,9 @@ pub(crate) struct SessionComposition<'a> {
     /// The advisory lock decision computed from that record at startup.
     pub(super) scoped_lock:
         Option<siralos_core::composition::LockVerificationDecision>,
+    /// The advisory build state computed at startup from the same declared
+    /// build set the lock binds. Presentation only; it grants nothing.
+    pub(super) scoped_build: Option<super::BuildStatus>,
     /// The shared host for the opt-in one-time outside read.
     #[cfg(windows)]
     pub(super) outside_host: Option<siralos_adapters::tool::OutsideReadHost>,
@@ -540,6 +543,7 @@ impl crate::session_worker::WorkerSession for SessionComposition<'_> {
             self.scoped,
             &self.workspace_root,
             self.scoped_module.as_ref(),
+            self.scoped_build.as_ref(),
             self.scoped_lock.as_ref(),
         )
     }
@@ -1737,11 +1741,18 @@ fn compose_session_with_scope_inner<R>(
     // invalid lock instead of hiding it. The decision is retained for
     // `/modules`, so the display cannot drift with an edited declaration or
     // lock file.
-    let scoped_lock = if scoped {
+    // ONE derivation: the lock decision and the advisory build state describe
+    // the same build set, and the workspace document is read once.
+    let (scoped_lock, scoped_build) = if scoped {
         let records: Vec<_> = scoped_module.iter().cloned().collect();
-        Some(verify_session_lock(&workspace_root, &effective, &records))
+        let (decision, build) = super::scoped_lock_and_build(
+            &workspace_root,
+            &effective,
+            &records,
+        );
+        (Some(decision), build)
     } else {
-        None
+        (None, None)
     };
     if let Some(decision) = &scoped_lock {
         if let Some(reason) = &decision.reason {
@@ -1843,6 +1854,7 @@ fn compose_session_with_scope_inner<R>(
         read_scope: scope,
         scoped_module,
         scoped_lock,
+        scoped_build,
         #[cfg(windows)]
         outside_host,
         application,

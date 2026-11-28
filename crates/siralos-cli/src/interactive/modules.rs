@@ -6,10 +6,11 @@
 use std::collections::BTreeSet;
 
 use super::{
-    ActivationRequest, BTreeMap, CapabilityGrant, HostAuthority,
-    LifecycleState, ModuleFailure, ModuleHost, ModuleHostBounds,
-    ModuleLifecycle, ModuleManifest, ModuleRecord, Path, RuntimeCheckResult,
-    format_modules, load_module_declarations, resolve_module_declaration,
+    ActivationRequest, BTreeMap, BuildStatus, CapabilityGrant, HostAuthority,
+    LifecycleState, ModuleDeclaration, ModuleFailure, ModuleHost,
+    ModuleHostBounds, ModuleLifecycle, ModuleManifest, ModuleRecord, Path,
+    RuntimeCheckResult, build_status_of, format_modules_with_build_status,
+    load_module_declarations, resolve_module_declaration,
     sanitize_for_display,
 };
 use crate::sanitize::sanitize_path_for_display;
@@ -78,12 +79,34 @@ fn safe_declaration_id(id: &str) -> String {
     sanitize_for_display(&sanitize_path_for_display(Some(id)))
 }
 
+/// The advisory build state of every declaration that declares a build.
+///
+/// Keyed by module id and rendered once, so the view never re-derives what the
+/// session already computed.
+fn declared_build_statuses(
+    workspace_root: &Path,
+    declarations: &[ModuleDeclaration],
+) -> BTreeMap<String, String> {
+    let mut statuses = BTreeMap::new();
+    for declaration in declarations {
+        if let Some(status) = build_status_of(workspace_root, declaration) {
+            statuses.insert(declaration.id.clone(), status.render());
+        }
+    }
+    statuses
+}
+
 /// Render the `/modules` declaration view. Runtime state is deliberately
 /// not claimed here: the next rebuild is the source of truth.
 pub(super) fn render_modules(workspace_root: &Path) -> String {
     match load_module_declarations(workspace_root) {
         Ok(loaded) => {
-            let mut rendered = format_modules(&loaded.declarations);
+            let statuses =
+                declared_build_statuses(workspace_root, &loaded.declarations);
+            let mut rendered = format_modules_with_build_status(
+                &loaded.declarations,
+                &statuses,
+            );
             for failure in &loaded.failures {
                 rendered.push_str(&format!(
                     "  {} (declaration rejected, code {})\n",
@@ -120,6 +143,7 @@ fn render_lock_status(lock: &LockVerificationDecision) -> String {
 /// decision is advisory and comes from the session's startup verification.
 pub(super) fn render_scoped_modules(
     record: &ModuleRecord,
+    build: Option<&BuildStatus>,
     lock: &LockVerificationDecision,
 ) -> String {
     let digest =
@@ -131,6 +155,9 @@ pub(super) fn render_scoped_modules(
         short,
         crate::output::safe_module_label(&record.path),
     );
+    if let Some(build) = build {
+        rendered.push_str(&format!("  build: {}\n", build.render()));
+    }
     rendered.push_str(&render_lock_status(lock));
     rendered
 }
@@ -157,11 +184,14 @@ pub(super) fn modules_report(
     scoped: bool,
     workspace_root: &Path,
     scoped_module: Option<&ModuleRecord>,
+    scoped_build: Option<&BuildStatus>,
     scoped_lock: Option<&LockVerificationDecision>,
 ) -> String {
     if scoped {
         match (scoped_module, scoped_lock) {
-            (Some(record), Some(lock)) => render_scoped_modules(record, lock),
+            (Some(record), Some(lock)) => {
+                render_scoped_modules(record, scoped_build, lock)
+            }
             (None, Some(lock))
                 if lock.outcome != LockVerificationOutcome::Missing =>
             {

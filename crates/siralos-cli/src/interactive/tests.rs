@@ -9236,6 +9236,7 @@ mod scoped_read_permissions {
                     true,
                     &root,
                     session.scoped_module.as_ref(),
+                    session.scoped_build.as_ref(),
                     session.scoped_lock.as_ref(),
                 );
                 assert!(
@@ -9272,15 +9273,54 @@ mod scoped_read_permissions {
             true,
             Path::new("."),
             Some(&record),
+            None,
             Some(&lock),
         );
         assert!(rendered.contains("Modules active (session):"), "{rendered}");
         assert!(rendered.contains("rust-outline"), "{rendered}");
         assert!(rendered.contains("plugins/rust-outline"), "{rendered}");
         assert!(rendered.contains("lock: current (advisory)"), "{rendered}");
+        assert!(
+            !rendered.contains("build:"),
+            "a session with no declared build renders no build line: {rendered}"
+        );
 
-        let empty =
-            super::super::modules_report(true, Path::new("."), None, None);
+        let with_build = super::super::modules_report(
+            true,
+            Path::new("."),
+            Some(&record),
+            Some(&super::super::BuildStatus::Verified),
+            Some(&lock),
+        );
+        assert!(
+            with_build.contains("  build: verified (advisory)"),
+            "{with_build}"
+        );
+
+        let drifted = super::super::modules_report(
+            true,
+            Path::new("."),
+            Some(&record),
+            Some(&super::super::BuildStatus::Drift {
+                code: "BUILD_INPUT_DRIFT",
+                path: "Cargo.toml".to_owned(),
+            }),
+            Some(&lock),
+        );
+        assert!(
+            drifted.contains(
+                "  build: drift BUILD_INPUT_DRIFT Cargo.toml (advisory)"
+            ),
+            "{drifted}"
+        );
+
+        let empty = super::super::modules_report(
+            true,
+            Path::new("."),
+            None,
+            None,
+            None,
+        );
         assert_eq!(empty, "read-scope session: no modules are loaded\n");
 
         let missing = LockVerificationDecision {
@@ -9290,6 +9330,7 @@ mod scoped_read_permissions {
         let empty_missing = super::super::modules_report(
             true,
             Path::new("."),
+            None,
             None,
             Some(&missing),
         );
@@ -9305,6 +9346,7 @@ mod scoped_read_permissions {
         let empty_stale = super::super::modules_report(
             true,
             Path::new("."),
+            None,
             None,
             Some(&stale),
         );
@@ -9325,6 +9367,7 @@ mod scoped_read_permissions {
             true,
             Path::new("."),
             None,
+            None,
             Some(&invalid),
         );
         assert!(
@@ -9341,6 +9384,7 @@ mod scoped_read_permissions {
             true,
             Path::new("."),
             Some(&sensitive),
+            None,
             Some(&lock),
         );
         assert!(!redacted.contains("token-outline"), "{redacted}");
@@ -9348,7 +9392,8 @@ mod scoped_read_permissions {
         assert!(redacted.contains("[REDACTED]"), "{redacted}");
 
         let root = temporary_directory("scoped-modules-ordinary");
-        let ordinary = super::super::modules_report(false, &root, None, None);
+        let ordinary =
+            super::super::modules_report(false, &root, None, None, None);
         assert!(ordinary.contains("No modules declared."), "{ordinary}");
         let _ = remove_dir_all(root);
     }
@@ -10349,4 +10394,265 @@ mod scoped_read_permissions {
         let _ = std::fs::remove_file(&config);
         let _ = remove_dir_all(root);
     }
+}
+
+/// Write a workspace whose declared build digests match real bytes.
+///
+/// Returns the module record the composition would resolve, plus the digests
+/// the declaration pins.
+fn declared_build_workspace(
+    name: &str,
+) -> (std::path::PathBuf, siralos_adapters::module::ModuleRecord) {
+    use siralos_core::identity::sha256_hex;
+    let root = temporary_directory(name);
+    let manifest = b"manifest-bytes";
+    let locked = b"lock-bytes";
+    let artifact = b"artifact-bytes";
+    write(root.join("Cargo.toml"), manifest).expect("manifest bytes");
+    write(root.join("Cargo.lock"), locked).expect("lock bytes");
+    write(root.join("outline.wasm"), artifact).expect("artifact bytes");
+    let record = siralos_adapters::module::ModuleRecord {
+        id: "rust-outline".to_owned(),
+        path: "plugins/rust-outline".to_owned(),
+        digest: format!("sha256:{}", "c".repeat(64)),
+    };
+    let document = format!(
+        "[modules.rust-outline]\npath = \"plugins/rust-outline\"\ndigest = \"sha256:{}\"
+\n\n[modules.rust-outline.build]\nrecipe = \"cargo-vendored/1\"\ntoolchain = \"1.97.1\"\ntarget = \"wasm32-wasip2\"\n\n[[modules.rust-outline.build.inputs]]\npath = \"Cargo.toml\"\ndigest = \"sha256:{}\"\n\n[[modules.rust-outline.build.inputs]]\npath = \"Cargo.lock\"\ndigest = \"sha256:{}\"\n\n[modules.rust-outline.build.output]\npath = \"outline.wasm\"\ndigest = \"sha256:{}\"\n",
+        "c".repeat(64),
+        sha256_hex(manifest),
+        sha256_hex(locked),
+        sha256_hex(artifact),
+    );
+    write(root.join("siralos.toml"), document).expect("declaration");
+    (root, record)
+}
+
+#[test]
+fn a_declared_build_is_bound_inside_the_lock() {
+    use super::profile::current_session_lock;
+    use super::{
+        DeclaredProfile, PermissionRule, PolicyRule, compose_effective_policy,
+    };
+    let (root, record) = declared_build_workspace("lock-build-bound");
+    let host_rules = vec![PolicyRule {
+        capability: siralos_core::tool::CapabilityId::parse("workspace.read")
+            .expect("capability id"),
+        rule: PermissionRule::Allow,
+    }];
+    let effective =
+        compose_effective_policy(&host_rules, &DeclaredProfile::Absent);
+    let lock =
+        current_session_lock(&root, &effective, std::slice::from_ref(&record))
+            .expect("lock");
+    assert_eq!(
+        lock.schema_version, 2,
+        "a declared build moves the lock to v2"
+    );
+    assert_eq!(lock.builds.len(), 1);
+    assert_eq!(lock.builds[0].module_id, "rust-outline");
+    assert_eq!(lock.builds[0].recipe, "cargo-vendored/1");
+    assert_eq!(lock.builds[0].inputs.len(), 2);
+    assert_eq!(lock.builds[0].inputs[0].path, "Cargo.toml");
+    let _ = remove_dir_all(root);
+}
+
+#[test]
+fn a_declaration_without_a_build_keeps_the_version_one_lock() {
+    use super::profile::current_session_lock;
+    use super::{
+        DeclaredProfile, PermissionRule, PolicyRule, compose_effective_policy,
+    };
+    let root = temporary_directory("lock-build-absent");
+    write(
+        root.join("siralos.toml"),
+        format!(
+            "[modules.plain]\npath = \"plugins/plain\"\ndigest = \"sha256:{}\"\n",
+            "d".repeat(64),
+        ),
+    )
+    .expect("declaration");
+    let record = siralos_adapters::module::ModuleRecord {
+        id: "plain".to_owned(),
+        path: "plugins/plain".to_owned(),
+        digest: format!("sha256:{}", "d".repeat(64)),
+    };
+    let host_rules = vec![PolicyRule {
+        capability: siralos_core::tool::CapabilityId::parse("workspace.read")
+            .expect("capability id"),
+        rule: PermissionRule::Allow,
+    }];
+    let effective =
+        compose_effective_policy(&host_rules, &DeclaredProfile::Absent);
+    let lock =
+        current_session_lock(&root, &effective, &[record]).expect("lock");
+    assert_eq!(lock.schema_version, 1, "no declared build, no format change");
+    assert!(lock.builds.is_empty());
+    let _ = remove_dir_all(root);
+}
+
+#[test]
+fn a_drifted_input_refuses_the_write_and_leaves_no_lock() {
+    use super::profile::{
+        current_session_lock, write_verified_workspace_lock,
+    };
+    use super::{
+        DeclaredProfile, PermissionRule, PolicyRule, compose_effective_policy,
+    };
+    let (root, record) = declared_build_workspace("lock-build-drifted");
+    let host_rules = vec![PolicyRule {
+        capability: siralos_core::tool::CapabilityId::parse("workspace.read")
+            .expect("capability id"),
+        rule: PermissionRule::Allow,
+    }];
+    let effective =
+        compose_effective_policy(&host_rules, &DeclaredProfile::Absent);
+    let lock =
+        current_session_lock(&root, &effective, std::slice::from_ref(&record))
+            .expect("lock");
+    // Real drift: the declared input bytes change on disk.
+    write(root.join("Cargo.toml"), b"manifest-bytes-changed").expect("drift");
+    let error = write_verified_workspace_lock(&root, &lock)
+        .expect_err("a drifted input must refuse the write");
+    assert_eq!(
+        error, "build drift: BUILD_INPUT_DRIFT Cargo.toml",
+        "the refusal names the typed code and the drifted path",
+    );
+    assert!(
+        !root.join("siralos.lock").exists(),
+        "a refused write creates no lock",
+    );
+    let _ = remove_dir_all(root);
+}
+
+#[test]
+fn a_drifted_output_refuses_the_write_and_preserves_an_existing_lock() {
+    use super::profile::{
+        current_session_lock, write_verified_workspace_lock,
+    };
+    use super::{
+        DeclaredProfile, PermissionRule, PolicyRule, compose_effective_policy,
+    };
+    let (root, record) = declared_build_workspace("lock-build-output-drift");
+    let host_rules = vec![PolicyRule {
+        capability: siralos_core::tool::CapabilityId::parse("workspace.read")
+            .expect("capability id"),
+        rule: PermissionRule::Allow,
+    }];
+    let effective =
+        compose_effective_policy(&host_rules, &DeclaredProfile::Absent);
+    let lock =
+        current_session_lock(&root, &effective, std::slice::from_ref(&record))
+            .expect("lock");
+    write_verified_workspace_lock(&root, &lock).expect("verified write");
+    let before = std::fs::read(root.join("siralos.lock")).expect("lock bytes");
+    write(root.join("outline.wasm"), b"rebuilt-differently").expect("drift");
+    let error = write_verified_workspace_lock(&root, &lock)
+        .expect_err("a drifted output must refuse the write");
+    assert_eq!(error, "build drift: BUILD_OUTPUT_DRIFT outline.wasm");
+    let after = std::fs::read(root.join("siralos.lock")).expect("lock bytes");
+    assert_eq!(before, after, "a refused write leaves the lock untouched");
+    let _ = remove_dir_all(root);
+}
+
+#[test]
+fn startup_and_the_writer_derive_the_same_build_set() {
+    use super::profile::{
+        current_session_lock, write_verified_workspace_lock,
+    };
+    use super::{
+        DeclaredProfile, PermissionRule, PolicyRule, compose_effective_policy,
+        scoped_lock_and_build, verify_session_lock,
+    };
+    let (root, record) = declared_build_workspace("lock-build-agreement");
+    let host_rules = vec![PolicyRule {
+        capability: siralos_core::tool::CapabilityId::parse("workspace.read")
+            .expect("capability id"),
+        rule: PermissionRule::Allow,
+    }];
+    let effective =
+        compose_effective_policy(&host_rules, &DeclaredProfile::Absent);
+    let written =
+        current_session_lock(&root, &effective, std::slice::from_ref(&record))
+            .expect("lock");
+    write_verified_workspace_lock(&root, &written).expect("verified write");
+    // The startup verifier recomputes from the same declarations, so the lock
+    // it derives is the one that was written: no phantom staleness.
+    let decision =
+        verify_session_lock(&root, &effective, std::slice::from_ref(&record));
+    assert_eq!(decision.outcome.as_str(), "current", "{decision:?}");
+    assert_eq!(decision.reason, None);
+    // One derivation feeds both the decision and the displayed build state, so
+    // the view cannot describe a different build set than the lock bound.
+    let (decision, build) = scoped_lock_and_build(
+        &root,
+        &effective,
+        std::slice::from_ref(&record),
+    );
+    assert_eq!(decision.outcome.as_str(), "current", "{decision:?}");
+    assert_eq!(build, Some(super::BuildStatus::Verified));
+    let _ = remove_dir_all(root);
+}
+
+#[test]
+fn modules_renders_the_advisory_build_state_of_a_real_workspace() {
+    let (root, record) = declared_build_workspace("lock-build-view");
+    let verified = super::modules_report(false, &root, None, None, None);
+    assert!(verified.contains("  build: verified (advisory)"), "{verified}");
+    // Real drift in the same workspace.
+    write(root.join("Cargo.toml"), b"manifest-bytes-changed").expect("drift");
+    let drifted = super::modules_report(false, &root, None, None, None);
+    assert!(
+        drifted.contains(
+            "  build: drift BUILD_INPUT_DRIFT Cargo.toml (advisory)"
+        ),
+        "{drifted}"
+    );
+    let _ = record;
+    let _ = remove_dir_all(root);
+}
+
+#[test]
+fn a_broken_declaration_document_is_an_untrusted_lock() {
+    use super::{
+        DeclaredProfile, PermissionRule, PolicyRule, compose_effective_policy,
+        verify_session_lock,
+    };
+    let root = temporary_directory("lock-build-broken-document");
+    write(root.join("siralos.toml"), "not = [valid").expect("document");
+    let host_rules = vec![PolicyRule {
+        capability: siralos_core::tool::CapabilityId::parse("workspace.read")
+            .expect("capability id"),
+        rule: PermissionRule::Allow,
+    }];
+    let effective =
+        compose_effective_policy(&host_rules, &DeclaredProfile::Absent);
+    let decision = verify_session_lock(&root, &effective, &[]);
+    assert_eq!(
+        decision.outcome.as_str(),
+        "invalid",
+        "an unreadable declaration cannot certify a lock current",
+    );
+    let reason = decision.reason.expect("reason");
+    assert!(reason.contains("module declarations rejected"), "{reason}");
+    let _ = remove_dir_all(root);
+}
+
+#[test]
+fn a_declaration_without_a_build_status_renders_exactly_as_before() {
+    let (root, _record) = declared_build_workspace("lock-build-render-plain");
+    let loaded = siralos_adapters::module::load_module_declarations(&root)
+        .expect("declarations");
+    assert_eq!(loaded.declarations.len(), 1);
+    let plain = crate::output::format_modules(&loaded.declarations);
+    let with_empty_status = crate::output::format_modules_with_build_status(
+        &loaded.declarations,
+        &std::collections::BTreeMap::new(),
+    );
+    assert_eq!(
+        plain, with_empty_status,
+        "an empty status map must not change the view",
+    );
+    assert!(!plain.contains("build:"), "{plain}");
+    let _ = remove_dir_all(root);
 }

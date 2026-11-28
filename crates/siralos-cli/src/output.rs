@@ -4,7 +4,7 @@
 //! and permission decisions are calculated by the existing core services;
 //! the formatter never creates authority or changes an approved surface.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use siralos_adapters::module::ModuleDeclaration;
 use siralos_core::projection::LastProjection;
@@ -347,6 +347,19 @@ pub(crate) fn safe_module_label(value: &str) -> String {
 /// Render the installed modules view (`/modules`): the deterministic
 /// empty state, or the recorded module list sorted by id.
 pub fn format_modules(declarations: &[ModuleDeclaration]) -> String {
+    format_modules_with_build_status(declarations, &BTreeMap::new())
+}
+
+/// Render the installed modules view with the advisory build state of each
+/// declaration that declares one.
+///
+/// A declaration without a build block renders exactly as it does through
+/// [`format_modules`]: the build line is emitted only when the caller supplies
+/// a status for that id, so an existing view is byte-identical.
+pub fn format_modules_with_build_status(
+    declarations: &[ModuleDeclaration],
+    build_status: &BTreeMap<String, String>,
+) -> String {
     if declarations.is_empty() {
         return "No modules declared.\nDeclare [modules.<id>] in siralos.toml, then run /rebuild.\n"
             .to_owned();
@@ -365,12 +378,17 @@ pub fn format_modules(declarations: &[ModuleDeclaration]) -> String {
                         .collect::<String>()
                 },
             );
-            format!(
+            let mut line = format!(
                 "  {} (digest {}, path {})",
                 safe_module_label(&declaration.id),
                 digest,
                 safe_module_label(&declaration.path),
-            )
+            );
+            if let Some(status) = build_status.get(&declaration.id) {
+                line.push_str("\n    build: ");
+                line.push_str(&sanitize_for_display(status));
+            }
+            line
         })
         .collect::<Vec<_>>();
     format!("Modules declared:\n{}\n", lines.join("\n"))
