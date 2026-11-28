@@ -37,6 +37,13 @@ use siralos_core::module::package::{ModulePackage, ModulePackageId};
 
 const MAX_MODULE_RECORDS: usize = 128;
 const MAX_MODULE_FIELD_BYTES: usize = 4096;
+/// Maximum declared build inputs in one `[modules.<id>.build]` entry,
+/// mirrored from the core lock model so a declaration is always lockable.
+const MAX_BUILD_INPUTS: usize = 64;
+/// Maximum declared build path length, mirrored from the core lock model.
+const MAX_BUILD_PATH_BYTES: usize = 256;
+/// Maximum declared build field (recipe, toolchain, target) length.
+const MAX_BUILD_FIELD_BYTES: usize = 128;
 
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -115,6 +122,8 @@ pub enum ModuleManifestFailure {
         /// Digest computed from the accepted component bytes.
         computed: String,
     },
+    /// A `[modules.<id>.build]` declaration is malformed or out of bounds.
+    BuildDeclarationInvalid(String),
     /// A record under the same id already has a different identity.
     RecordConflict(String),
     /// The module record file could not be inspected or written.
@@ -136,6 +145,7 @@ impl ModuleManifestFailure {
             Self::ComponentDigestMismatch { .. } => {
                 "COMPONENT_DIGEST_MISMATCH"
             }
+            Self::BuildDeclarationInvalid(_) => "BUILD_DECLARATION_INVALID",
             Self::RecordConflict(_) => "RECORD_CONFLICT",
             Self::RecordIo(_) => "RECORD_IO",
             Self::NoRecord => "NO_RECORD",
@@ -160,6 +170,7 @@ impl fmt::Display for ModuleManifestFailure {
                     "component digest does not match the declared package digest: declared {declared}, computed {computed}"
                 );
             }
+            Self::BuildDeclarationInvalid(_) => "build declaration is invalid",
             Self::RecordConflict(_) => "module record conflict",
             Self::RecordIo(_) => "module record I/O failure",
             Self::NoRecord => {
@@ -589,12 +600,68 @@ impl fmt::Debug for ModuleRecord {
     }
 }
 
+/// One declared build input: a workspace-relative path plus the exact
+/// digest of its bytes.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct BuildInputDeclaration {
+    /// The workspace-relative input path.
+    pub path: String,
+    /// The declared input digest, spelled `sha256:<hex>`.
+    pub digest: String,
+}
+
+impl fmt::Debug for BuildInputDeclaration {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("BuildInputDeclaration")
+            .field("path", &"<redacted>")
+            .field("digest", &self.digest)
+            .finish()
+    }
+}
+
+/// One `[modules.<id>.build]` declaration: how the module's bytes are
+/// produced from named inputs.
+///
+/// The declaration is the reproducible-build claim, not a trust claim. It
+/// names the recipe, the pinned toolchain, the target, the exact inputs in
+/// declaration order, and the output the build is expected to produce.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct BuildDeclaration {
+    /// The build recipe identifier (for example `cargo-vendored/1`).
+    pub recipe: String,
+    /// The pinned toolchain identity.
+    pub toolchain: String,
+    /// The build target triple.
+    pub target: String,
+    /// The declared inputs in declaration order; paths are unique.
+    pub inputs: Vec<BuildInputDeclaration>,
+    /// The workspace-relative output path.
+    pub output_path: String,
+    /// The declared output digest, spelled `sha256:<hex>`.
+    pub output_digest: String,
+}
+
+impl fmt::Debug for BuildDeclaration {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("BuildDeclaration")
+            .field("recipe", &self.recipe)
+            .field("toolchain", &self.toolchain)
+            .field("target", &self.target)
+            .field("inputs", &self.inputs.len())
+            .field("outputPath", &"<redacted>")
+            .field("outputDigest", &self.output_digest)
+            .finish()
+    }
+}
+
 /// One `[modules.<id>]` declaration read from workspace `siralos.toml`.
 ///
 /// A declaration is the desired-state input: `path` is always required,
 /// while `digest` may be omitted and resolved from the module manifest at
 /// rebuild time. A present digest remains an independent pin and must match
-/// the manifest.
+/// the manifest. `build` optionally declares how the module was produced.
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct ModuleDeclaration {
     /// The declared module package id.
@@ -603,6 +670,8 @@ pub struct ModuleDeclaration {
     pub path: String,
     /// Optional recorded package digest, spelled `sha256:<hex>`.
     pub digest: Option<String>,
+    /// Optional declared build identity.
+    pub build: Option<BuildDeclaration>,
 }
 
 impl fmt::Debug for ModuleDeclaration {
@@ -612,6 +681,7 @@ impl fmt::Debug for ModuleDeclaration {
             .field("id", &"<redacted>")
             .field("path", &"<redacted>")
             .field("digest", &self.digest.as_ref().map(|_| "<recorded>"))
+            .field("build", &self.build.is_some())
             .finish()
     }
 }
@@ -785,10 +855,30 @@ pub fn load_module_declarations(
                 .push(ModuleDeclarationFailure { id: id.clone(), failure });
             continue;
         }
+        let build = match module_build_fields(entry) {
+            Ok(build) => build,
+            Err(failure) => {
+                loaded.failures.push(ModuleDeclarationFailure {
+                    id: id.clone(),
+                    failure,
+                });
+                continue;
+            }
+        };
+        if let Some(build) = &build {
+            if let Err(failure) = validate_build(build) {
+                loaded.failures.push(ModuleDeclarationFailure {
+                    id: id.clone(),
+                    failure,
+                });
+                continue;
+            }
+        }
         loaded.declarations.push(ModuleDeclaration {
             id: id.clone(),
             path: path.to_owned(),
             digest: digest.map(str::to_owned),
+            build,
         });
     }
     loaded.declarations.sort();
@@ -811,6 +901,9 @@ pub fn resolve_module_declaration(
         &declaration.path,
         declaration.digest.as_deref(),
     )?;
+    if let Some(build) = &declaration.build {
+        validate_build(build)?;
+    }
     let manifest = load_manifest(root, Path::new(&declaration.path))?;
     if manifest.package().id().as_str() != declaration.id {
         return Err(ModuleManifestFailure::RecordConflict(
@@ -938,6 +1031,193 @@ fn module_declaration_fields(
         }
     };
     Ok((path, digest))
+}
+
+/// Borrow the optional `[modules.<id>.build]` block from one declaration
+/// entry.
+///
+/// The block is strict: an unknown key is refused rather than ignored, so a
+/// field the lock digest does not bind can never sit in the document.
+fn module_build_fields(
+    entry: &toml::Value,
+) -> Result<Option<BuildDeclaration>, ModuleManifestFailure> {
+    let fields = entry.as_table().ok_or_else(|| {
+        ModuleManifestFailure::RecordConflict(
+            "module declaration entry must be a table".to_owned(),
+        )
+    })?;
+    let Some(build) = fields.get("build") else {
+        return Ok(None);
+    };
+    let invalid = |message: &str| {
+        ModuleManifestFailure::BuildDeclarationInvalid(message.to_owned())
+    };
+    let Some(build) = build.as_table() else {
+        return Err(invalid("the build entry must be a table"));
+    };
+    for key in build.keys() {
+        if !matches!(
+            key.as_str(),
+            "recipe" | "toolchain" | "target" | "inputs" | "output"
+        ) {
+            return Err(invalid("the build entry contains an unknown field"));
+        }
+    }
+    let field = |key: &str| -> Result<&str, ModuleManifestFailure> {
+        build.get(key).and_then(toml::Value::as_str).ok_or_else(|| {
+            ModuleManifestFailure::BuildDeclarationInvalid(format!(
+                "the build entry requires a string {key}"
+            ))
+        })
+    };
+    let recipe = field("recipe")?;
+    let toolchain = field("toolchain")?;
+    let target = field("target")?;
+    let Some(inputs) = build.get("inputs") else {
+        return Err(invalid("the build entry requires an inputs array"));
+    };
+    let Some(inputs) = inputs.as_array() else {
+        return Err(invalid("the build inputs entry must be an array"));
+    };
+    if inputs.len() > MAX_BUILD_INPUTS {
+        return Err(invalid("the build input count exceeds the safety bound"));
+    }
+    let mut declared_inputs = Vec::with_capacity(inputs.len());
+    for input in inputs {
+        let Some(input) = input.as_table() else {
+            return Err(invalid("each build input must be a table"));
+        };
+        for key in input.keys() {
+            if !matches!(key.as_str(), "path" | "digest") {
+                return Err(invalid(
+                    "a build input contains an unknown field",
+                ));
+            }
+        }
+        let path = input
+            .get("path")
+            .and_then(toml::Value::as_str)
+            .ok_or_else(|| invalid("a build input requires a string path"))?;
+        let digest =
+            input.get("digest").and_then(toml::Value::as_str).ok_or_else(
+                || invalid("a build input requires a string digest"),
+            )?;
+        declared_inputs.push(BuildInputDeclaration {
+            path: path.to_owned(),
+            digest: digest.to_owned(),
+        });
+    }
+    let Some(output) = build.get("output") else {
+        return Err(invalid("the build entry requires an output table"));
+    };
+    let Some(output) = output.as_table() else {
+        return Err(invalid("the build output entry must be a table"));
+    };
+    for key in output.keys() {
+        if !matches!(key.as_str(), "path" | "digest") {
+            return Err(invalid("the build output contains an unknown field"));
+        }
+    }
+    let output_path = output
+        .get("path")
+        .and_then(toml::Value::as_str)
+        .ok_or_else(|| invalid("the build output requires a string path"))?;
+    let output_digest = output
+        .get("digest")
+        .and_then(toml::Value::as_str)
+        .ok_or_else(|| invalid("the build output requires a string digest"))?;
+    Ok(Some(BuildDeclaration {
+        recipe: recipe.to_owned(),
+        toolchain: toolchain.to_owned(),
+        target: target.to_owned(),
+        inputs: declared_inputs,
+        output_path: output_path.to_owned(),
+        output_digest: output_digest.to_owned(),
+    }))
+}
+
+fn is_build_path(path: &str) -> bool {
+    !path.is_empty()
+        && path.len() <= MAX_BUILD_PATH_BYTES
+        && !path.chars().any(char::is_control)
+        && !path.contains(':')
+        && !path.contains('\\')
+        && siralos_core::workspace::path::validate_relative_path(path).is_ok()
+}
+
+fn is_build_digest(digest: &str) -> bool {
+    digest.len() == "sha256:".len() + 64
+        && digest.starts_with("sha256:")
+        && is_hex64(&digest["sha256:".len()..])
+}
+
+/// Validate one declared build identity's bounded shape.
+fn validate_build(
+    build: &BuildDeclaration,
+) -> Result<(), ModuleManifestFailure> {
+    let invalid = |message: String| {
+        ModuleManifestFailure::BuildDeclarationInvalid(message)
+    };
+    for (value, name) in [
+        (&build.recipe, "recipe"),
+        (&build.toolchain, "toolchain"),
+        (&build.target, "target"),
+    ] {
+        if value.is_empty()
+            || value.len() > MAX_BUILD_FIELD_BYTES
+            || value.chars().any(char::is_control)
+        {
+            return Err(invalid(format!(
+                "the build {name} must be 1..={MAX_BUILD_FIELD_BYTES} bytes without controls"
+            )));
+        }
+    }
+    if build.inputs.len() > MAX_BUILD_INPUTS {
+        return Err(invalid(
+            "the build input count exceeds the safety bound".to_owned(),
+        ));
+    }
+    for (index, input) in build.inputs.iter().enumerate() {
+        if !is_build_path(&input.path) {
+            return Err(invalid(
+                "a build input path must be a bounded workspace-relative path"
+                    .to_owned(),
+            ));
+        }
+        if !is_build_digest(&input.digest) {
+            return Err(invalid(
+                "a build input digest must be spelled sha256:<64 lowercase hex>"
+                    .to_owned(),
+            ));
+        }
+        if build.inputs[..index]
+            .iter()
+            .any(|earlier| earlier.path == input.path)
+        {
+            return Err(invalid(format!(
+                "the build declares input path {} more than once",
+                input.path
+            )));
+        }
+    }
+    if !is_build_path(&build.output_path) {
+        return Err(invalid(
+            "the build output path must be a bounded workspace-relative path"
+                .to_owned(),
+        ));
+    }
+    if !is_build_digest(&build.output_digest) {
+        return Err(invalid(
+            "the build output digest must be spelled sha256:<64 lowercase hex>"
+                .to_owned(),
+        ));
+    }
+    if build.inputs.iter().any(|input| input.path == build.output_path) {
+        return Err(invalid(
+            "the build output must not also be one of its inputs".to_owned(),
+        ));
+    }
+    Ok(())
 }
 
 /// Validate one declaration's bounded shape without resolving it.
@@ -1755,6 +2035,7 @@ mod tests {
             id: "good".to_owned(),
             path: "plugins/good".to_owned(),
             digest: Some(format!("sha256:{}", digest_hex(0x33))),
+            build: None,
         };
         let failure = resolve_module_declaration(&temp, &declaration)
             .expect_err("a pinned digest must match the manifest");
@@ -2243,5 +2524,197 @@ mod tests {
                 .map(|(path, result, _)| (path, result))
                 .collect(),
         );
+    }
+}
+
+#[cfg(test)]
+mod build_declaration_tests {
+    use super::*;
+    use std::fs::{create_dir_all, remove_dir_all, write};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    /// A fresh scratch directory. The sequence keeps two tests that start in
+    /// the same clock tick from sharing one directory.
+    fn workspace() -> std::path::PathBuf {
+        static NEXT: std::sync::atomic::AtomicU64 =
+            std::sync::atomic::AtomicU64::new(0);
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let sequence = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let path = std::env::temp_dir()
+            .join(format!("siralos-build-decl-{nonce}-{sequence}"));
+        create_dir_all(&path).expect("temp root");
+        path
+    }
+
+    fn hex(byte: u8) -> String {
+        format!("{byte:02x}").repeat(32)
+    }
+
+    fn document(build: &str) -> String {
+        format!(
+            "[modules.rust-outline]\npath = \"plugins/rust-outline\"\ndigest = \"sha256:{}\"\n\n[modules.rust-outline.build]\n{build}",
+            hex(0xaa),
+        )
+    }
+
+    fn valid_build() -> String {
+        format!(
+            "recipe = \"cargo-vendored/1\"\ntoolchain = \"1.97.1\"\ntarget = \"wasm32-wasip2\"\n\n[[modules.rust-outline.build.inputs]]\npath = \"Cargo.toml\"\ndigest = \"sha256:{}\"\n\n[[modules.rust-outline.build.inputs]]\npath = \"Cargo.lock\"\ndigest = \"sha256:{}\"\n\n[modules.rust-outline.build.output]\npath = \"plugins/rust-outline/outline.wasm\"\ndigest = \"sha256:{}\"\n",
+            hex(0x11),
+            hex(0x22),
+            hex(0x33),
+        )
+    }
+
+    fn load(document: &str) -> LoadedModuleDeclarations {
+        let root = workspace();
+        write(root.join(SIRALOS_TOML_FILE_NAME), document).expect("document");
+        let loaded = load_module_declarations(&root).expect("loads");
+        let _ = remove_dir_all(root);
+        loaded
+    }
+
+    #[test]
+    fn a_declared_build_parses_with_ordered_inputs() {
+        let loaded = load(&document(&valid_build()));
+        assert!(loaded.failures.is_empty(), "{:#?}", loaded.failures);
+        assert_eq!(loaded.declarations.len(), 1);
+        let build = loaded.declarations[0]
+            .build
+            .as_ref()
+            .expect("a build is declared");
+        assert_eq!(build.recipe, "cargo-vendored/1");
+        assert_eq!(build.toolchain, "1.97.1");
+        assert_eq!(build.target, "wasm32-wasip2");
+        assert_eq!(
+            build
+                .inputs
+                .iter()
+                .map(|input| input.path.as_str())
+                .collect::<Vec<_>>(),
+            ["Cargo.toml", "Cargo.lock"],
+            "declaration order is preserved",
+        );
+        assert_eq!(build.inputs[0].digest, format!("sha256:{}", hex(0x11)));
+        assert_eq!(build.output_path, "plugins/rust-outline/outline.wasm",);
+        assert_eq!(build.output_digest, format!("sha256:{}", hex(0x33)));
+    }
+
+    #[test]
+    fn a_declaration_without_a_build_keeps_none() {
+        let loaded = load(&format!(
+            "[modules.rust-outline]\npath = \"plugins/rust-outline\"\ndigest = \"sha256:{}\"\n",
+            hex(0xaa),
+        ));
+        assert_eq!(loaded.declarations.len(), 1);
+        assert!(loaded.declarations[0].build.is_none());
+    }
+
+    fn refusal(build: &str) -> String {
+        let loaded = load(&document(build));
+        assert!(
+            loaded.declarations.is_empty(),
+            "the declaration must not load: {:#?}",
+            loaded.declarations,
+        );
+        assert_eq!(loaded.failures.len(), 1);
+        loaded.failures[0].failure.code().to_owned()
+    }
+
+    #[test]
+    fn an_unknown_build_key_is_refused() {
+        let mut build = valid_build();
+        build.push_str("flavor = \"release\"\n");
+        assert_eq!(refusal(&build), "BUILD_DECLARATION_INVALID");
+    }
+
+    #[test]
+    fn an_unknown_input_key_is_refused() {
+        let build = valid_build().replace(
+            "path = \"Cargo.toml\"",
+            "path = \"Cargo.toml\"\nchecksum = \"no\"",
+        );
+        assert_eq!(refusal(&build), "BUILD_DECLARATION_INVALID");
+    }
+
+    #[test]
+    fn duplicate_input_paths_are_refused() {
+        let build = valid_build()
+            .replace("path = \"Cargo.lock\"", "path = \"Cargo.toml\"");
+        assert_eq!(refusal(&build), "BUILD_DECLARATION_INVALID");
+    }
+
+    #[test]
+    fn an_absolute_input_path_is_refused() {
+        let build = valid_build().replace(
+            "path = \"Cargo.toml\"",
+            "path = \"C:/outside/Cargo.toml\"",
+        );
+        assert_eq!(refusal(&build), "BUILD_DECLARATION_INVALID");
+    }
+
+    #[test]
+    fn an_escaping_input_path_is_refused() {
+        let build = valid_build()
+            .replace("path = \"Cargo.toml\"", "path = \"../Cargo.toml\"");
+        assert_eq!(refusal(&build), "BUILD_DECLARATION_INVALID");
+    }
+
+    #[test]
+    fn a_malformed_input_digest_is_refused() {
+        let build = valid_build()
+            .replace(&format!("sha256:{}", hex(0x11)), "sha256:not-hex");
+        assert_eq!(refusal(&build), "BUILD_DECLARATION_INVALID");
+    }
+
+    #[test]
+    fn an_output_that_is_also_an_input_is_refused() {
+        let build = valid_build().replace(
+            "path = \"plugins/rust-outline/outline.wasm\"",
+            "path = \"Cargo.toml\"",
+        );
+        assert_eq!(refusal(&build), "BUILD_DECLARATION_INVALID");
+    }
+
+    #[test]
+    fn more_inputs_than_the_bound_is_refused() {
+        let mut inputs = String::new();
+        for index in 0..=MAX_BUILD_INPUTS {
+            inputs.push_str(&format!(
+                "\n[[modules.rust-outline.build.inputs]]\npath = \"in{index}.toml\"\ndigest = \"sha256:{}\"\n",
+                hex(0x11),
+            ));
+        }
+        let build = format!(
+            "recipe = \"cargo-vendored/1\"\ntoolchain = \"1.97.1\"\ntarget = \"wasm32-wasip2\"\n{inputs}\n[modules.rust-outline.build.output]\npath = \"plugins/rust-outline/outline.wasm\"\ndigest = \"sha256:{}\"\n",
+            hex(0x33),
+        );
+        assert_eq!(refusal(&build), "BUILD_DECLARATION_INVALID");
+    }
+
+    #[test]
+    fn an_oversize_build_path_is_refused() {
+        let build = valid_build().replace(
+            "path = \"Cargo.toml\"",
+            &format!("path = \"{}\"", "p".repeat(MAX_BUILD_PATH_BYTES + 1)),
+        );
+        assert_eq!(refusal(&build), "BUILD_DECLARATION_INVALID");
+    }
+
+    #[test]
+    fn a_missing_output_is_refused() {
+        let build = format!(
+            "recipe = \"cargo-vendored/1\"\ntoolchain = \"1.97.1\"\ntarget = \"wasm32-wasip2\"\n\n[[modules.rust-outline.build.inputs]]\npath = \"Cargo.toml\"\ndigest = \"sha256:{}\"\n",
+            hex(0x11),
+        );
+        assert_eq!(refusal(&build), "BUILD_DECLARATION_INVALID");
+    }
+
+    #[test]
+    fn a_build_that_is_not_a_table_is_refused() {
+        assert_eq!(refusal("build = \"nope\"\n"), "BUILD_DECLARATION_INVALID");
     }
 }
