@@ -1,11 +1,11 @@
 use super::{
     InteractiveOptions, SessionProvider, SlashCommand, ToolLoopEvent,
     TuiState, apply_model_switch, apply_provider_remove_confirmation,
-    compose_session, desktop_ui_preview_argument, is_unknown_slash_command,
-    parse_slash_command, persist_switched_model, remove_profile_config,
-    render_evolve_lines, render_model_line, render_provider_line,
-    run_interactive_session_with_options, slash_command_catalog,
-    write_profile_config,
+    compose_session_without_audit, desktop_ui_preview_argument,
+    is_unknown_slash_command, parse_slash_command, persist_switched_model,
+    remove_profile_config, render_evolve_lines, render_model_line,
+    render_provider_line, run_interactive_session_with_options,
+    slash_command_catalog, write_profile_config,
 };
 use std::cell::RefCell;
 use std::fs::{
@@ -1295,7 +1295,7 @@ fn the_worker_adapter_applies_a_reload_and_returns_the_report() {
         .expect("profile");
     let options =
         InteractiveOptions { workspace_root: Some(&root), config_path: None };
-    compose_session(options, |mut session| {
+    compose_session_without_audit(options, |mut session| {
     assert_eq!(
         session.live_provider.live_model().as_deref(),
         Some("example/model-a"),
@@ -1332,7 +1332,7 @@ fn a_changed_dangerous_profile_requires_fresh_trusted_approval() {
     };
     write(root.join("siralos.toml"), profile("model-a")).expect("profile");
     let config = write_test_profile_approval(&root);
-    compose_session(
+    compose_session_without_audit(
         InteractiveOptions {
             workspace_root: Some(&root),
             config_path: Some(&config),
@@ -1381,7 +1381,7 @@ fn a_freshly_approved_dangerous_profile_reloads_live_once() {
     };
     write(root.join("siralos.toml"), profile("model-a")).expect("profile");
     let config = write_test_profile_approval(&root);
-    compose_session(
+    compose_session_without_audit(
         InteractiveOptions {
             workspace_root: Some(&root),
             config_path: Some(&config),
@@ -1426,7 +1426,7 @@ fn a_live_credential_change_re_renders_the_cached_skill_catalog() {
     };
     write(root.join("siralos.toml"), profile("alpha")).expect("profile");
     let config = write_test_profile_approval(&root);
-    compose_session(
+    compose_session_without_audit(
         InteractiveOptions {
             workspace_root: Some(&root),
             config_path: Some(&config),
@@ -1637,7 +1637,7 @@ fn module_declaration_edits_do_not_invalidate_profile_approval() {
         format!("{profile}\n[modules.example]\npath = \"modules/example\"\n");
     write(root.join("siralos.toml"), first).expect("profile + module");
     let config = write_test_profile_digest_approval(&root);
-    compose_session(
+    compose_session_without_audit(
         InteractiveOptions {
             workspace_root: Some(&root),
             config_path: Some(&config),
@@ -1676,7 +1676,7 @@ fn rebuild_applies_modules_but_not_profile_changes() {
     write_spec_module(&root, "example");
     let first = "[profile]\nname = \"default\"\nprovider = \"deterministic-fake\"\nmodel = \"echo\"\n\n[modules.example]\npath = \"modules/example\"\n";
     write(root.join("siralos.toml"), first).expect("profile + module");
-    compose_session(
+    compose_session_without_audit(
         InteractiveOptions {
             workspace_root: Some(&root),
             config_path: None,
@@ -1788,7 +1788,7 @@ fn the_status_snapshot_never_carries_the_credential() {
     )
     .expect("profile");
     let config = write_test_profile_approval(&root);
-    compose_session(
+    compose_session_without_audit(
         InteractiveOptions {
             workspace_root: Some(&root),
             config_path: Some(&config),
@@ -1829,7 +1829,7 @@ fn the_worker_adapter_reports_the_header_the_frontend_showed() {
     )
     .expect("profile");
     let config = write_test_profile_approval(&root);
-    compose_session(
+    compose_session_without_audit(
         InteractiveOptions {
             workspace_root: Some(&root),
             config_path: Some(&config),
@@ -2416,7 +2416,7 @@ fn component_declaration_is_activated_at_startup() {
         "[modules.godot]\npath = \"modules/godot\"\n",
     )
     .expect("declaration");
-    compose_session(
+    compose_session_without_audit(
         InteractiveOptions { workspace_root: Some(&root), config_path: None },
         |session| {
             assert_eq!(
@@ -3246,7 +3246,7 @@ fn t4_compose_session_is_the_single_shared_definition() {
     // once here and require the full bundle (tools snapshot, policy,
     // context wiring) to be present and byte-transparent OFF.
     let root = temporary_directory("compose-shared");
-    compose_session(
+    compose_session_without_audit(
         InteractiveOptions {
             config_path: None,
             workspace_root: Some(&root),
@@ -3350,7 +3350,7 @@ fn a_composed_session_releases_its_provider_on_teardown() {
     // first provider poll (`Duration::ZERO`), so teardown is exercised on
     // live, cancelled session state — no server, sleeps, or new hooks.
     for attempt in 0..2 {
-        let recorder = compose_session(
+        let recorder = compose_session_without_audit(
             InteractiveOptions {
                 workspace_root: Some(&root),
                 config_path: Some(&config),
@@ -3434,7 +3434,7 @@ fn a_replayed_round_populates_the_footer_metrics_without_inventing_time() {
         .expect("mkdir");
     write_replay_store(&store_path, &recs).expect("write");
 
-    compose_session(
+    compose_session_without_audit(
         InteractiveOptions {
             workspace_root: Some(&root),
             config_path: Some(&config),
@@ -3505,7 +3505,7 @@ fn an_approved_replay_session_refuses_scoped_permissions_but_keeps_context() {
         .expect("mkdir");
     write_replay_store(&store_path, &recs).expect("write");
 
-    compose_session(
+    compose_session_without_audit(
         InteractiveOptions {
             workspace_root: Some(&root),
             config_path: Some(&config),
@@ -3593,7 +3593,7 @@ fn a_multi_round_tool_turn_accumulates_every_round_of_usage() {
         .expect("mkdir");
     write_replay_store(&store_path, &recs).expect("write");
 
-    compose_session(
+    compose_session_without_audit(
         InteractiveOptions {
             workspace_root: Some(&root),
             config_path: Some(&config),
@@ -3779,7 +3779,7 @@ fn a_cost_report_reconciles_with_the_reported_rounds() {
 
     let root = cost_replay_workspace("cost-reconcile", &recs);
     let config = write_test_profile_approval(&root);
-    compose_session(
+    compose_session_without_audit(
         InteractiveOptions {
             workspace_root: Some(&root),
             config_path: Some(&config),
@@ -4134,7 +4134,7 @@ fn context_system_optin_shows_the_inspector_pane_without_context_tools() {
     // The explicit workspace tools and permissions are unchanged.
     assert!(output.contains("  read - "));
     assert!(!output.contains("workspace.write"));
-    compose_session(
+    compose_session_without_audit(
         InteractiveOptions {
             workspace_root: Some(&root),
             config_path: Some(&config),
@@ -5315,7 +5315,7 @@ fn compose_session_before_guard_no_terminal_needed() {
     let root = temporary_directory("compose-ordering");
     let opts =
         InteractiveOptions { workspace_root: Some(&root), config_path: None };
-    let composed = compose_session(opts, |_session| ());
+    let composed = compose_session_without_audit(opts, |_session| ());
     assert!(composed.is_ok(), "compose_session should not need a terminal");
     let _ = remove_dir_all(root);
     // C2 step 3 source check: the TUI no longer composes in-thread, so the
@@ -8493,41 +8493,349 @@ fn approval_audit_write_failure_is_reported_not_dropped() {
 }
 
 #[test]
-fn the_production_audit_root_is_the_trusted_state_directory() {
-    // Production resolves the trusted user state directory; the
-    // composition test exercises the same install wrapper with an
-    // explicit root.
+fn cancelled_approval_audit_write_failure_is_reported_not_dropped() {
+    use siralos_core::provider::ToolExecutionResult;
+    use siralos_core::tool::{
+        ApprovalVerdict, SharedApprovalResolver, SiralosApplication,
+        ToolRegistry,
+    };
+    let root = temporary_directory("audit-cancelled-failure");
+    let shell = bash_test_shell("siralos-audit-cancelled-failure-shell");
+    let provider = ApprovalScriptProvider {
+        turns: vec![
+            vec![
+                approval_call(
+                    "c1",
+                    "bash",
+                    serde_json::json!({"command": "echo cancelled"}),
+                ),
+                approval_completed(),
+            ],
+            vec![approval_completed()],
+        ],
+        next: std::cell::Cell::new(0),
+    };
+    let tool = audit_tool(
+        &root,
+        Box::new(SuccessTestBackend),
+        shell,
+        audit_environment(),
+    );
+    let registry = ToolRegistry::new(vec![
+        Box::new(tool) as Box<dyn siralos_core::tool::Tool>
+    ])
+    .unwrap();
+    let mut application = SiralosApplication::new(
+        &provider,
+        &registry,
+        bash_ask_policy(),
+        None,
+        None,
+    )
+    .with_approval_audit(Rc::new(FailingTestAudit));
+    let flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    application.set_external_cancel_flag(std::sync::Arc::clone(&flag));
+    let flag_for_resolver = std::sync::Arc::clone(&flag);
+    application
+        .set_approval_resolver(SharedApprovalResolver::new(move |_| {
+            flag_for_resolver.store(true, std::sync::atomic::Ordering::SeqCst);
+            ApprovalVerdict::Approve
+        }))
+        .expect("resolver");
+    application
+        .send_prompt("run the cancelled command".to_owned())
+        .expect("prompt");
+    while application.poll_event().is_some() {}
+
+    let result = application
+        .history()
+        .iter()
+        .find_map(|item| match item {
+            siralos_core::provider::ConversationItem::ToolResult {
+                call_id,
+                result,
+                ..
+            } if call_id == "c1" => Some(result.clone()),
+            _ => None,
+        })
+        .expect("the call is paired");
     assert_eq!(
-        super::session::trusted_approval_audit_root(),
-        siralos_adapters::paths::state_dir().ok()
+        result,
+        ToolExecutionResult::Cancelled {
+            message: concat!(
+                "The prepared action was cancelled before execution.",
+                " (approval audit record could not be written)"
+            )
+            .to_owned(),
+        },
+        "the cancelled result carries the audit diagnostic"
+    );
+    let failures = application.failures();
+    assert_eq!(
+        failures.len(),
+        1,
+        "the cancelled call itself is not a failure; only its audit write is: {failures:?}"
+    );
+    let failure = &failures[0];
+    assert_eq!(failure.call_id(), "c1");
+    assert_eq!(failure.tool_name(), "bash");
+    assert_eq!(failure.status(), "failed");
+    assert_eq!(
+        failure.detail(),
+        "approval audit record could not be written: audit storage unavailable",
+        "the ledger carries the exact audit reason"
+    );
+    let _ = remove_dir_all(&root);
+}
+
+/// Write an approved workspace profile whose replay store drives one
+/// `bash` approval and then completes the turn.
+///
+/// The production composition consumes this through its real replay
+/// provider seam, so the test has no scripted-provider test wrapper in the
+/// loop: the audit install block it exercises is the one production runs.
+fn approval_replay_profile(root: &Path, command: &str) -> PathBuf {
+    use siralos_adapters::replay_store::write_replay_store;
+    use siralos_core::determinism::{
+        ProviderResponseIdentity, ReplayRecording,
+    };
+
+    write(
+        root.join("siralos.toml"),
+        "[profile]\nname = \"default\"\nprovider = \"example-vendor\"\nmodel = \"example/model-a\"\nprotocol = \"openai-completions\"\nreplay = true\n",
+    )
+    .expect("profile");
+    let config = write_test_profile_approval(root);
+    let call_body = serde_json::json!({
+        "choices": [{
+            "message": {
+                "content": serde_json::Value::Null,
+                "tool_calls": [{
+                    "id": "c1",
+                    "type": "function",
+                    "function": {
+                        "name": "bash",
+                        "arguments": serde_json::json!({
+                            "command": command
+                        })
+                        .to_string()
+                    }
+                }]
+            }
+        }]
+    })
+    .to_string();
+    let final_body =
+        r#"{"choices":[{"message":{"content":"done"}}]}"#.to_owned();
+    let recordings = [call_body, final_body]
+        .into_iter()
+        .map(|body| ReplayRecording {
+            identity: ProviderResponseIdentity {
+                provider_id: "example-vendor".to_owned(),
+                model: "example/model-a".to_owned(),
+                status: Some(200),
+                body_sha256: siralos_core::identity::sha256_hex(
+                    body.as_bytes(),
+                ),
+                body_bytes: body.len() as u64,
+                observed_at_ms: Some(1000),
+                input_tokens: None,
+                output_tokens: None,
+                cached_tokens: None,
+            },
+            body,
+            request_sha256: None,
+        })
+        .collect::<Vec<_>>();
+    let store_path = root.join(".siralos").join("replay-store.json");
+    std::fs::create_dir_all(store_path.parent().expect("parent"))
+        .expect("mkdir");
+    write_replay_store(&store_path, &recordings).expect("write replay");
+    config
+}
+
+/// A prepared action whose execution reports cancellation, so the
+/// post-grant audit path observes a cancelled terminal status.
+struct CancelledExecutionAction;
+
+impl siralos_core::tool::PreparedAction for CancelledExecutionAction {
+    fn preview(&self) -> siralos_core::tool::ApprovalPreview {
+        siralos_core::tool::ApprovalPreview {
+            title: "cancelled.tool".to_owned(),
+            lines: vec!["the action will be cancelled".to_owned()],
+        }
+    }
+
+    fn binding(&self) -> String {
+        "cancelled.tool:prepared".to_owned()
+    }
+
+    fn execute(
+        self: Box<Self>,
+        _cancellation: siralos_core::provider::CancellationSignal<'_>,
+    ) -> siralos_core::provider::ToolExecutionResult {
+        siralos_core::provider::ToolExecutionResult::Cancelled {
+            message: "The action was cancelled during execution.".to_owned(),
+        }
+    }
+}
+
+/// A prepared tool whose execution is cancelled after the approval grant.
+struct CancelledExecutionTool {
+    capability: siralos_core::tool::CapabilityId,
+}
+
+impl CancelledExecutionTool {
+    fn new() -> Self {
+        Self {
+            capability: siralos_core::tool::CapabilityId::parse(
+                "process.execute",
+            )
+            .expect("process.execute is a valid capability id"),
+        }
+    }
+}
+
+impl siralos_core::tool::Tool for CancelledExecutionTool {
+    fn definition(&self) -> siralos_core::provider::ToolDefinition {
+        siralos_core::provider::ToolDefinition {
+            name: "cancelled.tool".to_owned(),
+            description: "prepared cancellation fixture".to_owned(),
+            input_schema: serde_json::json!({"type": "object"}),
+        }
+    }
+
+    fn capability(&self) -> &siralos_core::tool::CapabilityId {
+        &self.capability
+    }
+
+    fn requires_approval(&self) -> bool {
+        true
+    }
+
+    fn prepare_approval(
+        &self,
+        _input: &serde_json::Value,
+        _cancellation: siralos_core::provider::CancellationSignal<'_>,
+    ) -> siralos_core::tool::ApprovalPreparation {
+        siralos_core::tool::ApprovalPreparation::Prepared(Box::new(
+            CancelledExecutionAction,
+        ))
+    }
+
+    fn execute(
+        &self,
+        _input: &serde_json::Value,
+        _cancellation: siralos_core::provider::CancellationSignal<'_>,
+    ) -> siralos_core::provider::ToolExecutionResult {
+        siralos_core::provider::ToolExecutionResult::Failed {
+            message: "the prepared execution path must run".to_owned(),
+        }
+    }
+}
+
+#[test]
+fn cancelled_execution_audit_write_failure_is_reported_not_dropped() {
+    // The approved-execution path audits the terminal status after the
+    // action runs. A cancelled terminal status must keep the same
+    // diagnostic contract as the approved-success path: the result keeps
+    // its own typed outcome plus the marker, and the exact audit reason
+    // lands in the failure ledger.
+    use siralos_core::provider::ToolExecutionResult;
+    use siralos_core::tool::{
+        ApprovalVerdict, SharedApprovalResolver, SiralosApplication,
+        ToolRegistry,
+    };
+    let provider = ApprovalScriptProvider {
+        turns: vec![
+            vec![
+                approval_call("c1", "cancelled.tool", serde_json::json!({})),
+                approval_completed(),
+            ],
+            vec![approval_completed()],
+        ],
+        next: std::cell::Cell::new(0),
+    };
+    let registry =
+        ToolRegistry::new(vec![Box::new(CancelledExecutionTool::new())
+            as Box<dyn siralos_core::tool::Tool>])
+        .unwrap();
+    let mut application = SiralosApplication::new(
+        &provider,
+        &registry,
+        bash_ask_policy(),
+        None,
+        None,
+    )
+    .with_approval_audit(Rc::new(FailingTestAudit));
+    application
+        .set_approval_resolver(SharedApprovalResolver::new(|_| {
+            ApprovalVerdict::Approve
+        }))
+        .expect("resolver");
+    application
+        .send_prompt("run the cancelled action".to_owned())
+        .expect("prompt");
+    while application.poll_event().is_some() {}
+
+    let result = application
+        .history()
+        .iter()
+        .find_map(|item| match item {
+            siralos_core::provider::ConversationItem::ToolResult {
+                call_id,
+                result,
+                ..
+            } if call_id == "c1" => Some(result.clone()),
+            _ => None,
+        })
+        .expect("the call is paired");
+    assert_eq!(
+        result,
+        ToolExecutionResult::Cancelled {
+            message: concat!(
+                "The action was cancelled during execution.",
+                " (approval audit record could not be written)"
+            )
+            .to_owned(),
+        },
+        "the cancelled execution carries the audit diagnostic"
+    );
+    let failures = application.failures();
+    assert_eq!(
+        failures.len(),
+        1,
+        "only the audit write is a failure: {failures:?}"
+    );
+    assert_eq!(failures[0].call_id(), "c1");
+    assert_eq!(failures[0].tool_name(), "cancelled.tool");
+    assert_eq!(failures[0].status(), "failed");
+    assert_eq!(
+        failures[0].detail(),
+        "approval audit record could not be written: audit storage unavailable",
+        "the ledger carries the exact audit reason"
     );
 }
+
 #[test]
-fn production_composition_installs_the_approval_audit() {
-    // The production composition (not the harness app builder) must
-    // install the file-backed sink. An explicit root keeps this test
-    // out of the real trusted state directory while exercising the
-    // same install block.
+fn production_composition_writes_the_approval_audit_to_the_resolved_root() {
+    // The PRODUCTION entry runs here with the same resolved-root parameter
+    // every CLI boundary supplies. If the composition
+    // stopped forwarding that value (or resolved the real state directory
+    // itself), no record would land in this temporary root and this test
+    // would fail. The temporary root is the only sink source here, so the
+    // real trusted state directory is never read or written.
     use siralos_core::tool::{ApprovalVerdict, SharedApprovalResolver};
     let root = temporary_directory("audit-composition");
     let audit_root = temporary_directory("audit-composition-state");
     write(root.join("README.md"), "# Siralos\n").expect("readme");
-    let provider = super::model::ScriptedProvider::new(vec![
-        vec![
-            approval_call(
-                "c1",
-                "bash",
-                serde_json::json!({"command": "echo composed"}),
-            ),
-            approval_completed(),
-        ],
-        vec![approval_completed()],
-    ]);
-    super::session::compose_session_with_audit_root_for_test(
-        InteractiveOptions { workspace_root: Some(&root), config_path: None },
-        None,
-        provider,
-        audit_root.clone(),
+    let config = approval_replay_profile(&root, "echo composed");
+    super::compose_session(
+        InteractiveOptions {
+            workspace_root: Some(&root),
+            config_path: Some(&config),
+        },
+        Some(audit_root.clone()),
         |mut session| {
             session
                 .set_approval_resolver(SharedApprovalResolver::new(|_| {
@@ -8579,22 +8887,13 @@ fn the_production_composition_selects_the_permission_only_backend() {
     let root = temporary_directory("bash-permission-selected");
     let audit_root = temporary_directory("bash-permission-selected-state");
     write(root.join("README.md"), "# Siralos\n").expect("readme");
-    let provider = super::model::ScriptedProvider::new(vec![
-        vec![
-            approval_call(
-                "c1",
-                "bash",
-                serde_json::json!({"command": "echo selected>selected.txt"}),
-            ),
-            approval_completed(),
-        ],
-        vec![approval_completed()],
-    ]);
-    super::session::compose_session_with_audit_root_for_test(
-        InteractiveOptions { workspace_root: Some(&root), config_path: None },
-        None,
-        provider,
-        audit_root.clone(),
+    let config = approval_replay_profile(&root, "echo selected>selected.txt");
+    super::compose_session(
+        InteractiveOptions {
+            workspace_root: Some(&root),
+            config_path: Some(&config),
+        },
+        Some(audit_root.clone()),
         |mut session| {
             session
                 .set_approval_resolver(SharedApprovalResolver::new(|_| {
@@ -11539,6 +11838,7 @@ mod scoped_read_permissions {
                 policy: siralos_core::tool::permission::ReadPolicy::allow_all(
                 ),
             }),
+            None,
             |_session| {
                 entered.set(true);
             },

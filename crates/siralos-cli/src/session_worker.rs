@@ -1503,6 +1503,9 @@ pub fn spawn_worker_with_scope(
         std::sync::Arc::clone(&stop),
     );
     let thread_exchange = approval_exchange.clone();
+    // The audit root is resolved once, here at the CLI boundary, before the
+    // worker thread exists; composition only installs what it is handed.
+    let audit_root = crate::interactive::trusted_approval_audit_root();
     let join = std::thread::spawn(move || {
         let options = crate::interactive::InteractiveOptions {
             config_path: config_path.as_deref(),
@@ -1514,6 +1517,7 @@ pub fn spawn_worker_with_scope(
         let composed = crate::interactive::compose_session_with_scope(
             options,
             scope,
+            audit_root,
             |mut session| {
                 session.set_external_cancel_flag(thread_cancel.flag());
                 session.enable_progress_ticks();

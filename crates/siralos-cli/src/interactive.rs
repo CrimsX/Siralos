@@ -197,6 +197,9 @@ pub use profile::write_profile_config;
 pub use profile::write_profile_config_at;
 pub(crate) use session::compose_session;
 pub(crate) use session::compose_session_with_scope;
+#[cfg(test)]
+pub(crate) use session::compose_session_without_audit;
+pub(crate) use session::trusted_approval_audit_root;
 pub use stdio::run_interactive_session;
 pub use stdio::run_interactive_session_with_options;
 pub use stdio::run_interactive_stdio;

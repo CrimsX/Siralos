@@ -29,6 +29,7 @@ use crate::evaluation::{
 use crate::interactive::{
     InteractiveOptions, SKILL_USAGE, SkillInvocation, compose_session,
     parse_skill_invocation, render_startup_notices, safe_alias_for_display,
+    trusted_approval_audit_root,
 };
 use crate::sanitize::sanitize_for_display;
 use crate::session_worker::{FlushError, FlushOutcome, WorkerSession};
@@ -126,8 +127,10 @@ pub fn run_headless<W: Write>(
     workspace_root: Option<&Path>,
     out: &mut W,
 ) -> Result<(), HeadlessError> {
+    let audit_root = trusted_approval_audit_root();
     compose_session(
         InteractiveOptions { config_path: None, workspace_root },
+        audit_root,
         |mut session| {
             // Degraded-surface notices go to the owned writer through the
             // sanitizer before the turn runs (headless dispatches tools, so a

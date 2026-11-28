@@ -34,7 +34,9 @@ use siralos_core::evaluation::{
 use siralos_core::evolution::{EvaluationCase, EvaluationCorpus};
 use siralos_core::tool::ToolLoopEvent;
 
-use crate::interactive::{InteractiveOptions, compose_session};
+use crate::interactive::{
+    InteractiveOptions, compose_session, trusted_approval_audit_root,
+};
 use crate::sanitize::sanitize_for_display;
 use crate::session_worker::{FlushOutcome, WorkerSession};
 
@@ -251,11 +253,13 @@ pub fn run_evaluation(
     let corpus_digest = task_set_digest(corpus)
         .map_err(|error| EvaluationRunError::Corpus(error.message))?;
     let started = Instant::now();
+    let audit_root = trusted_approval_audit_root();
     compose_session(
         InteractiveOptions {
             config_path: target.config_path.as_deref(),
             workspace_root: Some(target.workspace_root.as_path()),
         },
+        audit_root,
         |mut session| {
     let status = session.status();
     let mut outcome = RunOutcome {

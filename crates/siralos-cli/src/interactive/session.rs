@@ -1115,53 +1115,49 @@ fn accumulate_usage(total: &mut Option<u64>, value: Option<u64>) {
 /// tools drop together, with no `Box::leak` and no global lifecycle manager.
 pub(crate) fn compose_session<R>(
     options: InteractiveOptions<'_>,
+    audit_root: Option<std::path::PathBuf>,
     run: impl for<'s> FnOnce(SessionComposition<'s>) -> R,
 ) -> Result<R, InteractiveError> {
-    compose_session_with_scope(options, None, run)
+    compose_session_with_scope(options, None, audit_root, run)
 }
 
 /// Compose one session with an optional one-run Workspace Read scope.
+///
+/// The approval-audit root is resolved ONCE by the CLI boundary and passed
+/// in: the composition never resolves it itself, so the value the caller
+/// resolved is the value the session installs (or the explicit failure the
+/// caller passes as `None`).
 pub(crate) fn compose_session_with_scope<R>(
     options: InteractiveOptions<'_>,
     scope: Option<SessionReadScope>,
+    audit_root: Option<std::path::PathBuf>,
     run: impl for<'s> FnOnce(SessionComposition<'s>) -> R,
 ) -> Result<R, InteractiveError> {
-    compose_session_with_scope_and_audit(
-        options,
-        scope,
-        None,
-        trusted_approval_audit_root(),
-        run,
+    compose_session_with_scope_inner(
+        options, scope, None, true, audit_root, run,
     )
 }
 
 /// Resolve the trusted user state directory for the approval audit.
 ///
-/// The store appends beneath this root; a resolution failure is reported
-/// as a startup notice and leaves the session without an audit sink.
-pub(super) fn trusted_approval_audit_root() -> Option<std::path::PathBuf> {
+/// The CLI boundary calls this once per session and threads the result
+/// through composition. The store appends beneath this root; a resolution
+/// failure is reported as a startup notice and leaves the session without
+/// an audit sink.
+pub(crate) fn trusted_approval_audit_root() -> Option<std::path::PathBuf> {
     siralos_adapters::paths::state_dir().ok()
 }
 
-/// Compose one session with an explicit approval-audit root source.
+/// Compose one session with no approval-audit sink.
 ///
-/// Production passes the trusted state directory; tests pass an explicit
-/// root so the install block runs without touching the real home.
-fn compose_session_with_scope_and_audit<R>(
+/// Test-only: the production entry points always pass the root they
+/// resolved, so suppressing the sink is a seam only tests may take.
+#[cfg(test)]
+pub(crate) fn compose_session_without_audit<R>(
     options: InteractiveOptions<'_>,
-    scope: Option<SessionReadScope>,
-    test_provider: Option<SessionProvider>,
-    audit_root: Option<std::path::PathBuf>,
     run: impl for<'s> FnOnce(SessionComposition<'s>) -> R,
 ) -> Result<R, InteractiveError> {
-    compose_session_with_scope_inner(
-        options,
-        scope,
-        test_provider,
-        true,
-        audit_root,
-        run,
-    )
+    compose_session_with_scope_inner(options, None, None, false, None, run)
 }
 
 /// Test-only composition entry that substitutes a scripted provider.
@@ -1200,27 +1196,6 @@ pub(crate) fn compose_session_with_provider_for_test<R>(
         Some(SessionProvider::Test(provider)),
         false,
         None,
-        run,
-    )
-}
-
-/// Compose with an explicit approval-audit root.
-///
-/// Tests exercise the production install path without writing beneath the
-/// real trusted user state directory.
-#[cfg(test)]
-pub(crate) fn compose_session_with_audit_root_for_test<R>(
-    options: InteractiveOptions<'_>,
-    scope: Option<SessionReadScope>,
-    provider: ScriptedProvider,
-    audit_root: std::path::PathBuf,
-    run: impl for<'s> FnOnce(SessionComposition<'s>) -> R,
-) -> Result<R, InteractiveError> {
-    compose_session_with_scope_and_audit(
-        options,
-        scope,
-        Some(SessionProvider::Test(provider)),
-        Some(audit_root),
         run,
     )
 }
