@@ -10481,6 +10481,57 @@ fn a_declared_build_is_bound_inside_the_lock() {
 }
 
 #[test]
+fn a_version_one_lock_in_a_build_declaring_workspace_reports_stale() {
+    use super::profile::current_session_lock;
+    use super::{
+        DeclaredProfile, PermissionRule, PolicyRule, compose_effective_policy,
+        verify_session_lock,
+    };
+    use siralos_adapters::lockfile::write_workspace_lock;
+    use siralos_core::composition::lock::{
+        LockModuleIdentity, create_workspace_lock,
+    };
+    let (root, record) = declared_build_workspace("lock-build-v1-stale");
+    let host_rules = vec![PolicyRule {
+        capability: siralos_core::tool::CapabilityId::parse("workspace.read")
+            .expect("capability id"),
+        rule: PermissionRule::Allow,
+    }];
+    let effective =
+        compose_effective_policy(&host_rules, &DeclaredProfile::Absent);
+    let records = std::slice::from_ref(&record);
+    // A lock written before build identities existed carries the same module
+    // identities and no build block.
+    let version_one = create_workspace_lock(
+        None,
+        &[LockModuleIdentity {
+            id: record.id.clone(),
+            path: record.path.clone(),
+            digest: record
+                .digest
+                .strip_prefix("sha256:")
+                .unwrap_or(&record.digest)
+                .to_owned(),
+        }],
+    )
+    .expect("version one lock");
+    write_workspace_lock(&root, &version_one).expect("write version one");
+    let stale = verify_session_lock(&root, &effective, records);
+    assert_eq!(
+        stale.outcome.as_str(),
+        "stale",
+        "a v1 lock cannot describe a workspace that now declares a build"
+    );
+    // Regenerating binds the declared build and clears the report.
+    let version_two =
+        current_session_lock(&root, &effective, records).expect("version two");
+    write_workspace_lock(&root, &version_two).expect("write version two");
+    let current = verify_session_lock(&root, &effective, records);
+    assert_eq!(current.outcome.as_str(), "current");
+    let _ = remove_dir_all(root);
+}
+
+#[test]
 fn a_declaration_without_a_build_keeps_the_version_one_lock() {
     use super::profile::current_session_lock;
     use super::{
