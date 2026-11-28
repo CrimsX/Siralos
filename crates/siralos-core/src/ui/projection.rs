@@ -134,19 +134,6 @@ impl UiRegistry {
         Ok(())
     }
 
-    /// Remove a spec by id, reporting whether one existed.
-    pub fn remove(&mut self, id: &str) -> bool {
-        let before = self.specs.len();
-        self.specs.retain(|spec| spec.id() != id);
-        self.specs.len() != before
-    }
-
-    /// Look up a spec by id.
-    #[must_use]
-    pub fn get(&self, id: &str) -> Option<&UiComponentSpec> {
-        self.specs.iter().find(|spec| spec.id() == id)
-    }
-
     /// The registered specs in registration order.
     #[must_use]
     pub fn specs(&self) -> &[UiComponentSpec] {
@@ -330,9 +317,5 @@ mod tests {
         // Same id replaces, even onto its own cell.
         registry.insert(spec("first", "cell:0,0", false)).expect("replace");
         assert_eq!(registry.specs().len(), 1);
-        assert!(!registry.get("first").expect("present").enabled());
-        assert!(registry.remove("first"));
-        assert!(!registry.remove("first"));
-        assert!(registry.get("first").is_none());
     }
 }

@@ -34,23 +34,6 @@ pub enum ValidationStatus {
     Conflict,
 }
 
-impl ValidationStatus {
-    /// The canonical protocol string for this status.
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Valid => "valid",
-            Self::Invalid => "invalid",
-            Self::Unsupported => "unsupported",
-            Self::Unavailable => "unavailable",
-            Self::Failed => "failed",
-            Self::Cancelled => "cancelled",
-            Self::TimedOut => "timed_out",
-            Self::Denied => "denied",
-            Self::Conflict => "conflict",
-        }
-    }
-}
-
 /// One generic validation result.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ValidationResult {
@@ -60,32 +43,4 @@ pub struct ValidationResult {
     pub diagnostics: Option<DiagnosticSet>,
     /// Bounded infrastructure message for non-valid/invalid statuses.
     pub message: Option<String>,
-}
-
-impl ValidationResult {
-    /// A valid-source result.
-    pub fn valid() -> Self {
-        Self {
-            status: ValidationStatus::Valid,
-            diagnostics: None,
-            message: None,
-        }
-    }
-
-    /// An invalid-source result with bounded diagnostics.
-    pub fn invalid(diagnostics: DiagnosticSet) -> Self {
-        Self {
-            status: ValidationStatus::Invalid,
-            diagnostics: Some(diagnostics),
-            message: None,
-        }
-    }
-
-    /// An infrastructure status with a bounded message.
-    pub fn infrastructure(
-        status: ValidationStatus,
-        message: impl Into<String>,
-    ) -> Self {
-        Self { status, diagnostics: None, message: Some(message.into()) }
-    }
 }

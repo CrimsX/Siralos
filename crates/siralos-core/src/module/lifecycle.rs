@@ -211,19 +211,6 @@ pub struct PreparedActivation {
 }
 
 impl PreparedActivation {
-    /// The exact identity that will be bound on commit.
-    pub fn binding(&self) -> &ActivationBinding {
-        &self.binding
-    }
-
-    /// The validated activation request capabilities (bounded by the
-    /// package declaration at preparation). The final grant is
-    /// recomputed from this request and the commit-time Host
-    /// authority; this field is never itself authority.
-    pub fn requested_capabilities(&self) -> &CapabilityRequest {
-        &self.requested
-    }
-
     /// The provisional grant computed from the PREPARATION-TIME Host
     /// authority. Non-authoritative: it is offered only for
     /// provisional runtime setup and is never used for the

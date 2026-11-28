@@ -88,19 +88,6 @@ impl RuntimeCapabilityState {
             Self::Unsupported => "unsupported",
         }
     }
-
-    /// Parse a protocol string; unknown states are rejected.
-    pub fn parse(value: &str) -> Option<Self> {
-        match value {
-            "supported" => Some(Self::Supported),
-            "available" => Some(Self::Available),
-            "configured" => Some(Self::Configured),
-            "degraded" => Some(Self::Degraded),
-            "blocked" => Some(Self::Blocked),
-            "unsupported" => Some(Self::Unsupported),
-            _ => None,
-        }
-    }
 }
 
 /// One readiness checklist item id.
@@ -152,26 +139,6 @@ impl ReadinessItemId {
             Self::VisualMode => "visual_mode",
             Self::Display => "display",
             Self::ResourceLimits => "resource_limits",
-        }
-    }
-
-    /// Parse a protocol string; unknown ids are rejected.
-    pub fn parse(value: &str) -> Option<Self> {
-        match value {
-            "godot_executable" => Some(Self::GodotExecutable),
-            "godot_fingerprint" => Some(Self::GodotFingerprint),
-            "project_identity" => Some(Self::ProjectIdentity),
-            "sandbox_backend" => Some(Self::SandboxBackend),
-            "process_supervision" => Some(Self::ProcessSupervision),
-            "filesystem_isolation" => Some(Self::FilesystemIsolation),
-            "user_data_isolation" => Some(Self::UserDataIsolation),
-            "network_policy" => Some(Self::NetworkPolicy),
-            "artifact_storage" => Some(Self::ArtifactStorage),
-            "headless_mode" => Some(Self::HeadlessMode),
-            "visual_mode" => Some(Self::VisualMode),
-            "display" => Some(Self::Display),
-            "resource_limits" => Some(Self::ResourceLimits),
-            _ => None,
         }
     }
 }

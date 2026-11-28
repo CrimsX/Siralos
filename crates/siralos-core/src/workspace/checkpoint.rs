@@ -172,22 +172,9 @@ pub enum CheckpointTerminalState {
     Applied,
 }
 
-impl CheckpointTerminalState {
-    /// The canonical protocol string for this terminal state.
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Abandoned => "abandoned",
-            Self::Conflicted => "conflicted",
-            Self::Uncertain => "uncertain",
-            Self::Applied => "applied",
-        }
-    }
-}
 /// Why a checkpoint record failed the operation-state invariant.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CheckpointInvariantError {
-    /// The operation string is not a checkpoint operation.
-    InvalidOperation,
     /// The declared existence transition disagrees with the invariant.
     StateMismatch {
         /// The operation as recorded.
@@ -354,9 +341,9 @@ pub enum CheckpointStoreModel {
 mod tests {
     use super::{
         CheckpointFileState, CheckpointOperation, CheckpointPreview,
-        CheckpointState, CheckpointTerminalState, FileCheckpoint,
-        ReconciliationClass, UndoPlanDecision, WorkspaceFileState,
-        classify_reconciliation, plan_undo, validate_checkpoint_invariant,
+        CheckpointState, FileCheckpoint, ReconciliationClass,
+        UndoPlanDecision, WorkspaceFileState, classify_reconciliation,
+        plan_undo, validate_checkpoint_invariant,
     };
 
     fn checkpoint(
@@ -537,29 +524,5 @@ mod tests {
             classify_reconciliation(&applied, &current(true, Some("after"))),
             None,
         );
-    }
-
-    #[test]
-    fn terminal_state_strings_round_trip() {
-        for state in [
-            CheckpointTerminalState::Abandoned,
-            CheckpointTerminalState::Conflicted,
-            CheckpointTerminalState::Uncertain,
-            CheckpointTerminalState::Applied,
-        ] {
-            assert_eq!(
-                CheckpointState::parse(state.as_str()),
-                Some(match state {
-                    CheckpointTerminalState::Abandoned =>
-                        CheckpointState::Abandoned,
-                    CheckpointTerminalState::Conflicted =>
-                        CheckpointState::Conflicted,
-                    CheckpointTerminalState::Uncertain =>
-                        CheckpointState::Uncertain,
-                    CheckpointTerminalState::Applied =>
-                        CheckpointState::Applied,
-                }),
-            );
-        }
     }
 }

@@ -60,32 +60,6 @@ pub enum GuidanceEntryKind {
     Development,
 }
 
-impl GuidanceEntryKind {
-    /// Canonical protocol string.
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::RootAgents => "root-agents",
-            Self::NestedAgents => "nested-agents",
-            Self::Architecture => "architecture",
-            Self::Adr => "adr",
-            Self::Development => "development",
-        }
-    }
-
-    /// Parse a protocol string; unknown values are rejected.
-    pub fn parse(value: &str) -> Option<Self> {
-        match value {
-            "root-agents" => Some(Self::RootAgents),
-            "nested-agents" => Some(Self::NestedAgents),
-            "architecture" => Some(Self::Architecture),
-            "adr" => Some(Self::Adr),
-            "development" => Some(Self::Development),
-            _ => None,
-        }
-    }
-}
-
 /// One guidance manifest entry.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GuidanceManifestEntry {
@@ -236,17 +210,6 @@ impl ToolSurfaceRole {
             Self::Executor => "executor",
         }
     }
-
-    /// Parse a protocol string; unknown values are rejected.
-    pub fn parse(value: &str) -> Option<Self> {
-        match value {
-            "planner" => Some(Self::Planner),
-            "developer" => Some(Self::Developer),
-            "reviewer" => Some(Self::Reviewer),
-            "executor" => Some(Self::Executor),
-            _ => None,
-        }
-    }
 }
 
 /// Phase whose projected tool surface is bound.
@@ -274,18 +237,6 @@ impl ToolSurfacePhase {
             Self::Mutation => "mutation",
             Self::Review => "review",
             Self::Repair => "repair",
-        }
-    }
-
-    /// Parse a protocol string; unknown values are rejected.
-    pub fn parse(value: &str) -> Option<Self> {
-        match value {
-            "planning" => Some(Self::Planning),
-            "inspection" => Some(Self::Inspection),
-            "mutation" => Some(Self::Mutation),
-            "review" => Some(Self::Review),
-            "repair" => Some(Self::Repair),
-            _ => None,
         }
     }
 }

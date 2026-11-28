@@ -39,17 +39,6 @@ impl DiagnosticSeverity {
             Self::Unknown => "unknown",
         }
     }
-
-    /// Parse a protocol severity string.
-    pub fn parse(value: &str) -> Option<Self> {
-        match value {
-            "error" => Some(Self::Error),
-            "warning" => Some(Self::Warning),
-            "info" => Some(Self::Info),
-            "unknown" => Some(Self::Unknown),
-            _ => None,
-        }
-    }
 }
 
 /// Map an LSP severity integer to the reference vocabulary

@@ -88,15 +88,6 @@ impl SandboxEnforcement {
             tree_confinement: true,
         }
     }
-
-    /// Every enforcement item holds.
-    #[must_use]
-    pub fn is_complete(self) -> bool {
-        self.filesystem_grants
-            && self.host_read_allowlist
-            && self.network_denied
-            && self.tree_confinement
-    }
 }
 
 /// Whether sandboxed execution may run. There is no degraded or
@@ -108,22 +99,6 @@ pub enum SandboxAvailability {
     Available(SandboxEnforcement),
     /// Execution is refused without spawning anything.
     Unavailable(SandboxUnavailableReason),
-}
-
-impl SandboxAvailability {
-    /// Report availability only for a complete live enforcement
-    /// report; anything else is unavailability with its reason.
-    #[must_use]
-    pub fn report(
-        enforcement: SandboxEnforcement,
-        reason: SandboxUnavailableReason,
-    ) -> Self {
-        if enforcement.is_complete() {
-            Self::Available(enforcement)
-        } else {
-            Self::Unavailable(reason)
-        }
-    }
 }
 
 /// One sandboxed command: program plus argument words (never a shell
@@ -258,37 +233,7 @@ pub trait SandboxBackend {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        SandboxAvailability, SandboxEnforcement, SandboxLimits,
-        SandboxUnavailableReason,
-    };
-
-    #[test]
-    fn partial_enforcement_is_unavailability_not_degraded() {
-        let partial = SandboxEnforcement {
-            filesystem_grants: true,
-            host_read_allowlist: false,
-            network_denied: true,
-            tree_confinement: true,
-        };
-        assert!(!partial.is_complete());
-        assert_eq!(
-            SandboxAvailability::report(
-                partial,
-                SandboxUnavailableReason::EnforcementUnsupported
-            ),
-            SandboxAvailability::Unavailable(
-                SandboxUnavailableReason::EnforcementUnsupported
-            )
-        );
-        assert_eq!(
-            SandboxAvailability::report(
-                SandboxEnforcement::full(),
-                SandboxUnavailableReason::ProbeFailed
-            ),
-            SandboxAvailability::Available(SandboxEnforcement::full())
-        );
-    }
+    use super::SandboxLimits;
 
     #[test]
     fn default_tool_limits_bound_both_streams() {

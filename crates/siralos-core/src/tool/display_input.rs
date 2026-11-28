@@ -26,61 +26,20 @@
 /// Maximum retained UTF-16 code units before the `...` suffix.
 pub const MAX_DISPLAY_INPUT_LENGTH: usize = 200;
 
-/// The reference fallback for a JSON serialization that returns
-/// `undefined`. Structurally unreachable for the accepted typed input.
-pub const UNPRINTABLE_DISPLAY_INPUT: &str = "<unprintable>";
-
 /// A displayInput value as exact UTF-16 code units.
 ///
 /// This is the portable representation of a JavaScript string value for
-/// the differential boundary. For strings made only of valid Unicode
-/// scalar values [`DisplayInput::to_string`] reconstructs ordinary
-/// Rust text; a boundary that splits a surrogate pair stays observable
-/// as the exact lone-surrogate code unit.
+/// the differential boundary. A boundary that splits a surrogate pair
+/// stays observable as the exact lone-surrogate code unit.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct DisplayInput {
     units: Vec<u16>,
 }
 
 impl DisplayInput {
-    /// All UTF-16 code units of a Rust string (no truncation).
-    pub fn from_rust_str(value: &str) -> Self {
-        Self { units: value.encode_utf16().collect() }
-    }
-
     /// The exact UTF-16 code units of the reference string value.
     pub fn units(&self) -> &[u16] {
         &self.units
-    }
-
-    /// Reconstruct ordinary Rust text when every code unit forms valid
-    /// Unicode scalar values.
-    ///
-    /// Returns `None` for a value containing a lone surrogate (the
-    /// split-pair boundary case). The code units remain authoritative
-    /// in that case.
-    pub fn to_string(&self) -> Option<String> {
-        char::decode_utf16(self.units.iter().copied())
-            .collect::<Result<String, _>>()
-            .ok()
-    }
-
-    /// Whether this value contains a lone surrogate code unit.
-    pub fn has_lone_surrogate(&self) -> bool {
-        let mut units = self.units.iter().copied();
-        while let Some(unit) = units.next() {
-            if (0xD800..=0xDBFF).contains(&unit) {
-                let Some(next) = units.next() else {
-                    return true;
-                };
-                if !(0xDC00..=0xDFFF).contains(&next) {
-                    return true;
-                }
-            } else if (0xDC00..=0xDFFF).contains(&unit) {
-                return true;
-            }
-        }
-        false
     }
 }
 
@@ -113,10 +72,7 @@ fn truncated_utf16_units(value: &str) -> Vec<u16> {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        DisplayInput, MAX_DISPLAY_INPUT_LENGTH, UNPRINTABLE_DISPLAY_INPUT,
-        to_display_input,
-    };
+    use super::{MAX_DISPLAY_INPUT_LENGTH, to_display_input};
 
     fn string_units(value: &str) -> Vec<u16> {
         value.encode_utf16().collect()
@@ -127,7 +83,6 @@ mod tests {
         let text = "{\"z\":1,\"a\":2}";
         let display = to_display_input(text);
         assert_eq!(display.units(), string_units(text));
-        assert_eq!(display.to_string().as_deref(), Some(text));
     }
 
     #[test]
@@ -158,8 +113,6 @@ mod tests {
         let text = "😀".repeat(50);
         let units = to_display_input(&text);
         assert_eq!(units.units().len(), 100);
-        assert!(!units.has_lone_surrogate());
-        assert_eq!(units.to_string().as_deref(), Some(text.as_str()));
     }
 
     #[test]
@@ -176,16 +129,5 @@ mod tests {
         let units = to_display_input(&text);
         assert_eq!(units.units().len(), 203);
         assert_eq!(units.units()[199], 0xD83D);
-        assert!(units.has_lone_surrogate());
-        assert!(units.to_string().is_none());
-    }
-
-    #[test]
-    fn unprintable_fallback_is_a_documented_constant() {
-        // Structurally unreachable through the typed input path; the
-        // constant preserves the reference wording for completeness.
-        assert_eq!(UNPRINTABLE_DISPLAY_INPUT, "<unprintable>");
-        let value = DisplayInput::from_rust_str(UNPRINTABLE_DISPLAY_INPUT);
-        assert_eq!(value.to_string().as_deref(), Some("<unprintable>"));
     }
 }

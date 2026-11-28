@@ -1212,21 +1212,6 @@ impl<'a, P: ModelProvider> SiralosApplication<'a, P> {
         self
     }
 
-    /// Set or replace the R7.3 projection configuration on a live
-    /// application (only when not currently responding).
-    pub fn set_projection(
-        &mut self,
-        service: ProjectionService,
-        config: ApplicationProjectionConfig,
-    ) -> Result<(), PromptStartError> {
-        if matches!(&self.state, AppState::Responding(_)) {
-            return Err(PromptStartError::AlreadyResponding);
-        }
-        self.projection_service = Some(service);
-        self.projection_config = config;
-        Ok(())
-    }
-
     /// Replace only the projection segments for the next turn (only when
     /// not currently responding).
     ///
@@ -1247,11 +1232,6 @@ impl<'a, P: ModelProvider> SiralosApplication<'a, P> {
     /// Detached last projection snapshot (disposable, for CLI observability).
     pub fn last_projection(&self) -> Option<&LastProjection> {
         self.projection_service.as_ref().and_then(|svc| svc.last_projection())
-    }
-
-    /// Whether R7.3 projection is configured.
-    pub fn has_projection(&self) -> bool {
-        self.projection_service.is_some()
     }
 
     /// Start one prompt response.
@@ -1374,15 +1354,6 @@ impl<'a, P: ModelProvider> SiralosApplication<'a, P> {
         match &self.state {
             AppState::Idle => self.completed_tool_rounds,
             AppState::Responding(machine) => machine.completed_tool_rounds,
-        }
-    }
-
-    /// The number of provider turns collected by the current (or most
-    /// recent) response.
-    pub fn provider_turn_count(&self) -> u32 {
-        match &self.state {
-            AppState::Idle => self.provider_turn_count,
-            AppState::Responding(machine) => machine.provider_turn_count(),
         }
     }
 

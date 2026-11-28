@@ -53,21 +53,6 @@ impl Version {
     pub fn parse(input: &str) -> Result<Self, VersionParseError> {
         input.parse()
     }
-
-    /// The `major` component.
-    pub const fn major(self) -> u8 {
-        self.major
-    }
-
-    /// The `minor` component.
-    pub const fn minor(self) -> u8 {
-        self.minor
-    }
-
-    /// The `patch` component.
-    pub const fn patch(self) -> u16 {
-        self.patch
-    }
 }
 
 impl FromStr for Version {
@@ -141,11 +126,6 @@ pub struct VersionParseError {
 }
 
 impl VersionParseError {
-    /// A human-readable explanation of the parse failure.
-    pub fn detail(&self) -> &str {
-        &self.detail
-    }
-
     fn new(detail: impl Into<String>) -> Self {
         Self { detail: detail.into() }
     }
@@ -219,9 +199,7 @@ mod tests {
         assert_eq!(version.to_string(), "0.0.0");
 
         let version = Version::parse("1.10.42").expect("valid version");
-        assert_eq!(version.major(), 1);
-        assert_eq!(version.minor(), 10);
-        assert_eq!(version.patch(), 42);
+        assert_eq!(version, Version::new(1, 10, 42));
         assert_eq!(version.to_string(), "1.10.42");
     }
 
@@ -284,8 +262,7 @@ mod tests {
     #[test]
     fn parse_error_reports_a_useful_detail() {
         let error = Version::parse("1.2").expect_err("must fail");
-        assert!(!error.detail().is_empty());
-        assert_eq!(error.to_string(), error.detail());
+        assert!(!error.to_string().is_empty());
     }
 
     #[test]

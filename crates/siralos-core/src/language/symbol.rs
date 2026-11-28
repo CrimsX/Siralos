@@ -37,37 +37,6 @@ pub enum SymbolKind {
     Unknown,
 }
 
-impl SymbolKind {
-    /// The canonical protocol string for this kind.
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Class => "class",
-            Self::Function => "function",
-            Self::Property => "property",
-            Self::Constant => "constant",
-            Self::Enum => "enum",
-            Self::EnumMember => "enum_member",
-            Self::Signal => "signal",
-            Self::Unknown => "unknown",
-        }
-    }
-
-    /// Parse a protocol kind string.
-    pub fn parse(value: &str) -> Option<Self> {
-        match value {
-            "class" => Some(Self::Class),
-            "function" => Some(Self::Function),
-            "property" => Some(Self::Property),
-            "constant" => Some(Self::Constant),
-            "enum" => Some(Self::Enum),
-            "enum_member" => Some(Self::EnumMember),
-            "signal" => Some(Self::Signal),
-            "unknown" => Some(Self::Unknown),
-            _ => None,
-        }
-    }
-}
-
 /// One generic symbol.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Symbol {

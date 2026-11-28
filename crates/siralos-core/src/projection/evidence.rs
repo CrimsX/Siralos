@@ -15,8 +15,6 @@ pub(crate) const DEFAULT_MAX_LINE_BYTES: usize = 1_024;
 
 /// The exact truncation marker (LF + ellipsis + " [truncated]").
 pub const TRUNCATION_MARKER: &str = "\n… [truncated]";
-/// UTF-8 bytes of the marker (16).
-pub const TRUNCATION_MARKER_BYTES: usize = 16; // "\n" 1 + "…" 3 + " [truncated]" 12
 
 /// Transformation labels (ordered, as emitted by the oracle).
 pub(crate) const TRANSFORM_STRIP_ANSI: &str = "strip-ansi-control";

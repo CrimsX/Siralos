@@ -83,23 +83,6 @@ impl PermissionPolicy {
     pub fn rule(&self, capability: &CapabilityId) -> Option<PermissionRule> {
         self.rules.get(capability).copied()
     }
-
-    /// The number of rules in the policy.
-    pub fn len(&self) -> usize {
-        self.rules.len()
-    }
-
-    /// Whether the policy has no rules.
-    pub fn is_empty(&self) -> bool {
-        self.rules.is_empty()
-    }
-
-    /// Ordered iteration over the rules (capability id order).
-    pub fn iter(
-        &self,
-    ) -> impl Iterator<Item = (&CapabilityId, PermissionRule)> {
-        self.rules.iter().map(|(capability, rule)| (capability, *rule))
-    }
 }
 
 /// One deterministic permission decision.

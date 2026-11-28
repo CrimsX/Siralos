@@ -49,16 +49,6 @@ impl ValidationRequirementClass {
             Self::Unavailable => "unavailable",
         }
     }
-
-    /// Parse a protocol string; unknown values are rejected.
-    pub fn parse(value: &str) -> Option<Self> {
-        match value {
-            "required" => Some(Self::Required),
-            "recommended" => Some(Self::Recommended),
-            "unavailable" => Some(Self::Unavailable),
-            _ => None,
-        }
-    }
 }
 
 /// One validation item in a derived plan.
@@ -199,16 +189,6 @@ impl AcceptanceOutcome {
             Self::Unverifiable => "unverifiable",
         }
     }
-
-    /// Parse a protocol string; unknown values are rejected.
-    pub fn parse(value: &str) -> Option<Self> {
-        match value {
-            "satisfied" => Some(Self::Satisfied),
-            "not_satisfied" => Some(Self::NotSatisfied),
-            "unverifiable" => Some(Self::Unverifiable),
-            _ => None,
-        }
-    }
 }
 
 /// One available evidence entry.
@@ -328,16 +308,6 @@ impl RetryDecision {
             Self::NoRetry => "no_retry",
         }
     }
-
-    /// Parse a protocol string; unknown values are rejected.
-    pub fn parse(value: &str) -> Option<Self> {
-        match value {
-            "retry" => Some(Self::Retry),
-            "repair" => Some(Self::Repair),
-            "no_retry" => Some(Self::NoRetry),
-            _ => None,
-        }
-    }
 }
 
 /// Failure category driving the retry classification.
@@ -362,23 +332,6 @@ pub enum RetryCategory {
 }
 
 impl RetryCategory {
-    /// Canonical protocol string.
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::TransientProviderTransport => "transient_provider_transport",
-            Self::StaleSourceRevision => "stale_source_revision",
-            Self::BlockingReviewFinding => "blocking_review_finding",
-            Self::MalformedToolRepresentation => {
-                "malformed_tool_representation"
-            }
-            Self::ApprovalDenied => "approval_denied",
-            Self::InfrastructureUnavailable => "infrastructure_unavailable",
-            Self::ValidationFailed => "validation_failed",
-            Self::Unknown => "unknown",
-        }
-    }
-
     /// Parse a protocol string; unknown values are rejected.
     pub fn parse(value: &str) -> Option<Self> {
         match value {

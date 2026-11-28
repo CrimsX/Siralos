@@ -70,18 +70,6 @@ pub enum TurnOutcome {
     },
 }
 
-impl TurnOutcome {
-    /// The exact externally observable failure message, when failed.
-    pub fn failure_message(&self) -> Option<String> {
-        match self {
-            TurnOutcome::Failed { failure } => {
-                Some(failure.application_message())
-            }
-            _ => None,
-        }
-    }
-}
-
 /// One bounded-turn accounting state machine, shared by the application
 /// and strict-adapter collectors.
 ///
@@ -128,11 +116,6 @@ impl BoundedTurnState {
     /// The accumulated assistant text.
     pub fn assistant_text(&self) -> &str {
         &self.assistant_text
-    }
-
-    /// The accumulated aggregate turn bytes.
-    pub fn turn_bytes(&self) -> usize {
-        self.turn_bytes
     }
 
     /// Record the provider's completion signal.

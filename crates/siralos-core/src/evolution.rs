@@ -291,17 +291,6 @@ pub enum CorpusEvaluation {
     },
 }
 
-impl CorpusEvaluation {
-    /// Stable disposition token.
-    #[must_use]
-    pub fn disposition(&self) -> &'static str {
-        match self {
-            Self::Valid { .. } => "valid",
-            Self::Invalid { .. } => "invalid",
-        }
-    }
-}
-
 /// Evaluate a corpus and candidate map at the pure boundary. An invalid
 /// corpus never panics; it returns the typed `Invalid` disposition with a
 /// truthful reason (never a throw).
@@ -510,17 +499,6 @@ pub enum WorkflowEvaluation {
         /// Deterministic reason.
         reason: String,
     },
-}
-
-impl WorkflowEvaluation {
-    /// Stable disposition token.
-    #[must_use]
-    pub fn disposition(&self) -> &'static str {
-        match self {
-            Self::Valid { .. } => "valid",
-            Self::Invalid { .. } => "invalid",
-        }
-    }
 }
 
 /// Evaluate a workflow at the pure boundary. Invalid baselines or
@@ -763,17 +741,6 @@ pub enum ProposalEvaluation {
     },
 }
 
-impl ProposalEvaluation {
-    /// Stable disposition token.
-    #[must_use]
-    pub fn disposition(&self) -> &'static str {
-        match self {
-            Self::Valid { .. } => "valid",
-            Self::Invalid { .. } => "invalid",
-        }
-    }
-}
-
 /// Evaluate a proposal at the pure boundary. Invalid proposals never
 /// panic; they return the typed `Invalid` disposition.
 #[must_use]
@@ -973,17 +940,6 @@ pub enum ReleaseEvaluation {
         /// Deterministic reason.
         reason: String,
     },
-}
-
-impl ReleaseEvaluation {
-    /// Stable disposition token.
-    #[must_use]
-    pub fn disposition(&self) -> &'static str {
-        match self {
-            Self::Valid { .. } => "valid",
-            Self::Invalid { .. } => "invalid",
-        }
-    }
 }
 
 /// Evaluate a release at the pure boundary.

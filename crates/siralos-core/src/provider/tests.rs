@@ -203,7 +203,10 @@ fn collect_with_cancellation(
 }
 
 fn failed_message(outcome: &TurnOutcome) -> String {
-    outcome.failure_message().expect("expected a failed turn")
+    match outcome {
+        TurnOutcome::Failed { failure } => failure.application_message(),
+        other => panic!("expected a failed turn, got {other:?}"),
+    }
 }
 
 fn assert_failed(outcome: &TurnOutcome, failure: TurnFailure) {

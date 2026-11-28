@@ -66,10 +66,3 @@ pub use truncate::{
     truncate_utf8_bytes, utf16_len, utf16_prefix_byte_len, utf16_prefix_lossy,
 };
 pub use validation::{ValidationResult, ValidationStatus};
-
-/// Schema version of the generic language-intelligence result models.
-///
-/// Externally meaningful durable boundaries (differential records,
-/// future cache identity) may bind to this constant; internal structs
-/// are not individually versioned.
-pub const LANGUAGE_INTELLIGENCE_SCHEMA_VERSION: u64 = 1;

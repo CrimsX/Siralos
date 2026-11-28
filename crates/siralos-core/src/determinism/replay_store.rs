@@ -33,23 +33,6 @@ pub struct ReplayStore {
     pub recordings: Vec<ReplayRecording>,
 }
 
-impl ReplayStore {
-    /// Build a checked store without changing the legacy public `recordings`
-    /// field or struct-literal construction path.
-    pub fn try_new(
-        recordings: Vec<ReplayRecording>,
-    ) -> Result<Self, ReplayStoreValidationError> {
-        let store = Self { recordings };
-        store.validate()?;
-        Ok(store)
-    }
-
-    /// Validate this store's capacity and every retained body identity.
-    pub fn validate(&self) -> Result<(), ReplayStoreValidationError> {
-        validate_replay_store(&self.recordings)
-    }
-}
-
 /// Digest the bounded store's canonical contents (`ReplayStore` v1-v3).
 ///
 /// The payload is the array in order of `{providerId, model, status,
@@ -268,9 +251,8 @@ pub fn validate_replay_store(
 mod tests {
     use super::{
         REPLAY_STORE_MAX_RECORDINGS, REPLAY_STORE_MAX_TOTAL_BODY_BYTES,
-        ReplayStore, compute_replay_store_digest,
-        try_compute_replay_store_digest, validate_replay_store,
-        validate_replay_store_bounds,
+        compute_replay_store_digest, try_compute_replay_store_digest,
+        validate_replay_store, validate_replay_store_bounds,
     };
     use crate::determinism::provider_replay::{
         ProviderResponseIdentity, ReplayRecording,
@@ -312,15 +294,6 @@ mod tests {
                 ..
             }
         ));
-    }
-
-    #[test]
-    fn checked_store_constructor_validates_without_changing_legacy_fields() {
-        let recording = small_recording(1);
-        let store = ReplayStore::try_new(vec![recording.clone()])
-            .expect("valid recording");
-        assert_eq!(store.recordings, vec![recording]);
-        assert!(store.validate().is_ok());
     }
 
     #[test]

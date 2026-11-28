@@ -5,8 +5,6 @@
 //! ceiling once; structured JSON bytes follow `JSON.stringify`-equivalent
 //! serialization and non-serializable values contribute 0.
 
-use serde_json::Value;
-
 use crate::provider::ConversationItem;
 
 /// Estimate tokens for plain text.
@@ -18,17 +16,6 @@ pub fn estimate_tokens(text: &str) -> usize {
     }
     let bytes = text.len();
     bytes.div_ceil(4)
-}
-
-/// Estimate tokens for a JSON value via its compact serialization.
-///
-/// Non-serializable values contribute 0 (in practice serde_json::Value
-/// is always serializable; the 0 path is for non-Value callers).
-pub fn estimate_json_tokens(value: &Value) -> usize {
-    let Ok(serialized) = serde_json::to_string(value) else {
-        return 0;
-    };
-    estimate_tokens(&serialized)
 }
 
 /// Token + byte accounting for one conversation item.

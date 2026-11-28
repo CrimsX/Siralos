@@ -42,13 +42,6 @@ use visibility::{
     ProjectionMode, ToolProjection, ToolProjectionInput, project_tools,
 };
 
-/// Maximum plan segment bytes (4 KiB) — informational for generic seam.
-pub const MAX_PLAN_SEGMENT_BYTES: usize = 4 * 1024;
-/// Maximum executor-brief segment bytes (4 KiB).
-pub const MAX_EXECUTOR_BRIEF_SEGMENT_BYTES: usize = 4 * 1024;
-/// Combined reference/research/scene volatile budget (12 KiB) — host-seam only.
-pub const REFERENCE_RESEARCH_VOLATILE_BUDGET_BYTES: usize = 12 * 1024;
-
 /// Typed blocked reason.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BlockedReason {
@@ -139,15 +132,6 @@ pub struct ProjectionInput<'a> {
     pub task_revision: Option<u64>,
 }
 
-/// Stateless pure projection function (no cache, no revision).
-///
-/// Suitable for differential tests and for callers that do not need the
-/// watermark cache. For cached tool-result views, use [`ProjectionService`].
-pub fn project_request(input: ProjectionInput<'_>) -> ProjectedRequest {
-    let mut service = ProjectionService::new();
-    service.project(input)
-}
-
 /// Stateful projection service holding the disposable evidence cache,
 /// revision binding, and the detached last projection snapshot.
 #[derive(Debug, Clone)]
@@ -166,16 +150,6 @@ impl ProjectionService {
     /// Create a fresh service with an empty cache.
     pub fn new() -> Self {
         Self { cache: RevisionBoundCache::new(), last_projection: None }
-    }
-
-    /// Current disposable cache size.
-    pub fn evidence_cache_size(&self) -> usize {
-        self.cache.len()
-    }
-
-    /// Bound revision.
-    pub fn bound_revision(&self) -> Option<u64> {
-        self.cache.bound_revision()
     }
 
     /// Detached last projection snapshot (disposable, for CLI observability).

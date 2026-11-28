@@ -79,12 +79,6 @@ pub fn validate_reference_alias(value: &str) -> Option<&str> {
     Some(value)
 }
 
-/// Model-facing display name of an alias.
-#[must_use]
-pub fn format_reference_alias(alias: &str) -> String {
-    format!("@reference/{alias}")
-}
-
 /// Bounded limits mirrored from `REFERENCE_LIMITS`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReferenceLimits {
@@ -121,17 +115,6 @@ pub enum ReferenceKind {
     LocalDirectory,
     /// Repository.
     Repository,
-}
-
-impl ReferenceKind {
-    #[must_use]
-    /// as_str.
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::LocalDirectory => "local-directory",
-            Self::Repository => "repository",
-        }
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1047,19 +1030,6 @@ impl ReferenceRegistry {
         binding.revisions.get(&record.id).cloned()
     }
 
-    /// Precise reason a declaration was declined; `None` otherwise.
-    #[must_use]
-    pub fn decline_reason(&self, selector: &str) -> Option<String> {
-        let inner = self.inner.borrow();
-        let index = Self::record_index(&inner, selector)?;
-        let reference = &inner.records[index].reference;
-        if reference.status == ReferenceStatus::Declined {
-            reference.failure_reason.clone()
-        } else {
-            None
-        }
-    }
-
     #[must_use]
     /// size.
     pub fn size(&self) -> usize {
@@ -1341,81 +1311,4 @@ pub fn create_reference_registry(
             now,
         }),
     }
-}
-
-// ---------------------------------------------------------------------------
-// Evidence views.
-// ---------------------------------------------------------------------------
-
-/// Model-facing bounded view of one reference observation.
-#[derive(Debug, Clone)]
-pub struct ReferenceEvidenceView {
-    /// Stable identifier.
-    pub reference_id: String,
-    /// Validated alias.
-    pub alias: String,
-    /// Immutable revision value.
-    pub revision: ReferenceRevision,
-    /// Path relative to the owning root.
-    pub path: String,
-    /// Observation operation.
-    pub operation: String,
-    /// Read mode when applicable.
-    pub mode: Option<String>,
-    /// Content hash when applicable.
-    pub sha256: Option<String>,
-    /// Stable identifier.
-    pub evidence_id: Option<String>,
-}
-
-/// Deterministic anchor of a revision: resolved commit for repositories,
-/// fingerprint for local directories.
-#[must_use]
-pub fn reference_identity_anchor(revision: &ReferenceRevision) -> String {
-    match &revision.identity {
-        ResolvedReferenceIdentity::Repository { commit, .. } => commit.clone(),
-        ResolvedReferenceIdentity::LocalDirectory { fingerprint, .. } => {
-            fingerprint.clone()
-        }
-    }
-}
-
-/// One-line bounded rendering:
-/// `@reference/<alias> @ <anchor> <path> (<operation>[, mode])`.
-#[must_use]
-pub fn format_reference_evidence_line(view: &ReferenceEvidenceView) -> String {
-    let mode = view
-        .mode
-        .as_deref()
-        .map_or_else(String::new, |mode| format!(", {mode}"));
-    format!(
-        "@reference/{} @ {} {} ({}{})",
-        view.alias,
-        reference_identity_anchor(&view.revision),
-        view.path,
-        view.operation,
-        mode
-    )
-}
-
-/// Default bound for the two-line reference evidence view.
-pub(crate) const DEFAULT_REFERENCE_VIEW_MAX_BYTES: usize = 1024;
-
-/// Two-line bounded rendering:
-/// `@reference/<alias> @ <anchor> <path> (<operation>[, mode])\nEvidence: <id>`.
-#[must_use]
-pub fn format_reference_evidence_view(
-    view: &ReferenceEvidenceView,
-    max_bytes: Option<usize>,
-) -> String {
-    let text = format!(
-        "{}\nEvidence: {}",
-        format_reference_evidence_line(view),
-        view.evidence_id.as_deref().unwrap_or("-")
-    );
-    crate::projection::evidence::truncate_text(
-        &text,
-        max_bytes.unwrap_or(DEFAULT_REFERENCE_VIEW_MAX_BYTES),
-    )
-    .0
 }

@@ -42,16 +42,6 @@ impl ObservedReadMode {
             Self::Summary => "summary",
         }
     }
-
-    /// Parse a protocol mode string (unknown values are rejected).
-    pub fn parse(value: &str) -> Option<Self> {
-        match value {
-            "exact" => Some(Self::Exact),
-            "structural" => Some(Self::Structural),
-            "summary" => Some(Self::Summary),
-            _ => None,
-        }
-    }
 }
 
 /// The full identity bound to one revision handle.

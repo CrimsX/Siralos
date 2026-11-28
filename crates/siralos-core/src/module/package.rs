@@ -147,16 +147,6 @@ pub struct ModulePackage {
 }
 
 impl ModulePackage {
-    /// Construct a package from already-validated parts.
-    pub fn new(
-        id: ModulePackageId,
-        digest: PackageDigest,
-        abi: ModuleAbi,
-        requested_capabilities: CapabilityRequest,
-    ) -> Self {
-        Self { id, digest, abi, requested_capabilities }
-    }
-
     /// Parse a package descriptor from untrusted strings.
     pub fn parse(
         id: &str,

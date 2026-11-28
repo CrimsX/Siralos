@@ -70,32 +70,6 @@ impl WorkspaceRelativePath {
             .filter(|component| !component.is_empty() && *component != ".")
             .collect()
     }
-
-    /// The final path component, if any.
-    pub fn basename(&self) -> Option<&str> {
-        self.components().into_iter().next_back()
-    }
-
-    /// True when any component equals an excluded directory name under
-    /// the platform case-folding policy (Windows/macOS fold).
-    pub fn is_in_excluded_directory(
-        &self,
-        excluded: &[&str],
-        fold: bool,
-    ) -> Option<String> {
-        let fold_component = |component: &str| -> String {
-            if fold { component.to_lowercase() } else { component.to_owned() }
-        };
-        let excluded: Vec<String> =
-            excluded.iter().map(|name| fold_component(name)).collect();
-        for component in self.components() {
-            let folded = fold_component(component);
-            if excluded.contains(&folded) {
-                return Some(component.to_owned());
-            }
-        }
-        None
-    }
 }
 
 impl fmt::Display for WorkspaceRelativePath {
@@ -332,7 +306,7 @@ mod tests {
     fn components_and_basename_are_deterministic() {
         let path = WorkspaceRelativePath::parse("src/deep/player.gd").unwrap();
         assert_eq!(path.components(), ["src", "deep", "player.gd"]);
-        assert_eq!(path.basename(), Some("player.gd"));
+        assert_eq!(path.components()[2], "player.gd");
         let windows = WorkspaceRelativePath::parse("src\\player.gd").unwrap();
         assert_eq!(windows.components(), ["src", "player.gd"]);
     }

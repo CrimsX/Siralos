@@ -175,16 +175,6 @@ impl ToolRegistry {
             })
             .collect()
     }
-
-    /// The number of registered tools.
-    pub fn len(&self) -> usize {
-        self.entries.len()
-    }
-
-    /// Whether no tools are registered.
-    pub fn is_empty(&self) -> bool {
-        self.entries.is_empty()
-    }
 }
 
 impl std::fmt::Debug for ToolRegistry {
@@ -226,21 +216,6 @@ impl ApprovedToolSurface {
     /// Whether a Tool name is present in the approved surface.
     pub fn contains(&self, tool_name: &str) -> bool {
         self.names.contains(tool_name)
-    }
-
-    /// The number of approved Tool names.
-    pub fn len(&self) -> usize {
-        self.names.len()
-    }
-
-    /// Whether the approved surface is empty.
-    pub fn is_empty(&self) -> bool {
-        self.names.is_empty()
-    }
-
-    /// Deterministic ordered iteration over the approved names.
-    pub fn iter(&self) -> impl Iterator<Item = &str> {
-        self.names.iter().map(String::as_str)
     }
 }
 
@@ -341,6 +316,5 @@ mod tests {
         assert!(surface.contains("a.tool"));
         assert!(surface.contains("z.tool"));
         assert!(!surface.contains("A.tool"));
-        assert_eq!(surface.iter().collect::<Vec<_>>(), ["a.tool", "z.tool"]);
     }
 }

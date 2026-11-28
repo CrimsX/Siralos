@@ -33,15 +33,6 @@ impl DiscoveryRelevance {
             Self::Candidate => "candidate",
         }
     }
-
-    /// Parse a protocol string; unknown values are rejected.
-    pub fn parse(value: &str) -> Option<Self> {
-        match value {
-            "verified" => Some(Self::Verified),
-            "candidate" => Some(Self::Candidate),
-            _ => None,
-        }
-    }
 }
 
 /// One discovery candidate before ranking.

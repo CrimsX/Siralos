@@ -23,17 +23,6 @@ pub enum PreparedMutationKind {
     Delete,
 }
 
-impl PreparedMutationKind {
-    /// The canonical protocol string for this kind.
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Create => "create",
-            Self::Edit => "edit",
-            Self::Delete => "delete",
-        }
-    }
-}
-
 /// The generic mutation operation of a prepared effect.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MutationOperation {
@@ -43,17 +32,6 @@ pub enum MutationOperation {
     Edit,
     /// Delete one UTF-8 text file (present -> absent).
     Delete,
-}
-
-impl MutationOperation {
-    /// The canonical protocol string for this operation.
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Create => "create",
-            Self::Edit => "edit",
-            Self::Delete => "delete",
-        }
-    }
 }
 
 /// One exact sequential text replacement (edit contract: each old text
@@ -137,9 +115,9 @@ pub enum PreparedMutationState {
 #[cfg(test)]
 mod tests {
     use super::{
-        MutationOperation, PreparedCreateFile, PreparedDeleteFile,
-        PreparedEditFile, PreparedMutation, PreparedMutationKind,
-        PreparedMutationPayload, TextReplacement,
+        PreparedCreateFile, PreparedDeleteFile, PreparedEditFile,
+        PreparedMutation, PreparedMutationKind, PreparedMutationPayload,
+        TextReplacement,
     };
 
     #[test]
@@ -154,7 +132,6 @@ mod tests {
                 content: "extends Node\n".to_owned(),
             }),
         };
-        assert_eq!(create.kind.as_str(), "create");
         assert!(create.expected_sha256.is_none());
     }
 
@@ -169,7 +146,6 @@ mod tests {
             }],
         };
         assert_eq!(edit.replacements.len(), 1);
-        assert_eq!(MutationOperation::Edit.as_str(), "edit");
         let delete = PreparedDeleteFile {
             path: "src/old.gd".to_owned(),
             expected_sha256: "before-hash".to_owned(),

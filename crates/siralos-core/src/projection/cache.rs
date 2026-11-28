@@ -130,16 +130,6 @@ impl<V: Clone> RevisionBoundCache<V> {
             self.bound_revision = revision;
         }
     }
-
-    /// Clear explicitly.
-    pub fn clear(&mut self) {
-        self.inner.clear();
-    }
-
-    /// Bound revision.
-    pub fn bound_revision(&self) -> Option<u64> {
-        self.bound_revision
-    }
 }
 
 impl<V: Clone> Default for RevisionBoundCache<V> {

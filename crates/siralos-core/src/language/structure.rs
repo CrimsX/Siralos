@@ -32,16 +32,6 @@ pub enum StructureStatus {
     Partial,
 }
 
-impl StructureStatus {
-    /// The canonical protocol string for this status.
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Complete => "complete",
-            Self::Partial => "partial",
-        }
-    }
-}
-
 /// Genuinely cross-language declaration categories.
 ///
 /// This small closed vocabulary is the stable generic Host contract;

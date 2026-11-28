@@ -188,16 +188,6 @@ impl CancellationPhase {
             Self::Finalized => "finalized",
         }
     }
-
-    /// Parse a protocol string; unknown values are rejected.
-    pub fn parse(value: &str) -> Option<Self> {
-        match value {
-            "none" => Some(Self::None),
-            "requested" => Some(Self::Requested),
-            "finalized" => Some(Self::Finalized),
-            _ => None,
-        }
-    }
 }
 
 /// Deterministic cancellation state; repeated requests never duplicate
@@ -285,16 +275,6 @@ impl IncompleteRunClassification {
             Self::Interrupted => "interrupted",
             Self::Unknown => "unknown",
             Self::CleanupRequired => "cleanup_required",
-        }
-    }
-
-    /// Parse a protocol string; unknown values are rejected.
-    pub fn parse(value: &str) -> Option<Self> {
-        match value {
-            "interrupted" => Some(Self::Interrupted),
-            "unknown" => Some(Self::Unknown),
-            "cleanup_required" => Some(Self::CleanupRequired),
-            _ => None,
         }
     }
 }

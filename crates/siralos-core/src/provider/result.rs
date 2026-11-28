@@ -120,21 +120,6 @@ impl ToolExecutionResult {
     }
 }
 
-/// The frozen generic failure status set accepted by the detach boundary.
-pub const TOOL_FAILURE_STATUSES: &[&str] = &[
-    "invalid_input",
-    "denied",
-    "conflict",
-    "failed",
-    "cancelled",
-    "timed_out",
-    "output_limit",
-    "sandbox_denied",
-    "sandbox_unavailable",
-    "workspace_violation",
-    "unavailable",
-];
-
 /// Typed rejection at the tool-result detach boundary.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DetachFailure {

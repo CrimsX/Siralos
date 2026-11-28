@@ -11,9 +11,6 @@ use crate::identity::{canonicalize_json, sha256_hex_str};
 use serde_json::Value;
 use serde_json::json;
 
-/// Version of the doctor report JSON schema.
-pub const DOCTOR_SCHEMA_VERSION: u64 = 1;
-
 /// Every doctor area, in canonical order.
 pub const DOCTOR_AREAS: [&str; 12] = [
     "runtime",

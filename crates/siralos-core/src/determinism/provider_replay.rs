@@ -481,26 +481,6 @@ pub enum ProviderReplayAvailability {
     },
 }
 
-impl ProviderReplayAvailability {
-    /// Deterministic diagnostic for host-visible reporting.
-    #[must_use]
-    pub fn as_diagnostic(&self) -> String {
-        match self {
-            Self::Recorded { digest } => {
-                let prefix = if digest.len() >= 16 {
-                    &digest[..16]
-                } else {
-                    digest.as_str()
-                };
-                format!("provider response recorded for replay: {prefix}")
-            }
-            Self::Unavailable { reason } => {
-                format!("replay unavailable: {reason}")
-            }
-        }
-    }
-}
-
 /// Port for recording provider responses for replay.
 pub trait ReplayRecorder: std::fmt::Debug {
     /// Record one provider response identity.
@@ -1213,9 +1193,8 @@ mod tests {
     use super::{
         CollectingReplayRecorder, MAX_RETAINED_EVIDENCE_TOTAL_BYTES,
         MAX_RETAINED_REPLAY_BODY_BYTES, NoopReplayRecorder,
-        ProviderReplayAvailability, ProviderResponseIdentity,
-        ReplayIdentityError, ReplayRecorder, ReplayRecording,
-        ReplayRecordingValidationError,
+        ProviderResponseIdentity, ReplayIdentityError, ReplayRecorder,
+        ReplayRecording, ReplayRecordingValidationError,
         compute_provider_response_identity_digest, is_valid_replay_sha256,
         parse_provider_usage, parse_provider_usage_observation,
     };
@@ -1705,27 +1684,6 @@ mod tests {
         assert_eq!(snapshot.len(), 0);
         let again = recorder.records_snapshot();
         assert_eq!(again.len(), 1);
-    }
-
-    #[test]
-    fn replay_availability_diagnostic_formats_as_specified() {
-        let digest = "a".repeat(64);
-        let recorded =
-            ProviderReplayAvailability::Recorded { digest: digest.clone() };
-        assert_eq!(
-            recorded.as_diagnostic(),
-            format!(
-                "provider response recorded for replay: {}",
-                &digest[..16]
-            )
-        );
-        let unavailable = ProviderReplayAvailability::Unavailable {
-            reason: "live call not recorded".to_owned(),
-        };
-        assert_eq!(
-            unavailable.as_diagnostic(),
-            "replay unavailable: live call not recorded"
-        );
     }
 
     #[test]

@@ -43,16 +43,6 @@ impl FixedClock {
     pub fn new(initial_ms: u64) -> Self {
         Self { current_ms: core::cell::Cell::new(initial_ms) }
     }
-
-    /// Advance by a non-negative delta.
-    pub fn advance(&self, delta_ms: u64) {
-        self.current_ms.set(self.current_ms.get().saturating_add(delta_ms));
-    }
-
-    /// Set an absolute time.
-    pub fn set(&self, ms: u64) {
-        self.current_ms.set(ms);
-    }
 }
 
 impl Clock for FixedClock {
@@ -84,14 +74,6 @@ pub struct SeededRandomSource {
 }
 
 impl SeededRandomSource {
-    /// Seed the generator; a zero seed is replaced with the golden-ratio
-    /// constant, mirroring the oracle.
-    #[must_use]
-    pub fn new(seed: u32) -> Self {
-        let state = if seed == 0 { 0x9e37_79b9 } else { seed };
-        Self { state }
-    }
-
     fn draw_u32(&mut self) -> u32 {
         self.state = self.state.wrapping_add(0x6d2b_79f5);
         let mut t = self.state;
@@ -166,9 +148,13 @@ mod tests {
     };
     use std::cmp::Ordering;
 
+    fn seeded(seed: u32) -> SeededRandomSource {
+        SeededRandomSource { state: seed }
+    }
+
     #[test]
     fn mulberry32_seed_42_first_draw_matches_the_oracle() {
-        let mut rng = SeededRandomSource::new(42);
+        let mut rng = seeded(42);
         let first = rng.next_f64();
         assert!(
             (first - 0.6011037519201636).abs() < 1e-15,
@@ -178,7 +164,7 @@ mod tests {
 
     #[test]
     fn mulberry32_second_draw_matches_the_oracle() {
-        let mut rng = SeededRandomSource::new(42);
+        let mut rng = seeded(42);
         rng.next_f64(); // consume first draw
         let second = rng.next_f64();
         assert!(
@@ -189,21 +175,14 @@ mod tests {
 
     #[test]
     fn mulberry32_token_sequence_matches_the_oracle() {
-        let mut rng = SeededRandomSource::new(42);
+        let mut rng = seeded(42);
         let token = rng.next_token();
         assert_eq!(token, "99e1ef7b72c32b89da3b32bfab73b0ac");
     }
 
     #[test]
-    fn zero_seed_is_replaced_with_the_golden_ratio_constant() {
-        let mut zero_seeded = SeededRandomSource::new(0);
-        let mut golden_seeded = SeededRandomSource::new(0x9e37_79b9);
-        assert_eq!(zero_seeded.next_f64(), golden_seeded.next_f64());
-    }
-
-    #[test]
     fn next_int_rejects_zero_bound() {
-        let mut rng = SeededRandomSource::new(42);
+        let mut rng = seeded(42);
         assert!(rng.next_int(0).is_none());
         let value = rng.next_int(5).expect("valid bound");
         assert!(value < 5);
@@ -220,9 +199,5 @@ mod tests {
     fn fixed_clock_advances_and_sets_deterministically() {
         let clock = FixedClock::new(100);
         assert_eq!(clock.now_ms(), 100);
-        clock.advance(50);
-        assert_eq!(clock.now_ms(), 150);
-        clock.set(200);
-        assert_eq!(clock.now_ms(), 200);
     }
 }

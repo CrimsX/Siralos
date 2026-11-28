@@ -267,19 +267,6 @@ impl LockBuildIdentity {
             ),
         ]))
     }
-
-    /// Domain-separated digest of this one build identity.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`ProfileValidationError`] when the identity is invalid
-    /// or the canonical payload cannot be digested.
-    pub fn build_digest(&self) -> Result<String, ProfileValidationError> {
-        self.validate()?;
-        compute_artifact_digest("BuildIdentity", 1, &self.canonical())
-            .map(|digest| digest.value)
-            .map_err(|error| ProfileValidationError { message: error.message })
-    }
 }
 
 /// The resolved workspace lock: sorted module identities plus the
@@ -667,16 +654,5 @@ mod lock_tests {
         drifted.output_path = drifted.inputs[0].path.clone();
         let error = drifted.validate().expect_err("output is an input");
         assert!(error.message.contains("must not also be one of its inputs"));
-    }
-
-    #[test]
-    fn build_digest_is_stable_and_input_order_is_authoritative() {
-        let identity = build("rust-outline");
-        let first = identity.build_digest().expect("digest");
-        let second = identity.build_digest().expect("digest");
-        assert_eq!(first, second);
-        let mut reordered = build("rust-outline");
-        reordered.inputs.swap(0, 1);
-        assert_ne!(reordered.build_digest().expect("digest"), first);
     }
 }

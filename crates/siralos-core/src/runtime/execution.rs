@@ -96,19 +96,6 @@ impl RuntimeExecutionDisposition {
             Self::Unavailable => "UNAVAILABLE",
         }
     }
-
-    /// Parse a protocol string; unknown values are rejected.
-    pub fn parse(value: &str) -> Option<Self> {
-        match value {
-            "success" => Some(Self::Success),
-            "COMMAND_DENIED" => Some(Self::CommandDenied),
-            "STALE" => Some(Self::Stale),
-            "RESOURCE_EXCEEDED" => Some(Self::ResourceExceeded),
-            "CANCELLED" => Some(Self::Cancelled),
-            "UNAVAILABLE" => Some(Self::Unavailable),
-            _ => None,
-        }
-    }
 }
 
 /// Validated inputs for [`decide_runtime_execution`].
@@ -126,30 +113,6 @@ pub struct RuntimeExecutionRequest {
     pub is_stale: bool,
     /// Requested artifact bytes for budget comparison.
     pub requested_bytes: u64,
-}
-
-impl RuntimeExecutionRequest {
-    /// Create a validated request; validation is also performed by
-    /// [`decide_runtime_execution`] so callers may construct directly.
-    pub fn new(
-        command: String,
-        args: Vec<String>,
-        run_id: String,
-        operation_id: Option<String>,
-        is_stale: bool,
-        requested_bytes: u64,
-    ) -> Result<Self, RuntimeError> {
-        let request = Self {
-            command,
-            args,
-            run_id,
-            operation_id,
-            is_stale,
-            requested_bytes,
-        };
-        validate_runtime_execution_request(&request)?;
-        Ok(request)
-    }
 }
 
 /// Deterministic host execution outcome. Every non-success variant carries

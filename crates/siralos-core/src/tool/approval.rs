@@ -100,19 +100,9 @@ impl ActionApproval {
         })
     }
 
-    /// The exact tool name this approval authorizes.
-    pub fn tool_name(&self) -> &str {
-        &self.tool_name
-    }
-
     /// The expected action digest for the approved call.
     pub fn action_digest(&self) -> &ActionDigest {
         &self.action_digest
-    }
-
-    /// The task revision the approval was issued for.
-    pub fn task_revision(&self) -> Option<u64> {
-        self.task_revision
     }
 }
 
@@ -581,7 +571,7 @@ mod tests {
         assert!(ledger.take("write", &digest, None).is_none());
         assert_eq!(ledger.len(), 1);
         let approval = ledger.take("write", &digest, Some(7)).expect("match");
-        assert_eq!(approval.tool_name(), "write");
+        assert_eq!(approval.action_digest(), &digest);
         assert!(ledger.is_empty());
         assert!(ledger.take("write", &digest, Some(7)).is_none());
     }

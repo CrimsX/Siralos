@@ -127,18 +127,6 @@ impl RunTerminalStatus {
             Self::Uncertain => "uncertain",
         }
     }
-
-    /// Parse a protocol string; unknown values are rejected.
-    pub fn parse(value: &str) -> Option<Self> {
-        match value {
-            "success" => Some(Self::Success),
-            "failure" => Some(Self::Failure),
-            "cancelled" => Some(Self::Cancelled),
-            "resource_limit" => Some(Self::ResourceLimit),
-            "uncertain" => Some(Self::Uncertain),
-            _ => None,
-        }
-    }
 }
 
 /// Independent cleanup status for a finished run.
@@ -166,18 +154,6 @@ impl CleanupStatus {
             Self::Failed => "failed",
             Self::Skipped => "skipped",
             Self::NotApplicable => "not_applicable",
-        }
-    }
-
-    /// Parse a protocol string; unknown values are rejected.
-    pub fn parse(value: &str) -> Option<Self> {
-        match value {
-            "cleaned" => Some(Self::Cleaned),
-            "partial" => Some(Self::Partial),
-            "failed" => Some(Self::Failed),
-            "skipped" => Some(Self::Skipped),
-            "not_applicable" => Some(Self::NotApplicable),
-            _ => None,
         }
     }
 }
@@ -338,18 +314,6 @@ impl SupervisorState {
             Self::Running => "running",
             Self::Terminating => "terminating",
             Self::Terminal => "terminal",
-        }
-    }
-
-    /// Parse a protocol string; unknown values are rejected.
-    pub fn parse(value: &str) -> Option<Self> {
-        match value {
-            "prepared" => Some(Self::Prepared),
-            "starting" => Some(Self::Starting),
-            "running" => Some(Self::Running),
-            "terminating" => Some(Self::Terminating),
-            "terminal" => Some(Self::Terminal),
-            _ => None,
         }
     }
 }

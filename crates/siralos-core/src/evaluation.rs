@@ -126,19 +126,6 @@ pub struct RunOutcome {
     pub wall_ms: u64,
 }
 
-impl RunOutcome {
-    /// Total provider-reported tokens, when the provider reported any.
-    #[must_use]
-    pub fn total_tokens(&self) -> Option<u64> {
-        match (self.input_tokens, self.output_tokens) {
-            (None, None) => None,
-            (input, output) => {
-                Some(input.unwrap_or(0).saturating_add(output.unwrap_or(0)))
-            }
-        }
-    }
-}
-
 /// One row of a comparison: the deterministic facts of a run.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ComparisonRow {
@@ -384,7 +371,6 @@ mod tests {
         without_usage.cached_tokens = None;
         without_usage.failures.clear();
         without_usage.failure_count = 0;
-        assert_eq!(without_usage.total_tokens(), None);
         let table =
             compare_runs(&[run("deterministic-fake", None), without_usage])
                 .expect("comparable");

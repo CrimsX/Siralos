@@ -39,16 +39,6 @@ impl Stability {
             Self::Volatile => "volatile",
         }
     }
-
-    /// Parse wire string.
-    pub fn parse(value: &str) -> Option<Self> {
-        match value {
-            "stable" => Some(Self::Stable),
-            "contextual" => Some(Self::Contextual),
-            "volatile" => Some(Self::Volatile),
-            _ => None,
-        }
-    }
 }
 
 /// Input to the context projector.

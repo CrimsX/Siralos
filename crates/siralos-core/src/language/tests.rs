@@ -50,11 +50,6 @@ fn severity_mapping_covers_the_reference_vocabulary() {
     assert_eq!(map_lsp_severity(Some(9)), DiagnosticSeverity::Unknown);
     assert_eq!(map_lsp_severity(None), DiagnosticSeverity::Unknown);
     assert_eq!(DiagnosticSeverity::Error.as_str(), "error");
-    assert_eq!(
-        DiagnosticSeverity::parse("info"),
-        Some(DiagnosticSeverity::Info)
-    );
-    assert_eq!(DiagnosticSeverity::parse("fatal"), None);
 }
 
 #[test]
@@ -353,27 +348,34 @@ fn references_preserve_order_and_bind_revision() {
 
 #[test]
 fn validation_distinguishes_source_invalid_from_infrastructure_failure() {
-    let valid = ValidationResult::valid();
+    let valid = ValidationResult {
+        status: ValidationStatus::Valid,
+        diagnostics: None,
+        message: None,
+    };
     assert_eq!(valid.status, ValidationStatus::Valid);
     assert!(valid.diagnostics.is_none());
-    let invalid = ValidationResult::invalid(bind_diagnostic_set(
-        "scripts/player.gd",
-        None,
-        vec![diagnostic("syntax")],
-        &LANGUAGE_LIMITS,
-    ));
+    let invalid = ValidationResult {
+        status: ValidationStatus::Invalid,
+        diagnostics: Some(bind_diagnostic_set(
+            "scripts/player.gd",
+            None,
+            vec![diagnostic("syntax")],
+            &LANGUAGE_LIMITS,
+        )),
+        message: None,
+    };
     assert_eq!(invalid.status, ValidationStatus::Invalid);
     assert!(invalid.diagnostics.is_some());
-    let unavailable = ValidationResult::infrastructure(
-        ValidationStatus::Unavailable,
-        "no executing language service".to_owned(),
-    );
+    let unavailable = ValidationResult {
+        status: ValidationStatus::Unavailable,
+        diagnostics: None,
+        message: Some("no executing language service".to_owned()),
+    };
     assert_eq!(unavailable.status, ValidationStatus::Unavailable);
     assert!(unavailable.diagnostics.is_none());
     // Source invalid and infrastructure failure are distinct statuses.
     assert_ne!(invalid.status, unavailable.status);
-    assert_eq!(ValidationStatus::Invalid.as_str(), "invalid");
-    assert_eq!(ValidationStatus::Unavailable.as_str(), "unavailable");
 }
 
 fn declaration(

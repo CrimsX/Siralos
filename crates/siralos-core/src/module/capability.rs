@@ -87,16 +87,6 @@ impl CapabilityRequest {
     pub fn iter(&self) -> impl Iterator<Item = &CapabilityId> {
         self.ids.iter()
     }
-
-    /// The number of requested capabilities.
-    pub fn len(&self) -> usize {
-        self.ids.len()
-    }
-
-    /// Whether no capabilities are requested.
-    pub fn is_empty(&self) -> bool {
-        self.ids.is_empty()
-    }
 }
 
 /// The effective grant: the capability set the Host actually gives an
@@ -115,11 +105,6 @@ impl CapabilityGrant {
     /// Ordered iteration over the granted capability ids.
     pub fn iter(&self) -> impl Iterator<Item = &CapabilityId> {
         self.ids.iter()
-    }
-
-    /// Whether nothing was granted.
-    pub fn is_empty(&self) -> bool {
-        self.ids.is_empty()
     }
 }
 
@@ -209,7 +194,7 @@ mod tests {
         let order: Vec<&str> =
             request.iter().map(CapabilityId::as_str).collect();
         assert_eq!(order, vec!["process-exec", "workspace-read"]);
-        assert_eq!(request.len(), 2);
+        assert_eq!(request.iter().count(), 2);
     }
 
     #[test]

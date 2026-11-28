@@ -1150,18 +1150,6 @@ impl ResearchService {
     pub fn active_request_count(&self) -> u64 {
         self.state.borrow().active_requests
     }
-
-    /// Configured source kinds, in configuration order (deduplicated).
-    #[must_use]
-    pub fn source_kinds(&self) -> Vec<ResearchSourceKind> {
-        let mut kinds: Vec<ResearchSourceKind> = Vec::new();
-        for source in &self.sources {
-            if !kinds.contains(&source.kind()) {
-                kinds.push(source.kind());
-            }
-        }
-        kinds
-    }
 }
 
 impl ResearchFetchResult {

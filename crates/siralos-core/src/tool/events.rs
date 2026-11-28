@@ -89,15 +89,3 @@ pub enum ToolLoopEvent {
         working_maximum: i64,
     },
 }
-
-impl ToolLoopEvent {
-    /// Whether this event is terminal for the current prompt.
-    pub fn is_terminal(&self) -> bool {
-        matches!(
-            self,
-            Self::ResponseCompleted
-                | Self::ResponseCancelled
-                | Self::ResponseFailed { .. }
-        )
-    }
-}
