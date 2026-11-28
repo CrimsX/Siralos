@@ -7,6 +7,15 @@
 //! deterministic and idempotent (same declarations → the same lock
 //! digest), so verification compares recomputed digests, never file
 //! bytes alone. No network, no spawn, no wall clock.
+//!
+//! Lock schema version 2 adds declared build identities (Phase 3/4,
+//! reproducible packages and composition). A build identity names the
+//! recipe, toolchain, target, ordered input digests, and output digest a
+//! module was produced from. It is bound **inside** the v2 payload, so a
+//! drift in any declared build field changes the one lock digest the user
+//! holds — the claim stays transitive rather than becoming a second,
+//! independent statement. Version 1 payloads are unchanged, so every
+//! previously recorded v1 digest still reproduces exactly.
 
 use std::collections::BTreeMap;
 
@@ -20,10 +29,32 @@ pub(crate) const MAX_LOCK_MODULE_IDENTITIES: usize = 16;
 pub(crate) const MAX_LOCK_ID_BYTES: usize = 64;
 /// Maximum lock identity path length in UTF-8 bytes.
 pub(crate) const MAX_LOCK_PATH_BYTES: usize = 256;
+/// Maximum number of declared build inputs in one build identity.
+pub(crate) const MAX_LOCK_BUILD_INPUTS: usize = 64;
+/// Maximum declared build field (recipe, toolchain, target) length.
+pub(crate) const MAX_LOCK_BUILD_FIELD_BYTES: usize = 128;
+/// The lock schema version this build writes for a composition that
+/// declares at least one build identity.
+pub(crate) const LOCK_SCHEMA_VERSION_V2: u64 = 2;
+/// The lock schema version for a composition that declares none.
+pub(crate) const LOCK_SCHEMA_VERSION_V1: u64 = 1;
 
 fn is_hex64(digest: &str) -> bool {
     digest.len() == 64
         && digest.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+fn is_bounded_field(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= MAX_LOCK_BUILD_FIELD_BYTES
+        && !value.chars().any(char::is_control)
+}
+
+fn is_bounded_relative_path(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= MAX_LOCK_PATH_BYTES
+        && !value.chars().any(char::is_control)
+        && crate::workspace::path::validate_relative_path(value).is_ok()
 }
 
 /// One resolved module identity bound into the lock.
@@ -73,20 +104,207 @@ impl LockModuleIdentity {
     }
 }
 
+/// One declared build input: a workspace-relative path plus the exact
+/// digest of its bytes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LockBuildInput {
+    /// The workspace-relative input path.
+    pub path: String,
+    /// The declared content digest (64 lowercase hex characters).
+    pub digest: String,
+}
+
+impl LockBuildInput {
+    fn validate(&self) -> Result<(), ProfileValidationError> {
+        if !is_bounded_relative_path(&self.path) {
+            return Err(ProfileValidationError {
+                message: format!(
+                    "A lock build input path must be 1..={MAX_LOCK_PATH_BYTES} bytes and workspace-relative."
+                ),
+            });
+        }
+        if !is_hex64(&self.digest) {
+            return Err(ProfileValidationError {
+                message:
+                    "A lock build input digest must be 64 lowercase hex characters."
+                        .to_owned(),
+            });
+        }
+        Ok(())
+    }
+
+    fn canonical(&self) -> CanonicalValue {
+        CanonicalValue::Object(BTreeMap::from([
+            ("digest".to_owned(), CanonicalValue::Str(self.digest.clone())),
+            ("path".to_owned(), CanonicalValue::Str(self.path.clone())),
+        ]))
+    }
+}
+
+/// The declared build identity bound to one module: how the module's
+/// bytes were produced from named inputs.
+///
+/// The record is declaration-derived: it grants nothing, it is not a
+/// trust claim, and it does not assert that the inputs were the only
+/// inputs a build saw. It makes the declared chain reproducible and
+/// checkable byte-for-byte against the workspace.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LockBuildIdentity {
+    /// The module id this identity belongs to.
+    pub module_id: String,
+    /// The build recipe identifier (for example `cargo-vendored/1`).
+    pub recipe: String,
+    /// The pinned toolchain identity.
+    pub toolchain: String,
+    /// The build target triple.
+    pub target: String,
+    /// The declared inputs in declaration order; paths are unique.
+    pub inputs: Vec<LockBuildInput>,
+    /// The workspace-relative output path.
+    pub output_path: String,
+    /// The declared output digest (64 lowercase hex characters).
+    pub output_digest: String,
+}
+
+impl LockBuildIdentity {
+    /// Validate one build identity at the lock boundary.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ProfileValidationError`] for empty/oversize fields,
+    /// non-relative paths, non-hex digests, duplicate input paths, and
+    /// input counts above the 64-input build bound.
+    pub fn validate(&self) -> Result<(), ProfileValidationError> {
+        let fail = |message: String| ProfileValidationError { message };
+        if self.module_id.is_empty()
+            || self.module_id.len() > MAX_LOCK_ID_BYTES
+            || self.module_id.chars().any(char::is_control)
+        {
+            return Err(fail(format!(
+                "A lock build module id must be 1..={MAX_LOCK_ID_BYTES} bytes without controls."
+            )));
+        }
+        for (field, name) in [
+            (&self.recipe, "recipe"),
+            (&self.toolchain, "toolchain"),
+            (&self.target, "target"),
+        ] {
+            if !is_bounded_field(field) {
+                return Err(fail(format!(
+                    "A lock build {name} must be 1..={MAX_LOCK_BUILD_FIELD_BYTES} bytes without controls."
+                )));
+            }
+        }
+        if self.inputs.len() > MAX_LOCK_BUILD_INPUTS {
+            return Err(fail(format!(
+                "The lock build exceeds the {MAX_LOCK_BUILD_INPUTS}-input bound."
+            )));
+        }
+        let mut seen = BTreeMap::new();
+        for input in &self.inputs {
+            input.validate()?;
+            if seen.insert(input.path.as_str(), ()).is_some() {
+                return Err(fail(format!(
+                    "The lock build declares input path {} more than once.",
+                    input.path
+                )));
+            }
+        }
+        if !is_bounded_relative_path(&self.output_path) {
+            return Err(fail(format!(
+                "A lock build output path must be 1..={MAX_LOCK_PATH_BYTES} bytes and workspace-relative."
+            )));
+        }
+        if !is_hex64(&self.output_digest) {
+            return Err(fail(
+                "A lock build output digest must be 64 lowercase hex characters."
+                    .to_owned(),
+            ));
+        }
+        if self.inputs.iter().any(|input| input.path == self.output_path) {
+            return Err(fail(
+                "A lock build output must not also be one of its inputs."
+                    .to_owned(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Canonical payload for this identity (input order is authoritative).
+    fn canonical(&self) -> CanonicalValue {
+        CanonicalValue::Object(BTreeMap::from([
+            (
+                "inputs".to_owned(),
+                CanonicalValue::Array(
+                    self.inputs
+                        .iter()
+                        .map(LockBuildInput::canonical)
+                        .collect(),
+                ),
+            ),
+            (
+                "moduleId".to_owned(),
+                CanonicalValue::Str(self.module_id.clone()),
+            ),
+            (
+                "output".to_owned(),
+                CanonicalValue::Object(BTreeMap::from([
+                    (
+                        "digest".to_owned(),
+                        CanonicalValue::Str(self.output_digest.clone()),
+                    ),
+                    (
+                        "path".to_owned(),
+                        CanonicalValue::Str(self.output_path.clone()),
+                    ),
+                ])),
+            ),
+            ("recipe".to_owned(), CanonicalValue::Str(self.recipe.clone())),
+            ("target".to_owned(), CanonicalValue::Str(self.target.clone())),
+            (
+                "toolchain".to_owned(),
+                CanonicalValue::Str(self.toolchain.clone()),
+            ),
+        ]))
+    }
+
+    /// Domain-separated digest of this one build identity.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ProfileValidationError`] when the identity is invalid
+    /// or the canonical payload cannot be digested.
+    pub fn build_digest(&self) -> Result<String, ProfileValidationError> {
+        self.validate()?;
+        compute_artifact_digest("BuildIdentity", 1, &self.canonical())
+            .map(|digest| digest.value)
+            .map_err(|error| ProfileValidationError { message: error.message })
+    }
+}
+
 /// The resolved workspace lock: sorted module identities plus the
 /// profile identity, bound by one lock digest.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkspaceLock {
+    /// The lock schema version this lock was built for.
+    pub schema_version: u64,
     /// The profile evidence digest when a profile resolves.
     pub profile_digest: Option<String>,
     /// Sorted module identities.
     pub modules: Vec<LockModuleIdentity>,
+    /// Sorted build identities (empty for a v1 lock).
+    pub builds: Vec<LockBuildIdentity>,
     /// The lock digest binding every identity.
     pub lock_digest: String,
 }
 
 /// Create a workspace lock from the declared identities. Idempotent:
 /// the same declarations always produce the same lock digest.
+///
+/// This is the version-1 lock: profile identity plus module identities.
+/// It is preserved byte-for-byte so previously recorded v1 digests still
+/// reproduce; callers that declare build identities use
+/// [`create_workspace_lock_v2`].
 ///
 /// # Errors
 ///
@@ -97,6 +315,41 @@ pub struct WorkspaceLock {
 pub fn create_workspace_lock(
     profile_digest: Option<&str>,
     modules: &[LockModuleIdentity],
+) -> Result<WorkspaceLock, ProfileValidationError> {
+    create_lock(profile_digest, modules, &[], LOCK_SCHEMA_VERSION_V1)
+}
+
+/// Create a version-2 workspace lock that also binds declared build
+/// identities. Any drift in a build field changes [`WorkspaceLock::lock_digest`].
+///
+/// # Errors
+///
+/// Returns [`ProfileValidationError`] for every v1 refusal plus an
+/// invalid build identity, a duplicate build module id, or a build whose
+/// module id is not one of the declared modules.
+pub fn create_workspace_lock_v2(
+    profile_digest: Option<&str>,
+    modules: &[LockModuleIdentity],
+    builds: &[LockBuildIdentity],
+) -> Result<WorkspaceLock, ProfileValidationError> {
+    for build in builds {
+        if !modules.iter().any(|module| module.id == build.module_id) {
+            return Err(ProfileValidationError {
+                message: format!(
+                    "The lock binds a build for {} but declares no such module.",
+                    build.module_id
+                ),
+            });
+        }
+    }
+    create_lock(profile_digest, modules, builds, LOCK_SCHEMA_VERSION_V2)
+}
+
+fn create_lock(
+    profile_digest: Option<&str>,
+    modules: &[LockModuleIdentity],
+    builds: &[LockBuildIdentity],
+    schema_version: u64,
 ) -> Result<WorkspaceLock, ProfileValidationError> {
     let fail = |message: String| ProfileValidationError { message };
     if let Some(digest) = profile_digest {
@@ -112,6 +365,11 @@ pub fn create_workspace_lock(
             "The lock exceeds the {MAX_LOCK_MODULE_IDENTITIES}-module bound."
         )));
     }
+    if builds.len() > MAX_LOCK_MODULE_IDENTITIES {
+        return Err(fail(format!(
+            "The lock exceeds the {MAX_LOCK_MODULE_IDENTITIES}-build bound."
+        )));
+    }
     let mut sorted: Vec<LockModuleIdentity> = modules.to_vec();
     sorted.sort_by(|left, right| left.id.cmp(&right.id));
     let mut seen = BTreeMap::new();
@@ -124,6 +382,18 @@ pub fn create_workspace_lock(
             )));
         }
         seen.insert(identity.id.as_str(), ());
+    }
+    let mut sorted_builds: Vec<LockBuildIdentity> = builds.to_vec();
+    sorted_builds.sort_by(|left, right| left.module_id.cmp(&right.module_id));
+    let mut seen_builds = BTreeMap::new();
+    for build in &sorted_builds {
+        build.validate()?;
+        if seen_builds.insert(build.module_id.as_str(), ()).is_some() {
+            return Err(fail(format!(
+                "The lock declares a build for module id {} more than once.",
+                build.module_id
+            )));
+        }
     }
     let mut module_map = BTreeMap::new();
     for identity in &sorted {
@@ -142,7 +412,7 @@ pub fn create_workspace_lock(
             ])),
         );
     }
-    let payload = CanonicalValue::Object(BTreeMap::from([
+    let mut payload = BTreeMap::from([
         ("modules".to_owned(), CanonicalValue::Object(module_map)),
         (
             "profileDigest".to_owned(),
@@ -150,13 +420,263 @@ pub fn create_workspace_lock(
                 CanonicalValue::Str(digest.to_owned())
             }),
         ),
-    ]));
-    let lock_digest = compute_artifact_digest("WorkspaceLock", 1, &payload)
-        .map_err(|error| ProfileValidationError { message: error.message })?
-        .value;
+    ]);
+    if schema_version >= LOCK_SCHEMA_VERSION_V2 {
+        let mut build_map = BTreeMap::new();
+        for build in &sorted_builds {
+            build_map.insert(build.module_id.clone(), build.canonical());
+        }
+        payload.insert("builds".to_owned(), CanonicalValue::Object(build_map));
+    }
+    let lock_digest = compute_artifact_digest(
+        "WorkspaceLock",
+        schema_version,
+        &CanonicalValue::Object(payload),
+    )
+    .map_err(|error| ProfileValidationError { message: error.message })?
+    .value;
     Ok(WorkspaceLock {
+        schema_version,
         profile_digest: profile_digest.map(str::to_owned),
         modules: sorted,
+        builds: sorted_builds,
         lock_digest,
     })
+}
+
+#[cfg(test)]
+mod lock_tests {
+    use super::*;
+
+    /// The frozen corpus pin (`composition-lock.profile-only`): the exact
+    /// version-1 digest recorded from the pinned oracle.
+    const FROZEN_PROFILE: &str =
+        "3338107de9d830fd0c6b5a286e43bae53e5f253ae138231964aa93b1b2b6b9c7";
+    const FROZEN_PROFILE_ONLY_LOCK: &str =
+        "08e557ad249750fc3c1188e60dec86deedcfc3262c6d46df7d595ad07b30a973";
+    const FROZEN_TWO_MODULE_LOCK: &str =
+        "6480fa0106243a2ea6c5f50f7688ed7842f0b667810e2fa7c574b8b158aeb6ea";
+
+    fn hex(byte: u8) -> String {
+        format!("{byte:02x}").repeat(32)
+    }
+
+    fn module(id: &str, path: &str, digest: &str) -> LockModuleIdentity {
+        LockModuleIdentity {
+            id: id.to_owned(),
+            path: path.to_owned(),
+            digest: digest.to_owned(),
+        }
+    }
+
+    fn build(module_id: &str) -> LockBuildIdentity {
+        LockBuildIdentity {
+            module_id: module_id.to_owned(),
+            recipe: "cargo-vendored/1".to_owned(),
+            toolchain: "1.97.1".to_owned(),
+            target: "wasm32-wasip2".to_owned(),
+            inputs: vec![
+                LockBuildInput {
+                    path: "Cargo.toml".to_owned(),
+                    digest: hex(0x11),
+                },
+                LockBuildInput {
+                    path: "Cargo.lock".to_owned(),
+                    digest: hex(0x22),
+                },
+            ],
+            output_path: "plugins/rust-outline/outline.wasm".to_owned(),
+            output_digest: hex(0x33),
+        }
+    }
+
+    fn version_two_digest(build: &LockBuildIdentity) -> String {
+        let modules =
+            [module("rust-outline", "plugins/rust-outline", &hex(0x33))];
+        create_workspace_lock_v2(
+            Some(FROZEN_PROFILE),
+            &modules,
+            std::slice::from_ref(build),
+        )
+        .expect("v2 lock")
+        .lock_digest
+    }
+
+    #[test]
+    fn version_one_digest_still_matches_the_frozen_corpus_record() {
+        let lock =
+            create_workspace_lock(Some(FROZEN_PROFILE), &[]).expect("v1 lock");
+        assert_eq!(lock.lock_digest, FROZEN_PROFILE_ONLY_LOCK);
+        assert_eq!(lock.schema_version, 1);
+        assert!(lock.builds.is_empty());
+    }
+
+    #[test]
+    fn version_one_module_digest_still_matches_the_frozen_corpus_record() {
+        let modules = [
+            module(
+                "guest",
+                "guest.wasm",
+                "018490e721ab3afefd630361b4233aa4c7f66baccf995608268e617d660da6ea",
+            ),
+            module(
+                "alpha",
+                "alpha.wasm",
+                "c83362b0edcc79dc406892f7ba283560d1cd53423726b41bc3ef50728d36185f",
+            ),
+        ];
+        let lock = create_workspace_lock(Some(FROZEN_PROFILE), &modules)
+            .expect("v1 lock");
+        assert_eq!(lock.lock_digest, FROZEN_TWO_MODULE_LOCK);
+        assert_eq!(lock.modules[0].id, "alpha", "modules are sorted by id");
+    }
+
+    #[test]
+    fn version_two_is_a_distinct_digest_for_the_same_version_one_identities() {
+        let modules =
+            [module("rust-outline", "plugins/rust-outline", &hex(0x33))];
+        let v1 = create_workspace_lock(Some(FROZEN_PROFILE), &modules)
+            .expect("v1 lock");
+        let v2 = create_workspace_lock_v2(Some(FROZEN_PROFILE), &modules, &[])
+            .expect("v2 lock");
+        assert_eq!(v2.schema_version, 2);
+        assert_ne!(v1.lock_digest, v2.lock_digest);
+    }
+
+    fn assert_drifts(
+        base: &str,
+        field: &str,
+        mutate: impl Fn(&mut LockBuildIdentity),
+    ) {
+        let mut drifted = build("rust-outline");
+        mutate(&mut drifted);
+        assert_ne!(
+            version_two_digest(&drifted),
+            base,
+            "a changed {field} must change the lock digest",
+        );
+    }
+
+    #[test]
+    fn every_declared_build_field_drifts_the_lock_digest() {
+        let base = version_two_digest(&build("rust-outline"));
+        assert_drifts(&base, "recipe", |value| {
+            value.recipe = "cargo-vendored/2".to_owned();
+        });
+        assert_drifts(&base, "toolchain", |value| {
+            value.toolchain = "1.85.0".to_owned();
+        });
+        assert_drifts(&base, "target", |value| {
+            value.target = "x86_64-unknown-linux-gnu".to_owned();
+        });
+        assert_drifts(&base, "input digest", |value| {
+            value.inputs[0].digest = hex(0x44);
+        });
+        assert_drifts(&base, "input path", |value| {
+            value.inputs[0].path = "build.rs".to_owned();
+        });
+        assert_drifts(&base, "output digest", |value| {
+            value.output_digest = hex(0x55);
+        });
+        assert_drifts(&base, "output path", |value| {
+            value.output_path = "plugins/rust-outline/other.wasm".to_owned();
+        });
+    }
+
+    #[test]
+    fn reordering_inputs_changes_the_lock_digest() {
+        let base = version_two_digest(&build("rust-outline"));
+        let mut reordered = build("rust-outline");
+        reordered.inputs.swap(0, 1);
+        assert_ne!(version_two_digest(&reordered), base);
+    }
+
+    #[test]
+    fn a_build_without_a_declared_module_is_refused() {
+        let modules = [module("other", "plugins/other", &hex(0x33))];
+        let error = create_workspace_lock_v2(
+            Some(FROZEN_PROFILE),
+            &modules,
+            &[build("rust-outline")],
+        )
+        .expect_err("a build must name a declared module");
+        assert!(error.message.contains("declares no such module"));
+    }
+
+    #[test]
+    fn duplicate_build_ids_are_refused() {
+        let modules =
+            [module("rust-outline", "plugins/rust-outline", &hex(0x33))];
+        let error = create_workspace_lock_v2(
+            Some(FROZEN_PROFILE),
+            &modules,
+            &[build("rust-outline"), build("rust-outline")],
+        )
+        .expect_err("duplicate build");
+        assert!(error.message.contains("more than once"));
+    }
+
+    #[test]
+    fn duplicate_input_paths_are_refused() {
+        let mut drifted = build("rust-outline");
+        drifted.inputs[1].path = drifted.inputs[0].path.clone();
+        let error = drifted.validate().expect_err("duplicate input");
+        assert!(error.message.contains("more than once"));
+    }
+
+    #[test]
+    fn a_build_over_the_input_bound_is_refused() {
+        let mut drifted = build("rust-outline");
+        drifted.inputs = (0..=MAX_LOCK_BUILD_INPUTS)
+            .map(|index| LockBuildInput {
+                path: format!("input{index}.toml"),
+                digest: hex(0x11),
+            })
+            .collect();
+        let error = drifted.validate().expect_err("over the input bound");
+        assert!(error.message.contains("64-input bound"));
+    }
+
+    #[test]
+    fn an_oversize_build_path_is_refused() {
+        let mut drifted = build("rust-outline");
+        drifted.inputs[0].path = "p".repeat(MAX_LOCK_PATH_BYTES + 1);
+        let error = drifted.validate().expect_err("over the path bound");
+        assert!(error.message.contains("workspace-relative"));
+    }
+
+    #[test]
+    fn an_oversize_build_field_is_refused() {
+        let mut drifted = build("rust-outline");
+        drifted.toolchain = "t".repeat(MAX_LOCK_BUILD_FIELD_BYTES + 1);
+        let error = drifted.validate().expect_err("over the field bound");
+        assert!(error.message.contains("toolchain"));
+    }
+
+    #[test]
+    fn a_non_hex_digest_is_refused() {
+        let mut drifted = build("rust-outline");
+        drifted.output_digest = "sha256:not-hex".to_owned();
+        let error = drifted.validate().expect_err("non hex digest");
+        assert!(error.message.contains("64 lowercase hex"));
+    }
+
+    #[test]
+    fn an_output_that_is_also_an_input_is_refused() {
+        let mut drifted = build("rust-outline");
+        drifted.output_path = drifted.inputs[0].path.clone();
+        let error = drifted.validate().expect_err("output is an input");
+        assert!(error.message.contains("must not also be one of its inputs"));
+    }
+
+    #[test]
+    fn build_digest_is_stable_and_input_order_is_authoritative() {
+        let identity = build("rust-outline");
+        let first = identity.build_digest().expect("digest");
+        let second = identity.build_digest().expect("digest");
+        assert_eq!(first, second);
+        let mut reordered = build("rust-outline");
+        reordered.inputs.swap(0, 1);
+        assert_ne!(reordered.build_digest().expect("digest"), first);
+    }
 }
