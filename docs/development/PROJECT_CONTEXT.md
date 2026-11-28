@@ -574,6 +574,11 @@ identity remains separate from `siralos.lock`: a lockfile records resolvable
 portable inputs; a ContextSnapshot records exact model-visible compiled
 material. Never merge them.
 
+Since ADR 0042 a lockfile may also record one declared build identity when
+`[modules.<id>.build]` declares it: recipe, toolchain, target, ordered input
+digests and the output digest, bound inside the lock digest at schema version 2.
+A v1 lock still loads, and the lock conveys no permission.
+
 ### Profile stability during a Run
 
 One Run uses one resolved/effective Profile identity. Provider, model, tool,
