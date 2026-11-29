@@ -1434,7 +1434,7 @@ bounded conversation state. The Host validates arguments and checks permission
 before an effect. Each client shows the same run and decisions.
 
 The first desktop milestone uses built-in Views. The first editable system
-prompt is one optional personal Markdown file shared by all Profiles.
+prompt is one optional personal Markdown file used by every session.
 This delivery order was adopted on 2026-11-25. The original phase numbers
 locate work and evidence.
 
@@ -1451,8 +1451,8 @@ locate work and evidence.
    question of carrying task decisions across trimmed turns.
 2. **Built-in Windows desktop** (Phase 6). Connect chat, one built-in
    failure View, the Read explorer, and outside-file approval to the shared
-   Host. Keep layout with the Profile and show data from the open project and
-   run. Verify two projects can use the same Profile layout with different
+   Host. Keep one machine layout and show data from the open project and
+   run. Verify two projects can use the same layout with different
    live data. Move or resize a built-in panel and verify the layout
    survives reopening. Built-in Views can ship on the verified Read path
    while Linux verification is deferred.
@@ -1480,7 +1480,15 @@ locate work and evidence.
    selected Host version, the renderer, the declared layout bytes, the built-in
    guidance digest and the Profile digest alongside modules and builds; v1 and
    v2 stay readable and migrate on rewrite, and the personal prompt is
-   deliberately not bound so two machines' locks stay comparable.
+   deliberately not bound so two machines' locks stay comparable. The
+   producing half shipped: `npm run proof:outline-build` builds the outline
+   module twice from two isolated roots - four pinned input digests, the
+   toolchain pinned by release, commit and host, 36 vendored crates per root
+   with equal canonical manifests, offline builds and a path remap - and both
+   roots produce 888,410 bytes with sha256 `bb0e9c62…`, equal to the digest
+   recorded on 2026-11-26. The Profile binding above is being removed with the
+   profile feature (ADR 0045): lock v4 drops `profileDigest`, and the two-root
+   composition comparison follows that schema.
 5. **Generated Views and module recovery** (Phases 6 and 7). Prove that the
    known-good artifact can run from its stored inputs before trying an
    update. The first manual restore criterion is proved in the 2026-11-26
@@ -1494,10 +1502,10 @@ locate work and evidence.
    record per failed call carrying the typed status (an invalid call and every
    executed non-success result, a gate denial included), and a desktop pane that
    renders those records verbatim, oldest first, rather than a generic class.
-   The generated report, the child-build half, and Profile generations remain
-   open. Preview it, Keep the exact verified artifact, and
-   restore an earlier Profile generation offline. Verify direct and requested
-   layout edits use the same operation.
+   The generated report and the child-build half remain open; Profile
+   generations are dropped with the profile feature (ADR 0045). Preview it and
+   Keep the exact verified artifact. Verify direct and requested layout edits
+   use the same operation.
 6. **Installation recovery and final verification** (Phase 8). Once module
    recovery works, trial a shell or Host update on copied state. Activate
    it after a startup health check. Verify a failed or interrupted launch

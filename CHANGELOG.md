@@ -14,6 +14,16 @@ and the number does not change any of it.
 
 ### Added
 
+- **A two-root proof that the outline module builds identically** (2026-11-28).
+  `npm run proof:outline-build` verifies the four input digests before any
+  stage exists, pins the toolchain by release, commit and host, vendors the 36
+  locked crates into two isolated roots and asserts the canonical manifests are
+  equal, builds both offline with an empty `CARGO_HOME` and a path remap, then
+  compares length, SHA-256 and bytes. Both roots produce 888,410 bytes with
+  SHA-256 `bb0e9c62…`, equal to the digest recorded on 2026-11-26, and neither
+  artifact embeds a build-host path. It fails closed on input drift, a wrong
+  host, a vendor mismatch, a path-bearing artifact or a digest mismatch.
+
 - **Lock schema v3 binds the Host composition** (2026-11-28). `siralos.lock`
   now records the Host version, the running renderer, the declared desktop
   layout digest, the built-in guidance digest and the Profile digest alongside
@@ -200,6 +210,19 @@ and the number does not change any of it.
 - **An adversarial suite for that mechanism**
   (`npm run check:supersessions`): seven deliberately broken lists, each of
   which must stop the run with its named refusal.
+
+### Removed
+
+- **Profiles are removed; the execution posture is compiled in** (2026-11-28).
+  The sandbox profile selection, its seven built-in presets and their policy
+  tables are deleted. Production never read them: the live authority was, and
+  still is, one Host table — `workspace.read` Allow, `workspace.write` and
+  `process.execute` Ask, the `outside.*` pair only in a scoped session, and
+  `network.outbound`, `research.fetch`, Git inspection, Godot, reference and
+  self inspection denied because no approval protocol exists for them. A
+  `sandbox` section in `~/.siralos/config.json` is now refused as unknown.
+  `SECURITY.md` had described `inspect` as a selectable read-only posture;
+  that was false, and the contract now states what the binary does.
 
 ### Changed
 
