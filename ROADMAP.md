@@ -1490,7 +1490,12 @@ locate work and evidence.
    candidate while the parent keeps the conversation. Record the first failed
    step outside the child's build directory. Allow up to two repair attempts
    when there is new evidence. Use the generated failure explorer as the
-   acceptance workflow. Preview it, Keep the exact verified artifact, and
+   acceptance workflow. Its first two steps shipped: one bounded structured
+   record per failed call carrying the typed status (an invalid call and every
+   executed non-success result, a gate denial included), and a desktop pane that
+   renders those records verbatim, oldest first, rather than a generic class.
+   The generated report, the child-build half, and Profile generations remain
+   open. Preview it, Keep the exact verified artifact, and
    restore an earlier Profile generation offline. Verify direct and requested
    layout edits use the same operation.
 6. **Installation recovery and final verification** (Phase 8). Once module
