@@ -1466,7 +1466,11 @@ locate work and evidence.
    in two roots. Extend the lock once it can bind those inputs and outputs,
    the selected Host and Profile, stable shared guidance, and the declared
    desktop layout, renderer, and modules. Personal guidance and approvals
-   remain local to each machine.
+   remain local to each machine. Lock schema v3 (ADR 0044) now binds the
+   selected Host version, the renderer, the declared layout bytes, the built-in
+   guidance digest and the Profile digest alongside modules and builds; v1 and
+   v2 stay readable and migrate on rewrite, and the personal prompt is
+   deliberately not bound so two machines' locks stay comparable.
 5. **Generated Views and module recovery** (Phases 6 and 7). Prove that the
    known-good artifact can run from its stored inputs before trying an
    update. The first manual restore criterion is proved in the 2026-11-26

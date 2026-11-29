@@ -14,6 +14,15 @@ and the number does not change any of it.
 
 ### Added
 
+- **Lock schema v3 binds the Host composition** (2026-11-28). `siralos.lock`
+  now records the Host version, the running renderer, the declared desktop
+  layout digest, the built-in guidance digest and the Profile digest alongside
+  the module and build identities, all inside the single lock digest. Older
+  locks stay readable, verify against their own payload and report advisory
+  staleness until an explicit rewrite migrates them. Personal guidance is
+  deliberately not bound: the lock is shared across machines, and a
+  machine-local file digest would make two machines' locks incomparable.
+
 - **Windows command execution under a permission-only backend** (2026-11-28).
   `bash` now runs the exact approved invocation on Windows instead of refusing.
   A `CommandPlan` binds the command bytes, the resolved shell and argv, the
