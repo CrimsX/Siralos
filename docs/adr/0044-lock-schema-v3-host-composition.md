@@ -53,12 +53,12 @@ Four facts constrain the remaining binding:
 The v3 payload is the v2 payload (profileDigest, modules, declared builds)
 plus four Host fields, bound **inside** the one lock digest:
 
-| Field | Type | Meaning |
-| --- | --- | --- |
-| `hostVersion` | required string, 1..=64 bytes, no controls | the `siralos` binary's own version (`CARGO_PKG_VERSION`) |
-| `renderer` | optional `"tui"` or `"desktop"` | the frontend the composing process presents through |
-| `layoutDigest` | optional 64-hex | SHA-256 of the Profile's declared desktop layout bytes, exactly as stored |
-| `guidanceDigest` | optional 64-hex | SHA-256 of the Host's built-in system guidance bytes, exactly as compiled |
+| Field            | Type                                       | Meaning                                                                   |
+| ---------------- | ------------------------------------------ | ------------------------------------------------------------------------- |
+| `hostVersion`    | required string, 1..=64 bytes, no controls | the `siralos` binary's own version (`CARGO_PKG_VERSION`)                  |
+| `renderer`       | optional `"tui"` or `"desktop"`            | the frontend the composing process presents through                       |
+| `layoutDigest`   | optional 64-hex                            | SHA-256 of the Profile's declared desktop layout bytes, exactly as stored |
+| `guidanceDigest` | optional 64-hex                            | SHA-256 of the Host's built-in system guidance bytes, exactly as compiled |
 
 The digest frame is `siralos:WorkspaceLock:v3\0` plus the canonical payload,
 so the version itself is bound. Absent options are written as explicit nulls
@@ -92,7 +92,7 @@ would therefore be a value the writer cannot establish and would make the same
 workspace produce two locks with no field able to say which one was meant.
 Binding one stable text is honest for both compositions; binding "whichever
 text this session received" is not. The renderer differs from guidance in
-exactly this respect: the writer *is* a composition and can declare which one,
+exactly this respect: the writer _is_ a composition and can declare which one,
 and a frontend that presents through the other one is meant to notice.
 
 The user's personal `prompt.md` is never bound. It is machine-local user text,
@@ -143,7 +143,7 @@ Three rules make it truthful rather than convenient:
   accepted and any other value is refused.
 - A version-3 file must carry `hostVersion`; a file that declares version 3
   without it is refused with `A schema version 3 siralos.lock requires
-  hostVersion.`
+hostVersion.`
 - A version 1 or 2 file must not carry any v3 field: it is refused with
   "declares <field> but is not schema version 3; regenerate it", the same
   treatment `builds` already receives below version 2.
