@@ -213,6 +213,22 @@ and the number does not change any of it.
 
 ### Removed
 
+- **Profiles are gone entirely** (2026-11-29, ADR 0045). The workspace profile
+  document and its composition unit are deleted. The provider route moved into
+  `~/.siralos/config.json`, so a workspace can no longer name a provider, model,
+  credential, endpoint, protocol or replay flag; `[profile.context]` and
+  `[profile.skills]` became top-level `context` and `skills`; and the
+  `[profile]` table itself is refused with a migration message. `profileApproval`,
+  `--profile-digest` and the profile digest in the lock are deleted,
+  `siralos profile lock` is now `siralos lock`, and lock schema v4 no longer
+  carries `profileDigest` while v1-v3 still verify and migrate on rewrite. The
+  workspace document accepts exactly `[modules]`, `[context]` and `[skills]`;
+  anything else fails closed, because a workspace that narrowed a capability to
+  deny would otherwise silently run with more authority. The desktop layout is
+  keyed by one host token with no profile dimension. Corpus moved to v101 with
+  sixteen composition-profile scenarios retired and four `workspace-document`
+  refusal records added.
+
 - **Profiles are removed; the execution posture is compiled in** (2026-11-28).
   The sandbox profile selection, its seven built-in presets and their policy
   tables are deleted. Production never read them: the live authority was, and

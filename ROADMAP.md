@@ -1476,19 +1476,19 @@ locate work and evidence.
    in two roots. Extend the lock once it can bind those inputs and outputs,
    the selected Host and Profile, stable shared guidance, and the declared
    desktop layout, renderer, and modules. Personal guidance and approvals
-   remain local to each machine. Lock schema v3 (ADR 0044) now binds the
-   selected Host version, the renderer, the declared layout bytes, the built-in
-   guidance digest and the Profile digest alongside modules and builds; v1 and
-   v2 stay readable and migrate on rewrite, and the personal prompt is
-   deliberately not bound so two machines' locks stay comparable. The
+   remain local to each machine. Lock schema v4 (ADR 0044) binds the selected
+   Host version, the renderer, the declared layout bytes and the built-in
+   guidance digest alongside modules and builds; v1 to v3 stay readable and
+   migrate on rewrite, the personal prompt is deliberately not bound so two
+   machines' locks stay comparable, and v4 no longer carries a profile digest
+   because profiles are gone (ADR 0045). The
    producing half shipped: `npm run proof:outline-build` builds the outline
    module twice from two isolated roots - four pinned input digests, the
    toolchain pinned by release, commit and host, 36 vendored crates per root
    with equal canonical manifests, offline builds and a path remap - and both
    roots produce 888,410 bytes with sha256 `bb0e9c62…`, equal to the digest
-   recorded on 2026-11-26. The Profile binding above is being removed with the
-   profile feature (ADR 0045): lock v4 drops `profileDigest`, and the two-root
-   composition comparison follows that schema.
+   recorded on 2026-11-26. The two-root composition comparison remains open and
+   follows the v4 schema.
 5. **Generated Views and module recovery** (Phases 6 and 7). Prove that the
    known-good artifact can run from its stored inputs before trying an
    update. The first manual restore criterion is proved in the 2026-11-26
