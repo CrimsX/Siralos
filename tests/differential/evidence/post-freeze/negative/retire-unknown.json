@@ -1,6 +1,6 @@
 {
   "corpusVersion": 98,
-  "entriesSha256": "2b5a959ac6d22a062690bf46c16bbed9d10ba4af4c85a811857dc442df1b479a",
+  "entriesSha256": "f53ebd154226ff5a0115d899c00b28aa9824223f8356924e1a9738a4a6afe6ee",
   "retirements": [
     {
       "candidateRecordSha256": "8813dfcd6a83f435a84bc082cb3fcab3735a0858c96b7b66a194c90612d204bb",
@@ -291,6 +291,14 @@
       "scenarioId": "godot-scene-resolve.unknown-keys-ignored"
     },
     {
+      "candidateRecordSha256": "2d9d3234fc4c0a47d4ffe994bc879c48f104a2ac5dab0a33dc99993681421f2a",
+      "decision": "Retire the frozen knowledge-revisions records: both scenario files and the knowledge-only harness runner are removed. Owner directive 2026-11-24, ADR 0037 section 7 option A. Last executed v93 candidate output bound by digest.",
+      "oracleRecordSha256": "2d9d3234fc4c0a47d4ffe994bc879c48f104a2ac5dab0a33dc99993681421f2a",
+      "reason": "The knowledge-revisions replay subject retires with the knowledge module. The frozen records stay byte-identical in oracle.json; execution and matching stop because the subject no longer exists.",
+      "retiredIn": 98,
+      "scenarioId": "knowledge-revisions-state"
+    },
+    {
       "candidateRecordSha256": "198ba5ab6df16c8f356c6f3560dc947f2332ee4251ce5169d1337eb73f6e2b34",
       "decision": "Retire the frozen knowledge-revisions records: both scenario files and the knowledge-only harness runner are removed. Owner directive 2026-11-24, ADR 0037 section 7 option A. Last executed v93 candidate output bound by digest.",
       "oracleRecordSha256": "198ba5ab6df16c8f356c6f3560dc947f2332ee4251ce5169d1337eb73f6e2b34",
@@ -299,12 +307,12 @@
       "scenarioId": "knowledge-seeding"
     },
     {
-      "candidateRecordSha256": "2d9d3234fc4c0a47d4ffe994bc879c48f104a2ac5dab0a33dc99993681421f2a",
-      "decision": "Retire the frozen knowledge-revisions records: both scenario files and the knowledge-only harness runner are removed. Owner directive 2026-11-24, ADR 0037 section 7 option A. Last executed v93 candidate output bound by digest.",
-      "oracleRecordSha256": "2d9d3234fc4c0a47d4ffe994bc879c48f104a2ac5dab0a33dc99993681421f2a",
-      "reason": "The knowledge-revisions replay subject retires with the knowledge module. The frozen records stay byte-identical in oracle.json; execution and matching stop because the subject no longer exists.",
+      "candidateRecordSha256": "876bc7eacc89a2c8dfa76058493cf23936bf7be11305ded72ac359e0d18a2aba",
+      "decision": "Retire the frozen preset table and delete its scenario file: the fixed-posture successor security-permissions-matrix.fixed-posture carries the surviving cases. candidateRecordSha256 binds the last executed v97 candidate output, which equalled the frozen record.",
+      "oracleRecordSha256": "876bc7eacc89a2c8dfa76058493cf23936bf7be11305ded72ac359e0d18a2aba",
+      "reason": "Eight of the ten frozen cases measured the seven built-in sandbox profiles ADR 0045 deleted, including the whole policy table; the matrix no longer has a profile table to pin.",
       "retiredIn": 98,
-      "scenarioId": "knowledge-revisions-state"
+      "scenarioId": "security-permissions-matrix"
     },
     {
       "candidateRecordSha256": "3d83c332058ccf73acdc3a8a9a5c465a0a7b306ed87bb1798695486078f07097",
