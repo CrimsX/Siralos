@@ -316,11 +316,14 @@ pub fn evaluate_corpus(
 /// The escalation level for an evolve proposal (ADR 0036 45): the
 /// cheapest configurable layer that could realize the measured improvement
 /// is preferred. Lower-cost layers must be tried before Host code.
+///
+/// ADR 0045 removed Profiles, so the ladder starts at `Context`. Context is
+/// an escalation level but never a proposal kind: a proposal names a durable
+/// artifact (skill, module, or host), while context controls live in the
+/// workspace document.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Escalation {
-    /// Profile-level improvement (cheapest).
-    Profile,
-    /// Context-level improvement.
+    /// Context-level improvement (cheapest).
     Context,
     /// Skill-level improvement.
     Skill,
@@ -335,7 +338,6 @@ impl Escalation {
     #[must_use]
     pub fn as_str(&self) -> &'static str {
         match self {
-            Self::Profile => "profile",
             Self::Context => "context",
             Self::Skill => "skill",
             Self::Module => "module",
@@ -345,12 +347,21 @@ impl Escalation {
 
     /// Parse a bounded escalation string.
     ///
+    /// The retired `profile` proposal kind (ADR 0045) is refused with one
+    /// named migration message instead of the generic unknown-value error, so
+    /// a caller that still sends it learns which kinds replaced it. Every
+    /// other unknown value keeps the generic message.
+    ///
     /// # Errors
     ///
-    /// Returns [`CorpusValidationError`] for unknown values.
+    /// Returns [`CorpusValidationError`] for the retired value or any unknown
+    /// value.
     pub fn parse(value: &str) -> Result<Self, CorpusValidationError> {
         match value {
-            "profile" => Ok(Self::Profile),
+            "profile" => Err(CorpusValidationError {
+                message: "The profile proposal kind is retired: a proposal kind must be skill, module, or host."
+                    .to_owned(),
+            }),
             "context" => Ok(Self::Context),
             "skill" => Ok(Self::Skill),
             "module" => Ok(Self::Module),
@@ -658,7 +669,7 @@ impl Proposal {
                     });
                 }
             }
-            Escalation::Profile | Escalation::Context => {
+            Escalation::Context => {
                 return Err(ProposalValidationError {
                     message: "A proposal kind must be skill, module, or host."
                         .to_owned(),
@@ -1128,7 +1139,7 @@ mod tests {
             &baseline_cand,
             Some(candidate),
             &candidate_cand,
-            "profile",
+            "context",
         );
         match eval {
             super::WorkflowEvaluation::Valid { decision, .. } => {
@@ -1154,6 +1165,67 @@ mod tests {
         match eval {
             super::WorkflowEvaluation::Invalid { reason } => {
                 assert!(reason.contains("Unknown escalation"));
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+
+    #[test]
+    fn escalation_ladder_is_context_skill_module_host() {
+        let ladder = [
+            super::Escalation::Context,
+            super::Escalation::Skill,
+            super::Escalation::Module,
+            super::Escalation::Host,
+        ];
+        let rendered: Vec<&str> =
+            ladder.iter().map(super::Escalation::as_str).collect();
+        assert_eq!(rendered, ["context", "skill", "module", "host"]);
+        for level in ladder {
+            assert_eq!(
+                super::Escalation::parse(level.as_str()).expect("round trip"),
+                level
+            );
+        }
+    }
+
+    #[test]
+    fn retired_profile_kind_names_the_retirement() {
+        let err = super::Escalation::parse("profile").expect_err("retired");
+        assert_eq!(
+            err.message,
+            "The profile proposal kind is retired: a proposal kind must be skill, module, or host."
+        );
+    }
+
+    #[test]
+    fn unknown_escalation_keeps_the_generic_message() {
+        let retired =
+            super::Escalation::parse("profile").expect_err("retired");
+        let unknown = super::Escalation::parse("bsd").expect_err("unknown");
+        assert_eq!(unknown.message, "Unknown escalation level \"bsd\".");
+        assert_ne!(retired.message, unknown.message);
+    }
+
+    #[test]
+    fn workflow_invalid_on_retired_profile_escalation() {
+        let corpus = EvaluationCorpus {
+            id: "id".to_owned(),
+            cases: vec![case("a", "ok")],
+        };
+        let eval = super::evaluate_workflow(
+            Some(corpus.clone()),
+            &BTreeMap::from([("a".to_owned(), "ok".to_owned())]),
+            Some(corpus),
+            &BTreeMap::from([("a".to_owned(), "ok".to_owned())]),
+            "profile",
+        );
+        match eval {
+            super::WorkflowEvaluation::Invalid { reason } => {
+                assert_eq!(
+                    reason,
+                    "The profile proposal kind is retired: a proposal kind must be skill, module, or host."
+                );
             }
             other => panic!("unexpected {other:?}"),
         }
@@ -1232,18 +1304,21 @@ mod tests {
     }
 
     #[test]
-    fn proposal_invalid_kind_rejected() {
+    fn proposal_context_kind_is_rejected() {
         let proposal = super::Proposal {
             id: "bad-kind".to_owned(),
             workflow_digest: "d".repeat(64),
-            kind: super::Escalation::Profile,
-            description: "Profile proposal should be invalid".to_owned(),
+            kind: super::Escalation::Context,
+            description: "Context proposal should be invalid".to_owned(),
             requires_host_approval: false,
         };
         let eval = super::evaluate_proposal(Some(proposal));
         match eval {
             super::ProposalEvaluation::Invalid { reason } => {
-                assert!(reason.contains("skill, module, or host"));
+                assert_eq!(
+                    reason,
+                    "A proposal kind must be skill, module, or host."
+                );
             }
             other => panic!("unexpected {other:?}"),
         }

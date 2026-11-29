@@ -689,6 +689,14 @@ deployment, or an independent agent runtime.
 
 ## 45. Evolve escalation order
 
+> **Status note (ADR 0045, 2026-11-28).** The ladder below is historical.
+> Profiles are removed, so escalation starts at `Context`, and `Module`
+> (ADR 0037) is the layer that replaced "Plugin". `Context` is an escalation
+> level but never a proposal kind — a proposal kind is `skill`, `module`, or
+> `host` — and parsing `"profile"` refuses the retired kind with one named
+> migration message. The preference rule still stands over the four
+> remaining levels.
+
 Freeze the default improvement hierarchy:
 
 ```text

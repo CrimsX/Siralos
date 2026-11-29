@@ -47,6 +47,6 @@
         "id": "candidate"
       }
     },
-    "escalation": "profile"
+    "escalation": "context"
   }
 }

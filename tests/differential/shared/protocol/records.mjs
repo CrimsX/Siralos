@@ -550,7 +550,7 @@ function validateCompletedResult(record, label, options = {}) {
       }
       if (
         typeof result.escalation !== "string" ||
-        !["profile", "context", "skill", "module", "host"].includes(result.escalation)
+        !["context", "skill", "module", "host"].includes(result.escalation)
       ) {
         throw new Error(`${label}.result.escalation is invalid`);
       }
