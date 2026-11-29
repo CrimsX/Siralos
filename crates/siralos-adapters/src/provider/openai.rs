@@ -42,7 +42,7 @@ use std::rc::Rc;
 pub struct OpenAiProvider {
     /// Redacted credential for openai.
     credential: HostCredential,
-    /// Model identifier (bounded, validated at `ProfileRecord` boundary).
+    /// Model identifier (bounded, validated at the `ProviderRoute` boundary).
     model: Rc<RefCell<String>>,
     /// Replay hooks for determinism recording.
     hooks: ReplayHooks,

@@ -198,14 +198,28 @@ export function validateRawRecordSet(
   return records;
 }
 
-/** Validate a post-freeze expectation document against the current corpus. */
-export function validateExpectationRecords(records, scenarios) {
+/**
+ * Validate a post-freeze expectation document against the current corpus.
+ *
+ * A retired scenario keeps its expectation record byte-identical (the
+ * reference bundle mirrors the frozen oracle: absence from the corpus is what
+ * the retirement binds, never deletion of the evidence), so a record whose id
+ * is retired is allowed and carries no live scenario to match against.
+ */
+export function validateExpectationRecords(records, scenarios, retiredIds = new Set()) {
   const scenarioById = new Map(scenarios.map((scenario) => [scenario.id, scenario]));
-  const allowedIds = new Set(scenarioById.keys());
-  return validateRawRecordSet(records, "post-freeze expectation", {
-    allowedIds,
-    scenarioById,
-  });
+  const allowedIds = new Set([...scenarioById.keys(), ...retiredIds]);
+  validateRawRecordSet(
+    records.filter((record) => !retiredIds.has(record.scenarioId)),
+    "post-freeze expectation",
+    { allowedIds, scenarioById },
+  );
+  validateRawRecordSet(
+    records.filter((record) => retiredIds.has(record.scenarioId)),
+    "post-freeze expectation",
+    { allowedIds },
+  );
+  return records;
 }
 
 /** Validate the manifest carried beside a historical freeze. */

@@ -1325,7 +1325,7 @@ fn run_interactive_tui_inner(
                                     })
                                 {
                                     let _ = sink.write_all(
-                                        b"profile reload request failed (details hidden)\n",
+                                        b"reload request failed (details hidden)\n",
                                     );
                                 }
                                 // A tool-approval verdict goes straight
@@ -1509,7 +1509,7 @@ fn run_interactive_tui_inner(
                 )
                 .map_err(|error| error.message),
                 None => Err(
-                    "profile snapshot is unavailable; reload before retrying"
+                    "configuration snapshot is unavailable; reload before retrying"
                         .to_owned(),
                 ),
             };
@@ -1626,7 +1626,7 @@ fn run_interactive_tui_inner(
                 // session. Public endpoints may still be probed without auth.
                 let credential = None;
                 let fetch_result = if cred_opt.is_some() {
-                    Err("credentialed model listing requires an approved profile; enter the model manually".to_owned())
+                    Err("credentialed model listing requires an approved provider route; enter the model manually".to_owned())
                 } else {
                     siralos_adapters::provider::HostProvider::fetch_models_for_provider(
                     provider_opt.as_deref(),

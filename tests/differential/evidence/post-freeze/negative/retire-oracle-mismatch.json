@@ -1,13 +1,14 @@
 {
-  "corpusVersion": 98,
-  "entriesSha256": "478f825233cb0331feb6dc6e4e4618524ee62909a132efddd04e958e91cef51b",
+  "corpusVersion": 100,
+  "entriesSha256": "7762aff00e1783a4f57fde6e20392313fa7081982f9e35478dc9466523012c76",
+  "schemaVersion": 1,
   "retirements": [
     {
       "candidateRecordSha256": "8813dfcd6a83f435a84bc082cb3fcab3735a0858c96b7b66a194c90612d204bb",
       "decision": "Retire the frozen record and delete its scenario file: the permission-only successor cli-session-set.permission-only carries the amended expectation. candidateRecordSha256 binds the superseded replacement body this retirement replaces; the exact pre-change candidate byte is not retained, so it is a record digest, not a captured run.",
       "oracleRecordSha256": "0000000000000000000000000000000000000000000000000000000000000000",
       "reason": "The frozen session transcript dispatches /sandbox and renders the backend status block. ADR 0043 slice (c) removed both, so the successor pins the unknown-command transcript and the shortened control vocabulary.",
-      "retiredIn": 98,
+      "retiredIn": 100,
       "scenarioId": "cli-session-set"
     },
     {
@@ -15,15 +16,143 @@
       "decision": "Retire the frozen record and delete its scenario file: the permission-only successor command-catalog-snapshot.permission-only carries the amended expectation. candidateRecordSha256 binds the superseded replacement body this retirement replaces; the exact pre-change candidate byte is not retained, so it is a record digest, not a captured run.",
       "oracleRecordSha256": "c7853d0899d356f9dc9cddf10752bb851465d7a2a79b676eb92949bbd5e34a37",
       "reason": "The frozen record pins a command catalog that lists /sandbox and its backend-status description. ADR 0043 slice (c) removed the command, so the successor pins the catalog without it.",
-      "retiredIn": 98,
+      "retiredIn": 100,
       "scenarioId": "command-catalog-snapshot"
+    },
+    {
+      "candidateRecordSha256": "168058191e6556ccf195fa81220517c6dd8df65ffe271d1ef4740356fdd28958",
+      "decision": "Retire the post-freeze expectation record and delete its scenario file: ADR 0045 S3.3 deleted the effective-policy machinery (the declared-profile state, the composition step, the effective policy, and its evidence), so the subject no longer exists in the product. Both digests bind the candidate-authored expectation record that authorised it.",
+      "oracleRecordSha256": "168058191e6556ccf195fa81220517c6dd8df65ffe271d1ef4740356fdd28958",
+      "reason": "With no workspace profile there is no declared state to compose and no effective policy to digest: the session composes session_host_rules directly. The successor subject workspace-document pins the closed key set instead.",
+      "retiredIn": 100,
+      "scenarioId": "composition-effective.absent"
+    },
+    {
+      "candidateRecordSha256": "2ec3bcd2a990e686dc66d22e6677824166baa861c948634bca5d63a88cf9ce49",
+      "decision": "Retire the post-freeze expectation record and delete its scenario file: ADR 0045 S3.3 deleted the effective-policy machinery (the declared-profile state, the composition step, the effective policy, and its evidence), so the subject no longer exists in the product. Both digests bind the candidate-authored expectation record that authorised it.",
+      "oracleRecordSha256": "2ec3bcd2a990e686dc66d22e6677824166baa861c948634bca5d63a88cf9ce49",
+      "reason": "With no workspace profile there is no declared state to compose and no effective policy to digest: the session composes session_host_rules directly. The successor subject workspace-document pins the closed key set instead.",
+      "retiredIn": 100,
+      "scenarioId": "composition-effective.invalid-ignored"
+    },
+    {
+      "candidateRecordSha256": "1d79301ac526312b67fe6a47b155c27747794c0e8614ae7762771433ab5c1d98",
+      "decision": "Retire the post-freeze expectation record and delete its scenario file: ADR 0045 S3.3 deleted the effective-policy machinery (the declared-profile state, the composition step, the effective policy, and its evidence), so the subject no longer exists in the product. Both digests bind the candidate-authored expectation record that authorised it.",
+      "oracleRecordSha256": "1d79301ac526312b67fe6a47b155c27747794c0e8614ae7762771433ab5c1d98",
+      "reason": "With no workspace profile there is no declared state to compose and no effective policy to digest: the session composes session_host_rules directly. The successor subject workspace-document pins the closed key set instead.",
+      "retiredIn": 100,
+      "scenarioId": "composition-effective.narrowed"
+    },
+    {
+      "candidateRecordSha256": "176de9bcb9ffea2762c779a0cbab86ae761fdcb5b88310322af4334dce933c47",
+      "decision": "Retire the post-freeze expectation record and delete its scenario file: ADR 0045 S3.3 deleted the effective-policy machinery (the declared-profile state, the composition step, the effective policy, and its evidence), so the subject no longer exists in the product. Both digests bind the candidate-authored expectation record that authorised it.",
+      "oracleRecordSha256": "176de9bcb9ffea2762c779a0cbab86ae761fdcb5b88310322af4334dce933c47",
+      "reason": "With no workspace profile there is no declared state to compose and no effective policy to digest: the session composes session_host_rules directly. The successor subject workspace-document pins the closed key set instead.",
+      "retiredIn": 100,
+      "scenarioId": "composition-effective.widening-ignored"
+    },
+    {
+      "candidateRecordSha256": "db4c90a9b552f8f3dbf00c1679b93f6f8bf0f1d6d0f98c179c88fe953afb88ba",
+      "decision": "Retire the post-freeze expectation record and delete its scenario file: ADR 0045 S3.3 deleted the profile activation-filter machinery (the activation outcome, the per-id gate, and its evidence), so the subject no longer exists in the product. Both digests bind the candidate-authored expectation record that authorised it.",
+      "oracleRecordSha256": "db4c90a9b552f8f3dbf00c1679b93f6f8bf0f1d6d0f98c179c88fe953afb88ba",
+      "reason": "Host authority already decides activation, and the profile filter it was gated on is gone with the [profile] table. The successor subject workspace-document pins the closed key set and the hard refusal instead.",
+      "retiredIn": 100,
+      "scenarioId": "composition-plugin-activation.host-authority"
+    },
+    {
+      "candidateRecordSha256": "bac06b995b4bf3cc2b56dbe2ca8e1c89673cd92eb141cb96b506d570322a6ee7",
+      "decision": "Retire the post-freeze expectation record and delete its scenario file: ADR 0045 S3.3 deleted the profile activation-filter machinery (the activation outcome, the per-id gate, and its evidence), so the subject no longer exists in the product. Both digests bind the candidate-authored expectation record that authorised it.",
+      "oracleRecordSha256": "bac06b995b4bf3cc2b56dbe2ca8e1c89673cd92eb141cb96b506d570322a6ee7",
+      "reason": "Host authority already decides activation, and the profile filter it was gated on is gone with the [profile] table. The successor subject workspace-document pins the closed key set and the hard refusal instead.",
+      "retiredIn": 100,
+      "scenarioId": "composition-plugin-activation.narrowed-allowed"
+    },
+    {
+      "candidateRecordSha256": "a14167a0bc36e9e14e2fd5065b7bef130306414f4ebabe6c5c52c4ab036d11e9",
+      "decision": "Retire the post-freeze expectation record and delete its scenario file: ADR 0045 S3.3 deleted the profile activation-filter machinery (the activation outcome, the per-id gate, and its evidence), so the subject no longer exists in the product. Both digests bind the candidate-authored expectation record that authorised it.",
+      "oracleRecordSha256": "a14167a0bc36e9e14e2fd5065b7bef130306414f4ebabe6c5c52c4ab036d11e9",
+      "reason": "Host authority already decides activation, and the profile filter it was gated on is gone with the [profile] table. The successor subject workspace-document pins the closed key set and the hard refusal instead.",
+      "retiredIn": 100,
+      "scenarioId": "composition-plugin-activation.narrowed-filtered"
+    },
+    {
+      "candidateRecordSha256": "5867ce6d8cfc682b7ddb0c58a21d2dc43ebdd89ff868521e66140052ad545a31",
+      "decision": "Retire the post-freeze expectation record and delete its scenario file: ADR 0045 S3.3 deleted the profile activation-filter machinery (the activation outcome, the per-id gate, and its evidence), so the subject no longer exists in the product. Both digests bind the candidate-authored expectation record that authorised it.",
+      "oracleRecordSha256": "5867ce6d8cfc682b7ddb0c58a21d2dc43ebdd89ff868521e66140052ad545a31",
+      "reason": "Host authority already decides activation, and the profile filter it was gated on is gone with the [profile] table. The successor subject workspace-document pins the closed key set and the hard refusal instead.",
+      "retiredIn": 100,
+      "scenarioId": "composition-plugin-activation.transparent"
+    },
+    {
+      "candidateRecordSha256": "68ad116c20d3b08d6bb26e59f1f9813d538d63bd19fd8a956a67a93f293d1215",
+      "decision": "Retire the post-freeze expectation record and delete its scenario file: ADR 0045 S3.3 deleted the profile module-selection machinery (the selection type, the intersection step, and its evidence), so the subject no longer exists in the product. Both digests bind the candidate-authored expectation record that authorised it.",
+      "oracleRecordSha256": "68ad116c20d3b08d6bb26e59f1f9813d538d63bd19fd8a956a67a93f293d1215",
+      "reason": "The module filter was a field of the retired [profile] table, so nothing selects modules through a profile any more; declarations live under [modules.<id>]. The successor subject workspace-document pins the closed key set instead.",
+      "retiredIn": 100,
+      "scenarioId": "composition-plugin-selection.empty"
+    },
+    {
+      "candidateRecordSha256": "ea9b0253638868ecb6308359ae4e116262cd52b257b3c177fb6aaf69ec7bc51c",
+      "decision": "Retire the post-freeze expectation record and delete its scenario file: ADR 0045 S3.3 deleted the profile module-selection machinery (the selection type, the intersection step, and its evidence), so the subject no longer exists in the product. Both digests bind the candidate-authored expectation record that authorised it.",
+      "oracleRecordSha256": "ea9b0253638868ecb6308359ae4e116262cd52b257b3c177fb6aaf69ec7bc51c",
+      "reason": "The module filter was a field of the retired [profile] table, so nothing selects modules through a profile any more; declarations live under [modules.<id>]. The successor subject workspace-document pins the closed key set instead.",
+      "retiredIn": 100,
+      "scenarioId": "composition-plugin-selection.narrowed"
+    },
+    {
+      "candidateRecordSha256": "6952edb1f53b5c6357c1462fe43fbabba9a34d8b4e089922f4b5821b5d7c0454",
+      "decision": "Retire the post-freeze expectation record and delete its scenario file: ADR 0045 S3.3 deleted the profile module-selection machinery (the selection type, the intersection step, and its evidence), so the subject no longer exists in the product. Both digests bind the candidate-authored expectation record that authorised it.",
+      "oracleRecordSha256": "6952edb1f53b5c6357c1462fe43fbabba9a34d8b4e089922f4b5821b5d7c0454",
+      "reason": "The module filter was a field of the retired [profile] table, so nothing selects modules through a profile any more; declarations live under [modules.<id>]. The successor subject workspace-document pins the closed key set instead.",
+      "retiredIn": 100,
+      "scenarioId": "composition-plugin-selection.unfiltered"
+    },
+    {
+      "candidateRecordSha256": "a99c5c79f23aa19f8ee58eacdb5e89e5cba3194ae09c0071dadcffa3adbbcc8e",
+      "decision": "Retire the post-freeze expectation record and delete its scenario file: ADR 0045 S3.3 deleted the profile module-selection machinery (the selection type, the intersection step, and its evidence), so the subject no longer exists in the product. Both digests bind the candidate-authored expectation record that authorised it.",
+      "oracleRecordSha256": "a99c5c79f23aa19f8ee58eacdb5e89e5cba3194ae09c0071dadcffa3adbbcc8e",
+      "reason": "The module filter was a field of the retired [profile] table, so nothing selects modules through a profile any more; declarations live under [modules.<id>]. The successor subject workspace-document pins the closed key set instead.",
+      "retiredIn": 100,
+      "scenarioId": "composition-plugin-selection.unknown-ids"
+    },
+    {
+      "candidateRecordSha256": "2b057ff1c1cd0363a21bb3b76826d6dae2841147f23f0aee3b3dd28ada0d6092",
+      "decision": "Retire the post-freeze expectation record and delete its scenario file: ADR 0045 S3.3 deleted the profile-resolution machinery (the profile record, its permission overlay, the resolution outcome, and the profile evidence), so the subject no longer exists in the product. Both digests bind the candidate-authored expectation record that authorised it.",
+      "oracleRecordSha256": "2b057ff1c1cd0363a21bb3b76826d6dae2841147f23f0aee3b3dd28ada0d6092",
+      "reason": "The workspace profile is retired: the [profile] table is refused whole and composition has no profile-resolution step left. The successor subject workspace-document pins the closed key set, the hard refusal, and the surviving top-level keys.",
+      "retiredIn": 100,
+      "scenarioId": "composition-profile.absent-default"
+    },
+    {
+      "candidateRecordSha256": "561f6b97234aa5e4bbe0e55f115418747d7046f7dd13977c28d0cbff09fc54f2",
+      "decision": "Retire the post-freeze expectation record and delete its scenario file: ADR 0045 S3.3 deleted the profile-resolution machinery (the profile record, its permission overlay, the resolution outcome, and the profile evidence), so the subject no longer exists in the product. Both digests bind the candidate-authored expectation record that authorised it.",
+      "oracleRecordSha256": "561f6b97234aa5e4bbe0e55f115418747d7046f7dd13977c28d0cbff09fc54f2",
+      "reason": "The workspace profile is retired: the [profile] table is refused whole and composition has no profile-resolution step left. The successor subject workspace-document pins the closed key set, the hard refusal, and the surviving top-level keys.",
+      "retiredIn": 100,
+      "scenarioId": "composition-profile.bounds-violated"
+    },
+    {
+      "candidateRecordSha256": "e0885ab66580b11ad2d595b55922d2706f7359c559f604a33960aa97c19aa56c",
+      "decision": "Retire the post-freeze expectation record and delete its scenario file: ADR 0045 S3.3 deleted the profile-resolution machinery (the profile record, its permission overlay, the resolution outcome, and the profile evidence), so the subject no longer exists in the product. Both digests bind the candidate-authored expectation record that authorised it.",
+      "oracleRecordSha256": "e0885ab66580b11ad2d595b55922d2706f7359c559f604a33960aa97c19aa56c",
+      "reason": "The workspace profile is retired: the [profile] table is refused whole and composition has no profile-resolution step left. The successor subject workspace-document pins the closed key set, the hard refusal, and the surviving top-level keys.",
+      "retiredIn": 100,
+      "scenarioId": "composition-profile.resolved"
+    },
+    {
+      "candidateRecordSha256": "97ba3ab747e9272e3619a4b8bc48b0b00bf7c89b632b40263c64f402f0c20e91",
+      "decision": "Retire the post-freeze expectation record and delete its scenario file: ADR 0045 S3.3 deleted the profile-resolution machinery (the profile record, its permission overlay, the resolution outcome, and the profile evidence), so the subject no longer exists in the product. Both digests bind the candidate-authored expectation record that authorised it.",
+      "oracleRecordSha256": "97ba3ab747e9272e3619a4b8bc48b0b00bf7c89b632b40263c64f402f0c20e91",
+      "reason": "The workspace profile is retired: the [profile] table is refused whole and composition has no profile-resolution step left. The successor subject workspace-document pins the closed key set, the hard refusal, and the surviving top-level keys.",
+      "retiredIn": 100,
+      "scenarioId": "composition-profile.widening-refused"
     },
     {
       "candidateRecordSha256": "c67e0dd06bf8665b5405cffc1fdc03e873f107834e64c9dbd16dabf03a085d13",
       "decision": "Retire the frozen godot record: scenario file deleted, harness runners removed, plugin dependency dropped. Owner directive 2026-10-10, ADR 0037 section 7 option A. Last executed candidate output bound by digest (v83 green run).",
       "oracleRecordSha256": "c67e0dd06bf8665b5405cffc1fdc03e873f107834e64c9dbd16dabf03a085d13",
       "reason": "The Godot module's differential subjects retire with the siralos-godot decoupling (owner directive 2026-10-10, ADR 0037 option A, executed). The frozen record stays byte-identical in oracle.json; execution and matching stop because the subject no longer exists.",
-      "retiredIn": 98,
+      "retiredIn": 100,
       "scenarioId": "godot-develop-plan.mixed-dependency-order"
     },
     {
@@ -31,7 +160,7 @@
       "decision": "Retire the frozen godot record: scenario file deleted, harness runners removed, plugin dependency dropped. Owner directive 2026-10-10, ADR 0037 section 7 option A. Last executed candidate output bound by digest (v83 green run).",
       "oracleRecordSha256": "66af6e249d62be8e166bb9c45d5b79e83afcccc8ba00c2fc8ea0d29d7b841481",
       "reason": "The Godot module's differential subjects retire with the siralos-godot decoupling (owner directive 2026-10-10, ADR 0037 option A, executed). The frozen record stays byte-identical in oracle.json; execution and matching stop because the subject no longer exists.",
-      "retiredIn": 98,
+      "retiredIn": 100,
       "scenarioId": "godot-develop-plan.native-only-unresolved-reference"
     },
     {
@@ -39,7 +168,7 @@
       "decision": "Retire the frozen godot record: scenario file deleted, harness runners removed, plugin dependency dropped. Owner directive 2026-10-10, ADR 0037 section 7 option A. Last executed candidate output bound by digest (v83 green run).",
       "oracleRecordSha256": "82eb8f7a4f95b5b2df71c3fae9f1a9868722ee6b4702adb153a2488fecff551a",
       "reason": "The Godot module's differential subjects retire with the siralos-godot decoupling (owner directive 2026-10-10, ADR 0037 option A, executed). The frozen record stays byte-identical in oracle.json; execution and matching stop because the subject no longer exists.",
-      "retiredIn": 98,
+      "retiredIn": 100,
       "scenarioId": "godot-develop-plan.none-empty-targets"
     },
     {
@@ -47,7 +176,7 @@
       "decision": "Retire the frozen godot record: scenario file deleted, harness runners removed, plugin dependency dropped. Owner directive 2026-10-10, ADR 0037 section 7 option A. Last executed candidate output bound by digest (v83 green run).",
       "oracleRecordSha256": "ea474029baa3a8622369cb4a698a14120cc1f9e39510d599c77c8f6cb37eb45e",
       "reason": "The Godot module's differential subjects retire with the siralos-godot decoupling (owner directive 2026-10-10, ADR 0037 option A, executed). The frozen record stays byte-identical in oracle.json; execution and matching stop because the subject no longer exists.",
-      "retiredIn": 98,
+      "retiredIn": 100,
       "scenarioId": "godot-develop-plan.script-only-path-order"
     },
     {
@@ -55,7 +184,7 @@
       "decision": "Retire the frozen godot record: scenario file deleted, harness runners removed, plugin dependency dropped. Owner directive 2026-10-10, ADR 0037 section 7 option A. Last executed candidate output bound by digest (v83 green run).",
       "oracleRecordSha256": "bc3aef0cb7ff18aab2e8ca2566040fe81d85b448ede8450171efe72268a3ac79",
       "reason": "The Godot module's differential subjects retire with the siralos-godot decoupling (owner directive 2026-10-10, ADR 0037 option A, executed). The frozen record stays byte-identical in oracle.json; execution and matching stop because the subject no longer exists.",
-      "retiredIn": 98,
+      "retiredIn": 100,
       "scenarioId": "godot-diagnostics.execute-fails-unknown-handle"
     },
     {
@@ -63,7 +192,7 @@
       "decision": "Retire the frozen godot record: scenario file deleted, harness runners removed, plugin dependency dropped. Owner directive 2026-10-10, ADR 0037 section 7 option A. Last executed candidate output bound by digest (v83 green run).",
       "oracleRecordSha256": "ccd3bebb51f05170aff3dcffcc4805b8db19585c244053febd6e90f388c957e1",
       "reason": "The Godot module's differential subjects retire with the siralos-godot decoupling (owner directive 2026-10-10, ADR 0037 option A, executed). The frozen record stays byte-identical in oracle.json; execution and matching stop because the subject no longer exists.",
-      "retiredIn": 98,
+      "retiredIn": 100,
       "scenarioId": "godot-diagnostics.prepare-cancelled"
     },
     {
@@ -71,7 +200,7 @@
       "decision": "Retire the frozen godot record: scenario file deleted, harness runners removed, plugin dependency dropped. Owner directive 2026-10-10, ADR 0037 section 7 option A. Last executed candidate output bound by digest (v83 green run).",
       "oracleRecordSha256": "fcd0edbb1f44dee5b5c5dd7cd5ec01548c7dab67d7610f3aee2f7c45b608e212",
       "reason": "The Godot module's differential subjects retire with the siralos-godot decoupling (owner directive 2026-10-10, ADR 0037 option A, executed). The frozen record stays byte-identical in oracle.json; execution and matching stop because the subject no longer exists.",
-      "retiredIn": 98,
+      "retiredIn": 100,
       "scenarioId": "godot-diagnostics.prepare-refuses"
     },
     {
@@ -79,7 +208,7 @@
       "decision": "Retire the frozen godot record: scenario file deleted, harness runners removed, plugin dependency dropped. Owner directive 2026-10-10, ADR 0037 section 7 option A. Last executed candidate output bound by digest (v83 green run).",
       "oracleRecordSha256": "55da2bcaa4b0732e8ee9d120e1bd1f7db0d3ae401e13c5c6345462279e32ac9a",
       "reason": "The Godot module's differential subjects retire with the siralos-godot decoupling (owner directive 2026-10-10, ADR 0037 option A, executed). The frozen record stays byte-identical in oracle.json; execution and matching stop because the subject no longer exists.",
-      "retiredIn": 98,
+      "retiredIn": 100,
       "scenarioId": "godot-diagnostics.status-untrusted"
     },
     {
@@ -87,7 +216,7 @@
       "decision": "Retire the frozen godot record: scenario file deleted, harness runners removed, plugin dependency dropped. Owner directive 2026-10-10, ADR 0037 section 7 option A. Last executed candidate output bound by digest (v83 green run).",
       "oracleRecordSha256": "2d9df01c25a0422245d090536240c5c9fb3a1f5958a85af915b7292d156283aa",
       "reason": "The Godot module's differential subjects retire with the siralos-godot decoupling (owner directive 2026-10-10, ADR 0037 option A, executed). The frozen record stays byte-identical in oracle.json; execution and matching stop because the subject no longer exists.",
-      "retiredIn": 98,
+      "retiredIn": 100,
       "scenarioId": "godot-discovery.config-invalid-installation"
     },
     {
@@ -95,7 +224,7 @@
       "decision": "Retire the frozen godot record: scenario file deleted, harness runners removed, plugin dependency dropped. Owner directive 2026-10-10, ADR 0037 section 7 option A. Last executed candidate output bound by digest (v83 green run).",
       "oracleRecordSha256": "8d99cb779bb90eda25ca027b2f72ed6d6904fad20b52e08c83fc340d71ffdfc0",
       "reason": "The Godot module's differential subjects retire with the siralos-godot decoupling (owner directive 2026-10-10, ADR 0037 option A, executed). The frozen record stays byte-identical in oracle.json; execution and matching stop because the subject no longer exists.",
-      "retiredIn": 98,
+      "retiredIn": 100,
       "scenarioId": "godot-discovery.path-scan-no-candidates"
     },
     {
@@ -103,7 +232,7 @@
       "decision": "Retire the frozen godot record: scenario file deleted, harness runners removed, plugin dependency dropped. Owner directive 2026-10-10, ADR 0037 section 7 option A. Last executed candidate output bound by digest (v83 green run).",
       "oracleRecordSha256": "bfda2e93ef259b74b0e22b3166da28c85a46c0339919b424d54698b5adacc85a",
       "reason": "The Godot module's differential subjects retire with the siralos-godot decoupling (owner directive 2026-10-10, ADR 0037 option A, executed). The frozen record stays byte-identical in oracle.json; execution and matching stop because the subject no longer exists.",
-      "retiredIn": 98,
+      "retiredIn": 100,
       "scenarioId": "godot-discovery.select-config-active-missing"
     },
     {
@@ -111,7 +240,7 @@
       "decision": "Retire the frozen godot record: scenario file deleted, harness runners removed, plugin dependency dropped. Owner directive 2026-10-10, ADR 0037 section 7 option A. Last executed candidate output bound by digest (v83 green run).",
       "oracleRecordSha256": "0076088ea493d6dfbf65307f2095f2f457b0f97ee2a477011b7a0c27adb3345b",
       "reason": "The Godot module's differential subjects retire with the siralos-godot decoupling (owner directive 2026-10-10, ADR 0037 option A, executed). The frozen record stays byte-identical in oracle.json; execution and matching stop because the subject no longer exists.",
-      "retiredIn": 98,
+      "retiredIn": 100,
       "scenarioId": "godot-discovery.select-explicit-path-missing"
     },
     {
@@ -119,7 +248,7 @@
       "decision": "Retire the frozen godot record: scenario file deleted, harness runners removed, plugin dependency dropped. Owner directive 2026-10-10, ADR 0037 section 7 option A. Last executed candidate output bound by digest (v83 green run).",
       "oracleRecordSha256": "03d9d3ea1a02209eec8ea39ae97664c9daba40d4636a991b577c1394e072ae75",
       "reason": "The Godot module's differential subjects retire with the siralos-godot decoupling (owner directive 2026-10-10, ADR 0037 option A, executed). The frozen record stays byte-identical in oracle.json; execution and matching stop because the subject no longer exists.",
-      "retiredIn": 98,
+      "retiredIn": 100,
       "scenarioId": "godot-knowledge.lookup-unavailable"
     },
     {
@@ -127,7 +256,7 @@
       "decision": "Retire the frozen godot record: scenario file deleted, harness runners removed, plugin dependency dropped. Owner directive 2026-10-10, ADR 0037 section 7 option A. Last executed candidate output bound by digest (v83 green run).",
       "oracleRecordSha256": "d66fa8598b61d6b71c900441435acdecb19dde8a5586676ee681ba6c9f7bac1a",
       "reason": "The Godot module's differential subjects retire with the siralos-godot decoupling (owner directive 2026-10-10, ADR 0037 option A, executed). The frozen record stays byte-identical in oracle.json; execution and matching stop because the subject no longer exists.",
-      "retiredIn": 98,
+      "retiredIn": 100,
       "scenarioId": "godot-knowledge.refresh-cancelled"
     },
     {
@@ -135,7 +264,7 @@
       "decision": "Retire the frozen godot record: scenario file deleted, harness runners removed, plugin dependency dropped. Owner directive 2026-10-10, ADR 0037 section 7 option A. Last executed candidate output bound by digest (v83 green run).",
       "oracleRecordSha256": "afbd1d129b19fdf9c1b3dc1b3a0eb2539c326d5f37b4c2c766186a30fe4182a3",
       "reason": "The Godot module's differential subjects retire with the siralos-godot decoupling (owner directive 2026-10-10, ADR 0037 option A, executed). The frozen record stays byte-identical in oracle.json; execution and matching stop because the subject no longer exists.",
-      "retiredIn": 98,
+      "retiredIn": 100,
       "scenarioId": "godot-knowledge.search-invalid-query"
     },
     {
@@ -143,7 +272,7 @@
       "decision": "Retire the frozen godot record: scenario file deleted, harness runners removed, plugin dependency dropped. Owner directive 2026-10-10, ADR 0037 section 7 option A. Last executed candidate output bound by digest (v83 green run).",
       "oracleRecordSha256": "a80a4e984512d306d78d776e061068ddc6b3a51cd0f3f4290250a88e42855742",
       "reason": "The Godot module's differential subjects retire with the siralos-godot decoupling (owner directive 2026-10-10, ADR 0037 option A, executed). The frozen record stays byte-identical in oracle.json; execution and matching stop because the subject no longer exists.",
-      "retiredIn": 98,
+      "retiredIn": 100,
       "scenarioId": "godot-knowledge.search-unavailable"
     },
     {
@@ -151,7 +280,7 @@
       "decision": "Retire the frozen godot record: scenario file deleted, harness runners removed, plugin dependency dropped. Owner directive 2026-10-10, ADR 0037 section 7 option A. Last executed candidate output bound by digest (v83 green run).",
       "oracleRecordSha256": "fbf0c1c1c902c8bb925a3c4e07caedc728c99ee659c14f0407ebb45cd15f55b4",
       "reason": "The Godot module's differential subjects retire with the siralos-godot decoupling (owner directive 2026-10-10, ADR 0037 option A, executed). The frozen record stays byte-identical in oracle.json; execution and matching stop because the subject no longer exists.",
-      "retiredIn": 98,
+      "retiredIn": 100,
       "scenarioId": "godot-knowledge.status-unavailable"
     },
     {
@@ -159,7 +288,7 @@
       "decision": "Retire the frozen godot record: scenario file deleted, harness runners removed, plugin dependency dropped. Owner directive 2026-10-10, ADR 0037 section 7 option A. Last executed candidate output bound by digest (v83 green run).",
       "oracleRecordSha256": "2ee15cf12533dab7041643c00381c00b1305d2d31b33408b17452de7bacf5ee1",
       "reason": "The Godot module's differential subjects retire with the siralos-godot decoupling (owner directive 2026-10-10, ADR 0037 option A, executed). The frozen record stays byte-identical in oracle.json; execution and matching stop because the subject no longer exists.",
-      "retiredIn": 98,
+      "retiredIn": 100,
       "scenarioId": "godot-lsp.prepare-cancelled"
     },
     {
@@ -167,7 +296,7 @@
       "decision": "Retire the frozen godot record: scenario file deleted, harness runners removed, plugin dependency dropped. Owner directive 2026-10-10, ADR 0037 section 7 option A. Last executed candidate output bound by digest (v83 green run).",
       "oracleRecordSha256": "a9793960e61eee7b6bafb16473b0766e62277f6dff2079f4296c7a06a1b40f4f",
       "reason": "The Godot module's differential subjects retire with the siralos-godot decoupling (owner directive 2026-10-10, ADR 0037 option A, executed). The frozen record stays byte-identical in oracle.json; execution and matching stop because the subject no longer exists.",
-      "retiredIn": 98,
+      "retiredIn": 100,
       "scenarioId": "godot-lsp.prepare-refuses"
     },
     {
@@ -175,7 +304,7 @@
       "decision": "Retire the frozen godot record: scenario file deleted, harness runners removed, plugin dependency dropped. Owner directive 2026-10-10, ADR 0037 section 7 option A. Last executed candidate output bound by digest (v83 green run).",
       "oracleRecordSha256": "b9fd55380756f2c20ab4b6f5fdec41e5f5c2b8abcab7c43d830bdb5324b9b968",
       "reason": "The Godot module's differential subjects retire with the siralos-godot decoupling (owner directive 2026-10-10, ADR 0037 option A, executed). The frozen record stays byte-identical in oracle.json; execution and matching stop because the subject no longer exists.",
-      "retiredIn": 98,
+      "retiredIn": 100,
       "scenarioId": "godot-lsp.status-empty"
     },
     {
@@ -183,7 +312,7 @@
       "decision": "Retire the frozen godot record: scenario file deleted, harness runners removed, plugin dependency dropped. Owner directive 2026-10-10, ADR 0037 section 7 option A. Last executed candidate output bound by digest (v83 green run).",
       "oracleRecordSha256": "54f1eaddfc28081f4233c749c666986a5c50a44b533e75957bcae9045fc25dd9",
       "reason": "The Godot module's differential subjects retire with the siralos-godot decoupling (owner directive 2026-10-10, ADR 0037 option A, executed). The frozen record stays byte-identical in oracle.json; execution and matching stop because the subject no longer exists.",
-      "retiredIn": 98,
+      "retiredIn": 100,
       "scenarioId": "godot-lsp.support-unavailable"
     },
     {
@@ -191,7 +320,7 @@
       "decision": "Retire the frozen godot record: scenario file deleted, harness runners removed, plugin dependency dropped. Owner directive 2026-10-10, ADR 0037 section 7 option A. Last executed candidate output bound by digest (v83 green run).",
       "oracleRecordSha256": "db1aa62a34ad8b5523db143f2722778dbaee95622aadc384489d2f187ff57eb1",
       "reason": "The Godot module's differential subjects retire with the siralos-godot decoupling (owner directive 2026-10-10, ADR 0037 option A, executed). The frozen record stays byte-identical in oracle.json; execution and matching stop because the subject no longer exists.",
-      "retiredIn": 98,
+      "retiredIn": 100,
       "scenarioId": "godot-mutation-prepare.add-node-expectations"
     },
     {
@@ -199,7 +328,7 @@
       "decision": "Retire the frozen godot record: scenario file deleted, harness runners removed, plugin dependency dropped. Owner directive 2026-10-10, ADR 0037 section 7 option A. Last executed candidate output bound by digest (v83 green run).",
       "oracleRecordSha256": "2e815b2f94718c958db538650151000d704b7abaf558ef0cbf873c7559d2d468",
       "reason": "The Godot module's differential subjects retire with the siralos-godot decoupling (owner directive 2026-10-10, ADR 0037 option A, executed). The frozen record stays byte-identical in oracle.json; execution and matching stop because the subject no longer exists.",
-      "retiredIn": 98,
+      "retiredIn": 100,
       "scenarioId": "godot-mutation-prepare.invalid-node-path-error"
     },
     {
@@ -207,7 +336,7 @@
       "decision": "Retire the frozen godot record: scenario file deleted, harness runners removed, plugin dependency dropped. Owner directive 2026-10-10, ADR 0037 section 7 option A. Last executed candidate output bound by digest (v83 green run).",
       "oracleRecordSha256": "0ad3d2fdb7a79d5413256c7880725a2f175980d1457ad18a5036006363d9973b",
       "reason": "The Godot module's differential subjects retire with the siralos-godot decoupling (owner directive 2026-10-10, ADR 0037 option A, executed). The frozen record stays byte-identical in oracle.json; execution and matching stop because the subject no longer exists.",
-      "retiredIn": 98,
+      "retiredIn": 100,
       "scenarioId": "godot-mutation-prepare.resource-root-reference"
     },
     {
@@ -215,7 +344,7 @@
       "decision": "Retire the frozen godot record: scenario file deleted, harness runners removed, plugin dependency dropped. Owner directive 2026-10-10, ADR 0037 section 7 option A. Last executed candidate output bound by digest (v83 green run).",
       "oracleRecordSha256": "b40624549cd6e5216c5856a72d12128fe715fb74a9d78e12afd2fb70ccb26fdf",
       "reason": "The Godot module's differential subjects retire with the siralos-godot decoupling (owner directive 2026-10-10, ADR 0037 option A, executed). The frozen record stays byte-identical in oracle.json; execution and matching stop because the subject no longer exists.",
-      "retiredIn": 98,
+      "retiredIn": 100,
       "scenarioId": "godot-mutation-prepare.scene-property-fingerprint"
     },
     {
@@ -223,7 +352,7 @@
       "decision": "Retire the frozen godot record: scenario file deleted, harness runners removed, plugin dependency dropped. Owner directive 2026-10-10, ADR 0037 section 7 option A. Last executed candidate output bound by digest (v83 green run).",
       "oracleRecordSha256": "9df9b69d5c5fea661bf21bba4bd067c05a14bb5517680e789f95a0f51c2a8705",
       "reason": "The Godot module's differential subjects retire with the siralos-godot decoupling (owner directive 2026-10-10, ADR 0037 option A, executed). The frozen record stays byte-identical in oracle.json; execution and matching stop because the subject no longer exists.",
-      "retiredIn": 98,
+      "retiredIn": 100,
       "scenarioId": "godot-review-context.autoload-runtime-gap-partial"
     },
     {
@@ -231,7 +360,7 @@
       "decision": "Retire the frozen godot record: scenario file deleted, harness runners removed, plugin dependency dropped. Owner directive 2026-10-10, ADR 0037 section 7 option A. Last executed candidate output bound by digest (v83 green run).",
       "oracleRecordSha256": "f93b9bde0a4c147507a5eeb9ff7f9540bbd41ff557a8b527cf349af1b48bb499",
       "reason": "The Godot module's differential subjects retire with the siralos-godot decoupling (owner directive 2026-10-10, ADR 0037 option A, executed). The frozen record stays byte-identical in oracle.json; execution and matching stop because the subject no longer exists.",
-      "retiredIn": 98,
+      "retiredIn": 100,
       "scenarioId": "godot-review-context.depth-bound-bounded"
     },
     {
@@ -239,7 +368,7 @@
       "decision": "Retire the frozen godot record: scenario file deleted, harness runners removed, plugin dependency dropped. Owner directive 2026-10-10, ADR 0037 section 7 option A. Last executed candidate output bound by digest (v83 green run).",
       "oracleRecordSha256": "c976f36fd2f4375185253b663ce5eabb71424630835358dc9ea9f5db872f196e",
       "reason": "The Godot module's differential subjects retire with the siralos-godot decoupling (owner directive 2026-10-10, ADR 0037 option A, executed). The frozen record stays byte-identical in oracle.json; execution and matching stop because the subject no longer exists.",
-      "retiredIn": 98,
+      "retiredIn": 100,
       "scenarioId": "godot-review-context.stale-excluded-partial"
     },
     {
@@ -247,7 +376,7 @@
       "decision": "Retire the frozen godot record: scenario file deleted, harness runners removed, plugin dependency dropped. Owner directive 2026-10-10, ADR 0037 section 7 option A. Last executed candidate output bound by digest (v83 green run).",
       "oracleRecordSha256": "c83930fe2df4295ce8a56d7bebfb9eec7ac16e97145a8080ca609923b36ec4c3",
       "reason": "The Godot module's differential subjects retire with the siralos-godot decoupling (owner directive 2026-10-10, ADR 0037 option A, executed). The frozen record stays byte-identical in oracle.json; execution and matching stop because the subject no longer exists.",
-      "retiredIn": 98,
+      "retiredIn": 100,
       "scenarioId": "godot-review-context.verified-graph-complete"
     },
     {
@@ -255,7 +384,7 @@
       "decision": "Retire the frozen godot record: scenario file deleted, harness runners removed, plugin dependency dropped. Owner directive 2026-10-10, ADR 0037 section 7 option A. Last executed candidate output bound by digest (v83 green run).",
       "oracleRecordSha256": "4a8d0693190ff7c2388832ba48925055e39c19815ff51234943984038ff76c19",
       "reason": "The Godot module's differential subjects retire with the siralos-godot decoupling (owner directive 2026-10-10, ADR 0037 option A, executed). The frozen record stays byte-identical in oracle.json; execution and matching stop because the subject no longer exists.",
-      "retiredIn": 98,
+      "retiredIn": 100,
       "scenarioId": "godot-scene-resolve.complete-scene"
     },
     {
@@ -263,7 +392,7 @@
       "decision": "Retire the frozen godot record: scenario file deleted, harness runners removed, plugin dependency dropped. Owner directive 2026-10-10, ADR 0037 section 7 option A. Last executed candidate output bound by digest (v83 green run).",
       "oracleRecordSha256": "a2e46aafcf446b474dfd94e666d7ba245466d4d9e982b2779b6e8d512db856fe",
       "reason": "The Godot module's differential subjects retire with the siralos-godot decoupling (owner directive 2026-10-10, ADR 0037 option A, executed). The frozen record stays byte-identical in oracle.json; execution and matching stop because the subject no longer exists.",
-      "retiredIn": 98,
+      "retiredIn": 100,
       "scenarioId": "godot-scene-resolve.null-tres-is-missing"
     },
     {
@@ -271,7 +400,7 @@
       "decision": "Retire the frozen godot record: scenario file deleted, harness runners removed, plugin dependency dropped. Owner directive 2026-10-10, ADR 0037 section 7 option A. Last executed candidate output bound by digest (v83 green run).",
       "oracleRecordSha256": "430b53a5e7f94790342a093060cd90a48e53b10741a0be096fa1d095000b4963",
       "reason": "The Godot module's differential subjects retire with the siralos-godot decoupling (owner directive 2026-10-10, ADR 0037 option A, executed). The frozen record stays byte-identical in oracle.json; execution and matching stop because the subject no longer exists.",
-      "retiredIn": 98,
+      "retiredIn": 100,
       "scenarioId": "godot-scene-resolve.tres-precedence"
     },
     {
@@ -279,7 +408,7 @@
       "decision": "Retire the frozen godot record: scenario file deleted, harness runners removed, plugin dependency dropped. Owner directive 2026-10-10, ADR 0037 section 7 option A. Last executed candidate output bound by digest (v83 green run).",
       "oracleRecordSha256": "edc5c48ac8152332dd32a469bfab655700143519fba8043659bf22980255d19f",
       "reason": "The Godot module's differential subjects retire with the siralos-godot decoupling (owner directive 2026-10-10, ADR 0037 option A, executed). The frozen record stays byte-identical in oracle.json; execution and matching stop because the subject no longer exists.",
-      "retiredIn": 98,
+      "retiredIn": 100,
       "scenarioId": "godot-scene-resolve.typed-resource-under-tscn"
     },
     {
@@ -287,7 +416,7 @@
       "decision": "Retire the frozen godot record: scenario file deleted, harness runners removed, plugin dependency dropped. Owner directive 2026-10-10, ADR 0037 section 7 option A. Last executed candidate output bound by digest (v83 green run).",
       "oracleRecordSha256": "72f0b5ec44e460692bc38c64653d9776943ed40a8517d87c2125c4fbf8993b14",
       "reason": "The Godot module's differential subjects retire with the siralos-godot decoupling (owner directive 2026-10-10, ADR 0037 option A, executed). The frozen record stays byte-identical in oracle.json; execution and matching stop because the subject no longer exists.",
-      "retiredIn": 98,
+      "retiredIn": 100,
       "scenarioId": "godot-scene-resolve.unknown-keys-ignored"
     },
     {
@@ -295,7 +424,7 @@
       "decision": "Retire the frozen knowledge-revisions records: both scenario files and the knowledge-only harness runner are removed. Owner directive 2026-11-24, ADR 0037 section 7 option A. Last executed v93 candidate output bound by digest.",
       "oracleRecordSha256": "2d9d3234fc4c0a47d4ffe994bc879c48f104a2ac5dab0a33dc99993681421f2a",
       "reason": "The knowledge-revisions replay subject retires with the knowledge module. The frozen records stay byte-identical in oracle.json; execution and matching stop because the subject no longer exists.",
-      "retiredIn": 98,
+      "retiredIn": 100,
       "scenarioId": "knowledge-revisions-state"
     },
     {
@@ -303,7 +432,7 @@
       "decision": "Retire the frozen knowledge-revisions records: both scenario files and the knowledge-only harness runner are removed. Owner directive 2026-11-24, ADR 0037 section 7 option A. Last executed v93 candidate output bound by digest.",
       "oracleRecordSha256": "198ba5ab6df16c8f356c6f3560dc947f2332ee4251ce5169d1337eb73f6e2b34",
       "reason": "The knowledge-revisions replay subject retires with the knowledge module. The frozen records stay byte-identical in oracle.json; execution and matching stop because the subject no longer exists.",
-      "retiredIn": 98,
+      "retiredIn": 100,
       "scenarioId": "knowledge-seeding"
     },
     {
@@ -311,7 +440,7 @@
       "decision": "Retire the frozen preset table and delete its scenario file: the fixed-posture successor security-permissions-matrix.fixed-posture carries the surviving cases. candidateRecordSha256 binds the last executed v97 candidate output, which equalled the frozen record.",
       "oracleRecordSha256": "876bc7eacc89a2c8dfa76058493cf23936bf7be11305ded72ac359e0d18a2aba",
       "reason": "Eight of the ten frozen cases measured the seven built-in sandbox profiles ADR 0045 deleted, including the whole policy table; the matrix no longer has a profile table to pin.",
-      "retiredIn": 98,
+      "retiredIn": 100,
       "scenarioId": "security-permissions-matrix"
     },
     {
@@ -319,9 +448,8 @@
       "decision": "Retire the frozen record and delete its scenario file: the permission-only successor user-config-matrix.permission-only carries the amended expectation. candidateRecordSha256 binds the superseded replacement body this retirement replaces; the exact pre-change candidate byte is not retained, so it is a record digest, not a captured run.",
       "oracleRecordSha256": "d88458bdd5519c6b9d8d7a550705804261dee150322ab9e86d47ac40829bb38c",
       "reason": "The frozen record pins config.sandbox.backend (auto / anthropic-runtime). ADR 0043 slice (c) deleted the backend selection, so the key is refused through the existing unknown-field path and the successor pins that refusal.",
-      "retiredIn": 98,
+      "retiredIn": 100,
       "scenarioId": "user-config-matrix"
     }
-  ],
-  "schemaVersion": 1
+  ]
 }

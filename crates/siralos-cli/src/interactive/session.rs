@@ -6,20 +6,19 @@ use super::apply_declared_modules;
 use super::{
     ApplicationProjectionConfig, BTreeMap, BashTool, ComposedSkills,
     ConfigurationError, ContextCapacity, ContextClaimDecision, ContextPolicy,
-    DEFAULT_REVIEW_PROVIDER_ID, EditTool, EffectiveRunPolicy, FlushError,
-    FlushOutcome, HostCredential, HostProvider, InteractiveError,
-    InteractiveOptions, ModuleHost, ModuleLifecycle, ModuleManifest,
-    PermissionPolicy, PermissionRule, PolicyRule, ProjectionService, Rc,
-    ReadTool, RecordedReplayProvider, ReplayStoreLoadError,
-    RetainingReplayRecorder, SCOPED_SYSTEM_INSTRUCTIONS,
-    SIRALOS_SYSTEM_INSTRUCTIONS, SKILL_CATALOG_SEGMENT_ID, SegmentInput,
-    SessionProvider, SessionReadScope, SiralosApplication, Stability,
-    ToolLoopEvent, ToolRegistry, UiFeedInputs, WorkspaceDocumentLoad,
-    WorkspaceListTool, WorkspaceSearchTool, WriteTool, apply_reloaded_config,
-    compose_skill_turn_segment, compose_skills_segment,
-    declare_and_compose_document, effective_profile_identity,
-    effective_profile_protocol, evaluate_context_claim, load_replay_store,
-    load_sourced_user_specs, load_user_configuration, load_workspace_document,
+    DEFAULT_REVIEW_PROVIDER_ID, EditTool, FlushError, FlushOutcome,
+    HostCredential, HostProvider, InteractiveError, InteractiveOptions,
+    ModuleHost, ModuleLifecycle, ModuleManifest, PermissionPolicy,
+    PermissionRule, PolicyRule, ProjectionService, Rc, ReadTool,
+    RecordedReplayProvider, ReplayStoreLoadError, RetainingReplayRecorder,
+    SCOPED_SYSTEM_INSTRUCTIONS, SIRALOS_SYSTEM_INSTRUCTIONS,
+    SKILL_CATALOG_SEGMENT_ID, SegmentInput, SessionProvider, SessionReadScope,
+    SiralosApplication, Stability, ToolLoopEvent, ToolRegistry, UiFeedInputs,
+    WorkspaceDocumentLoad, WorkspaceListTool, WorkspaceSearchTool, WriteTool,
+    apply_reloaded_config, compose_skill_turn_segment, compose_skills_segment,
+    effective_profile_identity, effective_profile_protocol,
+    evaluate_context_claim, load_replay_store, load_sourced_user_specs,
+    load_user_configuration, load_workspace_document,
     load_workspace_document_snapshot, module_ui_state, non_live_state_digest,
     redact_skill_text, redacted_credential_display,
     reload_config_is_revalidated, reload_report_from, render_context_segment,
@@ -298,9 +297,6 @@ pub(crate) struct SessionComposition<'a> {
     pub(super) hostless: BTreeMap<String, ModuleLifecycle>,
     /// Loaded module manifests by module id.
     pub(super) manifests: BTreeMap<String, ModuleManifest>,
-    /// Effective Host policy captured at composition. `/rebuild` reuses it
-    /// for advisory lock verification; it never re-applies `[profile]`.
-    pub(super) effective_policy: EffectiveRunPolicy,
     /// The workspace document's context control, if any (S3.2: it applies
     /// whenever the document validates, not only when a profile applied).
     pub(super) context_control: Option<ContextPolicy>,
@@ -420,7 +416,7 @@ impl crate::session_worker::WorkerSession for SessionComposition<'_> {
     fn send_prompt(&mut self, prompt: &str) -> Result<(), String> {
         if self.authority_revoked {
             return Err(
-                "session authority was revoked by profile reload; restart required"
+                "session authority was revoked by reload; restart required"
                     .to_owned(),
             );
         }
@@ -432,7 +428,7 @@ impl crate::session_worker::WorkerSession for SessionComposition<'_> {
     fn invoke_skill(&mut self, name: &str, task: &str) -> Result<(), String> {
         if self.authority_revoked {
             return Err(
-                "session authority was revoked by profile reload; restart required"
+                "session authority was revoked by reload; restart required"
                     .to_owned(),
             );
         }
@@ -479,7 +475,7 @@ impl crate::session_worker::WorkerSession for SessionComposition<'_> {
         // so `/permissions` leaves this session intact instead of stopping it.
         if matches!(self.live_provider, SessionProvider::Replay(_)) {
             return Some(
-                "permissions: not applied: this approved replay profile cannot start a Read-only scoped session; the current session is unchanged and /context still answers"
+                "permissions: not applied: this approved replay route cannot start a Read-only scoped session; the current session is unchanged and /context still answers"
                     .to_owned(),
             );
         }
@@ -556,7 +552,7 @@ impl crate::session_worker::WorkerSession for SessionComposition<'_> {
     fn set_model(&mut self, model: &str) -> Result<(), String> {
         if self.authority_revoked {
             return Err(
-                "session authority was revoked by profile reload; restart required"
+                "session authority was revoked by reload; restart required"
                     .to_owned(),
             );
         }
@@ -583,7 +579,7 @@ impl crate::session_worker::WorkerSession for SessionComposition<'_> {
     ) -> Result<Vec<String>, String> {
         if self.authority_revoked {
             return Err(
-                "session authority was revoked by profile reload; restart required"
+                "session authority was revoked by reload; restart required"
                     .to_owned(),
             );
         }
@@ -597,7 +593,7 @@ impl crate::session_worker::WorkerSession for SessionComposition<'_> {
     fn rebuild(&mut self) -> Result<String, String> {
         if self.authority_revoked {
             return Err(
-                "session authority was revoked by profile reload; restart required"
+                "session authority was revoked by reload; restart required"
                     .to_owned(),
             );
         }
@@ -608,19 +604,16 @@ impl crate::session_worker::WorkerSession for SessionComposition<'_> {
             );
         }
         // The registry and the hosts live here, so the mutation does too
-        // (decision 168 R4). `[profile]` is deliberately not re-read:
-        // `/rebuild` applies module declarations only.
+        // (decision 168 R4). The workspace document is deliberately not
+        // re-read: `/rebuild` applies module declarations only.
         let outcome = apply_declared_modules(
             &self.workspace_root,
             &mut self.hosts,
             &mut self.hostless,
             &mut self.manifests,
         );
-        let lock_decision = verify_session_lock(
-            &self.workspace_root,
-            &self.effective_policy,
-            &outcome.records,
-        );
+        let lock_decision =
+            verify_session_lock(&self.workspace_root, &outcome.records);
         let mut report = outcome.render();
         if let Some(reason) = &lock_decision.reason {
             report.push_str(&format!("lock: {reason}\n"));
@@ -727,9 +720,7 @@ impl crate::session_worker::WorkerSession for SessionComposition<'_> {
                 model: None,
                 endpoint: None,
                 protocol: "revoked".to_owned(),
-                effective_profile_identity: effective_profile_identity(
-                    &self.effective_policy,
-                ),
+                effective_profile_identity: effective_profile_identity(),
                 credential_display: None,
                 credential_resolved: false,
                 live_model_switchable: false,
@@ -737,8 +728,8 @@ impl crate::session_worker::WorkerSession for SessionComposition<'_> {
                 startup_notices: Vec::new(),
             };
         }
-        // The same recipe the TUI entry used before the session moved here: the
-        // display name wins when the profile declares one, and the context
+        // The same recipe the TUI entry used before the session moved here: a
+        // declared model display name wins over the raw id, and the context
         // metrics feed the usage segment.
         let redact_value = |value: &str| {
             let bounded = safe_report_text(value, 256);
@@ -793,9 +784,7 @@ impl crate::session_worker::WorkerSession for SessionComposition<'_> {
             model,
             endpoint,
             protocol,
-            effective_profile_identity: effective_profile_identity(
-                &self.effective_policy,
-            ),
+            effective_profile_identity: effective_profile_identity(),
             credential_display: self
                 .applied_credential_raw
                 .as_deref()
@@ -818,7 +807,7 @@ impl crate::session_worker::WorkerSession for SessionComposition<'_> {
     fn reload(&mut self) -> Result<String, String> {
         if self.authority_revoked {
             return Err(
-                "session authority was revoked by profile reload; restart required"
+                "session authority was revoked by reload; restart required"
                     .to_owned(),
             );
         }
@@ -912,7 +901,7 @@ impl crate::session_worker::WorkerSession for SessionComposition<'_> {
             || non_live_changed;
         if non_live_changed {
             report.push_str(
-                "restart required: non-live profile state changed\n",
+                "restart required: non-live workspace state changed\n",
             );
         }
         if reload_authorized {
@@ -923,7 +912,7 @@ impl crate::session_worker::WorkerSession for SessionComposition<'_> {
         if revoke_authority {
             self.invalidate_live_authority();
             report.push_str(
-                "profile reload invalidated live authority; further turns are refused until restart\n",
+                "reload invalidated live authority; further turns are refused until restart\n",
             );
         } else if credential_changed {
             // The ordinary turn, the next `/skill` turn, and the post-turn
@@ -1431,35 +1420,32 @@ fn compose_session_with_scope_inner<R>(
             bash_backend,
         )?));
     }
-    // R7.4 profiles select the built-in fail-closed posture; they never
-    // grant a Tool. Read-only workspace inspection is allowed and its
-    // decision is still checked per call; workspace mutation defaults
-    // to ask (per-action approval through the host ledger, ADR 0038)
-    // and profiles can only narrow it toward deny.
-    // Stage 5.2 (decision 48): the workspace profile narrows these Host
-    // rules - composition can never produce a rule broader than the
-    // Host's own, and a refused or invalid profile is simply not applied
-    // with a truthful diagnostic (C3). `/reload` recomposes through the
-    // same [`declare_and_compose_document`] below — one composition path.
+    // The compiled-in fail-closed posture (ADR 0045) is the only rule
+    // table: no document can add, remove, or narrow one. Read-only
+    // workspace inspection is allowed and its decision is still checked
+    // per call; workspace mutation defaults to ask (per-action approval
+    // through the host ledger, ADR 0038). A refused workspace document is
+    // reported truthfully below and contributes no context control or
+    // skill selection.
     let host_rules = composed_host_rules(scoped);
-    // S3.1: the route is the trusted user configuration's business. The
-    // workspace document still supplies the policy overlay, and it can no
-    // longer declare a route at all.
+    // S3.1: the route is the trusted user configuration's business, so a
+    // workspace can no longer declare one.
     // S3.2: the context control and skill selection are document-level keys,
-    // so they are read from the same observation but are not composed into the
-    // authority overlay.
+    // read from this same observation.
+    // S3.3: the workspace document carries no authority at all. The session
+    // composes the Host's own rules directly; a document that is refused
+    // (a retired `[profile]` table, an unknown top-level key) contributes
+    // nothing and is reported truthfully below.
     let loaded_document = load_workspace_document(&workspace_root);
-    let effective =
-        declare_and_compose_document(&loaded_document, &host_rules);
-    if let Some(diagnostic) = &effective.diagnostic {
-        // Host-side startup diagnostic (never model output): the declared
-        // profile was not applied; the session proceeds on pure Host
-        // policy.
+    if let WorkspaceDocumentLoad::Invalid { diagnostic } = &loaded_document {
+        // Host-side startup diagnostic (never model output): the document
+        // was refused, so no context control and no skill selection compose.
         eprintln!(
-            "siralos: profile not applied: {}",
+            "siralos: workspace document not applied: {}",
             safe_profile_diagnostic(diagnostic)
         );
     }
+    let policy_rules = host_rules.clone();
     // Stage 8 B2: additive trusted-route record-replay / replay wiring
     let replay_store_path =
         workspace_root.join(".siralos").join("replay-store.json");
@@ -1683,27 +1669,11 @@ fn compose_session_with_scope_inner<R>(
         };
         live_host_provider = Some(raw);
     }
-    // `[profile] modules` was the old narrowing filter over the
-    // command-driven module lifecycle. Declarations now live under
-    // `[modules.<id>]`; the field is accepted for compatibility but has no
-    // effect. Say so once rather than silently changing its meaning.
-    if effective.applied_profile.is_some()
-        && let WorkspaceDocumentLoad::Loaded(document) = &loaded_document
-        && document
-            .profile
-            .as_ref()
-            .is_some_and(|profile| profile.modules.is_some())
-    {
-        startup_notices.push(
-            "siralos: [profile] modules is ignored; declare modules under [modules.<id>]"
-                .to_owned(),
-        );
-    }
-    // Stage 5.8 (decision 54), S3.2 (ADR 0045): the context control is a
-    // top-level document key. It applies whenever the document validates,
-    // whether or not a profile was applied; only an invalid document (or a
-    // scoped session, which composes no workspace controls) contributes none.
-    // Without a control the session is transparent (Live).
+    // Stage 5.8 (decision 54), S3.2/S3.3 (ADR 0045): the context control is
+    // a top-level document key. It applies whenever the document validates;
+    // an invalid document (or a scoped session, which composes no workspace
+    // controls) contributes none. Without a control the session is
+    // transparent (Live).
     let context_control: Option<ContextPolicy> = if scoped {
         None
     } else {
@@ -1740,7 +1710,7 @@ fn compose_session_with_scope_inner<R>(
         // session always proceeds on live Host state and reports drift or
         // untrusted content truthfully as a host-side startup diagnostic.
         let lock_decision =
-            verify_session_lock(&workspace_root, &effective, &outcome.records);
+            verify_session_lock(&workspace_root, &outcome.records);
         if let Some(reason) = &lock_decision.reason {
             eprintln!("siralos: lock not trusted: {reason}");
         }
@@ -1756,11 +1726,8 @@ fn compose_session_with_scope_inner<R>(
     // the same build set, and the workspace document is read once.
     let (scoped_lock, scoped_build) = if scoped {
         let records: Vec<_> = scoped_module.iter().cloned().collect();
-        let (decision, build) = super::scoped_lock_and_build(
-            &workspace_root,
-            &effective,
-            &records,
-        );
+        let (decision, build) =
+            super::scoped_lock_and_build(&workspace_root, &records);
         (Some(decision), build)
     } else {
         (None, None)
@@ -1771,10 +1738,10 @@ fn compose_session_with_scope_inner<R>(
         }
     }
     // Stage 5.10 (decision 56), S3.2 (ADR 0045): an ordinary session
-    // advertises the document's eligible selected skill names, whether or not a
-    // profile applied. Bodies are loaded by an explicit `/skill` invocation
-    // for one turn, never by ordinary composition. A scoped session omits
-    // workspace skills entirely.
+    // advertises the document's eligible selected skill names whenever the
+    // document validates. Bodies are loaded by an explicit `/skill`
+    // invocation for one turn, never by ordinary composition. A scoped
+    // session omits workspace skills entirely.
     let composed_skills = if scoped {
         ComposedSkills {
             segment: None,
@@ -1812,7 +1779,7 @@ fn compose_session_with_scope_inner<R>(
         segments.push(segment);
     }
     let skills = SessionSkills::new(composed_skills, segments.clone());
-    let policy = PermissionPolicy::from_rules(effective.rules.clone());
+    let policy = PermissionPolicy::from_rules(policy_rules);
     let projection_config = ApplicationProjectionConfig {
         capacity: Some(ContextCapacity::default()),
         segments,
@@ -1889,7 +1856,6 @@ fn compose_session_with_scope_inner<R>(
         hosts,
         hostless,
         manifests,
-        effective_policy: effective.clone(),
         context_control,
         session_metrics: crate::tui::SessionMetrics::default(),
         record_recorder,

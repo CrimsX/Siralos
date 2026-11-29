@@ -400,18 +400,16 @@ mod tests {
     };
     use std::path::{Path, PathBuf};
 
-    /// A workspace whose profile selects the deterministic fake provider.
+    /// A workspace whose trusted route selects the deterministic fake
+    /// provider. The workspace document itself declares nothing: S3.3 refuses
+    /// any `[profile]` table, so the fixture carries an empty document.
     fn workspace(label: &str) -> PathBuf {
         let root = std::env::temp_dir()
             .join(format!("siralos-headless-{label}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(root.join(".siralos"))
             .expect("temp workspace");
-        std::fs::write(
-            root.join("siralos.toml"),
-            ["[profile]", "name = \"default\""].join("\n"),
-        )
-        .expect("profile");
+        std::fs::write(root.join("siralos.toml"), "").expect("document");
         // S3.1: the route is trusted user configuration, beside the workspace.
         std::fs::write(
             root.join(".test-user-config.json"),
@@ -421,14 +419,15 @@ mod tests {
         root
     }
 
-    /// The same workspace, with a profile that produces a startup notice
-    /// (`[profile] modules` is accepted but ignored).
+    /// The same workspace, with a module declaration the Host cannot resolve,
+    /// so composition reports a startup notice.
     fn notified_workspace(label: &str) -> PathBuf {
         let root = workspace(label);
-        let mut document = std::fs::read_to_string(root.join("siralos.toml"))
-            .expect("profile");
-        document.push_str("\nmodules = []\n");
-        std::fs::write(root.join("siralos.toml"), document).expect("notice");
+        std::fs::write(
+            root.join("siralos.toml"),
+            "[modules.missing]\npath = \"modules/missing\"\n",
+        )
+        .expect("notice");
         root
     }
 
@@ -514,7 +513,7 @@ mod tests {
         let (plain, plain_out) = run(&root, "hello", false);
         assert!(plain.is_ok(), "{plain:?}");
         assert!(
-            plain_out.contains("is ignored"),
+            plain_out.contains("MANIFEST_NOT_READABLE"),
             "the fixture must produce a startup notice: {plain_out}"
         );
 
@@ -526,7 +525,7 @@ mod tests {
             value["answer"],
             serde_json::json!("Siralos received: hello")
         );
-        assert!(!out.contains("is ignored"), "{out}");
+        assert!(!out.contains("MANIFEST_NOT_READABLE"), "{out}");
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -545,7 +544,7 @@ mod tests {
             serde_json::json!("usage: /skill <name> <task>")
         );
         assert!(!out.contains("Siralos received"), "{out}");
-        assert!(!out.contains("is ignored"), "{out}");
+        assert!(!out.contains("MANIFEST_NOT_READABLE"), "{out}");
         let _ = std::fs::remove_dir_all(root);
     }
 

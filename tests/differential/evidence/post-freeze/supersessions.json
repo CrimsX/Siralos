@@ -1,6 +1,6 @@
 {
-  "corpusVersion": 99,
-  "entriesSha256": "ee9c0cce3c4161aab59ac9057c6cce6f4794785fd877292419296042ab30e9d0",
+  "corpusVersion": 100,
+  "entriesSha256": "5e4eb72f677c9116e8c4075c8cf372c2801f0046348a2f4dfcd71859057846cb",
   "schemaVersion": 1,
   "supersessions": [
     {
@@ -165,7 +165,7 @@
         "subject": "context-projection"
       },
       "scenarioId": "context-projection.estimate",
-      "supersededIn": 99
+      "supersededIn": 100
     },
     {
       "decision": "Post-freeze amendment: apply the inclusive hard threshold when choosing earlier turns, and skip one oversized turn instead of stopping the scan.",
@@ -355,7 +355,7 @@
         "subject": "context-projection"
       },
       "scenarioId": "context-projection.trim",
-      "supersededIn": 99
+      "supersededIn": 100
     },
     {
       "decision": "Post-freeze amendment: the corrected estimator exposes an oversized tool result and blocks the provider call under a tight working maximum.",
@@ -530,7 +530,7 @@
         "subject": "context-projection"
       },
       "scenarioId": "context-projection.pipeline",
-      "supersededIn": 99
+      "supersededIn": 100
     },
     {
       "decision": "Post-freeze amendment: the doctor publishes the provider configuration section S3.1 added and no longer claims the sandbox section ADR 0045 deleted; the section list and configSchemaRevision move with the surface.",
@@ -636,7 +636,7 @@
         "subject": "capability-doctor"
       },
       "scenarioId": "capability-doctor-injected",
-      "supersededIn": 99
+      "supersededIn": 100
     },
     {
       "decision": "Post-freeze amendment: the frozen profile sweep is replaced by the fixed-posture gate record — the deny policy's decision, both refusal branches, and zero source-port calls in either branch.",
@@ -916,7 +916,7 @@
         "subject": "research-policy"
       },
       "scenarioId": "research-policy-set",
-      "supersededIn": 99
+      "supersededIn": 100
     }
   ]
 }

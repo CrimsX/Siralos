@@ -1469,11 +1469,8 @@ fn the_refreshed_catalog_is_what_the_next_turns_project() {
     create_dir_all(root.join(".siralos").join("skills")).expect("skills dir");
     write(root.join(".siralos").join("skills").join("alpha.md"), "guidance")
         .expect("skill file");
-    write(
-        root.join("siralos.toml"),
-        "skills = [\"alpha\"]\n\n[profile]\nname = \"dev\"\n",
-    )
-    .expect("document");
+    write(root.join("siralos.toml"), "skills = [\"alpha\"]\n")
+        .expect("document");
     let config = write_test_trusted_config(&root);
     let provider = super::model::ScriptedProvider::new(vec![
         vec![reply("one"), completed()],
@@ -1523,55 +1520,13 @@ fn the_refreshed_catalog_is_what_the_next_turns_project() {
 }
 
 #[test]
-fn layout_identity_is_the_effective_policy_digest_not_the_display_name() {
-    use siralos_core::composition::EffectiveRunPolicy;
-    use siralos_core::tool::{CapabilityId, PermissionRule, PolicyRule};
-
-    let rule = |capability: &str, rule: PermissionRule| PolicyRule {
-        capability: CapabilityId::parse(capability).expect("capability"),
-        rule,
-    };
-    let policy = |rules| EffectiveRunPolicy {
-        applied_profile: Some("same-label".to_owned()),
-        diagnostic: None,
-        rules,
-    };
-    let first = policy(vec![rule("workspace.read", PermissionRule::Allow)]);
-    let first_again =
-        policy(vec![rule("workspace.read", PermissionRule::Allow)]);
-    let distinct = policy(vec![rule("workspace.read", PermissionRule::Deny)]);
-    let default = EffectiveRunPolicy {
-        applied_profile: None,
-        diagnostic: None,
-        rules: vec![rule("workspace.read", PermissionRule::Allow)],
-    };
-
-    let first_identity =
-        super::effective_profile_identity(&first).expect("first");
-    let again_identity =
-        super::effective_profile_identity(&first_again).expect("again");
-    let distinct_identity =
-        super::effective_profile_identity(&distinct).expect("distinct");
-    let default_identity =
-        super::effective_profile_identity(&default).expect("default");
-
-    assert_eq!(first_identity, again_identity);
-    assert_ne!(
-        first_identity, distinct_identity,
-        "the display name is not the effective identity"
-    );
-    assert_eq!(
-        first_identity,
-        siralos_core::composition::create_effective_policy_evidence(&first)
-            .expect("effective evidence")
-            .effective_digest
-    );
-    assert_eq!(first_identity.len(), 64);
-    assert!(first_identity.bytes().all(|byte| byte.is_ascii_hexdigit()));
-    assert_eq!(
-        default_identity,
-        crate::session_worker::HOST_DEFAULT_PROFILE_IDENTITY
-    );
+fn layout_identity_is_the_stable_host_default_after_the_profile_retirement() {
+    // S3.3: with no workspace profile there is no composed authority identity
+    // left to derive, so the presentation identity is the one stable
+    // Host-default key. S4 moves the lock's profile digest out entirely.
+    let identity = super::effective_profile_identity().expect("identity");
+    assert_eq!(identity, crate::session_worker::HOST_DEFAULT_PROFILE_IDENTITY);
+    assert_eq!(identity, super::effective_profile_identity().expect("again"));
 }
 
 #[test]
@@ -2012,10 +1967,12 @@ fn reload_fixture(root: &Path, model: &str) -> PathBuf {
     config
 }
 
-/// S3.1 fixture migration: a legacy fixture that still declares a provider
-/// route in `[profile]` is split into a route-free workspace profile and the
-/// same route in the trusted test configuration, which is where the product
-/// reads it now. Returns the configuration path when a route was present.
+/// S3.1/S3.3 fixture migration: a legacy fixture that still declares a
+/// provider route in `[profile]` is split into the retired-table-free workspace
+/// document and the same route in the trusted test configuration, which is
+/// where the product reads it now. S3.3 refuses any `[profile]` table, so the
+/// whole table is removed once its route keys are migrated. Returns the
+/// configuration path when a route was present.
 ///
 /// The migration exists so the existing route fixtures keep exercising the
 /// same values through the new location; product composition never performs
@@ -2043,8 +2000,14 @@ fn migrate_legacy_profile_route(root: &Path) -> Option<PathBuf> {
         }
     }
     if route.is_empty() {
+        // No route to migrate: leave the document exactly as the fixture wrote
+        // it, so a profile-only fixture still exercises the product's own
+        // S3.3 refusal instead of being silently repaired here.
         return None;
     }
+    // S3.3: no `[profile]` table is legal any more, so the migrated document
+    // drops the table itself.
+    doc.remove("profile");
     let mut entries = Vec::new();
     for (key, item) in &route {
         let json_key = match key.as_str() {
@@ -2067,7 +2030,8 @@ fn migrate_legacy_profile_route(root: &Path) -> Option<PathBuf> {
     let path = test_config(root);
     write(&path, format!("{{\"provider\":{{{}}}}}", entries.join(",")))
         .expect("write migrated route config");
-    write(&profile_path, doc.to_string()).expect("rewrite route-free profile");
+    write(&profile_path, doc.to_string())
+        .expect("rewrite profile-free document");
     Some(path)
 }
 
@@ -2218,7 +2182,7 @@ fn pre_prompt_context_digest_stays_fresh_and_a_loaded_prompt_is_visible() {
     write(
         root.join("siralos.toml"),
         format!(
-            "[context]\nkind = \"frozen\"\ndigest = \"{PRE_PROMPT_CLAIM}\"\n\n[profile]\nname = \"dev\"\n"
+            "[context]\nkind = \"frozen\"\ndigest = \"{PRE_PROMPT_CLAIM}\"\n"
         ),
     )
     .expect("document");
@@ -2233,8 +2197,7 @@ fn pre_prompt_context_digest_stays_fresh_and_a_loaded_prompt_is_visible() {
     assert!(!output.contains("System guidance:"), "{output}");
 
     // A loaded personal prompt still adds its source and bounded preview.
-    write(root.join("siralos.toml"), "\n[profile]\nname = \"dev\"\n")
-        .expect("live profile");
+    write(root.join("siralos.toml"), "").expect("live document");
     write(root.join("prompt.md"), "COMPAT-PROMPT").expect("prompt");
     let output = run("hello\n/context\n/exit\n", &root, Some(&config));
     assert!(output.contains("  System guidance:\n"), "{output}");
@@ -2337,8 +2300,12 @@ fn modules_startup_reports_broken_declaration_and_continues() {
 }
 
 #[test]
-fn profile_module_selection_is_ignored_and_noticed() {
-    let root = temporary_directory("modules-profile-deprecated");
+fn a_retired_profile_table_is_refused_and_modules_still_apply() {
+    // S3.3: the `[profile]` table (including its old `modules` filter) is
+    // refused whole, and the declared `[modules.<id>]` set is the entire
+    // module surface. The refusal is a startup diagnostic; modules still
+    // apply, because they are a different namespace in the same file.
+    let root = temporary_directory("modules-profile-retired");
     create_dir_all(root.join("modules/example")).expect("folder");
     write(
         root.join("modules/example/module-manifest.toml"),
@@ -2354,7 +2321,10 @@ fn profile_module_selection_is_ignored_and_noticed() {
     )
     .expect("declaration");
     let output = run("/modules\n/rebuild\n/exit\n", &root, None);
-    assert!(output.contains("[profile] modules is ignored"), "{output}");
+    assert!(
+        !output.contains("[profile] modules is ignored"),
+        "the retired field has no compatibility notice any more: {output}"
+    );
     assert!(output.contains("1 declared, 1 applied, 0 failed"), "{output}");
     let _ = remove_dir_all(root);
 }
@@ -2438,16 +2408,13 @@ fn session_skill_consumption_surfaces_names_only_guidance() {
     assert!(composed.selected.contains(&"ghost".to_owned()));
     // The same selection beside an applied profile is unchanged: the gate is
     // gone, not the advertised behaviour.
-    write(
-        root.join("siralos.toml"),
-        "skills = [\"alpha\"]\n\n[profile]\nname = \"dev\"\n",
-    )
-    .expect("document");
+    write(root.join("siralos.toml"), "skills = [\"alpha\"]\n")
+        .expect("document");
     let loaded =
         siralos_adapters::workspace_config::load_workspace_document(&root);
     assert!(
         compose_skills_segment(&root, &loaded, None).segment.is_some(),
-        "a document-selected skill still advertises beside a profile"
+        "the document-level selection still advertises"
     );
     // A malformed skills key leaves the document unapplied (5.2):
     // nothing binds, session proceeds transparently.
@@ -2623,11 +2590,8 @@ mod on_demand_skills {
         let beta = body("BETA-BODY-MARKER-2F9A", 'b');
         write(skills_dir.join("alpha.md"), &alpha).expect("alpha");
         write(skills_dir.join("beta.md"), &beta).expect("beta");
-        write(
-            root.join("siralos.toml"),
-            "skills = [\"alpha\", \"beta\"]\n\n[profile]\nname = \"dev\"\n",
-        )
-        .expect("document");
+        write(root.join("siralos.toml"), "skills = [\"alpha\", \"beta\"]\n")
+            .expect("document");
         let config = write_test_trusted_config(&root);
         let provider = super::super::model::ScriptedProvider::new(vec![
             vec![text("ordinary one"), completed()],
@@ -2817,31 +2781,21 @@ mod on_demand_skills {
 
 #[test]
 fn session_lock_verification_reports_without_gating() {
-    use super::{
-        DeclaredProfile, PermissionRule, PolicyRule, compose_effective_policy,
-        verify_session_lock,
-    };
+    use super::verify_session_lock;
     use siralos_adapters::lockfile::write_workspace_lock;
     use siralos_core::composition::lock::{
         LockModuleIdentity, create_workspace_lock,
     };
     let root = temporary_directory("lock-verify");
     // Missing: verification is transparent.
-    let host_rules = vec![PolicyRule {
-        capability: siralos_core::tool::CapabilityId::parse("workspace.read")
-            .expect("capability id"),
-        rule: PermissionRule::Allow,
-    }];
-    let effective =
-        compose_effective_policy(&host_rules, &DeclaredProfile::Absent);
-    let decision = verify_session_lock(&root, &effective, &[]);
+    let decision = verify_session_lock(&root, &[]);
     assert_eq!(decision.outcome.as_str(), "missing");
     // Current: a written lock matching the recomputed state verifies.
     let (empty, layout) =
-        super::profile::current_lock_and_declaration(&root, &effective, &[])
+        super::profile::current_lock_and_declaration(&root, &[])
             .expect("empty lock");
     write_workspace_lock(&root, &empty, layout.as_ref()).expect("write lock");
-    let decision = verify_session_lock(&root, &effective, &[]);
+    let decision = verify_session_lock(&root, &[]);
     assert_eq!(decision.outcome.as_str(), "current");
     assert_eq!(decision.reason, None);
     // Stale: a lock from a different module set drifts truthfully,
@@ -2856,7 +2810,7 @@ fn session_lock_verification_reports_without_gating() {
     )
     .expect("drifted lock");
     write_workspace_lock(&root, &drifted, None).expect("write drifted");
-    let decision = verify_session_lock(&root, &effective, &[]);
+    let decision = verify_session_lock(&root, &[]);
     assert_eq!(decision.outcome.as_str(), "stale");
     assert!(decision.reason.as_deref().is_some_and(|reason| {
         reason.starts_with("the on-disk lock does not match")
@@ -2867,7 +2821,7 @@ fn session_lock_verification_reports_without_gating() {
     // and the session still proceeds.
     write(root.join("siralos.lock"), "lockDigest = \"corrupt\"\n")
         .expect("corrupt lock");
-    let decision = verify_session_lock(&root, &effective, &[]);
+    let decision = verify_session_lock(&root, &[]);
     assert_eq!(decision.outcome.as_str(), "invalid");
     assert!(decision.reason.as_deref().is_some_and(|reason| {
         reason.starts_with("the on-disk lock could not be trusted")
@@ -2907,30 +2861,21 @@ fn profile_context_control_gates_context_claims() {
     assert!(output.contains(
         "Context projection refused: the frozen content changed: expected "
     ));
-    // The control also applies beside a profile: the gate is the document
-    // load state, never the applied profile.
+    // The control applies whenever the document validates: there is no
+    // profile gate left to remove, because there is no profile at all.
+    // A retired `[profile]` table refuses the WHOLE document, so a control
+    // declared beside it does not apply either - the loud failure is the
+    // point, not a partially honoured document.
     write(
         root.join("siralos.toml"),
         format!(
-            "[context]\nkind = \"pinned\"\ndigest = \"{bound}\"\n\n[profile]\nname = \"dev\"\n",
+            "[context]\nkind = \"pinned\"\ndigest = \"{bound}\"\n\n[profile]\nname = \"dev\"\n\n[profile.permissions]\n\"workspace.write\" = \"allow\"\n",
         ),
     )
     .expect("document");
     let output = run("/context\n/exit\n", &root, None);
-    assert!(output
-        .contains("Context control: context claim stale (the pinned content changed: expected "));
-    // Even a profile REFUSED for widening leaves the document valid, so the
-    // control still applies: the consequence the applied-profile gate removed.
-    write(
-        root.join("siralos.toml"),
-        format!(
-            "[context]\nkind = \"pinned\"\ndigest = \"{bound}\"\n\n[profile]\nname = \"wide\"\n\n[profile.permissions]\n\"workspace.write\" = \"allow\"\n",
-        ),
-    )
-    .expect("document");
-    let output = run("/context\n/exit\n", &root, None);
-    assert!(output
-        .contains("Context control: context claim stale (the pinned content changed: expected "));
+    assert!(output.contains("Context projection: not yet computed"));
+    assert!(!output.contains("Context control:"), "{output}");
     // Invalid control: the document is not applied, gate transparent.
     write(root.join("siralos.toml"), "[context]\nkind = \"pinned\"\n")
         .expect("document");
@@ -4219,51 +4164,50 @@ fn reload_absent_follows_startup_semantics() {
 }
 
 #[test]
-fn reload_cannot_widen_session_authority() {
-    // AUTHORITY INVARIANT -- the acceptance criterion for /reload. A
-    // reload re-reads declarative configuration and recomposes the
-    // PROVIDER snapshot only; authority is composed once at startup and
-    // is never an input or an output of the reload path. So a profile
-    // that asks for more than the Host grants cannot widen what the
-    // session may do: the composition refuses it and the effective rules
-    // stay the Host's own.
-    use super::{
-        apply_reloaded_config, declare_and_compose_document, reload_report,
-        session_host_rules,
+fn a_workspace_cannot_express_authority_and_reload_cannot_widen_it() {
+    // AUTHORITY INVARIANT -- the acceptance criterion for /reload and for the
+    // closed workspace document. S3.3 retired the profile table, so a
+    // workspace that still tries to declare capability authority is refused
+    // whole: it can neither widen nor narrow what the Host grants. A reload
+    // recomposes the PROVIDER snapshot only; authority never moves.
+    use super::{apply_reloaded_config, reload_report, session_host_rules};
+    use siralos_adapters::workspace_config::{
+        RETIRED_PROFILE_TABLE_MESSAGE, WorkspaceDocumentLoad,
+        load_workspace_document,
     };
     let root = temporary_directory("reload-no-widen");
-    // The Host grants `workspace.read` only; this profile asks for more.
+    // The document asks to widen `workspace.write` (and to move a route,
+    // which S3.1 also refuses).
     write(
         root.join("siralos.toml"),
         "[profile]\nname = \"greedy\"\nprovider = \"example-vendor\"\nmodel = \"example/model-a\"\n[profile.permissions]\nworkspace.write = \"allow\"\n",
     )
     .expect("widening profile");
-    let host_rules = session_host_rules();
-    let before = declare_and_compose_document(
-        &siralos_adapters::workspace_config::load_workspace_document(&root),
-        &host_rules,
-    );
-    // Order-insensitive: the property is set equality (no added or
-    // broadened rule), and composition order follows the declared
-    // profile, not the host list.
-    let mut before_rules = before.rules.clone();
-    let mut host = host_rules.clone();
-    before_rules
-        .sort_by(|a, b| a.capability.as_str().cmp(b.capability.as_str()));
-    host.sort_by(|a, b| a.capability.as_str().cmp(b.capability.as_str()));
     assert_eq!(
-        before_rules, host,
-        "a widening declaration must not add or broaden a rule"
+        load_workspace_document(&root),
+        WorkspaceDocumentLoad::Invalid {
+            diagnostic: RETIRED_PROFILE_TABLE_MESSAGE.to_owned(),
+        },
+        "a workspace that declares authority is refused whole"
     );
-    assert!(
-        before.applied_profile.is_none(),
-        "a widening profile must not apply, got: {before:?}"
-    );
-    assert!(
-        before.diagnostic.is_some(),
-        "the refusal must carry a diagnostic, got: {before:?}"
-    );
-    // Run the entire reload path against the same profile.
+    // The composed authority is the compiled-in Host posture, unchanged by
+    // anything the workspace says.
+    let host_rules = session_host_rules();
+    let host: std::collections::BTreeSet<(String, &'static str)> = host_rules
+        .iter()
+        .map(|rule| (rule.capability.as_str().to_owned(), rule.rule.as_str()))
+        .collect();
+    let expected: std::collections::BTreeSet<(String, &'static str)> = [
+        ("workspace.read", "allow"),
+        ("workspace.write", "ask"),
+        ("process.execute", "ask"),
+    ]
+    .into_iter()
+    .map(|(capability, rule)| (capability.to_owned(), rule))
+    .collect();
+    assert_eq!(host, expected, "the Host posture is the compiled-in table");
+    // Run the entire reload path against the same document: it is refused
+    // before the apply step, so no live cell moves.
     let (mut report, recomposed) = reload_report(
         &test_config(&root),
         &root,
@@ -4275,7 +4219,11 @@ fn reload_cannot_widen_session_authority() {
     );
     assert!(
         recomposed.is_none(),
-        "a refused profile must not reach the apply step, got: {recomposed:?}"
+        "a refused document must not reach the apply step, got: {recomposed:?}"
+    );
+    assert!(
+        report.contains("reload not applied"),
+        "the report must say the document was refused, got: {report}"
     );
     let session = switch_test_provider("example/model-a");
     let mut model = None;
@@ -4298,18 +4246,13 @@ fn reload_cannot_widen_session_authority() {
         recomposed,
         &mut report,
     );
-    let after = declare_and_compose_document(
-        &siralos_adapters::workspace_config::load_workspace_document(&root),
-        &host_rules,
-    );
-    assert_eq!(after, before, "a reload must not change composed authority");
-    let mut after_rules = after.rules.clone();
-    after_rules
-        .sort_by(|a, b| a.capability.as_str().cmp(b.capability.as_str()));
-    assert_eq!(
-        after_rules, host,
-        "authority stays the Host's own after a reload"
-    );
+    assert_eq!(model, None, "a refused document moves no live model");
+    assert_eq!(display, None);
+    assert_eq!(endpoint, None);
+    assert_eq!(protocol_str, "openai-completions");
+    assert!(credential.is_none());
+    assert!(credential_raw.is_none());
+    let _ = remove_dir_all(root);
 }
 
 #[test]
@@ -4752,7 +4695,7 @@ fn evolve_lists_exactly_four_surfaces() {
     assert_eq!(count, 4);
     // Must state host-gated execution note
     assert!(text.contains("host-gated"));
-    assert!(text.contains("Profile->Host"));
+    assert!(text.contains("Host-permission"));
 }
 
 #[test]
@@ -7048,10 +6991,6 @@ fn dispatch_prompt(
     // The dispatcher now attributes provider rounds to the session metrics;
     // this helper drives one approval path, so a local accumulator is enough.
     let mut metrics = crate::tui::SessionMetrics::default();
-    let effective = siralos_core::composition::compose_effective_policy(
-        &[],
-        &siralos_core::composition::DeclaredProfile::Absent,
-    );
     super::stdio::dispatch_stdio_command(
         &super::SlashCommand::Prompt(prompt),
         root,
@@ -7066,7 +7005,6 @@ fn dispatch_prompt(
         &mut hosts,
         &mut hostless,
         &mut manifests,
-        &effective,
         None,
         None,
         live_provider,
@@ -10836,7 +10774,7 @@ mod scoped_read_permissions {
         write(
             root.join("siralos.toml"),
             format!(
-                "[profile]\nname = \"lock\"\n\n[modules.rust-outline]\npath = \"plugins/rust-outline\"\ndigest = \"sha256:{digest}\"\n"
+                "[modules.rust-outline]\npath = \"plugins/rust-outline\"\ndigest = \"sha256:{digest}\"\n"
             ),
         )
         .expect("declarations");
@@ -10845,11 +10783,9 @@ mod scoped_read_permissions {
         let config = root.join("config.json");
 
         write(&config, "{}").expect("unapproved config");
-        let error = super::super::profile::lock_workspace_profile_at(
-            &root,
-            Some(&config),
-        )
-        .expect_err("missing module approval must refuse");
+        let error =
+            super::super::profile::lock_workspace_at(&root, Some(&config))
+                .expect_err("missing module approval must refuse");
         assert!(error.contains("requires Host approval"), "{error}");
         assert_eq!(read(&lock_path).expect("lock"), b"sentinel".to_vec());
 
@@ -10863,30 +10799,26 @@ mod scoped_read_permissions {
         write(
             root.join("siralos.toml"),
             format!(
-                "[profile]\nname = \"lock\"\ncredential = \"env:SIRALOS_PROFILE_LOCK_TEST_MISSING\"\n\n[modules.rust-outline]\npath = \"plugins/rust-outline\"\ndigest = \"sha256:{digest}\"\n"
+                "sandbox = true\n\n[modules.rust-outline]\npath = \"plugins/rust-outline\"\ndigest = \"sha256:{digest}\"\n"
             ),
         )
-        .expect("unapproved profile");
-        let error = super::super::profile::lock_workspace_profile_at(
-            &root,
-            Some(&config),
-        )
-        .expect_err("an unapplied profile must refuse");
-        assert!(error.contains("profile not applied"), "{error}");
+        .expect("invalid document");
+        let error =
+            super::super::profile::lock_workspace_at(&root, Some(&config))
+                .expect_err("an invalid document must refuse");
+        assert!(error.contains("workspace document not applied"), "{error}");
         assert_eq!(read(&lock_path).expect("lock"), b"sentinel".to_vec());
 
         write(
             root.join("siralos.toml"),
             format!(
-                "[profile]\nname = \"lock\"\n\n[modules.rust-outline]\npath = \"plugins/rust-outline\"\ndigest = \"sha256:{digest}\"\n"
+                "[modules.rust-outline]\npath = \"plugins/rust-outline\"\ndigest = \"sha256:{digest}\"\n"
             ),
         )
         .expect("declarations");
-        let error = super::super::profile::lock_workspace_profile_at(
-            &root,
-            Some(&config),
-        )
-        .expect_err("invalid artifact must refuse");
+        let error =
+            super::super::profile::lock_workspace_at(&root, Some(&config))
+                .expect_err("invalid artifact must refuse");
         assert!(error.contains("artifact invalid"), "{error}");
         assert_eq!(read(&lock_path).expect("lock"), b"sentinel".to_vec());
         let _ = remove_dir_all(root);
@@ -10901,8 +10833,7 @@ mod scoped_read_permissions {
         };
 
         let root = fixture("scoped-stale-lock");
-        write(root.join("siralos.toml"), "[profile]\nname = \"lock\"\n")
-            .expect("profile");
+        write(root.join("siralos.toml"), "").expect("document");
         let stored = create_workspace_lock(
             None,
             &[LockModuleIdentity {
@@ -11719,8 +11650,8 @@ mod scoped_read_permissions {
         .expect("allowed sibling child");
         // One selected Skill would normally be advertised by name (and its
         // body loaded only on /skill). The scoped session must apply the
-        // profile while omitting both the name and body from every provider
-        // request.
+        // document's selection while omitting both the name and body from
+        // every provider request.
         create_dir_all(root.join(".siralos").join("skills"))
             .expect("skills dir");
         write(
@@ -11728,11 +11659,8 @@ mod scoped_read_permissions {
             format!("{SKILL_MARKER}\n"),
         )
         .expect("skill file");
-        write(
-            root.join("siralos.toml"),
-            "skills = [\"alpha\"]\n\n[profile]\nname = \"scoped\"\n",
-        )
-        .expect("document");
+        write(root.join("siralos.toml"), "skills = [\"alpha\"]\n")
+            .expect("document");
         // The approval is a trusted user-config file; keep it outside the
         // workspace so it cannot appear in the scoped listing.
         let approval = write_test_trusted_config(&root);
@@ -11790,11 +11718,6 @@ mod scoped_read_permissions {
             provider,
             |mut session| {
                 assert!(session.scoped);
-                assert_eq!(
-                    session.effective_policy.applied_profile.as_deref(),
-                    Some("scoped"),
-                    "the approved skills profile must be applied"
-                );
                 let mut names: Vec<&str> = session
                     .tool_definitions
                     .iter()
@@ -12149,20 +12072,9 @@ fn declared_build_workspace(
 #[test]
 fn a_declared_build_is_bound_inside_the_lock() {
     use super::profile::current_session_lock;
-    use super::{
-        DeclaredProfile, PermissionRule, PolicyRule, compose_effective_policy,
-    };
     let (root, record) = declared_build_workspace("lock-build-bound");
-    let host_rules = vec![PolicyRule {
-        capability: siralos_core::tool::CapabilityId::parse("workspace.read")
-            .expect("capability id"),
-        rule: PermissionRule::Allow,
-    }];
-    let effective =
-        compose_effective_policy(&host_rules, &DeclaredProfile::Absent);
-    let lock =
-        current_session_lock(&root, &effective, std::slice::from_ref(&record))
-            .expect("lock");
+    let lock = current_session_lock(&root, std::slice::from_ref(&record))
+        .expect("lock");
     assert_eq!(
         lock.schema_version, 3,
         "production always writes the version-3 lock"
@@ -12177,22 +12089,12 @@ fn a_declared_build_is_bound_inside_the_lock() {
 
 #[test]
 fn a_version_one_lock_in_a_build_declaring_workspace_reports_stale() {
-    use super::{
-        DeclaredProfile, PermissionRule, PolicyRule, compose_effective_policy,
-        verify_session_lock,
-    };
+    use super::verify_session_lock;
     use siralos_adapters::lockfile::write_workspace_lock;
     use siralos_core::composition::lock::{
         LockModuleIdentity, create_workspace_lock,
     };
     let (root, record) = declared_build_workspace("lock-build-v1-stale");
-    let host_rules = vec![PolicyRule {
-        capability: siralos_core::tool::CapabilityId::parse("workspace.read")
-            .expect("capability id"),
-        rule: PermissionRule::Allow,
-    }];
-    let effective =
-        compose_effective_policy(&host_rules, &DeclaredProfile::Absent);
     let records = std::slice::from_ref(&record);
     // A lock written before build identities existed carries the same module
     // identities and no build block.
@@ -12211,7 +12113,7 @@ fn a_version_one_lock_in_a_build_declaring_workspace_reports_stale() {
     .expect("version one lock");
     write_workspace_lock(&root, &version_one, None)
         .expect("write version one");
-    let stale = verify_session_lock(&root, &effective, records);
+    let stale = verify_session_lock(&root, records);
     assert_eq!(
         stale.outcome.as_str(),
         "stale",
@@ -12219,14 +12121,13 @@ fn a_version_one_lock_in_a_build_declaring_workspace_reports_stale() {
     );
     // Regenerating binds the declared build and the Host composition, and
     // clears the report: the rewrite is the migration.
-    let (regenerated, layout) = super::profile::current_lock_and_declaration(
-        &root, &effective, records,
-    )
-    .expect("regenerated lock");
+    let (regenerated, layout) =
+        super::profile::current_lock_and_declaration(&root, records)
+            .expect("regenerated lock");
     assert_eq!(regenerated.schema_version, 3);
     write_workspace_lock(&root, &regenerated, layout.as_ref())
         .expect("write version three");
-    let current = verify_session_lock(&root, &effective, records);
+    let current = verify_session_lock(&root, records);
     assert_eq!(current.outcome.as_str(), "current");
     let stored = siralos_adapters::lockfile::load_workspace_lock(&root)
         .expect("load")
@@ -12241,9 +12142,6 @@ fn a_version_one_lock_in_a_build_declaring_workspace_reports_stale() {
 #[test]
 fn a_declaration_without_a_build_still_writes_version_three() {
     use super::profile::current_session_lock;
-    use super::{
-        DeclaredProfile, PermissionRule, PolicyRule, compose_effective_policy,
-    };
     let root = temporary_directory("lock-build-absent");
     write(
         root.join("siralos.toml"),
@@ -12258,15 +12156,7 @@ fn a_declaration_without_a_build_still_writes_version_three() {
         path: "plugins/plain".to_owned(),
         digest: format!("sha256:{}", "d".repeat(64)),
     };
-    let host_rules = vec![PolicyRule {
-        capability: siralos_core::tool::CapabilityId::parse("workspace.read")
-            .expect("capability id"),
-        rule: PermissionRule::Allow,
-    }];
-    let effective =
-        compose_effective_policy(&host_rules, &DeclaredProfile::Absent);
-    let lock =
-        current_session_lock(&root, &effective, &[record]).expect("lock");
+    let lock = current_session_lock(&root, &[record]).expect("lock");
     assert_eq!(
         lock.schema_version, 3,
         "a build-less declaration still binds the Host composition"
@@ -12283,22 +12173,12 @@ fn a_declaration_without_a_build_still_writes_version_three() {
 #[test]
 fn the_declared_layout_is_read_from_the_profile_keyed_store() {
     use super::profile::declared_desktop_layout_in;
-    use super::{
-        DeclaredProfile, PermissionRule, PolicyRule, compose_effective_policy,
-    };
     let root = temporary_directory("lock-declared-layout");
     let layout_root = root.join("desktop-layout");
     std::fs::create_dir_all(&layout_root).expect("layout root");
     let store = crate::desktop::LayoutStore::at(layout_root.clone());
-    let host_rules = vec![PolicyRule {
-        capability: siralos_core::tool::CapabilityId::parse("workspace.read")
-            .expect("capability id"),
-        rule: PermissionRule::Allow,
-    }];
-    let effective =
-        compose_effective_policy(&host_rules, &DeclaredProfile::Absent);
     assert_eq!(
-        declared_desktop_layout_in(&store, &effective).expect("absent"),
+        declared_desktop_layout_in(&store).expect("absent"),
         None,
         "an absent token declares nothing",
     );
@@ -12307,7 +12187,7 @@ fn the_declared_layout_is_read_from_the_profile_keyed_store() {
     let identity = crate::session_worker::HOST_DEFAULT_PROFILE_IDENTITY;
     let path = layout_root.join(format!("{identity}.width"));
     std::fs::write(&path, b"wide").expect("token");
-    let declared = declared_desktop_layout_in(&store, &effective)
+    let declared = declared_desktop_layout_in(&store)
         .expect("declared")
         .expect("a saved token is a declaration");
     assert_eq!(declared.path, path);
@@ -12335,19 +12215,9 @@ fn a_declared_layout_contributes_exactly_its_digest() {
 #[test]
 fn the_lock_binds_the_host_composition() {
     use super::profile::{current_lock_and_declaration, current_session_lock};
-    use super::{
-        DeclaredProfile, PermissionRule, PolicyRule, compose_effective_policy,
-    };
     use siralos_core::composition::lock::LockRenderer;
     let root = temporary_directory("lock-host-composition");
-    let host_rules = vec![PolicyRule {
-        capability: siralos_core::tool::CapabilityId::parse("workspace.read")
-            .expect("capability id"),
-        rule: PermissionRule::Allow,
-    }];
-    let effective =
-        compose_effective_policy(&host_rules, &DeclaredProfile::Absent);
-    let lock = current_session_lock(&root, &effective, &[]).expect("lock");
+    let lock = current_session_lock(&root, &[]).expect("lock");
     assert_eq!(lock.schema_version, 3);
     let declared = lock.host.clone().expect("host composition");
     assert_eq!(declared.host_version, env!("CARGO_PKG_VERSION"));
@@ -12366,7 +12236,7 @@ fn the_lock_binds_the_host_composition() {
     // exactly the digest of the file this Profile declared, and none when the
     // trusted user state holds no token for it.
     let (paired, layout) =
-        current_lock_and_declaration(&root, &effective, &[]).expect("pair");
+        current_lock_and_declaration(&root, &[]).expect("pair");
     assert_eq!(paired.lock_digest, lock.lock_digest);
     match &layout {
         Some(declared_layout) => assert_eq!(
@@ -12383,24 +12253,13 @@ fn the_desktop_composition_is_a_distinct_lock() {
     use super::profile::{
         current_lock_and_declaration, current_session_lock_with,
     };
-    use super::{
-        DeclaredProfile, PermissionRule, PolicyRule, compose_effective_policy,
-    };
     use siralos_core::composition::lock::LockRenderer;
     let root = temporary_directory("lock-desktop-composition");
-    let host_rules = vec![PolicyRule {
-        capability: siralos_core::tool::CapabilityId::parse("workspace.read")
-            .expect("capability id"),
-        rule: PermissionRule::Allow,
-    }];
-    let effective =
-        compose_effective_policy(&host_rules, &DeclaredProfile::Absent);
     let (terminal, _) =
-        current_lock_and_declaration(&root, &effective, &[]).expect("pair");
+        current_lock_and_declaration(&root, &[]).expect("pair");
     let mut host = terminal.host.clone().expect("host composition");
     host.renderer = Some(LockRenderer::Desktop);
-    let desktop = current_session_lock_with(&root, &effective, &[], &host)
-        .expect("lock");
+    let desktop = current_session_lock_with(&root, &[], &host).expect("lock");
     assert_ne!(
         terminal.lock_digest, desktop.lock_digest,
         "the renderer is bound inside the one digest the user holds",
@@ -12414,20 +12273,9 @@ fn the_desktop_composition_is_a_distinct_lock() {
 
 #[test]
 fn a_drifted_input_refuses_the_write_and_leaves_no_lock() {
-    use super::{
-        DeclaredProfile, PermissionRule, PolicyRule, compose_effective_policy,
-    };
     let (root, record) = declared_build_workspace("lock-build-drifted");
-    let host_rules = vec![PolicyRule {
-        capability: siralos_core::tool::CapabilityId::parse("workspace.read")
-            .expect("capability id"),
-        rule: PermissionRule::Allow,
-    }];
-    let effective =
-        compose_effective_policy(&host_rules, &DeclaredProfile::Absent);
     let (lock, layout) = super::profile::current_lock_and_declaration(
         &root,
-        &effective,
         std::slice::from_ref(&record),
     )
     .expect("lock");
@@ -12448,20 +12296,9 @@ fn a_drifted_input_refuses_the_write_and_leaves_no_lock() {
 
 #[test]
 fn a_drifted_output_refuses_the_write_and_preserves_an_existing_lock() {
-    use super::{
-        DeclaredProfile, PermissionRule, PolicyRule, compose_effective_policy,
-    };
     let (root, record) = declared_build_workspace("lock-build-output-drift");
-    let host_rules = vec![PolicyRule {
-        capability: siralos_core::tool::CapabilityId::parse("workspace.read")
-            .expect("capability id"),
-        rule: PermissionRule::Allow,
-    }];
-    let effective =
-        compose_effective_policy(&host_rules, &DeclaredProfile::Absent);
     let (lock, layout) = super::profile::current_lock_and_declaration(
         &root,
-        &effective,
         std::slice::from_ref(&record),
     )
     .expect("lock");
@@ -12478,38 +12315,23 @@ fn a_drifted_output_refuses_the_write_and_preserves_an_existing_lock() {
 
 #[test]
 fn startup_and_the_writer_derive_the_same_build_set() {
-    use super::{
-        DeclaredProfile, PermissionRule, PolicyRule, compose_effective_policy,
-        scoped_lock_and_build, verify_session_lock,
-    };
+    use super::{scoped_lock_and_build, verify_session_lock};
     let (root, record) = declared_build_workspace("lock-build-agreement");
-    let host_rules = vec![PolicyRule {
-        capability: siralos_core::tool::CapabilityId::parse("workspace.read")
-            .expect("capability id"),
-        rule: PermissionRule::Allow,
-    }];
-    let effective =
-        compose_effective_policy(&host_rules, &DeclaredProfile::Absent);
     let (written, layout) = super::profile::current_lock_and_declaration(
         &root,
-        &effective,
         std::slice::from_ref(&record),
     )
     .expect("lock");
     write_lock(&root, &written, layout.as_ref()).expect("verified write");
     // The startup verifier recomputes from the same declarations, so the lock
     // it derives is the one that was written: no phantom staleness.
-    let decision =
-        verify_session_lock(&root, &effective, std::slice::from_ref(&record));
+    let decision = verify_session_lock(&root, std::slice::from_ref(&record));
     assert_eq!(decision.outcome.as_str(), "current", "{decision:?}");
     assert_eq!(decision.reason, None);
     // One derivation feeds both the decision and the displayed build state, so
     // the view cannot describe a different build set than the lock bound.
-    let (decision, build) = scoped_lock_and_build(
-        &root,
-        &effective,
-        std::slice::from_ref(&record),
-    );
+    let (decision, build) =
+        scoped_lock_and_build(&root, std::slice::from_ref(&record));
     assert_eq!(decision.outcome.as_str(), "current", "{decision:?}");
     assert_eq!(build, Some(super::BuildStatus::Verified));
     let _ = remove_dir_all(root);
@@ -12535,20 +12357,10 @@ fn modules_renders_the_advisory_build_state_of_a_real_workspace() {
 
 #[test]
 fn a_broken_declaration_document_is_an_untrusted_lock() {
-    use super::{
-        DeclaredProfile, PermissionRule, PolicyRule, compose_effective_policy,
-        verify_session_lock,
-    };
+    use super::verify_session_lock;
     let root = temporary_directory("lock-build-broken-document");
     write(root.join("siralos.toml"), "not = [valid").expect("document");
-    let host_rules = vec![PolicyRule {
-        capability: siralos_core::tool::CapabilityId::parse("workspace.read")
-            .expect("capability id"),
-        rule: PermissionRule::Allow,
-    }];
-    let effective =
-        compose_effective_policy(&host_rules, &DeclaredProfile::Absent);
-    let decision = verify_session_lock(&root, &effective, &[]);
+    let decision = verify_session_lock(&root, &[]);
     assert_eq!(
         decision.outcome.as_str(),
         "invalid",

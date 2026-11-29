@@ -10,7 +10,7 @@ import { basename, dirname, isAbsolute, resolve } from "node:path";
 import { canonicalizeJson, sha256Hex } from "./canonical.mjs";
 
 export const CORPUS_SCHEMA_VERSION = 3;
-export const CORPUS_VERSION = 99;
+export const CORPUS_VERSION = 100;
 export const ALLOWED_SUBJECTS = new Set([
   "state-dir",
   "version-identity",
@@ -61,14 +61,11 @@ export const ALLOWED_SUBJECTS = new Set([
   "recovery-taxonomy",
   "runtime-execution",
   "runtime-evidence",
-  "composition-profile",
-  "composition-effective",
   "context-controls",
   "composition-lock",
   "composition-lock-build",
-  "composition-plugin-selection",
   "composition-skills",
-  "composition-plugin-activation",
+  "workspace-document",
   "composition-context-control",
   "composition-lock-verify",
   "composition-skill-consumption",
@@ -963,14 +960,11 @@ function validateSubjectInputs(scenario, label) {
   const RUNTIME_SUBJECTS = new Set([
     "runtime-execution",
     "runtime-evidence",
-    "composition-profile",
-    "composition-effective",
     "context-controls",
     "composition-lock",
     "composition-lock-build",
-    "composition-plugin-selection",
     "composition-skills",
-    "composition-plugin-activation",
+    "workspace-document",
     "composition-context-control",
     "composition-lock-verify",
     "composition-skill-consumption",
@@ -1157,14 +1151,11 @@ export function validateScenario(scenario, file) {
     "recovery-taxonomy",
     "runtime-execution",
     "runtime-evidence",
-    "composition-profile",
-    "composition-effective",
     "context-controls",
     "composition-lock",
     "composition-lock-build",
-    "composition-plugin-selection",
     "composition-skills",
-    "composition-plugin-activation",
+    "workspace-document",
     "composition-context-control",
     "composition-lock-verify",
     "composition-skill-consumption",

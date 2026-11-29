@@ -196,6 +196,18 @@ function runPureEvidenceChecks() {
       `checked-in retirements list is structurally invalid: ${error?.code ?? "unexpected-error"}`,
     );
   }
+  // The post-freeze expectations are the reference records for scenarios
+  // authored after the freeze, so a retirement may bind one of them.
+  const expectationText = readFileSync(
+    join(HERE, "evidence", "post-freeze", "expectations.json"),
+    "utf8",
+  );
+  const expectations = parseCanonicalRecordDocument(expectationText, "expectation");
+  try {
+    validateExpectationRecords(expectations, corpus.scenarios, retiredIds);
+  } catch (error) {
+    failures.push(`valid expectations were rejected: ${error?.code ?? "unexpected-error"}`);
+  }
   const pinned = loadPinnedEvidence(join(evidenceDir, "oracle.json"), corpus.scenarios, retiredIds);
   const requiredIds = pinned.scenarioIds;
   const pinnedRecords = pinned.oracleRecords;
@@ -301,21 +313,11 @@ function runPureEvidenceChecks() {
       "EVIDENCE_PROTOCOL_MALFORMED",
     ),
   );
-  const expectationText = readFileSync(
-    join(HERE, "evidence", "post-freeze", "expectations.json"),
-    "utf8",
-  );
-  const expectations = parseCanonicalRecordDocument(expectationText, "expectation");
-  try {
-    validateExpectationRecords(expectations, corpus.scenarios);
-  } catch (error) {
-    failures.push(`valid expectations were rejected: ${error?.code ?? "unexpected-error"}`);
-  }
   const expectationDuplicate = [...expectations.slice(0, -1), expectations[0]];
   failures.push(
     expectEvidenceCode(
       "duplicate expectation",
-      () => validateExpectationRecords(expectationDuplicate, corpus.scenarios),
+      () => validateExpectationRecords(expectationDuplicate, corpus.scenarios, retiredIds),
       "EVIDENCE_DUPLICATE_RECORD",
     ),
   );
@@ -325,7 +327,7 @@ function runPureEvidenceChecks() {
   failures.push(
     expectEvidenceCode(
       "unknown expectation",
-      () => validateExpectationRecords(expectationUnknown, corpus.scenarios),
+      () => validateExpectationRecords(expectationUnknown, corpus.scenarios, retiredIds),
       "EVIDENCE_UNKNOWN_RECORD",
     ),
   );
@@ -349,7 +351,18 @@ function runPureEvidenceChecks() {
         pinnedRecords.map((record) => [record.scenarioId, record.subject]),
       );
       const retiredSubjects = new Set();
+      // A retirement binds either a frozen oracle record or a post-freeze
+      // expectation record; the subject it retires is whichever record's
+      // subject the entry's digest names. Both are acceptance-by-name bounds,
+      // so both feed the hardcoded set.
+      const expectationSubjectById = new Map(
+        expectations.map((record) => [record.scenarioId, record.subject]),
+      );
       for (const id of retiredIds) {
+        if (expectationSubjectById.has(id)) {
+          retiredSubjects.add(expectationSubjectById.get(id));
+          continue;
+        }
         const subject = oracleById.get(id);
         if (subject === undefined) {
           failures.push(`retired-subject binding: retired id ${id} has no oracle record`);

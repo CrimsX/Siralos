@@ -3,8 +3,8 @@
 Siralos is a minimal, declarative AI coding harness with an inspectable
 execution environment.
 
-Profiles define how the model works. Context shows what Siralos gives it. The
-Host controls what it can do.
+Declarative configuration says what the model is given. Context shows what
+Siralos gives it. The Host controls what it can do.
 
 _Probabilistic reasoning. Deterministic execution._ The host places host-owned
 validation, policy, evidence, and controlled effects around probabilistic model
@@ -27,7 +27,7 @@ configuration, Skills, and explicitly installed Modules
 - [Status vocabulary](#status-vocabulary)
 - [Requirements](#requirements)
 - [Quickstart](#quickstart)
-- [Configure a profile](#configure-a-profile)
+- [Configure a workspace](#configure-a-workspace)
 - [Run it](#run-it)
 - [Optional Godot support](#optional-godot-support)
 - [Architecture](#architecture)
@@ -96,8 +96,9 @@ What that buys you:
   by the live provider for its provider/session lifetime. The trusted user
   configuration's `provider` section also accepts a literal `key:VALUE`; that
   value remains plaintext in `~/.siralos/config.json` and is also copied into
-  the live credential. A workspace profile cannot declare a credential, an
-  endpoint, or any other route field: it is refused whole (ADR 0045 S3.1).
+  the live credential. A workspace cannot declare a credential, an endpoint, or
+  any other route field: the document has no route key, and a `[profile]` table
+  is refused whole (ADR 0045 S3.1, S3.3).
 
 ## Status vocabulary
 
@@ -138,7 +139,7 @@ cargo run --locked --bin siralos -- --help
 ### An offline first turn
 
 Siralos includes a deterministic fake provider, so a first turn needs no credential
-and no network. Create a workspace directory with a profile in it:
+and no network. Create a workspace directory with a document in it:
 
 ```bash
 mkdir demo
@@ -146,8 +147,7 @@ mkdir demo
 
 ```toml
 # demo/siralos.toml
-[profile]
-name = "offline-demo"
+context = "live"        # optional; the document also accepts [modules] and [skills]
 ```
 
 The route is machine-local, in `~/.siralos/config.json` (a workspace cannot
@@ -190,38 +190,46 @@ unit is tokens because no pricing table exists. `cached` is a subset of the
 prompt rather than a separate counter. Both frontends read the same
 accumulated metrics, so the report and the footer cannot disagree.
 
-## Configure a profile
+## Configure a workspace
 
-A profile is the composition unit: declarative, versioned, and **narrowing-only**
-— it may restrict what the host permits, never widen it. It lives in
-`siralos.toml` at the workspace root. This repository ignores `siralos.toml` at
-its root and in nested directories, but its ignore rules do not reach a separate
-workspace repository. A literal credential never lives in a workspace profile any
-more; keep `~/.siralos/config.json` private, which is the trusted file's job.
+The workspace document is `siralos.toml` at the workspace root, and its
+top-level key set is **closed**: exactly `[modules]`, `[context]` and
+`[skills]` are accepted. Every other top-level key is refused as unknown, and
+the retired `[profile]` table is refused whole with one typed migration
+message — modules stay under `[modules.<id>]`, the context control under
+`[context]`, and the skill selection under `[skills]` (ADR 0045 S3.3).
+
+The refusal is hard on purpose. The Host's authority is compiled in and no
+workspace can express it, so ignoring a stale profile would be _unsafe by
+silence_: a document that narrowed `workspace.write` to `deny` would
+otherwise run under the Host's Ask rule while its own file claimed to be locked
+down.
 
 ```toml
 context = "live"                         # live | pinned | frozen
 skills = []                              # declarative guidance by name, e.g. ["my-skill"]
 
-[profile]
-name = "offline-dev"
-
-[profile.permissions]
-"workspace.read" = "allow"               # allow | ask | deny; governs read, workspace.list, workspace.search
-"workspace.write" = "deny"               # governs write and edit
-"process.execute" = "deny"               # governs bash
+[modules.rust-outline]
+path = "modules/rust-outline"
 ```
 
-The context control and the skill selection are top-level document keys: they
-apply whenever `siralos.toml` validates, whether or not a profile table is
-declared. The retired `[profile.context]` and `[profile.skills]` spellings are
-refused by name rather than silently ignored.
+The context control and the skill selection apply whenever `siralos.toml`
+validates, whether or not it declares anything else. A malformed value leaves
+the whole document unapplied rather than half-applied: an unknown top-level key,
+an unknown `[context]` field, an over-long or duplicate skill name, and a
+`[profile]` table each refuse it with one typed message. No value from a
+refused document is echoed, so a stale credential cannot travel through a
+diagnostic.
 
-Every field is validated by the composition parser: an unknown key, a permission
-rule that is not `allow`/`ask`/`deny`, or a malformed capability id leaves the
-profile unapplied rather than half-applied. A route key in `[profile]` refuses
-the whole document, so a stale example cannot silently lose its permission
-overlay.
+A workspace cannot declare a profile, a capability rule, a provider, a model, a
+credential, an endpoint, a protocol, a display name, or a replay flag. Those are
+machine-local trusted settings or compiled-in posture, and the document has no
+key for them.
+
+A refused document contributes nothing this reader owns: no context control and
+no skill selection. Its `[modules.<id>]` declarations are a separate namespace
+and still apply — a declaration grants no authority, and the Host gates every
+activation.
 
 Selected skills are advertised by name only. Load one for a single turn with
 `/skill <name> <task>` in the TUI or `--stdio`, or
@@ -231,9 +239,9 @@ ordinary prompts.
 The provider route lives in your own trusted configuration at
 `~/.siralos/config.json`, which sits outside every workspace so no repository
 can write it. A workspace cannot declare a provider, model, credential,
-endpoint, protocol, model display name, or replay flag: `[profile]` refuses
-those keys whole, with a message naming them. The shape is one `provider`
-section (every key optional; `recordReplay` and `replay` are mutually
+endpoint, protocol, model display name, or replay flag: a top-level route key is
+refused as unknown, and any `[profile]` table is refused whole. The shape is one
+`provider` section (every key optional; `recordReplay` and `replay` are mutually
 exclusive):
 
 ```json
@@ -320,14 +328,14 @@ The check establishes integrity over declared bytes, not OS-enforced build
 control: command execution is permission-only on every platform, so the
 preflight is an integrity check rather than a sandbox.
 
-`/rebuild` applies module declarations only. It never re-applies `[profile]`,
-never edits `siralos.toml`, and never writes `siralos.lock`. Lock files, when
-present, are verified at startup and on `/rebuild`; the explicit Windows
-`siralos lock` command is the one writer, and it recomputes the
-advisory lock from the composed profile and prebuilt outline record.
-The old `/modules-add`, `/modules-enable`, and `/modules-activate` commands are
-removed. `[profile] modules` is accepted for compatibility but ignored with a
-startup notice; move that selection to `[modules.<id>]`.
+`/rebuild` applies module declarations only. It never reads the workspace
+document for authority, never edits `siralos.toml`, and never writes
+`siralos.lock`. Lock files, when present, are verified at startup and on
+`/rebuild`; the explicit Windows `siralos lock` command is the one writer, and it
+recomputes the advisory lock from the module records and the declared builds it
+can see. The old `/modules-add`, `/modules-enable`, and `/modules-activate`
+commands are removed; the declared `[modules.<id>]` set is the whole module
+surface.
 
 ## Run it
 
@@ -377,7 +385,8 @@ Siralos Host
 Optional Modules
 ```
 
-- **User Configuration** — Profile, Context, Skills
+- **User Configuration** — the trusted provider route and approvals, plus the
+  workspace document's Context, Skills, and Modules
 - **Siralos Host** — State, Revision, Capability, Tools, Effects, Evidence; the
   small privileged, non-replaceable kernel
 - **Optional Modules** — Tools, future Views, specialized intelligence
@@ -436,7 +445,7 @@ gate:
 npm run evaluate -- --run first=<workspace-a> --run second=<workspace-b> --out eval.json
 ```
 
-Each `--run <label>=<dir>` composes a session for that workspace's profile and
+Each `--run <label>=<dir>` composes a session for that workspace's document and
 the trusted user configuration, so the provider, model, and credential are the
 route's. This spends the real provider budget, so it is never part of
 `npm run check`.

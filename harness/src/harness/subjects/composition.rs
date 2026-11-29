@@ -1,173 +1,67 @@
 //! Composition-family records: composition/evolve subjects.
 use crate::harness::*;
 
-pub(in crate::harness) fn composition_profile_record(
+/// Parse one candidate-authored workspace document (ADR 0045 S3.3).
+///
+/// The document format is the product parser, not a harness copy: the
+/// closed top-level key set, the retired `[profile]` refusal, and the
+/// context/skill validation are the adapter's own. A refused document
+/// returns the exact typed message and no values.
+pub(in crate::harness) fn workspace_document_record(
     input: &Value,
 ) -> Result<Value, HarnessError> {
-    use siralos_adapters::workspace_config::parse_profile_document;
-    use siralos_core::composition::{
-        ProfileResolution, create_profile_evidence,
-        default_profile_resolution, render_profile_evidence,
-        resolve_profile_overlay,
-    };
-    use siralos_core::tool::capability::CapabilityId;
-    use siralos_core::tool::permission::{
-        PermissionPolicy, PermissionRule, PolicyRule,
-    };
+    use siralos_adapters::workspace_config::parse_workspace_document;
     let op = input.get("op").and_then(Value::as_str).unwrap_or("");
-    if op != "resolve" {
+    if op != "parse" {
         return Err(HarnessError::corpus(format!(
-            "unknown composition-profile op {op:?}"
+            "unknown workspace-document op {op:?}"
         )));
     }
-    let mut policy_rules = Vec::new();
-    if let Some(policy) = input.get("hostPolicy").and_then(Value::as_object) {
-        for (capability, rule) in policy {
-            let rule_text = rule.as_str().unwrap_or("");
-            let capability_id = CapabilityId::parse(capability)
-                .map_err(|error| HarnessError::corpus(error.to_string()))?;
-            let parsed_rule =
-                PermissionRule::parse(rule_text).ok_or_else(|| {
-                    HarnessError::corpus(format!(
-                        "unknown host rule {rule_text:?}"
-                    ))
-                })?;
-            policy_rules.push(PolicyRule {
-                capability: capability_id,
-                rule: parsed_rule,
-            });
-        }
-    }
-    let host = PermissionPolicy::from_rules(policy_rules);
-    let resolution = match input.get("document").and_then(Value::as_str) {
-        None => default_profile_resolution(),
-        Some(document) => match parse_profile_document(document) {
-            Ok(record) => resolve_profile_overlay(&record, &host)
-                .map_err(|error| HarnessError::corpus(error.message))?,
-            Err(error) => {
-                return Ok(json!({
-                    "disposition": "invalid",
-                    "reason": error.message,
-                    "profile": Value::Null,
-                    "narrowedOverlay": Value::Null,
-                    "profileDigest": Value::Null,
-                    "rendered": format!("invalid: {}", error.message),
-                }));
-            }
-        },
-    };
-    let evidence = match create_profile_evidence(&resolution) {
-        Ok(evidence) => evidence,
-        Err(error) => {
-            return Ok(json!({
-                "disposition": "invalid",
-                "reason": error.message,
-                "profile": Value::Null,
-                "narrowedOverlay": Value::Null,
-                "profileDigest": Value::Null,
-                "rendered": format!("invalid: {}", error.message),
-            }));
-        }
-    };
-    let (profile, narrowed_overlay) = match &resolution {
-        ProfileResolution::Resolved { name, narrowed } => {
-            let map: serde_json::Map<String, Value> = narrowed
-                .entries
-                .iter()
-                .map(|entry| {
-                    (
-                        entry.capability.as_str().to_owned(),
-                        Value::String(entry.requested.as_str().to_owned()),
-                    )
-                })
-                .collect();
-            (
-                json!({
-                    "name": name,
-                    "overlayEntries": narrowed.entries.len(),
-                }),
-                Value::Object(map),
-            )
-        }
-        _ => (Value::Null, Value::Null),
-    };
-    let reason = match &resolution {
-        ProfileResolution::Refused { reason } => Some(reason.clone()),
-        _ => None,
-    };
-    Ok(json!({
-        "disposition": resolution.disposition(),
-        "reason": reason,
-        "profile": profile,
-        "narrowedOverlay": narrowed_overlay,
-        "profileDigest": evidence.profile_digest,
-        "rendered": render_profile_evidence(&evidence),
-    }))
-}
-
-pub(in crate::harness) fn composition_effective_record(
-    input: &Value,
-) -> Result<Value, HarnessError> {
-    use siralos_adapters::workspace_config::parse_profile_document;
-    use siralos_core::composition::{
-        DeclaredProfile, compose_effective_policy,
-        create_effective_policy_evidence, declare_profile,
-        render_effective_policy_evidence,
-    };
-    use siralos_core::tool::capability::CapabilityId;
-    use siralos_core::tool::permission::{
-        PermissionPolicy, PermissionRule, PolicyRule,
-    };
-    let Some(host_policy) = input.get("hostPolicy").and_then(Value::as_object)
-    else {
+    let Some(document) = input.get("document").and_then(Value::as_str) else {
         return Err(HarnessError::corpus(
-            "composition-effective requires a hostPolicy object".to_owned(),
+            "workspace-document requires a document string".to_owned(),
         ));
     };
-    let mut host_rules = Vec::new();
-    for (capability, rule) in host_policy {
-        let rule_text = rule.as_str().unwrap_or("");
-        let capability_id = CapabilityId::parse(capability)
-            .map_err(|error| HarnessError::corpus(error.to_string()))?;
-        let parsed_rule =
-            PermissionRule::parse(rule_text).ok_or_else(|| {
-                HarnessError::corpus(format!(
-                    "unknown host rule {rule_text:?}"
-                ))
-            })?;
-        host_rules
-            .push(PolicyRule { capability: capability_id, rule: parsed_rule });
-    }
-    let host = PermissionPolicy::from_rules(host_rules.clone());
-    let declared = match input.get("document").and_then(Value::as_str) {
-        None => DeclaredProfile::Absent,
-        Some(document) => match parse_profile_document(document) {
-            Ok(record) => declare_profile(Some(&record), &host),
-            Err(error) => {
-                DeclaredProfile::Invalid { diagnostic: error.message }
-            }
-        },
+    let record = match parse_workspace_document(document) {
+        Ok(parsed) => {
+            let context = parsed.context.as_ref().map(|policy| match policy {
+                siralos_core::context::ContextPolicy::Live => {
+                    json!({ "digest": Value::Null, "kind": "live" })
+                }
+                siralos_core::context::ContextPolicy::Pinned { digest } => {
+                    json!({ "digest": digest, "kind": "pinned" })
+                }
+                siralos_core::context::ContextPolicy::Frozen { digest } => {
+                    json!({ "digest": digest, "kind": "frozen" })
+                }
+            });
+            let skills = parsed.skills.clone();
+            let rendered = format!(
+                "loaded context={} skills={}",
+                context
+                    .as_ref()
+                    .and_then(|value| value.get("kind"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("absent"),
+                skills.as_ref().map_or(0, Vec::len),
+            );
+            json!({
+                "context": context,
+                "disposition": "loaded",
+                "reason": Value::Null,
+                "rendered": rendered,
+                "skills": skills,
+            })
+        }
+        Err(error) => json!({
+            "context": Value::Null,
+            "disposition": "refused",
+            "reason": error.message,
+            "rendered": format!("refused: {}", error.message),
+            "skills": Value::Null,
+        }),
     };
-    let effective = compose_effective_policy(&host_rules, &declared);
-    let evidence = create_effective_policy_evidence(&effective)
-        .map_err(|error| HarnessError::corpus(error.message))?;
-    let rules: serde_json::Map<String, Value> = effective
-        .rules
-        .iter()
-        .map(|rule| {
-            (
-                rule.capability.as_str().to_owned(),
-                Value::String(rule.rule.as_str().to_owned()),
-            )
-        })
-        .collect();
-    Ok(json!({
-        "applied": effective.applied_profile.is_some(),
-        "diagnostic": evidence.policy.diagnostic,
-        "effective": Value::Object(rules),
-        "effectiveDigest": evidence.effective_digest,
-        "rendered": render_effective_policy_evidence(&evidence),
-    }))
+    Ok(record)
 }
 
 pub(in crate::harness) fn context_controls_record(
@@ -422,42 +316,6 @@ pub(in crate::harness) fn composition_lock_build_record(
             }))
         }
     }
-}
-
-pub(in crate::harness) fn composition_plugin_selection_record(
-    input: &Value,
-) -> Result<Value, HarnessError> {
-    use siralos_core::composition::{
-        create_module_selection_evidence, render_module_selection_evidence,
-        select_profile_modules,
-    };
-    let strings = |key: &str| -> Option<Vec<String>> {
-        input.get(key).and_then(Value::as_array).map(|list| {
-            list.iter()
-                .map(|value| value.as_str().unwrap_or("").to_owned())
-                .collect()
-        })
-    };
-    let enabled = strings("enabled").unwrap_or_default();
-    let selected = strings("selected");
-    let selection = select_profile_modules(&enabled, selected.as_deref());
-    let evidence = create_module_selection_evidence(&selection)
-        .map_err(|error| HarnessError::corpus(error.message))?;
-    let reason = if selection.unknown.is_empty() {
-        None
-    } else {
-        Some(format!(
-            "selection names {} un-enabled module id(s); they stay inactive",
-            selection.unknown.len()
-        ))
-    };
-    Ok(json!({
-        "activated": evidence.activated,
-        "disposition": evidence.disposition,
-        "reason": reason,
-        "rendered": render_module_selection_evidence(&evidence),
-        "selectionDigest": evidence.selection_digest,
-    }))
 }
 
 pub(in crate::harness) fn composition_context_control_record(
@@ -1032,45 +890,6 @@ pub(in crate::harness) fn evolve_packaging_record(
     }
 }
 
-pub(in crate::harness) fn composition_plugin_activation_record(
-    input: &Value,
-) -> Result<Value, HarnessError> {
-    use siralos_core::composition::{
-        create_module_activation_evidence, decide_module_activation,
-        render_module_activation_evidence,
-    };
-    let enabled: Vec<String> = input
-        .get("enabled")
-        .and_then(Value::as_array)
-        .map(|list| {
-            list.iter()
-                .map(|value| value.as_str().unwrap_or("").to_owned())
-                .collect()
-        })
-        .unwrap_or_default();
-    let selected: Option<Vec<String>> =
-        input.get("selected").and_then(Value::as_array).map(|list| {
-            list.iter()
-                .map(|value| value.as_str().unwrap_or("").to_owned())
-                .collect()
-        });
-    let requested = input
-        .get("requested")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_owned();
-    let decision =
-        decide_module_activation(&enabled, selected.as_deref(), &requested);
-    let evidence =
-        create_module_activation_evidence(&decision, selected.is_some())
-            .map_err(|error| HarnessError::corpus(error.message))?;
-    Ok(json!({
-        "activationDigest": evidence.activation_digest,
-        "decision": evidence.decision,
-        "reason": evidence.reason,
-        "rendered": render_module_activation_evidence(&evidence, &requested),
-    }))
-}
 pub(in crate::harness) fn composition_skills_record(
     input: &Value,
 ) -> Result<Value, HarnessError> {

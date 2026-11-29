@@ -258,7 +258,7 @@ where
                 if matches!(command, SlashCommand::Reload) {
                     // The reload decision is session-owned: the same
                     // `SessionComposition::reload` the TUI worker calls
-                    // validates the approved profile, applies the live route
+                    // validates the trusted configuration, applies the live route
                     // cells, refreshes the selected-skill catalog, or revokes
                     // authority. Only input and output ownership stay here.
                     match crate::session_worker::WorkerSession::reload(
@@ -310,7 +310,6 @@ where
                     &mut session.hosts,
                     &mut session.hostless,
                     &mut session.manifests,
-                    &session.effective_policy,
                     session.context_control.as_ref(),
                     session.applied_provider.as_deref(),
                     session.live_provider,
@@ -428,7 +427,6 @@ pub(super) fn dispatch_stdio_command<P, W, R>(
     hosts: &mut BTreeMap<String, ModuleHost>,
     hostless: &mut BTreeMap<String, ModuleLifecycle>,
     manifests: &mut BTreeMap<String, ModuleManifest>,
-    effective_policy: &super::EffectiveRunPolicy,
     context_control: Option<&ContextPolicy>,
     provider: Option<&str>,
     live_provider: &SessionProvider,
@@ -477,11 +475,8 @@ where
                 hostless,
                 manifests,
             );
-            let lock_decision = verify_session_lock(
-                workspace_root,
-                effective_policy,
-                &outcome.records,
-            );
+            let lock_decision =
+                verify_session_lock(workspace_root, &outcome.records);
             let mut report = outcome.render();
             if let Some(reason) = &lock_decision.reason {
                 report.push_str(&format!("lock: {reason}\n"));

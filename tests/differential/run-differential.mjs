@@ -95,7 +95,7 @@ function readSingleRecord(path, implementation, scenarioId, outDir) {
   }
 }
 
-function loadExpectations(path, outDir, scenarios) {
+function loadExpectations(path, outDir, scenarios, retiredIds) {
   try {
     const text = readBoundedUtf8File(
       resolve(path),
@@ -103,7 +103,7 @@ function loadExpectations(path, outDir, scenarios) {
       "post-freeze expectations",
     );
     const records = parseCanonicalRecordDocument(text, "expectation");
-    validateExpectationRecords(records, scenarios);
+    validateExpectationRecords(records, scenarios, retiredIds);
     return { records, sha256: sha256Hex(text) };
   } catch (error) {
     const code =
@@ -179,7 +179,7 @@ function loadPinnedEvidenceForRun(path, outDir, scenarios, retiredIds = new Set(
  *   - an id may be superseded once, and never also covered by a post-freeze
  *     expectation.
  */
-function loadSupersessions(path, outDir, scenarios, oracleRecords, corpusVersion) {
+export function loadSupersessions(path, outDir, scenarios, oracleRecords, corpusVersion) {
   let documentSha256 = null;
   const fail = (code, scenarioId, message) => {
     writeFailure(outDir, {
@@ -524,10 +524,24 @@ export async function runDifferential({
     );
     frozenOracleRecords = pinnedEvidence.oracleRecords;
     const pinnedIds = new Set(frozenOracleRecords.map((record) => record.scenarioId));
+    // Post-freeze expectations load BEFORE retirement verification: a
+    // scenario authored after the freeze is authorised by its expectation
+    // record, so that record is what a retirement binds.
+    if (expectationsPath !== undefined) {
+      const loadedExpectations = loadExpectations(
+        expectationsPath,
+        absoluteOut,
+        scenarios,
+        retirements.retiredIds,
+      );
+      expectationRecords = loadedExpectations.records;
+      expectationRecordsSha256 = loadedExpectations.sha256;
+    }
     try {
       retirements.verified = verifyRetirementEntries(retirements.entries, {
         scenarios,
         oracleRecords: frozenOracleRecords,
+        expectationRecords,
       });
     } catch (error) {
       const code = typeof error?.code === "string" ? error.code : "RETIREMENTS_READ_FAILURE";
@@ -538,11 +552,6 @@ export async function runDifferential({
         "<retirements>",
         String(error instanceof Error ? error.message : error),
       );
-    }
-    if (expectationsPath !== undefined) {
-      const loadedExpectations = loadExpectations(expectationsPath, absoluteOut, scenarios);
-      expectationRecords = loadedExpectations.records;
-      expectationRecordsSha256 = loadedExpectations.sha256;
     }
     const expectationIds = new Set(expectationRecords.map((record) => record.scenarioId));
     if (supersessionsPath !== undefined && existsSync(resolve(supersessionsPath))) {
@@ -694,7 +703,11 @@ export async function runDifferential({
         }
         return record;
       });
-      expectationScenarioIds = [...expectationIds].sort();
+      // A retired scenario keeps its reference record but is no longer a
+      // covered current scenario, so the audit must not claim it is one.
+      expectationScenarioIds = [...expectationIds]
+        .filter((id) => !retirements.retiredIds.has(id))
+        .sort();
     } else {
       oracleRecords = [];
       for (const scenario of scenarios) {

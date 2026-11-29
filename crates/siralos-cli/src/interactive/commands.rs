@@ -33,7 +33,7 @@ pub(super) enum SlashCommand<'a> {
     Model(Option<&'a str>),
     /// `/models` — list provider models (I6, blocking GET).
     Models,
-    /// `/reload` — re-read profile and report what WOULD change (safe half:
+    /// `/reload` — re-read configuration and report what WOULD change (safe half:
     /// never mutates live state; a later chunk does the swap).
     Reload,
     /// `/mouse` — flip TUI mouse capture (TUI) / honesty line (stdio).
@@ -87,7 +87,7 @@ pub fn slash_command_catalog() -> Vec<(&'static str, &'static str)> {
         ("/model", "Show applied model"),
         ("/model <id>", "Switch applied model"),
         ("/models", "List available models"),
-        ("/reload", "Re-read profile and report what would change"),
+        ("/reload", "Re-read configuration and report what would change"),
         ("/mouse", "Toggle mouse capture (wheel scroll / text select)"),
         ("/ui-list", "List UI panel components"),
         ("/ui-add", "Add a UI panel component"),
@@ -113,7 +113,7 @@ pub(super) fn render_evolve_lines() -> String {
     );
     out.push_str("  proposal — skill/module/host proposals\n");
     out.push_str("  packaging — release stabilization\n");
-    out.push_str("Execution is host-gated (escalation Profile->Host per Stage 6 design).\n");
+    out.push_str("Execution is host-gated (escalation Host-permission per Stage 6 design).\n");
     out
 }
 

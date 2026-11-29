@@ -3018,11 +3018,7 @@ mod loop_tests {
         ));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("temp workspace");
-        std::fs::write(
-            dir.join("siralos.toml"),
-            "[profile]\nname = \"default\"\n",
-        )
-        .expect("profile");
+        std::fs::write(dir.join("siralos.toml"), "").expect("document");
         // S3.1: the route, the endpoint, and the record-replay flag live in the
         // trusted user configuration, so no workspace approval is involved.
         let config = dir.join(".test-user-config.json");

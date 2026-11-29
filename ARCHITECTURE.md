@@ -69,8 +69,9 @@ through the host boundary
 ## The crates
 
 **`siralos-core`** — domain-neutral host semantics, with no I/O. Its modules
-are the host's own vocabulary: `composition` (profiles, lock, skills, context
-controls), `context` (context control policies), `determinism`
+are the host's own vocabulary: `composition` (the provider route, lock, skill
+consumption, and context-control decisions), `context` (context control
+policies), `determinism`
 (the explicit clock, random and ordering ports), `module` (the host boundary
 and its capability vocabulary), `identity` (canonical artifact digests),
 `language` (language-neutral structural documents and diagnostics),
@@ -104,10 +105,10 @@ inputs `path`, `startLine`, `endLine`, and `mode`; the legacy
 `workspace.read` definition survives solely so pinned replay subjects keep
 their recorded bytes.
 
-`[profile.permissions]` keys are capability ids, not tool names:
+Capability ids — not tool names — are the permission vocabulary:
 `workspace.read` governs `read`, `workspace.list`, and `workspace.search`;
 `workspace.write` governs `write` and `edit`; `process.execute` governs
-`bash`.
+`bash`. The compiled-in posture table is the only source of rules (ADR 0045).
 
 `list`, `search`, and `read` are read-only. `write`/`edit` mutate behind
 containment, protected paths, revision revalidation, auto-checkpoint, and
@@ -119,8 +120,9 @@ isolation is claimed, and a backend that cannot run reports typed
 `sandbox_unavailable` without spawning. No enforcing backend and no
 confinement gate remain. Undo is a user
 command (`/undo`, `/undo <id>`,
-`/undo --last`), never a model tool. The approved-profile context opt-in
-reveals only the TUI's optional context pane; it registers no additional
+`/undo --last`), never a model tool. The retired `context_system` opt-in is
+gone: the TUI's optional context pane is a host display panel selected in the
+UI declaration, not a workspace setting, and it registers no additional
 model-facing tools. Permission evaluation is allow / ask / deny
 ([ADR 0002](docs/adr/0002-provider-neutral-tool-loop.md),
 [ADR 0004](docs/adr/0004-sandbox-and-permission-boundary.md)).
@@ -138,11 +140,13 @@ are data the Host renders, not code the model runs.
 
 ## Composition
 
-A **Profile** is the composition unit
-([ADR 0036](docs/adr/0036-lean-product-composition-and-extension-model.md)):
-declarative, versioned, and **narrowing-only** — a profile may restrict what the
-Host permits, never widen it. `siralos.lock` resolves the portable identities
-it declares.
+Composition is two documents with different authority. The **workspace
+document** (`siralos.toml`) has a closed top-level key set — `[modules]`,
+`[context]`, `[skills]` — and no authority vocabulary at all; the retired
+profile table is refused whole (ADR 0045 S3.3). The **trusted user
+configuration** (`~/.siralos/config.json`) holds the provider route, the module
+approval, and the review provider. `siralos.lock` resolves the portable
+identities the Host can see, and is advisory.
 
 A **Module** is the only optional executable extension package type
 ([ADR 0037](docs/adr/0037-module-composition-and-godot-decoupling.md)). A

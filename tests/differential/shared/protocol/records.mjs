@@ -70,6 +70,7 @@ import {
   validateRecoveryTaxonomyResult,
   validateRuntimeReadinessResult,
   validateRuntimeV32Result,
+  validateWorkspaceDocumentResult,
 } from "./runtime-records.mjs";
 import {
   validateApplyResult,
@@ -392,20 +393,30 @@ function validateCompletedResult(record, label, options = {}) {
     validateCompositionLockV42Result(record.result, label);
     return;
   }
-  if (record.subject === "composition-lock-build") {
-    validateCompositionLockBuildV53Result(record.result, label);
+  // Retired subjects stay parseable so the retained expectation records
+  // (and the frozen oracle bundle) still load; no scenario declares them.
+  if (record.subject === "composition-effective") {
+    validateCompositionEffectiveV40Result(record.result, label);
+    return;
+  }
+  if (record.subject === "composition-profile") {
+    validateCompositionProfileV39Result(record.result, label);
     return;
   }
   if (record.subject === "composition-plugin-selection") {
     validateCompositionPluginSelectionV43Result(record.result, label);
     return;
   }
-  if (record.subject === "composition-skills") {
-    validateCompositionSkillsV44Result(record.result, label);
-    return;
-  }
   if (record.subject === "composition-plugin-activation") {
     validateCompositionPluginActivationV45Result(record.result, label);
+    return;
+  }
+  if (record.subject === "composition-lock-build") {
+    validateCompositionLockBuildV53Result(record.result, label);
+    return;
+  }
+  if (record.subject === "composition-skills") {
+    validateCompositionSkillsV44Result(record.result, label);
     return;
   }
   if (record.subject === "composition-context-control") {
@@ -436,12 +447,8 @@ function validateCompletedResult(record, label, options = {}) {
     validateEvolvePackagingV52Result(record.result, label);
     return;
   }
-  if (record.subject === "composition-effective") {
-    validateCompositionEffectiveV40Result(record.result, label);
-    return;
-  }
-  if (record.subject === "composition-profile") {
-    validateCompositionProfileV39Result(record.result, label);
+  if (record.subject === "workspace-document") {
+    validateWorkspaceDocumentResult(record.result, label);
     return;
   }
   function validateEvolveCorpusV49Result(result, label) {
@@ -718,6 +725,10 @@ export function validateOutcomeRecord(record, source, expectedScenario = undefin
     "godot-develop-plan",
     "knowledge-revisions",
     "cli-session",
+    "composition-effective",
+    "composition-plugin-activation",
+    "composition-plugin-selection",
+    "composition-profile",
     "user-config",
     "security-permissions",
   ]);

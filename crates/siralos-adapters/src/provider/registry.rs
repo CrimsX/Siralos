@@ -1,7 +1,7 @@
 //! Provider registry — bounded `provider` string → `ModelProvider` (Stage 8, decision 67 C1, 68 §2, all-purpose per user direction 2026-08-31).
 //!
-//! The registry maps the `provider` field from `ProfileRecord` (validated at
-//! `workspace_config.rs` and `composition.rs`) to a concrete `ModelProvider`.
+//! The registry maps the `provider` field from `ProviderRoute` (validated at
+//! `config.rs` and `composition.rs`) to a concrete `ModelProvider`.
 //! Three provider kinds are typed (`deterministic-fake`, `openai`,
 //! `anthropic`) via `ProviderKind`; any other bounded provider string is
 //! accepted via `GenericProvider` (all-purpose, `endpoint` override, no
@@ -68,7 +68,7 @@ impl std::fmt::Display for UnknownProvider {
 impl std::error::Error for UnknownProvider {}
 
 /// Map a bounded `provider` string to a `ProviderKind`, or typed refusal.
-/// Any syntactically valid `provider` string that passed `ProfileRecord`
+/// Any syntactically valid `provider` string that passed `ProviderRoute`
 /// validation is accepted — unknown names become `Generic`, not a refusal.
 /// `UnknownProvider` is retained only for the explicit `provider_kind_from_str`
 /// diagnostic path used by `HostProvider::from_kind` when the caller opts
@@ -133,7 +133,7 @@ impl HostProvider {
     /// Construct a `HostProvider` from an arbitrary `provider` string
     /// (generic, all-purpose) with an optional `model`, `credential`, and
     /// `endpoint`. Any bounded `provider` string that passed
-    /// `ProfileRecord` validation is accepted — no `UnknownProvider`.
+    /// `ProviderRoute` validation is accepted — no `UnknownProvider`.
     /// The generic path uses the default `openai-completions` protocol
     /// (base endpoint + `/chat/completions`).
     pub fn from_provider_str(

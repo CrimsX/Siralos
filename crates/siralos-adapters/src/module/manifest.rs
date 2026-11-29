@@ -1467,8 +1467,8 @@ pub fn record_module(
             )
         })?
     };
-    // The root module-record table is independent from the `[profile]`
-    // subtree; remove only this exact key before validating and merging it.
+    // The root module-record table is independent from every other root
+    // table; remove only this exact key before validating and merging it.
     let modules = match document.remove("modules") {
         None => toml::Table::new(),
         Some(toml::Value::Table(modules)) => modules,
@@ -1541,9 +1541,8 @@ mod tests {
     }
 
     fn document_with_module_count(count: usize) -> String {
-        let mut document = String::from(
-            "[profile]\nname = \"dev\"\nplugins = [\"selected\"]\n\n",
-        );
+        let mut document =
+            String::from("[note]\nplugins = [\"selected\"]\n\n");
         for index in 0..count {
             document.push_str(&format!(
                 "[modules.module{index:03}]\npath = \"plugins/plugin{index:03}\"\ndigest = \"sha256:{}\"\n",
@@ -2109,13 +2108,14 @@ mod tests {
     }
 
     #[test]
-    fn record_preserves_independent_profile_module_fields() {
+    fn record_preserves_independent_sibling_tables() {
         let temp = workspace();
-        // S3.2: the context control is a top-level table beside the profile
-        // table, and both must survive an unrelated module record write.
+        // S3.2/S3.3: the closed document keys are top-level tables beside the
+        // module records, and every sibling table must survive an unrelated
+        // module record write byte-for-byte in meaning.
         write(
             temp.join(SIRALOS_TOML_FILE_NAME),
-            "[context]\nkind = \"live\"\n\n[profile]\nname = \"dev\"\nmodules = [\"selected\"]\n\n[modules.existing]\npath = \"plugins/existing\"\ndigest = \"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"\n",
+            "[context]\nkind = \"live\"\n\n[note]\nkept = [\"selected\"]\n\n[modules.existing]\npath = \"plugins/existing\"\ndigest = \"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"\n",
         )
         .expect("write");
         let record = ModuleRecord {
@@ -2129,16 +2129,16 @@ mod tests {
         let text = std::fs::read_to_string(temp.join(SIRALOS_TOML_FILE_NAME))
             .expect("read");
         let document: toml::Table = toml::from_str(&text).expect("valid TOML");
-        let profile = document
-            .get("profile")
+        let note = document
+            .get("note")
             .and_then(toml::Value::as_table)
-            .expect("profile table");
-        let selected = profile
-            .get("modules")
+            .expect("sibling table");
+        let kept = note
+            .get("kept")
             .and_then(toml::Value::as_array)
-            .expect("profile module selection");
-        assert_eq!(selected.len(), 1);
-        assert_eq!(selected[0].as_str(), Some("selected"));
+            .expect("sibling array");
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].as_str(), Some("selected"));
         assert_eq!(
             document
                 .get("context")
@@ -2208,13 +2208,13 @@ mod tests {
     #[test]
     fn record_write_refuses_serialized_document_over_byte_bound() {
         let temp = workspace();
-        let mut profile = toml::Table::new();
-        profile.insert(
+        let mut note = toml::Table::new();
+        note.insert(
             "padding".to_owned(),
             toml::Value::String("a".repeat(MAX_SIRALOS_TOML_BYTES + 1)),
         );
         let mut document = toml::Table::new();
-        document.insert("profile".to_owned(), toml::Value::Table(profile));
+        document.insert("note".to_owned(), toml::Value::Table(note));
 
         let failure = write_record_document(&temp, &document, None)
             .expect_err("refused");
@@ -2235,10 +2235,10 @@ mod tests {
     fn record_write_refuses_stale_source_digest() {
         let temp = workspace();
         let path = temp.join(SIRALOS_TOML_FILE_NAME);
-        let original = "[profile]\nname = \"before\"\n";
+        let original = "[note]\nname = \"before\"\n";
         write(&path, original).expect("write original");
         let expected_digest = sha256_hex(original.as_bytes());
-        let concurrent = "[profile]\nname = \"concurrent\"\n";
+        let concurrent = "[note]\nname = \"concurrent\"\n";
         write(&path, concurrent).expect("write concurrent");
         let document: toml::Table =
             toml::from_str(concurrent).expect("valid TOML");
@@ -2257,10 +2257,10 @@ mod tests {
     fn record_write_refuses_target_that_appears() {
         let temp = workspace();
         let path = temp.join(SIRALOS_TOML_FILE_NAME);
-        let concurrent = "[profile]\nname = \"concurrent\"\n";
+        let concurrent = "[note]\nname = \"concurrent\"\n";
         write(&path, concurrent).expect("write concurrent");
         let replacement: toml::Table =
-            toml::from_str("[profile]\nname = \"replacement\"\n")
+            toml::from_str("[note]\nname = \"replacement\"\n")
                 .expect("valid TOML");
 
         let failure = write_record_document(&temp, &replacement, None)

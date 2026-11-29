@@ -600,13 +600,10 @@ fn run_scenario(
         }
         SUBJECT_RUNTIME_EXECUTION
         | SUBJECT_RUNTIME_EVIDENCE
-        | SUBJECT_COMPOSITION_PROFILE
-        | SUBJECT_COMPOSITION_EFFECTIVE
+        | SUBJECT_WORKSPACE_DOCUMENT
         | SUBJECT_CONTEXT_CONTROLS
         | SUBJECT_COMPOSITION_LOCK
-        | SUBJECT_COMPOSITION_MODULE_SELECTION
         | SUBJECT_COMPOSITION_SKILLS
-        | SUBJECT_COMPOSITION_MODULE_ACTIVATION
         | SUBJECT_COMPOSITION_CONTEXT_CONTROL
         | SUBJECT_COMPOSITION_LOCK_VERIFY
         | SUBJECT_COMPOSITION_LOCK_BUILD
@@ -620,25 +617,16 @@ fn run_scenario(
             );
             let result = match scenario.subject.as_str() {
                 SUBJECT_RUNTIME_EXECUTION => runtime_execution_record(input)?,
-                SUBJECT_COMPOSITION_PROFILE => {
-                    composition_profile_record(input)?
-                }
-                SUBJECT_COMPOSITION_EFFECTIVE => {
-                    composition_effective_record(input)?
+                SUBJECT_WORKSPACE_DOCUMENT => {
+                    workspace_document_record(input)?
                 }
                 SUBJECT_CONTEXT_CONTROLS => context_controls_record(input)?,
                 SUBJECT_COMPOSITION_LOCK => composition_lock_record(input)?,
                 SUBJECT_COMPOSITION_LOCK_BUILD => {
                     composition_lock_build_record(input)?
                 }
-                SUBJECT_COMPOSITION_MODULE_SELECTION => {
-                    composition_plugin_selection_record(input)?
-                }
                 SUBJECT_COMPOSITION_SKILLS => {
                     composition_skills_record(input)?
-                }
-                SUBJECT_COMPOSITION_MODULE_ACTIVATION => {
-                    composition_plugin_activation_record(input)?
                 }
                 SUBJECT_COMPOSITION_CONTEXT_CONTROL => {
                     composition_context_control_record(input)?

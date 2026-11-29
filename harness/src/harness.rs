@@ -84,17 +84,10 @@ const SUBJECT_RR_LIFECYCLE: &str = "runtime-readiness.lifecycle";
 const SUBJECT_RR_DOCTOR: &str = "runtime-readiness.doctor";
 const SUBJECT_RUNTIME_EXECUTION: &str = "runtime-execution";
 const SUBJECT_RUNTIME_EVIDENCE: &str = "runtime-evidence";
-const SUBJECT_COMPOSITION_PROFILE: &str = "composition-profile";
-const SUBJECT_COMPOSITION_EFFECTIVE: &str = "composition-effective";
+const SUBJECT_WORKSPACE_DOCUMENT: &str = "workspace-document";
 const SUBJECT_CONTEXT_CONTROLS: &str = "context-controls";
 const SUBJECT_COMPOSITION_LOCK: &str = "composition-lock";
-// Frozen identifier — pinned evidence; do not rename (ADR 0037 §8).
-const SUBJECT_COMPOSITION_MODULE_SELECTION: &str =
-    "composition-plugin-selection";
 const SUBJECT_COMPOSITION_SKILLS: &str = "composition-skills";
-// Frozen identifier — pinned evidence; do not rename (ADR 0037 §8).
-const SUBJECT_COMPOSITION_MODULE_ACTIVATION: &str =
-    "composition-plugin-activation";
 const SUBJECT_COMPOSITION_CONTEXT_CONTROL: &str =
     "composition-context-control";
 const SUBJECT_COMPOSITION_LOCK_VERIFY: &str = "composition-lock-verify";
@@ -121,7 +114,7 @@ const HERMETIC_PROVIDER_ENDPOINT: &str = "http://127.0.0.1:1/invalid";
 const SUBJECT_EVOLVE_PACKAGING: &str = "evolve-packaging";
 const SUBJECT_CLI_SESSION: &str = "cli-session";
 const CORPUS_SCHEMA_VERSION: u64 = 3;
-const CORPUS_VERSION: u64 = 99;
+const CORPUS_VERSION: u64 = 100;
 const MAX_LANGUAGE_INPUT_BYTES: usize = 64 * 1024;
 const MAX_MODULE_INPUT_BYTES: usize = 64 * 1024;
 const MAX_PROVIDER_INPUT_BYTES: usize = 64 * 1024;

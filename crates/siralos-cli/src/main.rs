@@ -243,7 +243,7 @@ fn print_usage() -> ExitCode {
          \x20       --json      With --print, emit one structured record instead of the answer text\n\
          \x20       --cwd <dir> With --print, use <dir> as the workspace root (default: the working directory)\n\
          \x20       lock\n\
-         \x20                   On Windows, write the advisory siralos.lock for the current workspace's profile and prebuilt rust_outline plugin\n\
+         \x20                   On Windows, write the advisory siralos.lock for the current workspace's declared modules and builds and the prebuilt rust_outline plugin\n\
          \n\
          With no arguments, start the interactive terminal session.\n\
          Interactive command: /skill <name> <task> loads one selected skill for the next turn (also accepted by --stdio and --print).\n\

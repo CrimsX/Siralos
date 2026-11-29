@@ -32,7 +32,7 @@ Host, stable shared guidance, the desktop layout or the renderer."
 
 Four facts constrain the remaining binding:
 
-1. The lock has exactly one writer, the explicit `siralos profile lock`
+1. The lock has exactly one writer, the explicit `siralos lock`
    command, and it composes no session and opens no window. ADR 0036 section 12
    forbids the composition path from writing the lock, so a value the writer
    cannot establish is a value it cannot record. The writer is the terminal
@@ -50,11 +50,15 @@ Four facts constrain the remaining binding:
 
 ### 1. Schema version 3 is additive to version 2
 
-> **Status note (ADR 0045, 2026-11-28).** `profileDigest` binds the approved
-> workspace profile document as a composition input. It is **not** a posture
-> selector: no lock field, and no lock writer, can express or select an
-> execution rule, and the execution posture is compiled in. Read this section
-> with that correction; the schema itself is unchanged.
+> **Status note (ADR 0045, 2026-11-28; profile retired in S3.3).** `profileDigest`
+> used to bind the approved workspace profile document as a composition input.
+> It was never a posture selector — no lock field, and no lock writer, can
+> express or select an execution rule, and the execution posture is compiled
+> in. With the profile table retired there is no such document any more, so
+> `profileDigest` now derives to `null` while the schema stays exactly as
+> described here; S4 removes the field and the desktop-layout consumer that
+> keys off the effective-profile identity. Read this section with that
+> correction; the schema itself is unchanged in this slice.
 
 The v3 payload is the v2 payload (profileDigest, modules, declared builds)
 plus four Host fields, bound **inside** the one lock digest:
@@ -92,7 +96,7 @@ bound, for a different reason than the renderer: the writer composes no
 session, so it could only record a text it picks by convention rather than the
 text a run receives, and both compositions derive the same advisory lock
 (the scoped startup verifies it through `scoped_lock_and_build`, and the
-recorded B2 acceptance requires a lock written by `siralos profile lock` to
+recorded B2 acceptance requires a lock written by `siralos lock` to
 verify current inside a scoped composition). A session-shaped guidance digest
 would therefore be a value the writer cannot establish and would make the same
 workspace produce two locks with no field able to say which one was meant.
@@ -111,7 +115,7 @@ that would bind it is not in the schema.
 The renderer is declared once per process by the CLI composition root
 (`crates/siralos-cli/src/interactive/model.rs`): the terminal frontend is the
 default, and `crates/siralos-cli/src/desktop/mod.rs` declares the desktop
-before it spawns its worker. `siralos profile lock` is the terminal
+before it spawns its worker. `siralos lock` is the terminal
 composition's explicit lock operation, so it records `"tui"`; the writer never
 guesses a window that is not running.
 
@@ -160,7 +164,7 @@ hostVersion.`
 - A v1 or v2 file still loads and verifies against its own payload. A
   composition that now binds more than the file records reports the advisory
   stale condition — that is the migration signal ADR 0036 section 12 asks for,
-  not a hard failure. Re-running `siralos profile lock` rewrites the file at
+  not a hard failure. Re-running `siralos lock` rewrites the file at
   version 3.
 - The v1 and v2 constructors stay because frozen digests, the differential
   harness's composition subjects, and several adapter tests pin them. No
@@ -182,7 +186,7 @@ hostVersion.`
   and the built-in guidance, all inside the one digest a user holds. A drift in
   any of them reports stale instead of being invisible.
 - Every newly written lock is version 3, so an existing workspace reports
-  `lock: stale (advisory)` until the owner runs `siralos profile lock`. The
+  `lock: stale (advisory)` until the owner runs `siralos lock`. The
   rewrite is explicit, as section 12 requires.
 - A desktop composition over a terminal-written lock reports the advisory
   stale condition, truthfully: the recorded renderer is not the desktop's, and

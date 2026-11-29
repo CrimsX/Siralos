@@ -1,0 +1,11 @@
+{
+  "id": "workspace-document.profile-table-refused",
+  "subject": "workspace-document",
+  "platforms": ["*"],
+  "parity": "required",
+  "env": {},
+  "input": {
+    "op": "parse",
+    "document": "[profile]\nname = \"dev\"\n\n[profile.permissions]\n\"workspace.write\" = \"deny\"\n"
+  }
+}

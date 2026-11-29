@@ -1,0 +1,11 @@
+{
+  "id": "workspace-document.unknown-table-refused",
+  "subject": "workspace-document",
+  "platforms": ["*"],
+  "parity": "required",
+  "env": {},
+  "input": {
+    "op": "parse",
+    "document": "[permissions]\n\"workspace.write\" = \"deny\"\n"
+  }
+}

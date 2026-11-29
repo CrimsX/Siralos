@@ -28,7 +28,7 @@
 
 use std::collections::BTreeMap;
 
-use super::ProfileValidationError;
+use super::CompositionValidationError;
 use crate::identity::CanonicalValue;
 use crate::identity::compute_artifact_digest;
 
@@ -85,10 +85,10 @@ impl LockModuleIdentity {
     ///
     /// # Errors
     ///
-    /// Returns [`ProfileValidationError`] for empty/oversize ids,
+    /// Returns [`CompositionValidationError`] for empty/oversize ids,
     /// oversize paths, and non-hex digests.
-    pub fn validate(&self) -> Result<(), ProfileValidationError> {
-        let fail = |message: String| ProfileValidationError { message };
+    pub fn validate(&self) -> Result<(), CompositionValidationError> {
+        let fail = |message: String| CompositionValidationError { message };
         if self.id.is_empty()
             || self.id.len() > MAX_LOCK_ID_BYTES
             || self.id.chars().any(char::is_control)
@@ -127,16 +127,16 @@ pub struct LockBuildInput {
 }
 
 impl LockBuildInput {
-    fn validate(&self) -> Result<(), ProfileValidationError> {
+    fn validate(&self) -> Result<(), CompositionValidationError> {
         if !is_bounded_relative_path(&self.path) {
-            return Err(ProfileValidationError {
+            return Err(CompositionValidationError {
                 message: format!(
                     "A lock build input path must be 1..={MAX_LOCK_PATH_BYTES} bytes and workspace-relative."
                 ),
             });
         }
         if !is_hex64(&self.digest) {
-            return Err(ProfileValidationError {
+            return Err(CompositionValidationError {
                 message:
                     "A lock build input digest must be 64 lowercase hex characters."
                         .to_owned(),
@@ -183,11 +183,11 @@ impl LockBuildIdentity {
     ///
     /// # Errors
     ///
-    /// Returns [`ProfileValidationError`] for empty/oversize fields,
+    /// Returns [`CompositionValidationError`] for empty/oversize fields,
     /// non-relative paths, non-hex digests, duplicate input paths, and
     /// input counts above the 64-input build bound.
-    pub fn validate(&self) -> Result<(), ProfileValidationError> {
-        let fail = |message: String| ProfileValidationError { message };
+    pub fn validate(&self) -> Result<(), CompositionValidationError> {
+        let fail = |message: String| CompositionValidationError { message };
         if self.module_id.is_empty()
             || self.module_id.len() > MAX_LOCK_ID_BYTES
             || self.module_id.chars().any(char::is_control)
@@ -341,11 +341,11 @@ impl LockHostIdentity {
     ///
     /// # Errors
     ///
-    /// Returns [`ProfileValidationError`] for an empty, oversize, or
+    /// Returns [`CompositionValidationError`] for an empty, oversize, or
     /// control-bearing host version, and for a non-hex layout or guidance
     /// digest.
-    pub fn validate(&self) -> Result<(), ProfileValidationError> {
-        let fail = |message: String| ProfileValidationError { message };
+    pub fn validate(&self) -> Result<(), CompositionValidationError> {
+        let fail = |message: String| CompositionValidationError { message };
         if self.host_version.is_empty()
             || self.host_version.len() > MAX_LOCK_HOST_VERSION_BYTES
             || self.host_version.chars().any(char::is_control)
@@ -424,14 +424,14 @@ pub struct WorkspaceLock {
 ///
 /// # Errors
 ///
-/// Returns [`ProfileValidationError`] when the profile digest is not
+/// Returns [`CompositionValidationError`] when the profile digest is not
 /// 64 lowercase hex characters, any module identity fails validation,
 /// module ids are duplicated, or the count exceeds
 /// [`MAX_LOCK_MODULE_IDENTITIES`].
 pub fn create_workspace_lock(
     profile_digest: Option<&str>,
     modules: &[LockModuleIdentity],
-) -> Result<WorkspaceLock, ProfileValidationError> {
+) -> Result<WorkspaceLock, CompositionValidationError> {
     create_lock(profile_digest, modules, &[], None, LOCK_SCHEMA_VERSION_V1)
 }
 
@@ -440,14 +440,14 @@ pub fn create_workspace_lock(
 ///
 /// # Errors
 ///
-/// Returns [`ProfileValidationError`] for every v1 refusal plus an
+/// Returns [`CompositionValidationError`] for every v1 refusal plus an
 /// invalid build identity, a duplicate build module id, or a build whose
 /// module id is not one of the declared modules.
 pub fn create_workspace_lock_v2(
     profile_digest: Option<&str>,
     modules: &[LockModuleIdentity],
     builds: &[LockBuildIdentity],
-) -> Result<WorkspaceLock, ProfileValidationError> {
+) -> Result<WorkspaceLock, CompositionValidationError> {
     refuse_builds_without_modules(modules, builds)?;
     create_lock(profile_digest, modules, builds, None, LOCK_SCHEMA_VERSION_V2)
 }
@@ -463,7 +463,7 @@ pub fn create_workspace_lock_v2(
 ///
 /// # Errors
 ///
-/// Returns [`ProfileValidationError`] for every v2 refusal plus an empty,
+/// Returns [`CompositionValidationError`] for every v2 refusal plus an empty,
 /// oversize, or control-bearing host version and a non-hex layout or
 /// guidance digest.
 pub fn create_workspace_lock_v3(
@@ -471,7 +471,7 @@ pub fn create_workspace_lock_v3(
     modules: &[LockModuleIdentity],
     builds: &[LockBuildIdentity],
     host: &LockHostIdentity,
-) -> Result<WorkspaceLock, ProfileValidationError> {
+) -> Result<WorkspaceLock, CompositionValidationError> {
     refuse_builds_without_modules(modules, builds)?;
     create_lock(
         profile_digest,
@@ -486,10 +486,10 @@ pub fn create_workspace_lock_v3(
 fn refuse_builds_without_modules(
     modules: &[LockModuleIdentity],
     builds: &[LockBuildIdentity],
-) -> Result<(), ProfileValidationError> {
+) -> Result<(), CompositionValidationError> {
     for build in builds {
         if !modules.iter().any(|module| module.id == build.module_id) {
-            return Err(ProfileValidationError {
+            return Err(CompositionValidationError {
                 message: format!(
                     "The lock binds a build for {} but declares no such module.",
                     build.module_id
@@ -506,8 +506,8 @@ fn create_lock(
     builds: &[LockBuildIdentity],
     host: Option<&LockHostIdentity>,
     schema_version: u64,
-) -> Result<WorkspaceLock, ProfileValidationError> {
-    let fail = |message: String| ProfileValidationError { message };
+) -> Result<WorkspaceLock, CompositionValidationError> {
+    let fail = |message: String| CompositionValidationError { message };
     if schema_version >= LOCK_SCHEMA_VERSION_V3 {
         let declared = host.ok_or_else(|| {
             fail(
@@ -610,7 +610,7 @@ fn create_lock(
         schema_version,
         &CanonicalValue::Object(payload),
     )
-    .map_err(|error| ProfileValidationError { message: error.message })?
+    .map_err(|error| CompositionValidationError { message: error.message })?
     .value;
     Ok(WorkspaceLock {
         schema_version,

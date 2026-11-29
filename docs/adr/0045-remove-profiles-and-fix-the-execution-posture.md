@@ -10,6 +10,10 @@ paths:
   - crates/siralos-core/src/research.rs
   - crates/siralos-core/src/doctor.rs
   - crates/siralos-adapters/src/config.rs
+  - crates/siralos-adapters/src/workspace_config.rs
+  - crates/siralos-core/src/composition.rs
+  - crates/siralos-cli/src/interactive/config.rs
+  - crates/siralos-cli/src/interactive/session.rs
   - schemas/user-config.schema.json
   - harness/src/harness/subjects/r13_authority.rs
   - harness/src/harness/subjects/r13_reference.rs
@@ -323,6 +327,99 @@ frozen record is edited: the eight `composition-skills` scenarios
 four `composition-context-control` scenarios stay byte-identical, the corpus
 version stays 99, and the manifest digest does not move.
 
+### 7. S3.3 — the profile table is retired and the key set is closed
+
+S3.3 deletes the last of the profile vocabulary and closes the workspace
+document. No workspace can name a profile, a capability rule, or a composition
+object any more.
+
+**What is deleted.** The profile record and its whole resolution/evidence family
+— `ProfileRecord`, `ProfileOverlayEntry`, `NarrowedProfileOverlay`,
+`resolve_profile_overlay`, `default_profile_resolution`,
+`ProfileResolution`, `ProfileRefusal`, `DeclaredProfile`,
+`declare_profile`, `compose_effective_policy`, `EffectiveRunPolicy`,
+`ProfileEvidence` and `EffectivePolicyEvidence` with their constructors and
+renderers — plus the profile-scoped module-selection and activation-filter
+machinery, the `[profile]` parser arms and the four key refusals that replaced
+them, and the workspace-document snapshot/write-token aliases (the snapshot
+loader now names `ObservedFile<WorkspaceDocumentLoad>` directly, and the
+write-token loader had no caller).
+
+`ProfileValidationError` becomes `CompositionValidationError` because the
+provider route and the lock still validate their own values. The widening
+refusal dies with the overlay it refused.
+
+**The closed key set.** `siralos.toml` accepts exactly three top-level keys:
+`[modules]` (each module still under `[modules.<id>]`), `[context]`, and
+`[skills]`. Every other top-level key is refused as unknown, and neither the
+key nor a value is echoed. A `[profile]` table is refused with one typed
+message that names the retired table and the migration:
+
+> The [profile] table is retired: a workspace cannot declare a profile, and
+> Host workspace authority is fixed. Modules stay under [modules.<id>], the
+> context control under [context], and the skill selection under [skills].
+> Remove the [profile] table from siralos.toml.
+
+**Why the refusal is hard, not silent.** A profile could once _narrow_ the
+Host's rules. If a stale document that set `workspace.write = "deny"` were
+merely ignored, the session would run under the Host's Ask rule while the
+repository's own file claimed mutation was denied — a document that lies about
+the posture in the safe-sounding direction, which is the direction nobody
+re-checks. Refusing the whole document makes the mismatch loud. Fail-closed
+means the document composes nothing: no context control and no skill selection,
+because it is the unit that validates, and it does not validate. The refusal is
+whole-document, so a stale table can never half-apply.
+
+The refusal is scoped to what this reader owns. `[modules.<id>]` is a
+separate namespace read by the module loader, so a refused document's declared
+modules still apply — that is not a hole, because a declaration grants no
+authority and Host authority gates every activation (ADR 0040), but it is said
+plainly here so "the document composes nothing" is never read as "the file is
+inert".
+
+**The historical record keeps its vocabulary.** ADRs, the wayfinder decision
+log, dated research notes, and ROADMAP/CHANGELOG are records of what was
+decided when, so they are not rewritten; product code, live root documents,
+and the checked-in evidence carry none of the deleted names. The one exception
+in the code is negative evidence: three test fixtures spell the retired
+approval key literally to prove it is refused as an unknown section.
+
+**What the session composes.** The session composes `session_host_rules()`
+directly. `effective_profile_identity()` collapses to the stable Host-default
+constant for now: the lock's `profileDigest` derives to null, the lock schema is
+untouched, and S4 removes the field with its layout consumer. Until then the
+desktop layout store keys every workspace with that one constant.
+
+**Differential evidence (v100).** No frozen record is edited, and the printed
+audit names every move:
+
+- **Retired with digest-bound entries (16):** `composition-profile.*`,
+  `composition-effective.*`, `composition-plugin-selection.*`, and
+  `composition-plugin-activation.*`. These subjects were authored after the
+  freeze, so each one's reference record is a post-freeze _expectation_ record.
+  A retirement now binds whichever record authorised the scenario: a frozen
+  oracle record or a post-freeze expectation record. The expectation record
+  stays byte-identical in `expectations.json`, exactly as a frozen oracle record
+  stays byte-identical in `oracle.json`, so both digest claims remain
+  re-derivable; the membership rule is unchanged (present in the reference set,
+  absent from the corpus). A retired-subject binding that names an
+  expectation-backed subject feeds the same hardcoded acceptance-by-name set the
+  frozen bundle uses.
+- **New subject `workspace-document`, four candidate-authored expectation
+  records, authored from real harness runs:** the `[profile]` refusal with its
+  migration message, a top-level `provider`/`model` key refused as unknown,
+  the surviving `context`/`skills` keys parsing and surfacing, and an unknown
+  top-level table refused.
+- **Byte-identical:** the 13 `composition-lock*` scenarios and
+  `security-permissions-matrix.fixed-posture`. The lock schema does not move and
+  the compiled posture table is untouched — that is the no-widening proof.
+  `composition-skills.*`, `composition-skill-consumption.*`,
+  `composition-context-control.*`, `composition-lock-verify.*`, and
+  `composition-lock-build.*` are unchanged.
+- **Re-stamped together:** the corpus manifest, `corpusSha256`/`entriesSha256`,
+  the contract and harness corpus constants, both evidence lists, every negative
+  fixture, and the reachability ratchet.
+
 ## Consequences
 
 - One fewer authority vocabulary. The capability decision is the Host table;
@@ -336,6 +433,14 @@ version stays 99, and the manifest digest does not move.
 - Negative capability: a configuration that still names `sandbox` now fails
   loudly instead of being silently ignored. That is a deliberate, visible
   break for anyone who set the key; it was already inert.
+- A workspace cannot lie about its posture. The remaining document keys
+  (context, skills, modules) grant nothing, and the one key that used to _look_
+  like a posture statement is refused instead of honoured, so "my repository
+  denies writes" is either true or a startup error — never a silent assumption.
+- The lock keeps its schema and loses its meaning in one deliberate step: S3.3
+  makes `profileDigest` derive to null while the field and its layout consumer
+  live to S4, so no lock file changes shape in this slice and no pinned lock
+  record moves.
 
 ## Alternatives rejected
 

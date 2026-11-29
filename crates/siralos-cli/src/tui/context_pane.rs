@@ -80,10 +80,12 @@ fn pane_lines(last: Option<&LastProjection>) -> Vec<String> {
     lines
 }
 
-/// Build the live pane snapshot when the approved profile opted in.
+/// Build the live pane snapshot when the UI enables it.
 ///
-/// The opt-in is the only gate: the pane is display-only, so it needs no
-/// built subsystem. OFF (`!enabled`) returns `None`, which is what keeps the
+/// The retired `[profile.context_system]` opt-in was the only enable in the
+/// product, so composition passes `false` today and the pane is not drawn;
+/// this builder stays as the contract for the render path and its tests.
+/// The gate is display-only, so it needs no built subsystem. OFF (`!enabled`) returns `None`, which is what keeps the
 /// default layout byte-identical. A refused control suppresses every derived
 /// value (filenames, counts, percentage) and renders the refusal alone.
 #[must_use]

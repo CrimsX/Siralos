@@ -163,13 +163,14 @@ concrete functionality cannot fit these meanings.
 
 ## 6. Profile
 
-> **Status note (ADR 0045, 2026-11-28).** Profiles are not a feature any more:
-> the execution posture is compiled in, and the sandbox profile selection and
-> its built-in presets are deleted. This section survives only as history. The
-> workspace profile document is a composition input until the provider-route and
-> context/skills re-homing slices name their own decisions; it is never an
-> authority selector. Read "Profile" here as the historical composition unit,
-> not as today's contract.
+> **Status note (ADR 0045, 2026-11-28; completed in S3.3).** Profiles are not a
+> feature any more: the execution posture is compiled in, the sandbox profile
+> selection and its built-in presets are deleted, the provider route moved to
+> the trusted user configuration, and the `[profile]` table itself is now
+> refused whole. The workspace document accepts exactly `[modules]`,
+> `[context]` and `[skills]`; it is never an authority selector. This section
+> survives only as history. Read "Profile" here as the historical composition
+> unit, not as today's contract.
 
 A **Profile** is a named declarative AI working configuration.
 
@@ -198,13 +199,13 @@ mandatory merely because Profiles exist.
 
 ## 8. Portable profile configuration
 
-> **Status note (ADR 0045, 2026-11-28).** The portable shape below still
-> describes `siralos.toml` and `siralos.lock`, but "profile" no longer names a
-> posture selector: no execution authority can be granted or broadened there. A
-> declared profile may only narrow the Host's fixed rules toward deny, and a
-> widening request refuses the whole profile. The section is superseded where it
-> presumes a Profile is the composition unit; the later slices decide what
-> replaces the remaining profile fields.
+> **Status note (ADR 0045, 2026-11-28; completed in S3.3).** The portable shape
+> below still describes `siralos.toml` and `siralos.lock`, but "profile" no
+> longer names anything the product parses. No execution authority can be
+> granted, broadened, or narrowed there: the `[profile]` table is refused whole,
+> the top-level key set is closed to `[modules]`, `[context]` and `[skills]`,
+> and the remaining keys carry no authority at all. The section is superseded
+> where it presumes a Profile is the composition unit.
 
 Freeze the intended portable configuration shape:
 
@@ -256,11 +257,16 @@ credential = "env:OPENAI_API_KEY"
 or an equivalent future credential-reference mechanism. The lockfile
 must never contain credential values.
 
-**Documented exception (decision 137).** The workspace-root profile may
-store a credential verbatim as `key:<value>`. Decision 137 supersedes the
-env-only rule of decisions 67-C2/68 for that one file and is an explicit
-exception to this section. The workspace-root `siralos.toml` is git-ignored
-(`.gitignore:34`) precisely so that such a credential cannot be committed.
+**Documented exception (decision 137).** The workspace-root profile could once
+store a credential verbatim as `key:<value>`. Decision 137 superseded the
+env-only rule of decisions 67-C2/68 for that one file and was an explicit
+exception to this section.
+
+> **Status note (ADR 0045 S3.1/S3.3, 2026-11-28).** The exception is closed: the
+> provider route — including the credential — moved to the trusted user
+> configuration (`~/.siralos/config.json`), and a workspace that declares one is
+> refused whole. `siralos.toml` can no longer carry a credential of either
+> form, so the git-ignore rationale above is now historical.
 
 **Residual, recorded rather than hidden.** A verbatim credential is plaintext
 at rest. The secret-hygiene gate scans it like any other file and exempts the
@@ -300,9 +306,11 @@ siralos profile lock
 siralos profile update <input>
 ```
 
-Implementation note (2026-11-25): the Windows-only `siralos profile lock`
-command now implements the first operation for the approved scoped prebuilt
-outline composition. `siralos profile update <input>` remains unimplemented.
+Implementation note (2026-11-25): the Windows-only `siralos lock` command now
+implements the first operation for the approved scoped prebuilt outline
+composition. `siralos profile update <input>` remains unimplemented, and the
+`profile` vocabulary in these two spellings is historical: the binary exposes
+`siralos lock`.
 
 ## 13. Truthful model reproducibility
 

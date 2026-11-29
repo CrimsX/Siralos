@@ -1,5 +1,5 @@
 {
-  "corpusVersion": 98,
+  "corpusVersion": 100,
   "entriesSha256": "0000000000000000000000000000000000000000000000000000000000000000",
   "schemaVersion": 1,
   "supersessions": [
@@ -16,7 +16,7 @@
         "subject": "version-identity"
       },
       "scenarioId": "version.identity",
-      "supersededIn": 98
+      "supersededIn": 100
     }
   ]
 }

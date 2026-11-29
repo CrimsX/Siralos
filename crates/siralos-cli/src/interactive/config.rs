@@ -5,12 +5,10 @@
 #[cfg(test)]
 use super::load_workspace_document_snapshot;
 use super::{
-    ComposedUserConfig, DeclaredProfile, EffectiveRunPolicy, HostCredential,
-    Path, PermissionPolicy, PermissionRule, PolicyRule, SessionProvider,
-    WorkspaceDocumentLoad, compose_effective_policy, declare_profile,
-    display_endpoint_redacted, display_field_redacted,
-    load_user_configuration, redacted_credential_token,
-    safe_profile_diagnostic,
+    ComposedUserConfig, HostCredential, Path, PermissionRule, PolicyRule,
+    SessionProvider, WorkspaceDocumentLoad, display_endpoint_redacted,
+    display_field_redacted, load_user_configuration,
+    redacted_credential_token, safe_profile_diagnostic,
 };
 use siralos_adapters::config::UserConfig;
 
@@ -468,13 +466,12 @@ pub(super) fn apply_reloaded_config(
 /// one-time host approval for the exact action, and the approval gate
 /// holds even under an allow rule); command execution, Ask (approval
 /// is the only authority — no enforcing backend remains to gate it,
-/// ADR 0043 slice (c) — and profiles can only narrow toward deny).
+/// ADR 0043 slice (c)).
 ///
-/// The ONE rule set `compose_session` composes the workspace profile
-/// against (R7.4 fail-closed posture; Stage 5.2 narrowing-only). `/reload`
-/// recomposes against these same rules through
-/// [`declare_and_compose_document`] — the same composition path, never a
-/// second one.
+/// This is the ONE rule table the binary carries (ADR 0045). Nothing
+/// composes against it any more: no workspace document can add, remove, or
+/// narrow a rule, and `/reload` never recomposes authority, so the table is
+/// never rebuilt from a file.
 pub(super) fn session_host_rules() -> Vec<PolicyRule> {
     vec![
         PolicyRule {
@@ -499,31 +496,6 @@ pub(super) fn session_host_rules() -> Vec<PolicyRule> {
             rule: PermissionRule::Ask,
         },
     ]
-}
-
-/// Declare + compose a loaded workspace document — the SAME declare/compose
-/// pair `compose_session` runs at startup (`load_workspace_document` →
-/// `declare_profile` → `compose_effective_policy`). Both the startup path
-/// and `/reload` call this one function; there is no second composition.
-///
-/// S3.2: the context control and skill selection are document-level and are
-/// composed by their own consumers, not here; this function composes the
-/// `[profile]` authority overlay only.
-pub(super) fn declare_and_compose_document(
-    loaded_document: &WorkspaceDocumentLoad,
-    host_rules: &[PolicyRule],
-) -> EffectiveRunPolicy {
-    let declared = match loaded_document {
-        WorkspaceDocumentLoad::Loaded(document) => declare_profile(
-            document.profile.as_ref(),
-            &PermissionPolicy::from_rules(host_rules.to_vec()),
-        ),
-        WorkspaceDocumentLoad::Absent => DeclaredProfile::Absent,
-        WorkspaceDocumentLoad::Invalid { diagnostic } => {
-            DeclaredProfile::Invalid { diagnostic: diagnostic.clone() }
-        }
-    };
-    compose_effective_policy(host_rules, &declared)
 }
 
 /// Revalidate the trusted user configuration before a live reload applies.
@@ -625,19 +597,13 @@ pub(super) fn non_live_state_digest(
         WorkspaceDocumentLoad::Invalid { .. } => None,
         WorkspaceDocumentLoad::Absent => Some("absent".to_owned()),
         WorkspaceDocumentLoad::Loaded(document) => {
-            // `[profile] modules` is deprecated and ignored by the product;
-            // it must not revoke live authority when edited. Module
-            // declarations are applied by `/rebuild`, not by `/reload`. The
-            // route and replay flags moved to the user configuration in S3.1,
-            // and S3.2 moved the context control and skill selection to the
-            // document level, so they are read from the document here.
-            let overlay: &[siralos_core::composition::ProfileOverlayEntry] =
-                document
-                    .profile
-                    .as_ref()
-                    .map_or(&[], |profile| profile.overlay.as_slice());
+            // The document carries no authority any more (S3.3): the profile
+            // overlay is gone, so only the document-level control and
+            // selection can change non-live state. A live reload that changes
+            // either revokes live authority; that is change detection, not an
+            // authority identity.
             let payload = format!(
-                "overlay={overlay:?};context={:?};skills={:?}",
+                "context={:?};skills={:?}",
                 document.context, document.skills,
             );
             Some(siralos_core::identity::sha256_hex(payload.as_bytes()))

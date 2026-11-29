@@ -34,6 +34,17 @@ boundary, and every ADR 0036 guardrail remain in force. No remote
 acquisition, marketplace, automatic lock writing, or module self-granted
 authority is introduced.
 
+> **Status note (ADR 0045, 2026-11-28; completed in S3.1 and S3.3).** Two
+> profile-shaped parts of this record are retired. §2.4's `profileApproval` is
+> gone: the provider route moved to the trusted user configuration, the
+> approval key is refused as an unknown section, and the one surviving
+> capability approval is the `moduleApproval` tuple described in the
+> 2026-11-22 amendment. §2.5's deprecated `[profile] modules` field is gone
+> with the `[profile]` table itself: a document that declares the table is
+> refused whole, and the declared `[modules.<id>]` set is the entire module
+> surface. Everything else here — desired-state application, stage-then-swap,
+> Host authority first, and the advisory lock — is today's contract.
+
 ## 1. Context
 
 The product exposed `/modules-add`, `/modules-enable`, and

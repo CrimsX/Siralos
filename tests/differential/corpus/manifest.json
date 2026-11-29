@@ -1,7 +1,7 @@
 {
   "schemaVersion": 3,
-  "corpusVersion": 99,
-  "corpusSha256": "79dc4b9a9faac8f2b7a6e35ceba913d5589d085113ed5c6b83c6ca82bce83f85",
+  "corpusVersion": 100,
+  "corpusSha256": "75d36bced938e52c16a8dae59324dc6c1acac4a5b98ba633b91ffe395f43b839",
   "scenarios": [
     {
       "file": "capability-doctor-injected.json",
@@ -50,22 +50,6 @@
     {
       "file": "composition-context-control.transparent.json",
       "sha256": "fc5e54c60378677394e12718eaec30f306f9925f8c5576c4bbab8df6b7f68391"
-    },
-    {
-      "file": "composition-effective.absent.json",
-      "sha256": "6649f76bf693eb5faae3af3aef3eca7433e23ccfc50b0ab2e478c724fff089a2"
-    },
-    {
-      "file": "composition-effective.invalid-ignored.json",
-      "sha256": "1e73ed1307d08cdcd6bf7f0369ed69f46a7910d2dae74a01fd38637b2a259ac8"
-    },
-    {
-      "file": "composition-effective.narrowed.json",
-      "sha256": "be41dcf8901135719afb7e0d37e085ad12dc127f75bf9f817376d901419ed5d3"
-    },
-    {
-      "file": "composition-effective.widening-ignored.json",
-      "sha256": "67179dd909bac687142c6f62f6dcec5a65dad9e7743d09278bb51384b4488bd7"
     },
     {
       "file": "composition-lock-build.absent.json",
@@ -118,54 +102,6 @@
     {
       "file": "composition-lock.with-plugins.json",
       "sha256": "6814322805c48e790b9206caaffa9dc0d33a202bb28817d3cb593707980c7e56"
-    },
-    {
-      "file": "composition-plugin-activation.host-authority.json",
-      "sha256": "2c9d455c3d0b36d7b895d02e1304c8e645708c401dee0f3a578bbca8abe37833"
-    },
-    {
-      "file": "composition-plugin-activation.narrowed-allowed.json",
-      "sha256": "bb5816babed9eaa05bfc58e08a19e25fd12f07ee8177c9db70393882c8f2ded6"
-    },
-    {
-      "file": "composition-plugin-activation.narrowed-filtered.json",
-      "sha256": "af9d3fda55a456b1d8f010e0da171fdca5365f00d38a44686677bcc7bfaa409d"
-    },
-    {
-      "file": "composition-plugin-activation.transparent.json",
-      "sha256": "29d2c7c250f20d66b16a2fc83af691e7e9758e0f069b31cf3e633fd18ac0d1da"
-    },
-    {
-      "file": "composition-plugin-selection.empty.json",
-      "sha256": "2923ed85ccb8a04a333dccb27566ba7c369bbc85d8ae5542862c0136eaf4b76c"
-    },
-    {
-      "file": "composition-plugin-selection.narrowed.json",
-      "sha256": "55ca56626a7f7a6ad8cea0de2659d9f9dc7d37ebdd46f81d09883c0e2757628a"
-    },
-    {
-      "file": "composition-plugin-selection.unfiltered.json",
-      "sha256": "b81721ef31dec49a843e4d8b6b7582782a8cca296f0c88e503136d2e59ace648"
-    },
-    {
-      "file": "composition-plugin-selection.unknown-ids.json",
-      "sha256": "5d74df8a30906a88d19ae84b801c54f66f1543b72665194dbf1ac80653c27017"
-    },
-    {
-      "file": "composition-profile.absent-default.json",
-      "sha256": "329149069c7b96f18e1860c0fe4df8b968e650a3f589fedac4b6fe78029528f9"
-    },
-    {
-      "file": "composition-profile.bounds-violated.json",
-      "sha256": "6861f6fa2425946cc417963b29fdf9a5dc97a5bddda6f70770f7de5d7fc0b89d"
-    },
-    {
-      "file": "composition-profile.resolved.json",
-      "sha256": "bcad52b1fe28defe6a95463044487a2ad8fd3767af74922251670cb2481e5089"
-    },
-    {
-      "file": "composition-profile.widening-refused.json",
-      "sha256": "0f055dbb918c66279d60f98b3fc2d86ca86c29e641d7d593ef30b783baa2a3fd"
     },
     {
       "file": "composition-skill-consumption.absent-catalog.json",
@@ -1194,6 +1130,22 @@
     {
       "file": "workspace-apply.protected-paths.json",
       "sha256": "31408cb9f5d5ccf65f49c9c3d7dcb121205f7d0916af9efaf278b1a18ee547c7"
+    },
+    {
+      "file": "workspace-document.context-and-skills.json",
+      "sha256": "268b1a4b40db1337f64792ceadac75cdb90bd0d4f7bb02e61be200ce7998ec29"
+    },
+    {
+      "file": "workspace-document.profile-table-refused.json",
+      "sha256": "f6c74df2a2b21d8becd1a39c76ddef691a70d5f34d26435c4fdf6fc91a773065"
+    },
+    {
+      "file": "workspace-document.top-level-route-refused.json",
+      "sha256": "410dfa091cfc54f699a195e2d078b9691a9ee234258cddf975b30f67d8005842"
+    },
+    {
+      "file": "workspace-document.unknown-table-refused.json",
+      "sha256": "5604500d6931b73d548313739f9c55302d307937097f9f92a56595c3d14fd545"
     },
     {
       "file": "workspace-list.root.json",

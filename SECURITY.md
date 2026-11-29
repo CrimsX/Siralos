@@ -73,7 +73,7 @@ The model-provider adapter may contact its configured API endpoint from the Sira
 
 ## Credential isolation
 
-In the live Rust implementation, provider credentials may be declared as either an `env:NAME` reference or a literal `key:VALUE` in the trusted user configuration's `provider` section (`HostCredential::from_credential_str`). The resolved secret bytes are retained by the live provider for its provider/session lifetime, not released after one call; `Debug`/`Display` are redacted, the type is never serialized, and diagnostics never echo the value. The provider route — provider, model, credential, endpoint, protocol, display name, and the record/replay flags — lives only in `~/.siralos/config.json` (ADR 0045 S3.1); a workspace profile that declares any of those keys is refused whole, and `profileApproval` is refused as an unknown section. `/reload` re-reads and revalidates that trusted file before accepting a changed route. The three route writers (add/edit, model switch, removal) observe the exact revision, stage with mode `0600`, re-parse the staged bytes, and commit under the shared compare-and-swap primitive. Provider HTTP adapters use TLS (`reqwest` + rustls) with bounded (1 MiB), control-character-sanitized response handling, and credentials are sent only as the endpoint's auth header.
+In the live Rust implementation, provider credentials may be declared as either an `env:NAME` reference or a literal `key:VALUE` in the trusted user configuration's `provider` section (`HostCredential::from_credential_str`). The resolved secret bytes are retained by the live provider for its provider/session lifetime, not released after one call; `Debug`/`Display` are redacted, the type is never serialized, and diagnostics never echo the value. The provider route — provider, model, credential, endpoint, protocol, display name, and the record/replay flags — lives only in `~/.siralos/config.json` (ADR 0045 S3.1); a workspace that declares any of those keys is refused whole, and the retired profile approval key is refused as an unknown section. `/reload` re-reads and revalidates that trusted file before accepting a changed route. The three route writers (add/edit, model switch, removal) observe the exact revision, stage with mode `0600`, re-parse the staged bytes, and commit under the shared compare-and-swap primitive. Provider HTTP adapters use TLS (`reqwest` + rustls) with bounded (1 MiB), control-character-sanitized response handling, and credentials are sent only as the endpoint's auth header.
 
 Provider credentials and Siralos internal secrets stay in the provider adapter or host process. They must never be:
 
@@ -95,9 +95,15 @@ Child environments are constructed from an explicit allowlist; `process.env` is 
 
 The execution posture is **compiled into the binary**. It is not a feature, not
 a preset, and not configurable: the trusted user configuration has no `sandbox`
-section, there is no profile id to select, and no workspace can grant or
-broaden authority. A configuration that still names that section is refused as
-an unknown section ([ADR 0045](docs/adr/0045-remove-profiles-and-fix-the-execution-posture.md)).
+section, there is no profile id to select, and the workspace document has no
+authority vocabulary at all — its top-level key set is exactly `[modules]`,
+`[context]` and `[skills]`, and the retired `[profile]` table is refused whole
+with one typed migration message. The refusal is hard because ignoring a stale
+profile would be unsafe by silence: a document that narrowed `workspace.write`
+to `deny` would otherwise run under the Host's Ask rule while its own file
+claimed to be locked down. A trusted configuration that still names the retired
+section is refused as an unknown section
+([ADR 0045](docs/adr/0045-remove-profiles-and-fix-the-execution-posture.md)).
 
 | Capability          | Rule                |
 | ------------------- | ------------------- |
@@ -158,7 +164,7 @@ Command execution is **permission-only on every platform** (ADR 0043). There is 
 - **Windows**: identical posture. The `bash` default tool runs the exact approved invocation (closed stdin, the plan's environment and working directory, bounded streams with hard caps, wall-clock timeout, and cancellation that kill the direct shell child). The approved command holds the launching account's filesystem and network access; Siralos claims no filesystem isolation, no network isolation, and no process-tree guarantee beyond killing the shell child. The direct (unapproved) path refuses before any spawn, and approval remains the only authority.
 - **Every platform**: `process.run` and Git inspection remain refused, because they need Siralos-private run directories that this build does not create; no Godot probe runner exists in this repository, and `/godot-*` input gets unknown-command honesty. A refused call anchors to nothing but its typed reason — a skipped check is never a pass.
 
-## Profile configuration lifecycle
+## Execution-configuration lifecycle
 
 **Retired 2026-11-28 (ADR 0043 slice (c)).** The per-execution Sandbox Runtime settings manager is deleted with the backend that owned it. No child-process configuration is generated, reset, or reported active, and no request can inherit a broader execution policy from a previous profile because no execution policy is expressed to the OS any more. What survives is the fixed Host-side posture of this document: it decides what the Host will approve, never what the OS enforces.
 
@@ -333,13 +339,12 @@ before compilation, and the compiled component's typed export and linkage are
 validated once after compilation, before registration. The provider route is
 trusted user configuration and never authorizes this artifact.
 
-`/rebuild` applies module declarations only. It never re-reads or applies
-`[profile]`, never writes `siralos.toml`, and never creates or updates
-`siralos.lock`; startup and `/rebuild` treat existing lock files as verify-only.
-The explicit Windows `siralos lock` command is the one writer; it
-recomputes the advisory lock from the composed profile and prebuilt outline
-record. `[profile] modules` is accepted for compatibility but ignored
-with a startup notice.
+`/rebuild` applies module declarations only. It never reads the workspace
+document for authority, never writes `siralos.toml`, and never creates or
+updates `siralos.lock`; startup and `/rebuild` treat existing lock files as
+verify-only. The explicit Windows `siralos lock` command is the one writer; it
+recomputes the advisory lock from the module records and declared builds it can
+see, and it refuses when the workspace document does not validate.
 
 ## Git inspection and recovery checkpoints
 
@@ -581,4 +586,4 @@ document. Its foundation additionally enforces, mechanically:
 
 ## Why full-access mode does not exist yet
 
-No legitimate current use case justifies an unrestricted profile. It would defeat the security boundary this document describes, and it is deliberately not implemented.
+No legitimate current use case justifies an unrestricted execution posture. It would defeat the security boundary this document describes, and it is deliberately not implemented: the posture is compiled in, and no configuration file can select another one.

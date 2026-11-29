@@ -1,0 +1,11 @@
+{
+  "id": "workspace-document.top-level-route-refused",
+  "subject": "workspace-document",
+  "platforms": ["*"],
+  "parity": "required",
+  "env": {},
+  "input": {
+    "op": "parse",
+    "document": "provider = \"example-vendor\"\nmodel = \"example/model-a\"\n"
+  }
+}

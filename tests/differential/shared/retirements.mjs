@@ -1,15 +1,19 @@
 /**
  * Digest-bound retired-subjects list (ADR 0037 §7 option A).
  *
- * A retirement ends execution and matching for one pinned scenario id
- * whose record stays byte-identical in the frozen oracle: the scenario
- * file left the corpus (its subject is gone), so there is nothing to run
- * and nothing to compare, but the trust anchor must still name exactly
- * which bytes authorised the absence. It mirrors the supersession list
- * key-for-key discipline with one inverted membership rule: a retired id
- * must be present in the PINNED ORACLE and ABSENT from the current
- * corpus. A scenario that still exists is a supersession case, and
- * retiring a bare subject name instead of a scenario id, is refused.
+ * A retirement ends execution and matching for one scenario id whose
+ * reference record stays byte-identical: the scenario file left the corpus
+ * (its subject is gone), so there is nothing to run and nothing to compare,
+ * but the trust anchor must still name exactly which bytes authorised the
+ * absence. The reference record is the frozen oracle record for a pinned
+ * scenario, or the candidate-authored post-freeze expectation record for a
+ * scenario authored after the freeze; either way "oracleRecordSha256" binds
+ * the exact record the audit would have compared while the scenario existed.
+ * It mirrors the supersession list key-for-key discipline with one inverted
+ * membership rule: a retired id must be present in the reference set (frozen
+ * oracle or post-freeze expectations) and ABSENT from the current corpus. A
+ * scenario that still exists is a supersession case, and retiring a bare
+ * subject name instead of a scenario id, is refused.
  *
  * Two phases, because the pinned-evidence loader needs the retired ids
  * before it can exempt them from the corpus cross-check while the digest
@@ -17,8 +21,9 @@
  *   1. parseRetirementsDocument — structural checks only (keys, schema
  *      and corpus versions, bounds, self-digest, entry shapes, stamps,
  *      duplicates). No corpus or oracle needed.
- *   2. verifyRetirementEntries — membership (oracle yes, corpus no) and
- *      digest checks against the loaded oracle records and scenarios.
+ *   2. verifyRetirementEntries — membership (reference yes, corpus no) and
+ *      digest checks against the loaded oracle/expectation records and
+ *      scenarios.
  */
 import { canonicalizeJson, sha256Hex } from "./canonical.mjs";
 import { canonicalRecordDocument } from "./protocol.mjs";
@@ -146,14 +151,23 @@ export function parseRetirementsDocument(text, corpusVersion) {
 }
 
 /**
- * Verify parsed retirement entries against the current scenarios and
- * the pinned oracle records. Returns a Map from scenario id to the
- * disclosure fields the audit prints. Throws an Error with a
- * RETIREMENTS_* code on any refusal.
+ * Verify parsed retirement entries against the current scenarios and the
+ * reference record set (frozen oracle records plus post-freeze expectation
+ * records). Returns a Map from scenario id to the disclosure fields the audit
+ * prints. Throws an Error with a RETIREMENTS_* code on any refusal.
  */
-export function verifyRetirementEntries(entries, { scenarios, oracleRecords }) {
+export function verifyRetirementEntries(
+  entries,
+  { scenarios, oracleRecords, expectationRecords = [] },
+) {
   const scenarioById = new Map(scenarios.map((scenario) => [scenario.id, scenario]));
-  const oracleById = new Map(oracleRecords.map((record) => [record.scenarioId, record]));
+  // A post-freeze scenario's reference record is its candidate-authored
+  // expectation; it is the only record that ever authorised the scenario, so
+  // it is the record a retirement must bind.
+  const referenceById = new Map(expectationRecords.map((record) => [record.scenarioId, record]));
+  for (const record of oracleRecords) {
+    referenceById.set(record.scenarioId, record);
+  }
   const verified = new Map();
   for (const entry of entries) {
     const { scenarioId } = entry;
@@ -163,21 +177,21 @@ export function verifyRetirementEntries(entries, { scenarios, oracleRecords }) {
         `retirement names scenario ${scenarioId}, which the corpus still defines: a scenario that still exists is a supersession case, never a retirement`,
       );
     }
-    const oracleRecord = oracleById.get(scenarioId);
-    if (oracleRecord === undefined) {
+    const referenceRecord = referenceById.get(scenarioId);
+    if (referenceRecord === undefined) {
       refusal(
         "RETIREMENTS_UNKNOWN_SCENARIO",
-        `retirement names scenario ${scenarioId}, which the pinned oracle does not cover: retirements name exact scenario ids, never subjects or unknown ids`,
+        `retirement names scenario ${scenarioId}, which neither the pinned oracle nor the post-freeze expectations cover: retirements name exact scenario ids, never subjects or unknown ids`,
       );
     }
-    const frozenSha256 = sha256Hex(canonicalRecordDocument([oracleRecord]));
-    if (entry.oracleRecordSha256 !== frozenSha256) {
+    const referenceSha256 = sha256Hex(canonicalRecordDocument([referenceRecord]));
+    if (entry.oracleRecordSha256 !== referenceSha256) {
       refusal(
         "RETIREMENTS_ORACLE_MISMATCH",
-        `retirement ${scenarioId} claims frozen record ${JSON.stringify(entry.oracleRecordSha256)} but the pinned oracle record hashes to ${frozenSha256}`,
+        `retirement ${scenarioId} claims reference record ${JSON.stringify(entry.oracleRecordSha256)} but the pinned record hashes to ${referenceSha256}`,
       );
     }
-    verified.set(scenarioId, { entry, oracleRecord });
+    verified.set(scenarioId, { entry, referenceRecord });
   }
   return verified;
 }

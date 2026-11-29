@@ -12,7 +12,7 @@
 //! already ends with that protocol segment (trailing slashes tolerated) is
 //! used verbatim. Model listing stays `endpoint + "/models"`. The endpoint
 //! authority is host-configured (`https://`/`http://` per
-//! `ProfileRecord::validate`, no `file:`/`unix:`); otherwise the provider-neutral placeholder
+//! `ProviderRoute::validate`, no `file:`/`unix:`); otherwise the provider-neutral placeholder
 //! `https://generic.invalid/endpoint` is used — the RFC 6761 reserved
 //! `.invalid` TLD is guaranteed unresolvable, so a missing configuration
 //! fails closed with a typed `ProviderEvent::Failed` and can never route a
@@ -21,7 +21,7 @@
 //! Response recording is implemented via the determinism ports with typed
 //! availability. Records never contain the credential or raw body text (only
 //! its `sha256`). No `UnknownProvider` — any bounded `provider` string that passed
-//! `ProfileRecord` validation is accepted.
+//! `ProviderRoute` validation is accepted.
 
 use crate::provider::credential::HostCredential;
 use crate::provider::tool_names::ToolNames;
@@ -94,7 +94,7 @@ impl std::fmt::Debug for GenericProvider {
 
 impl GenericProvider {
     /// Create a new `GenericProvider`. `provider` and `model` are bounded
-    /// strings validated at the `ProfileRecord` boundary; `credential` is
+    /// strings validated at the `ProviderRoute` boundary; `credential` is
     /// `Some` when the trusted configuration declared `credential = "env:..."` and the
     /// Host resolved it.
     pub fn new(

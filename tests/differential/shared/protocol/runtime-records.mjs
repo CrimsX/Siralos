@@ -451,121 +451,6 @@ function validateGodotRuntimeV34Result(subject, result, label) {
   }
 }
 
-function validateCompositionProfileV39Result(result, label) {
-  if (!isObject(result)) {
-    throw new Error(`${label}.result must be an object`);
-  }
-  assertExactKeys(
-    result,
-    ["disposition", "narrowedOverlay", "profile", "profileDigest", "reason", "rendered"],
-    `${label}.result`,
-  );
-  const disposition = result.disposition;
-  if (
-    typeof disposition !== "string" ||
-    !["resolved", "default", "refused", "invalid"].includes(disposition)
-  ) {
-    throw new Error(`${label}.result.disposition is invalid`);
-  }
-  if (result.reason !== null && typeof result.reason !== "string") {
-    throw new Error(`${label}.result.reason is invalid`);
-  }
-  if (typeof result.rendered !== "string") {
-    throw new Error(`${label}.result.rendered is invalid`);
-  }
-  if (disposition === "invalid") {
-    if (
-      result.profile !== null ||
-      result.narrowedOverlay !== null ||
-      result.profileDigest !== null ||
-      typeof result.reason !== "string"
-    ) {
-      throw new Error(`${label}.result invalid-disposition shape mismatch`);
-    }
-    return;
-  }
-  if (typeof result.profileDigest !== "string" || !LOWER_SHA256.test(result.profileDigest)) {
-    throw new Error(`${label}.result.profileDigest is invalid`);
-  }
-  if (disposition === "resolved") {
-    const profile = result.profile;
-    if (!isObject(profile)) {
-      throw new Error(`${label}.result.profile must be an object`);
-    }
-    assertExactKeys(profile, ["name", "overlayEntries"], `${label}.result.profile`);
-    if (typeof profile.name !== "string" || !Number.isInteger(profile.overlayEntries)) {
-      throw new Error(`${label}.result.profile shape is invalid`);
-    }
-    const narrowed = result.narrowedOverlay;
-    if (!isObject(narrowed)) {
-      throw new Error(`${label}.result.narrowedOverlay must be an object`);
-    }
-    for (const [capability, rule] of Object.entries(narrowed)) {
-      if (!["allow", "ask", "deny"].includes(rule)) {
-        throw new Error(`${label}.result.narrowedOverlay entries are invalid`);
-      }
-      if (capability === "") {
-        throw new Error(`${label}.result.narrowedOverlay keys are invalid`);
-      }
-    }
-    return;
-  }
-  if (disposition === "default") {
-    if (result.profile !== null || result.narrowedOverlay !== null || result.reason !== null) {
-      throw new Error(`${label}.result default-disposition shape mismatch`);
-    }
-    return;
-  }
-  if (
-    result.profile !== null ||
-    result.narrowedOverlay !== null ||
-    typeof result.reason !== "string" ||
-    !result.reason.includes("PROFILE_REFUSED")
-  ) {
-    throw new Error(`${label}.result refused-disposition shape mismatch`);
-  }
-}
-
-function validateCompositionEffectiveV40Result(result, label) {
-  if (!isObject(result)) {
-    throw new Error(`${label}.result must be an object`);
-  }
-  assertExactKeys(
-    result,
-    ["applied", "diagnostic", "effective", "effectiveDigest", "rendered"],
-    `${label}.result`,
-  );
-  if (typeof result.applied !== "boolean") {
-    throw new Error(`${label}.result.applied is invalid`);
-  }
-  if (result.diagnostic !== null && typeof result.diagnostic !== "string") {
-    throw new Error(`${label}.result.diagnostic is invalid`);
-  }
-  if (result.applied && result.diagnostic !== null) {
-    throw new Error(`${label}.result applied profile cannot carry a diagnostic`);
-  }
-  if (typeof result.rendered !== "string") {
-    throw new Error(`${label}.result.rendered is invalid`);
-  }
-  if (typeof result.effectiveDigest !== "string" || !LOWER_SHA256.test(result.effectiveDigest)) {
-    throw new Error(`${label}.result.effectiveDigest is invalid`);
-  }
-  if (!isObject(result.effective)) {
-    throw new Error(`${label}.result.effective must be an object`);
-  }
-  if (Object.keys(result.effective).length === 0) {
-    throw new Error(`${label}.result.effective must not be empty`);
-  }
-  for (const [capability, rule] of Object.entries(result.effective)) {
-    if (capability === "") {
-      throw new Error(`${label}.result.effective keys are invalid`);
-    }
-    if (!["allow", "ask", "deny"].includes(rule)) {
-      throw new Error(`${label}.result.effective entries are invalid`);
-    }
-  }
-}
-
 function validateContextControlsV41Result(result, label) {
   if (!isObject(result)) {
     throw new Error(`${label}.result must be an object`);
@@ -893,40 +778,6 @@ function validateCompositionLockVerifyV47Result(result, label) {
     }
   }
 }
-function validateCompositionPluginActivationV45Result(result, label) {
-  if (!isObject(result)) {
-    throw new Error(`${label}.result must be an object`);
-  }
-  assertExactKeys(
-    result,
-    ["activationDigest", "decision", "reason", "rendered"],
-    `${label}.result`,
-  );
-  if (
-    !result.decision ||
-    !["activated", "refused-filtered", "refused-not-enabled"].includes(result.decision)
-  ) {
-    throw new Error(`${label}.result.decision is invalid`);
-  }
-  if (typeof result.activationDigest !== "string" || !LOWER_SHA256.test(result.activationDigest)) {
-    throw new Error(`${label}.result.activationDigest is invalid`);
-  }
-  if (result.decision === "activated") {
-    if (result.reason !== null || !result.rendered.startsWith("activated ")) {
-      throw new Error(`${label}.result activated outcome is invalid`);
-    }
-  } else {
-    if (typeof result.reason !== "string" || !result.reason.startsWith("the ")) {
-      throw new Error(`${label}.result refusal reason is invalid`);
-    }
-    if (
-      !result.rendered.startsWith(`${result.decision} `) ||
-      !result.rendered.endsWith(`(${result.reason})`)
-    ) {
-      throw new Error(`${label}.result refusal rendering is invalid`);
-    }
-  }
-}
 function validateCompositionSkillsV44Result(result, label) {
   if (!isObject(result)) {
     throw new Error(`${label}.result must be an object`);
@@ -990,59 +841,6 @@ function validateCompositionSkillsV44Result(result, label) {
       !result.rendered.includes("unknown=")
     ) {
       throw new Error(`${label}.result bound reason is invalid`);
-    }
-  }
-}
-function validateCompositionPluginSelectionV43Result(result, label) {
-  if (!isObject(result)) {
-    throw new Error(`${label}.result must be an object`);
-  }
-  assertExactKeys(
-    result,
-    ["activated", "disposition", "reason", "rendered", "selectionDigest"],
-    `${label}.result`,
-  );
-  if (!result.disposition || !["unfiltered", "narrowed"].includes(result.disposition)) {
-    throw new Error(`${label}.result.disposition is invalid`);
-  }
-  if (typeof result.selectionDigest !== "string" || !LOWER_SHA256.test(result.selectionDigest)) {
-    throw new Error(`${label}.result.selectionDigest is invalid`);
-  }
-  if (!Array.isArray(result.activated)) {
-    throw new Error(`${label}.result.activated must be an array`);
-  }
-  let previousId = null;
-  for (const id of result.activated) {
-    if (typeof id !== "string" || id.length === 0 || id.length > 64) {
-      throw new Error(`${label}.result.activated id is invalid`);
-    }
-    if (previousId !== null && id <= previousId) {
-      throw new Error(`${label}.result.activated must be sorted`);
-    }
-    previousId = id;
-  }
-  if (result.reason !== null && typeof result.reason !== "string") {
-    throw new Error(`${label}.result.reason is invalid`);
-  }
-  if (result.disposition === "unfiltered") {
-    if (
-      result.reason !== null ||
-      result.rendered !== `unfiltered modules=${result.activated.length}`
-    ) {
-      throw new Error(`${label}.result unfiltered outcome is invalid`);
-    }
-  } else {
-    if (!result.rendered.startsWith(`narrowed modules=${result.activated.length}`)) {
-      throw new Error(`${label}.result narrowed rendering is invalid`);
-    }
-    if (result.reason === null) {
-      if (result.rendered !== `narrowed modules=${result.activated.length}`) {
-        throw new Error(`${label}.result narrowed rendering is invalid`);
-      }
-    } else {
-      if (!result.reason.startsWith("selection names ") || !result.rendered.includes("unknown=")) {
-        throw new Error(`${label}.result narrowed reason is invalid`);
-      }
     }
   }
 }
@@ -1117,15 +915,285 @@ function validateRecoveryTaxonomyResult(record, label) {
   }
 }
 
+function validateWorkspaceDocumentResult(result, label) {
+  if (!isObject(result)) {
+    throw new Error(`${label}.result must be an object`);
+  }
+  assertExactKeys(
+    result,
+    ["context", "disposition", "reason", "rendered", "skills"],
+    `${label}.result`,
+  );
+  const disposition = result.disposition;
+  if (typeof disposition !== "string" || !["loaded", "refused"].includes(disposition)) {
+    throw new Error(`${label}.result.disposition is invalid`);
+  }
+  if (typeof result.rendered !== "string") {
+    throw new Error(`${label}.result.rendered is invalid`);
+  }
+  if (disposition === "refused") {
+    if (
+      result.context !== null ||
+      result.skills !== null ||
+      typeof result.reason !== "string" ||
+      result.reason.length === 0
+    ) {
+      throw new Error(`${label}.result refused-disposition shape mismatch`);
+    }
+    return;
+  }
+  if (result.reason !== null) {
+    throw new Error(`${label}.result loaded disposition cannot carry a reason`);
+  }
+  if (result.context !== null) {
+    const context = result.context;
+    if (!isObject(context)) {
+      throw new Error(`${label}.result.context must be an object`);
+    }
+    assertExactKeys(context, ["digest", "kind"], `${label}.result.context`);
+    if (!["live", "pinned", "frozen"].includes(context.kind)) {
+      throw new Error(`${label}.result.context.kind is invalid`);
+    }
+    if (context.kind === "live") {
+      if (context.digest !== null) {
+        throw new Error(`${label}.result.context live cannot carry a digest`);
+      }
+    } else if (typeof context.digest !== "string" || !LOWER_SHA256.test(context.digest)) {
+      throw new Error(`${label}.result.context.digest is invalid`);
+    }
+  }
+  if (result.skills !== null) {
+    if (!Array.isArray(result.skills) || result.skills.length > 128) {
+      throw new Error(`${label}.result.skills is invalid`);
+    }
+    for (const name of result.skills) {
+      if (typeof name !== "string" || name.length === 0) {
+        throw new Error(`${label}.result.skills entries are invalid`);
+      }
+    }
+  }
+}
+
+// Retired subjects (ADR 0045 S3.3). These four validators stay so the
+// retained post-freeze expectation records — kept byte-identical beside the
+// digest-bound retirement entries, exactly like the frozen oracle bundle —
+// still parse. No scenario declares these subjects: the corpus contract no
+// longer allows them.
+
+function validateCompositionProfileV39Result(result, label) {
+  if (!isObject(result)) {
+    throw new Error(`${label}.result must be an object`);
+  }
+  assertExactKeys(
+    result,
+    ["disposition", "narrowedOverlay", "profile", "profileDigest", "reason", "rendered"],
+    `${label}.result`,
+  );
+  const disposition = result.disposition;
+  if (
+    typeof disposition !== "string" ||
+    !["resolved", "default", "refused", "invalid"].includes(disposition)
+  ) {
+    throw new Error(`${label}.result.disposition is invalid`);
+  }
+  if (result.reason !== null && typeof result.reason !== "string") {
+    throw new Error(`${label}.result.reason is invalid`);
+  }
+  if (typeof result.rendered !== "string") {
+    throw new Error(`${label}.result.rendered is invalid`);
+  }
+  if (disposition === "invalid") {
+    if (
+      result.profile !== null ||
+      result.narrowedOverlay !== null ||
+      result.profileDigest !== null ||
+      typeof result.reason !== "string"
+    ) {
+      throw new Error(`${label}.result invalid-disposition shape mismatch`);
+    }
+    return;
+  }
+  if (typeof result.profileDigest !== "string" || !LOWER_SHA256.test(result.profileDigest)) {
+    throw new Error(`${label}.result.profileDigest is invalid`);
+  }
+  if (disposition === "resolved") {
+    const profile = result.profile;
+    if (!isObject(profile)) {
+      throw new Error(`${label}.result.profile must be an object`);
+    }
+    assertExactKeys(profile, ["name", "overlayEntries"], `${label}.result.profile`);
+    if (typeof profile.name !== "string" || !Number.isInteger(profile.overlayEntries)) {
+      throw new Error(`${label}.result.profile shape is invalid`);
+    }
+    const narrowed = result.narrowedOverlay;
+    if (!isObject(narrowed)) {
+      throw new Error(`${label}.result.narrowedOverlay must be an object`);
+    }
+    for (const [capability, rule] of Object.entries(narrowed)) {
+      if (!["allow", "ask", "deny"].includes(rule)) {
+        throw new Error(`${label}.result.narrowedOverlay entries are invalid`);
+      }
+      if (capability === "") {
+        throw new Error(`${label}.result.narrowedOverlay keys are invalid`);
+      }
+    }
+    return;
+  }
+  if (disposition === "default") {
+    if (result.profile !== null || result.narrowedOverlay !== null || result.reason !== null) {
+      throw new Error(`${label}.result default-disposition shape mismatch`);
+    }
+    return;
+  }
+  if (
+    result.profile !== null ||
+    result.narrowedOverlay !== null ||
+    typeof result.reason !== "string" ||
+    !result.reason.includes("PROFILE_REFUSED")
+  ) {
+    throw new Error(`${label}.result refused-disposition shape mismatch`);
+  }
+}
+
+function validateCompositionEffectiveV40Result(result, label) {
+  if (!isObject(result)) {
+    throw new Error(`${label}.result must be an object`);
+  }
+  assertExactKeys(
+    result,
+    ["applied", "diagnostic", "effective", "effectiveDigest", "rendered"],
+    `${label}.result`,
+  );
+  if (typeof result.applied !== "boolean") {
+    throw new Error(`${label}.result.applied is invalid`);
+  }
+  if (result.diagnostic !== null && typeof result.diagnostic !== "string") {
+    throw new Error(`${label}.result.diagnostic is invalid`);
+  }
+  if (result.applied && result.diagnostic !== null) {
+    throw new Error(`${label}.result applied profile cannot carry a diagnostic`);
+  }
+  if (typeof result.rendered !== "string") {
+    throw new Error(`${label}.result.rendered is invalid`);
+  }
+  if (typeof result.effectiveDigest !== "string" || !LOWER_SHA256.test(result.effectiveDigest)) {
+    throw new Error(`${label}.result.effectiveDigest is invalid`);
+  }
+  if (!isObject(result.effective)) {
+    throw new Error(`${label}.result.effective must be an object`);
+  }
+  if (Object.keys(result.effective).length === 0) {
+    throw new Error(`${label}.result.effective must not be empty`);
+  }
+  for (const [capability, rule] of Object.entries(result.effective)) {
+    if (capability === "") {
+      throw new Error(`${label}.result.effective keys are invalid`);
+    }
+    if (!["allow", "ask", "deny"].includes(rule)) {
+      throw new Error(`${label}.result.effective entries are invalid`);
+    }
+  }
+}
+
+function validateCompositionPluginActivationV45Result(result, label) {
+  if (!isObject(result)) {
+    throw new Error(`${label}.result must be an object`);
+  }
+  assertExactKeys(
+    result,
+    ["activationDigest", "decision", "reason", "rendered"],
+    `${label}.result`,
+  );
+  if (
+    !result.decision ||
+    !["activated", "refused-filtered", "refused-not-enabled"].includes(result.decision)
+  ) {
+    throw new Error(`${label}.result.decision is invalid`);
+  }
+  if (typeof result.activationDigest !== "string" || !LOWER_SHA256.test(result.activationDigest)) {
+    throw new Error(`${label}.result.activationDigest is invalid`);
+  }
+  if (result.decision === "activated") {
+    if (result.reason !== null || !result.rendered.startsWith("activated ")) {
+      throw new Error(`${label}.result activated outcome is invalid`);
+    }
+  } else {
+    if (typeof result.reason !== "string" || !result.reason.startsWith("the ")) {
+      throw new Error(`${label}.result refusal reason is invalid`);
+    }
+    if (
+      !result.rendered.startsWith(`${result.decision} `) ||
+      !result.rendered.endsWith(`(${result.reason})`)
+    ) {
+      throw new Error(`${label}.result refusal rendering is invalid`);
+    }
+  }
+}
+
+function validateCompositionPluginSelectionV43Result(result, label) {
+  if (!isObject(result)) {
+    throw new Error(`${label}.result must be an object`);
+  }
+  assertExactKeys(
+    result,
+    ["activated", "disposition", "reason", "rendered", "selectionDigest"],
+    `${label}.result`,
+  );
+  if (!result.disposition || !["unfiltered", "narrowed"].includes(result.disposition)) {
+    throw new Error(`${label}.result.disposition is invalid`);
+  }
+  if (typeof result.selectionDigest !== "string" || !LOWER_SHA256.test(result.selectionDigest)) {
+    throw new Error(`${label}.result.selectionDigest is invalid`);
+  }
+  if (!Array.isArray(result.activated)) {
+    throw new Error(`${label}.result.activated must be an array`);
+  }
+  let previousId = null;
+  for (const id of result.activated) {
+    if (typeof id !== "string" || id.length === 0 || id.length > 64) {
+      throw new Error(`${label}.result.activated id is invalid`);
+    }
+    if (previousId !== null && id <= previousId) {
+      throw new Error(`${label}.result.activated must be sorted`);
+    }
+    previousId = id;
+  }
+  if (result.reason !== null && typeof result.reason !== "string") {
+    throw new Error(`${label}.result.reason is invalid`);
+  }
+  if (result.disposition === "unfiltered") {
+    if (
+      result.reason !== null ||
+      result.rendered !== `unfiltered modules=${result.activated.length}`
+    ) {
+      throw new Error(`${label}.result unfiltered outcome is invalid`);
+    }
+  } else {
+    if (!result.rendered.startsWith(`narrowed modules=${result.activated.length}`)) {
+      throw new Error(`${label}.result narrowed rendering is invalid`);
+    }
+    if (result.reason === null) {
+      if (result.rendered !== `narrowed modules=${result.activated.length}`) {
+        throw new Error(`${label}.result narrowed rendering is invalid`);
+      }
+    } else {
+      if (!result.reason.startsWith("selection names ") || !result.rendered.includes("unknown=")) {
+        throw new Error(`${label}.result narrowed reason is invalid`);
+      }
+    }
+  }
+}
+
 export {
-  validateCompositionContextControlV46Result,
   validateCompositionEffectiveV40Result,
-  validateCompositionLockBuildV53Result,
-  validateCompositionLockV42Result,
-  validateCompositionLockVerifyV47Result,
   validateCompositionPluginActivationV45Result,
   validateCompositionPluginSelectionV43Result,
   validateCompositionProfileV39Result,
+  validateWorkspaceDocumentResult,
+  validateCompositionContextControlV46Result,
+  validateCompositionLockBuildV53Result,
+  validateCompositionLockV42Result,
+  validateCompositionLockVerifyV47Result,
   validateCompositionSkillConsumptionV48Result,
   validateCompositionSkillsV44Result,
   validateContextControlsV41Result,

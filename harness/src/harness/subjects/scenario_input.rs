@@ -262,60 +262,25 @@ pub(in crate::harness) fn validate_scenario_input(
                 _ => reject("unknown runtime-evidence op".to_owned()),
             }
         }
-        SUBJECT_COMPOSITION_PROFILE => {
-            const PROFILE_KEYS: [&str; 3] = ["op", "document", "hostPolicy"];
+        SUBJECT_WORKSPACE_DOCUMENT => {
+            const DOCUMENT_KEYS: [&str; 2] = ["document", "op"];
             for key in input.as_object().into_iter().flat_map(|map| map.keys())
             {
-                if !PROFILE_KEYS.contains(&key.as_str()) {
+                if !DOCUMENT_KEYS.contains(&key.as_str()) {
                     return reject(format!("unexpected field {key}"));
                 }
             }
-            if input.get("op").and_then(Value::as_str) != Some("resolve") {
-                return reject("unknown composition-profile op".to_owned());
+            if input.get("op").and_then(Value::as_str) != Some("parse") {
+                return reject("unknown workspace-document op".to_owned());
             }
-            if let Some(document) = input.get("document") {
-                if !document.is_string() {
-                    return reject("document must be a string".to_owned());
-                }
-            }
-            if let Some(policy) = input.get("hostPolicy") {
-                let Some(map) = policy.as_object() else {
-                    return reject("hostPolicy must be an object".to_owned());
-                };
-                for (key, value) in map {
-                    if !value.is_string() {
-                        return reject(format!(
-                            "hostPolicy rule for {key} must be a string"
-                        ));
-                    }
-                }
-            }
-            Ok(())
-        }
-        SUBJECT_COMPOSITION_EFFECTIVE => {
-            const EFFECTIVE_KEYS: [&str; 2] = ["document", "hostPolicy"];
-            for key in input.as_object().into_iter().flat_map(|map| map.keys())
-            {
-                if !EFFECTIVE_KEYS.contains(&key.as_str()) {
-                    return reject(format!("unexpected field {key}"));
-                }
-            }
-            if let Some(document) = input.get("document") {
-                if !document.is_string() {
-                    return reject("document must be a string".to_owned());
-                }
-            }
-            let Some(policy) =
-                input.get("hostPolicy").and_then(Value::as_object)
+            let Some(document) = input.get("document").and_then(Value::as_str)
             else {
-                return reject("hostPolicy must be an object".to_owned());
+                return reject("document must be a string".to_owned());
             };
-            for (key, value) in policy {
-                if !value.is_string() {
-                    return reject(format!(
-                        "hostPolicy rule for {key} must be a string"
-                    ));
-                }
+            if document.is_empty() || document.len() > 16 * 1024 {
+                return reject(
+                    "document must be a non-empty bounded string".to_owned(),
+                );
             }
             Ok(())
         }
@@ -553,35 +518,6 @@ pub(in crate::harness) fn validate_scenario_input(
             }
             Ok(())
         }
-        SUBJECT_COMPOSITION_MODULE_SELECTION => {
-            const SELECTION_KEYS: [&str; 2] = ["enabled", "selected"];
-            for key in input.as_object().into_iter().flat_map(|map| map.keys())
-            {
-                if !SELECTION_KEYS.contains(&key.as_str()) {
-                    return reject(format!("unexpected field {key}"));
-                }
-            }
-            for key in ["enabled", "selected"] {
-                if let Some(list) = input.get(key) {
-                    let Some(entries) = list.as_array() else {
-                        return reject(format!("{key} must be an array"));
-                    };
-                    if entries.len() > 16 {
-                        return reject(format!(
-                            "{key} exceeds the 16-entry bound"
-                        ));
-                    }
-                    for entry in entries {
-                        if entry.as_str().is_none() {
-                            return reject(format!(
-                                "{key} entries must be strings"
-                            ));
-                        }
-                    }
-                }
-            }
-            Ok(())
-        }
         SUBJECT_COMPOSITION_SKILLS => {
             const SKILL_KEYS: [&str; 2] = ["selected", "skills"];
             for key in input.as_object().into_iter().flat_map(|map| map.keys())
@@ -635,53 +571,6 @@ pub(in crate::harness) fn validate_scenario_input(
                                 "skill requires a {key} string"
                             ));
                         }
-                    }
-                }
-            }
-            Ok(())
-        }
-        SUBJECT_COMPOSITION_MODULE_ACTIVATION => {
-            const ACTIVATION_KEYS: [&str; 3] =
-                ["enabled", "requested", "selected"];
-            for key in input.as_object().into_iter().flat_map(|map| map.keys())
-            {
-                if !ACTIVATION_KEYS.contains(&key.as_str()) {
-                    return reject(format!("unexpected field {key}"));
-                }
-            }
-            let Some(enabled) = input.get("enabled").and_then(Value::as_array)
-            else {
-                return reject("enabled must be an array".to_owned());
-            };
-            if enabled.len() > 16 {
-                return reject(
-                    "enabled exceeds the 16-entry bound".to_owned(),
-                );
-            }
-            for entry in enabled {
-                if entry.as_str().is_none() {
-                    return reject(
-                        "enabled entries must be strings".to_owned(),
-                    );
-                }
-            }
-            if input.get("requested").and_then(Value::as_str).is_none() {
-                return reject("requested must be a string".to_owned());
-            }
-            if let Some(list) = input.get("selected") {
-                let Some(entries) = list.as_array() else {
-                    return reject("selected must be an array".to_owned());
-                };
-                if entries.len() > 16 {
-                    return reject(
-                        "selected exceeds the 16-entry bound".to_owned(),
-                    );
-                }
-                for entry in entries {
-                    if entry.as_str().is_none() {
-                        return reject(
-                            "selected entries must be strings".to_owned(),
-                        );
                     }
                 }
             }

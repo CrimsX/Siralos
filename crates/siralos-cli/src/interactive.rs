@@ -41,10 +41,8 @@ use siralos_adapters::workspace::root::{
 use siralos_core::composition::lock::{LockBuildIdentity, LockModuleIdentity};
 
 use siralos_core::composition::{
-    DeclaredProfile, EffectiveRunPolicy, LockVerificationDecision,
-    StoredLockDigest, compose_effective_policy,
-    create_effective_policy_evidence, decide_context_control,
-    decide_lock_verification, declare_profile,
+    LockVerificationDecision, StoredLockDigest, decide_context_control,
+    decide_lock_verification,
 };
 use siralos_core::context::ContextPolicy;
 use siralos_core::determinism::RetainingReplayRecorder;
@@ -142,7 +140,6 @@ pub(crate) use commands::{
 #[cfg(test)]
 use config::ReloadedConfig;
 use config::apply_reloaded_config;
-use config::declare_and_compose_document;
 use config::effective_profile_protocol;
 use config::non_live_state_digest;
 use config::reload_config_is_revalidated;
@@ -219,15 +216,15 @@ pub use stdio::run_interactive_stdio;
 /// Write the advisory `siralos.lock` for the current working directory.
 ///
 /// Windows only: the reference prebuilt outline plugin is Windows-only, and
-/// this command reuses the scoped startup's effective profile and validated
-/// module record. The workspace root is the current directory.
+/// this command reuses the scoped startup's validated module record. The
+/// workspace root is the current directory.
 #[cfg(windows)]
 pub fn run_lock() -> Result<(), String> {
     let current =
         std::env::current_dir().map_err(|error| error.to_string())?;
     let root =
         resolve_workspace_root(&current).map_err(|error| error.to_string())?;
-    profile::lock_workspace_profile_at(&root, None)
+    profile::lock_workspace_at(&root, None)
 }
 #[cfg(test)]
 use tui_loop::deliver_tool_approval_verdict;

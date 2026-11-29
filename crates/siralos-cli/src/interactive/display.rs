@@ -131,26 +131,27 @@ pub(super) fn safe_report_text(value: &str, maximum: usize) -> String {
     siralos_core::language::truncate_utf8_bytes(&single_line, maximum)
 }
 
-/// Project a profile diagnostic without reflecting a route or a literal
-/// credential. Parser diagnostics are normally already generic; this second
-/// projection protects the report boundary from a future adapter diagnostic
-/// that accidentally includes source text.
+/// Project a workspace-document diagnostic without reflecting a route or a
+/// literal credential. Parser diagnostics are normally already generic; this
+/// second projection protects the report boundary from a future adapter
+/// diagnostic that accidentally includes source text.
 pub(super) fn safe_profile_diagnostic(value: &str) -> String {
     let projected = safe_report_text(value, 512);
     let lower = projected.to_ascii_lowercase();
-    // S3.1's retired-route refusal is a fixed host string that names the
-    // offending KEYS and never a value, so it survives the credential filter
-    // (the user must be able to see which keys to remove).
-    if projected == siralos_adapters::workspace_config::RETIRED_ROUTE_MESSAGE
+    // S3.3's two fixed refusals name the retired table, the closed key set,
+    // and the replacements - never a key or a value - so they survive the
+    // credential filter (the user needs them to know what to remove).
+    if projected
+        == siralos_adapters::workspace_config::RETIRED_PROFILE_TABLE_MESSAGE
         || projected
-            == siralos_adapters::workspace_config::RETIRED_CONTEXT_SYSTEM_MESSAGE
+            == siralos_adapters::workspace_config::UNKNOWN_TOP_LEVEL_KEY_MESSAGE
     {
         return projected;
     }
     let env_name_diagnostic = lower.starts_with("credential (env var ")
         && lower.ends_with(" is not set)");
     // A credential that failed to RESOLVE is its own failure class, and the
-    // single most common startup problem: calling it an invalid profile sends
+    // single most common startup problem: calling it an invalid document sends
     // the user to fix a document that is perfectly valid. The name of the
     // missing variable is source text and stays hidden.
     if lower.contains("credential could not be resolved") {
@@ -169,7 +170,7 @@ pub(super) fn safe_profile_diagnostic(value: &str) -> String {
         || lower.contains("endpoint:")
         || (lower.contains("credential") && !env_name_diagnostic)
     {
-        "profile document is invalid (details hidden)".to_owned()
+        "workspace document is invalid (details hidden)".to_owned()
     } else {
         projected
     }
@@ -613,8 +614,8 @@ pub(super) fn redact_skill_text(
 /// Advertise the workspace document's eligible selected skill names.
 ///
 /// S3.2: the skill selection is a top-level document key, so there is no
-/// applied-profile gate — a document that validates selects, whether or not a
-/// profile applied.
+/// applied-profile gate left to consult — a document that validates
+/// selects, and a refused document selects nothing.
 ///
 /// Guidance only: names are bound from the workspace catalog's directory
 /// stems, never from a body. With no selection the catalog is not read at
@@ -763,40 +764,26 @@ mod tests {
     use siralos_core::provider::{ConversationItem, ToolExecutionResult};
     use siralos_core::tool::PermissionPolicy;
 
-    /// S3.1: the retired-route refusal is a fixed host string that names the
-    /// keys and no value, so the credential filter must pass it through
-    /// verbatim (the user needs it to know what to remove).
+    /// S3.3: both fixed refusals name the retired table and the closed key
+    /// set and never a value, so the credential filter passes them through
+    /// verbatim (the user needs them to know what to remove).
     #[test]
-    fn the_retired_route_refusal_survives_the_diagnostic_projection() {
-        let projected = safe_profile_diagnostic(
-            siralos_adapters::workspace_config::RETIRED_ROUTE_MESSAGE,
-        );
-        assert_eq!(
-            projected,
-            siralos_adapters::workspace_config::RETIRED_ROUTE_MESSAGE
-        );
-        assert!(projected.contains("provider, model, credential"));
-        assert!(projected.contains("~/.siralos/config.json"));
+    fn the_workspace_document_refusals_survive_the_projection() {
+        for message in [
+            siralos_adapters::workspace_config::RETIRED_PROFILE_TABLE_MESSAGE,
+            siralos_adapters::workspace_config::UNKNOWN_TOP_LEVEL_KEY_MESSAGE,
+        ] {
+            assert_eq!(safe_profile_diagnostic(message), message);
+        }
         let retired = safe_profile_diagnostic(
-            siralos_adapters::workspace_config::RETIRED_CONTEXT_SYSTEM_MESSAGE,
+            siralos_adapters::workspace_config::RETIRED_PROFILE_TABLE_MESSAGE,
         );
-        assert!(retired.contains("[profile.context_system]"));
-        // S3.2: both re-homing refusals name the retired key and the top-level
-        // replacement, and neither carries source text.
-        let moved = safe_profile_diagnostic(
-            siralos_adapters::workspace_config::RETIRED_PROFILE_CONTEXT_MESSAGE,
-        );
-        assert!(moved.contains("[profile.context]"), "{moved}");
-        assert!(moved.contains("top level of siralos.toml"), "{moved}");
-        let moved = safe_profile_diagnostic(
-            siralos_adapters::workspace_config::RETIRED_PROFILE_SKILLS_MESSAGE,
-        );
-        assert!(moved.contains("[profile.skills]"), "{moved}");
-        assert!(moved.contains("top level of siralos.toml"), "{moved}");
+        assert!(retired.contains("[profile]"), "{retired}");
+        assert!(retired.contains("[modules.<id>]"), "{retired}");
         // A diagnostic that really does carry source text is still hidden.
         assert_eq!(
             safe_profile_diagnostic("credential = key:literal-secret"),
-            "profile document is invalid (details hidden)"
+            "workspace document is invalid (details hidden)"
         );
         assert!(
             !safe_profile_diagnostic("credential = key:literal")
