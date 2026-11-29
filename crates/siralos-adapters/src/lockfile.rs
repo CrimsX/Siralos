@@ -2,9 +2,9 @@
 //!
 //! Siralos verifies `siralos.lock` on the composition path and never writes
 //! one there; normal execution must not silently modify the lock (ADR 0036
-//! §12). The explicit Windows `siralos profile lock` command is the one
-//! writer: it recomputes the current lock from the scoped effective profile
-//! and the approved prebuilt outline record, then stages its bytes with
+//! §12). The explicit Windows `siralos lock` command is the one writer: it
+//! recomputes the current version-4 lock from the scoped composition and the
+//! approved prebuilt outline record, then stages its bytes with
 //! [`crate::atomic::stage_atomic`] and swaps them with
 //! [`crate::atomic::StagedWrite::commit`], which owns the exclusive temporary
 //! file, the regular-file check on the target, the symlink and special-target
@@ -21,6 +21,7 @@ use siralos_core::composition::lock::{
     LockBuildIdentity, LockBuildInput, LockHostIdentity, LockModuleIdentity,
     LockRenderer, MAX_LOCK_BUILD_INPUTS, MAX_LOCK_PATH_BYTES, WorkspaceLock,
     create_workspace_lock, create_workspace_lock_v2, create_workspace_lock_v3,
+    create_workspace_lock_v4,
 };
 
 use crate::build_identity::verify_build_identity;
@@ -30,9 +31,9 @@ pub const MAX_SIRALOS_LOCK_BYTES: usize = 64 * 1024;
 
 /// Bound on the declared desktop layout file the writer re-reads.
 ///
-/// The desktop stores one bounded width token per Profile, so this is the
-/// same small bound with room to spare; a larger file is not a layout this
-/// build declared and its bytes are never hashed.
+/// The desktop stores one bounded width token for the host layout, so this
+/// is the same small bound with room to spare; a larger file is not a layout
+/// this build declared and its bytes are never hashed.
 const MAX_DECLARED_LAYOUT_BYTES: usize = 64;
 
 /// Module-count bound mirrored from the core lock model so untrusted
@@ -101,7 +102,7 @@ fn failure(message: impl Into<String>) -> LockFailure {
 /// never serialized into the lock and never appears in a diagnostic.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeclaredLayout {
-    /// Host path of the Profile's layout token.
+    /// Host path of the declared layout token.
     pub path: std::path::PathBuf,
     /// SHA-256 of the exact bytes the lock binds.
     pub digest: String,
@@ -180,47 +181,53 @@ pub fn load_workspace_lock(
     let root_table = value
         .as_table()
         .ok_or_else(|| failure("siralos.lock must be a table."))?;
-    for key in root_table.keys() {
-        if key != "lockDigest"
-            && key != "modules"
-            && key != "profileDigest"
-            && key != "schemaVersion"
-            && key != "builds"
-            && key != "hostVersion"
-            && key != "renderer"
-            && key != "layoutDigest"
-            && key != "guidanceDigest"
-        {
-            return Err(failure(
-                "siralos.lock contains an unknown field".to_owned(),
-            ));
-        }
-    }
     // An absent marker predates this writer: every lock written since the
     // marker existed carries it, so a file without one is version 1, the
     // format that predates build identities.
-    let schema_version = match value.get("schemaVersion") {
+    let schema_version: u64 = match value.get("schemaVersion") {
         None => 1,
         Some(marker) => match marker.as_integer() {
-            Some(version @ 1..=3) => version,
+            // The accepted range is 1..=4, so the conversion is total.
+            Some(version @ 1..=4) => version as u64,
             _ => {
                 return Err(failure(
-                    "siralos.lock schemaVersion must be the integer 1, 2 or 3."
+                    "siralos.lock schemaVersion must be the integer 1, 2, 3 or 4."
                         .to_owned(),
                 ));
             }
         },
     };
-    let profile_digest = match value.get("profileDigest") {
-        None => None,
-        Some(toml::Value::String(digest)) => {
-            validate_lock_profile_digest(digest)?;
-            Some(digest.to_owned())
+    for key in root_table.keys() {
+        // version 4 dropped the profile dimension, so the key leaves the
+        // allowlist with the schema. It is named explicitly rather than
+        // reported as a generic unknown field: a stale v3 file relabelled v4
+        // is a migration mistake the owner can act on.
+        if key == "profileDigest" && schema_version >= LOCK_SCHEMA_VERSION_V4 {
+            return Err(failure(format!(
+                "siralos.lock schema version {schema_version} does not bind profileDigest; regenerate it"
+            )));
         }
-        Some(_) => {
+        if !ROOT_KEYS.contains(&key.as_str()) {
             return Err(failure(
-                "The lock profileDigest must be a string.".to_owned(),
+                "siralos.lock contains an unknown field".to_owned(),
             ));
+        }
+    }
+    // Below version 4 the field is bound; above it the key is refused above.
+    let profile_digest = if schema_version >= LOCK_SCHEMA_VERSION_V4 {
+        None
+    } else {
+        match value.get("profileDigest") {
+            None => None,
+            Some(toml::Value::String(digest)) => {
+                validate_lock_profile_digest(digest)?;
+                Some(digest.to_owned())
+            }
+            Some(_) => {
+                return Err(failure(
+                    "The lock profileDigest must be a string.".to_owned(),
+                ));
+            }
         }
     };
     let mut modules = Vec::new();
@@ -281,11 +288,16 @@ pub fn load_workspace_lock(
         Vec::new()
     };
     let recomputed = match schema_version {
+        4 => create_workspace_lock_v4(
+            &modules,
+            &builds,
+            &parse_lock_host(&value, LOCK_SCHEMA_VERSION_V4)?,
+        ),
         3 => create_workspace_lock_v3(
             profile_digest.as_deref(),
             &modules,
             &builds,
-            &parse_lock_host(&value)?,
+            &parse_lock_host(&value, LOCK_SCHEMA_VERSION_V3)?,
         ),
         2 => {
             refuse_host_fields(&value)?;
@@ -319,14 +331,41 @@ pub fn load_workspace_lock(
     Ok(Some(recomputed))
 }
 
-/// The typed refusal for a version-3 lock that names no binary version.
-fn host_version_required() -> LockFailure {
-    failure("A schema version 3 siralos.lock requires hostVersion.".to_owned())
+/// The lock schema versions this build reads and writes.
+///
+/// Mirrored from `siralos_core::composition::lock`, whose constructors own
+/// the payload of each version; these constants exist so a schema-version
+/// branch in the adapter never carries a bare literal that can drift from
+/// the one the core binds.
+const LOCK_SCHEMA_VERSION_V3: u64 = 3;
+const LOCK_SCHEMA_VERSION_V4: u64 = 4;
+
+/// The typed refusal for a version-3 or version-4 lock that names no binary
+/// version.
+fn host_version_required(version: u64) -> LockFailure {
+    failure(format!(
+        "A schema version {version} siralos.lock requires hostVersion."
+    ))
 }
 
-/// The four fields version 3 adds to the root table.
+/// The four fields version 3 added to the root table (version 4 keeps them).
 const HOST_FIELDS: [&str; 4] =
     ["hostVersion", "renderer", "layoutDigest", "guidanceDigest"];
+
+/// Every root key this reader knows. `profileDigest` stays in the known set
+/// because v1-v3 files still bind it; version 4 refuses it by name before
+/// this list is consulted.
+const ROOT_KEYS: [&str; 9] = [
+    "lockDigest",
+    "modules",
+    "profileDigest",
+    "schemaVersion",
+    "builds",
+    "hostVersion",
+    "renderer",
+    "layoutDigest",
+    "guidanceDigest",
+];
 
 /// Refuse any version-3 field on an older schema.
 ///
@@ -336,24 +375,26 @@ fn refuse_host_fields(value: &toml::Value) -> Result<(), LockFailure> {
     for field in HOST_FIELDS {
         if value.get(field).is_some() {
             return Err(failure(format!(
-                "siralos.lock declares {field} but is not schema version 3; regenerate it"
+                "siralos.lock declares {field} but is not schema version 3 or 4; regenerate it"
             )));
         }
     }
     Ok(())
 }
 
-/// Parse the declared Host composition of a version-3 lock.
+/// Parse the declared Host composition of a version-3 or version-4 lock.
 ///
-/// `hostVersion` is required: a v3 lock states the binary version it was
-/// written by. The renderer and the two digests are optional declarations,
-/// and an absent one stays absent — the canonical payload binds an explicit
-/// null, so adding the key by hand changes the digest and is refused.
+/// `hostVersion` is required: a lock at either version states the binary
+/// version it was written by. The renderer and the two digests are optional
+/// declarations, and an absent one stays absent — the canonical payload
+/// binds an explicit null, so adding the key by hand changes the digest and
+/// is refused.
 fn parse_lock_host(
     value: &toml::Value,
+    schema_version: u64,
 ) -> Result<LockHostIdentity, LockFailure> {
     let host_version = match value.get("hostVersion") {
-        None => return Err(host_version_required()),
+        None => return Err(host_version_required(schema_version)),
         Some(toml::Value::String(version)) => version.clone(),
         Some(_) => {
             return Err(failure(
@@ -609,7 +650,7 @@ fn verify_declared_layout(
 /// refused and the staged file is removed. The temporary file is cleaned up
 /// on any failure.
 ///
-/// `layout` is the Profile's declared desktop layout when the composition
+/// `layout` is the host's declared desktop layout when the composition
 /// found one, and must agree with the `layoutDigest` the lock binds: its
 /// bytes are re-read and hashed before anything is staged, and a lock that
 /// binds a layout without it (or carries none while one is declared) is
@@ -652,16 +693,31 @@ pub fn write_workspace_lock(
             "siralos.lock exceeds the {MAX_LOCK_BUILD_ENTRIES}-build bound."
         )));
     }
-    if lock.schema_version < 3 && lock.host.is_some() {
+    if lock.schema_version < LOCK_SCHEMA_VERSION_V3 && lock.host.is_some() {
         return Err(failure(
-            "siralos.lock declares a Host composition but is not schema version 3; refusing to drop it"
+            "siralos.lock declares a Host composition but is not schema version 3 or 4; refusing to drop it"
                 .to_owned(),
         ));
     }
     let recomputed = match lock.schema_version {
+        4 => {
+            // A v4 lock has no profile dimension, so a caller that hands the
+            // writer one is refused instead of having the value silently
+            // dropped from the file it asked for.
+            if lock.profile_digest.is_some() {
+                return Err(failure(
+                    "siralos.lock schema version 4 does not bind a profile digest; refusing to write one"
+                        .to_owned(),
+                ));
+            }
+            let Some(host) = lock.host.as_ref() else {
+                return Err(host_version_required(LOCK_SCHEMA_VERSION_V4));
+            };
+            create_workspace_lock_v4(&lock.modules, &lock.builds, host)
+        }
         3 => {
             let Some(host) = lock.host.as_ref() else {
-                return Err(host_version_required());
+                return Err(host_version_required(LOCK_SCHEMA_VERSION_V3));
             };
             create_workspace_lock_v3(
                 lock.profile_digest.as_deref(),
@@ -1512,6 +1568,7 @@ mod host_lock_tests {
     use siralos_core::composition::lock::{
         LockHostIdentity, LockModuleIdentity, LockRenderer, WorkspaceLock,
         create_workspace_lock_v2, create_workspace_lock_v3,
+        create_workspace_lock_v4,
     };
     use siralos_core::identity::sha256_hex;
 
@@ -1568,6 +1625,159 @@ mod host_lock_tests {
     fn version_three(host: &LockHostIdentity) -> WorkspaceLock {
         create_workspace_lock_v3(Some(&hex(0xaa)), &modules(), &[], host)
             .expect("v3 lock")
+    }
+
+    fn version_four(host: &LockHostIdentity) -> WorkspaceLock {
+        create_workspace_lock_v4(&modules(), &[], host).expect("v4 lock")
+    }
+
+    #[test]
+    fn version_four_roundtrips_without_a_profile_digest() {
+        let root = workspace();
+        let layout = declared_layout(&root, b"wide");
+        let lock = version_four(&host(Some(layout.digest.clone())));
+        write_workspace_lock(&root, &lock, Some(&layout)).expect("write");
+        let loaded =
+            load_workspace_lock(&root).expect("load").expect("present");
+        assert_eq!(loaded, lock);
+        assert_eq!(loaded.schema_version, 4);
+        assert_eq!(loaded.profile_digest, None);
+        let text =
+            std::fs::read_to_string(root.join("siralos.lock")).expect("read");
+        assert!(text.contains("schemaVersion = 4"), "{text}");
+        assert!(
+            !text.contains("profileDigest"),
+            "a v4 lock carries no profile key at all: {text}",
+        );
+        assert_eq!(
+            verify_workspace_lock(&root, &lock).expect("verify"),
+            super::LockVerification::Current,
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_version_three_lock_verifies_against_its_own_payload_then_rewrites_as_v4()
+     {
+        let root = workspace();
+        let layout = declared_layout(&root, b"wide");
+        let stored = version_three(&host(Some(layout.digest.clone())));
+        write_workspace_lock(&root, &stored, Some(&layout)).expect("write v3");
+        let loaded =
+            load_workspace_lock(&root).expect("load").expect("present");
+        assert_eq!(loaded, stored, "a v3 lock still reads as v3");
+        assert_eq!(
+            verify_workspace_lock(&root, &stored).expect("verify"),
+            super::LockVerification::Current,
+            "an older file re-derives against its OWN payload and is current",
+        );
+        let current = version_four(&host(Some(layout.digest.clone())));
+        match verify_workspace_lock(&root, &current).expect("verify") {
+            super::LockVerification::Stale { expected, actual } => {
+                assert_eq!(expected, current.lock_digest);
+                assert_eq!(actual, stored.lock_digest);
+            }
+            other => panic!("a v3 file must report stale, got {other:?}"),
+        }
+        write_workspace_lock(&root, &current, Some(&layout))
+            .expect("migrating write");
+        let migrated =
+            load_workspace_lock(&root).expect("load").expect("present");
+        assert_eq!(migrated.schema_version, 4);
+        assert_eq!(migrated, current);
+        let text =
+            std::fs::read_to_string(root.join("siralos.lock")).expect("read");
+        assert!(text.contains("schemaVersion = 4"), "{text}");
+        assert!(!text.contains("profileDigest"), "{text}");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_version_four_lock_carrying_a_profile_digest_is_refused() {
+        let root = workspace();
+        let text = format!(
+            "lockDigest = \"{}\"\nschemaVersion = 4\nhostVersion = \"0.0.0\"\nprofileDigest = \"{}\"\nmodules = []\n",
+            hex(0x00),
+            hex(0xaa),
+        );
+        std::fs::write(root.join("siralos.lock"), text).expect("write");
+        let error = load_workspace_lock(&root).expect_err("refused");
+        assert!(
+            error.message.contains("does not bind profileDigest"),
+            "got {}",
+            error.message,
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_version_four_lock_without_a_host_version_is_refused() {
+        let root = workspace();
+        let text = format!(
+            "lockDigest = \"{}\"\nschemaVersion = 4\nmodules = []\n",
+            hex(0x00),
+        );
+        std::fs::write(root.join("siralos.lock"), text).expect("write");
+        let error = load_workspace_lock(&root).expect_err("refused");
+        assert!(
+            error.message.contains(
+                "A schema version 4 siralos.lock requires hostVersion"
+            ),
+            "got {}",
+            error.message,
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn the_writer_refuses_a_version_four_lock_carrying_a_profile_digest() {
+        let root = workspace();
+        let mut lock = version_four(&host(None));
+        lock.profile_digest = Some(hex(0xaa));
+        let error = write_workspace_lock(&root, &lock, None)
+            .expect_err("a v4 lock never binds a profile digest");
+        assert!(
+            error.message.contains("does not bind a profile digest"),
+            "got {}",
+            error.message,
+        );
+        assert!(!root.join("siralos.lock").exists());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn tampering_a_version_four_field_is_typed_invalid() {
+        let root = workspace();
+        let layout = declared_layout(&root, b"wide");
+        let lock = version_four(&host(Some(layout.digest.clone())));
+        write_workspace_lock(&root, &lock, Some(&layout)).expect("write");
+        let path = root.join("siralos.lock");
+        let original = std::fs::read_to_string(&path).expect("read");
+        let tampered = [
+            ("hostVersion", "0.0.0".to_owned(), "0.0.1".to_owned()),
+            ("renderer", "tui".to_owned(), "desktop".to_owned()),
+            ("layoutDigest", layout.digest.clone(), hex(0x99)),
+            ("guidanceDigest", hex(0x88), hex(0x77)),
+            ("module digest", hex(0x33), hex(0x44)),
+        ];
+        for (field, from, to) in tampered {
+            let text = original.replace(&from, &to);
+            assert_ne!(original, text, "the fixture must change {field}");
+            std::fs::write(&path, &text).expect("rewrite");
+            let error = load_workspace_lock(&root)
+                .expect_err("a tampered field must be refused");
+            assert!(
+                error.message.contains("corrupt or hand-edited"),
+                "{field}: got {}",
+                error.message,
+            );
+        }
+        std::fs::write(&path, original).expect("restore");
+        assert_eq!(
+            load_workspace_lock(&root).expect("load").expect("present"),
+            lock,
+        );
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]

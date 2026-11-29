@@ -3,6 +3,60 @@ use crate::harness::*;
 
 const SCENARIO_PLATFORMS: [&str; 3] = ["win32", "linux", "darwin"];
 
+/// Validate the declared Host composition the three lock subjects bind.
+///
+/// Schema version 4 requires `hostVersion`, so the key is required here too;
+/// the renderer and the two digests are optional declarations, and an unknown
+/// key is refused so a field the lock does not bind cannot sit in the scenario.
+fn lock_host(input: &Value) -> Result<(), String> {
+    const HOST_KEYS: [&str; 4] =
+        ["guidanceDigest", "hostVersion", "layoutDigest", "renderer"];
+    let Some(host) = input.get("host") else {
+        return Err("host must be an object".to_owned());
+    };
+    let Some(table) = host.as_object() else {
+        return Err("host must be an object".to_owned());
+    };
+    for key in table.keys() {
+        if !HOST_KEYS.contains(&key.as_str()) {
+            return Err(format!("unexpected host field {key}"));
+        }
+    }
+    let Some(host_version) = table.get("hostVersion").and_then(Value::as_str)
+    else {
+        return Err("host requires a hostVersion string".to_owned());
+    };
+    if host_version.is_empty() || host_version.len() > 64 {
+        return Err("hostVersion must be 1..=64 bytes".to_owned());
+    }
+    if let Some(renderer) = table.get("renderer") {
+        let recognized = renderer
+            .as_str()
+            .is_some_and(|token| matches!(token, "tui" | "desktop"));
+        if !recognized {
+            return Err(
+                "host renderer must be \"tui\" or \"desktop\"".to_owned()
+            );
+        }
+    }
+    for key in ["layoutDigest", "guidanceDigest"] {
+        if let Some(digest) = table.get(key) {
+            let valid = digest.as_str().is_some_and(|text| {
+                text.len() == 64
+                    && text.bytes().all(|byte| {
+                        byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase()
+                    })
+            });
+            if !valid {
+                return Err(format!(
+                    "host {key} must be 64 lowercase hex characters"
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Schema-level validation for one scenario input of the subjects routed
 /// through the shared switch. Mirrors the
 /// JS contract: platforms `["*"]`, empty env, a plain object bounded by
@@ -316,19 +370,15 @@ pub(in crate::harness) fn validate_scenario_input(
         }
         SUBJECT_COMPOSITION_LOCK => {
             const LOCK_KEYS: [&str; 3] =
-                ["plugins", "profileDigest", "storedLockDigest"];
+                ["host", "plugins", "storedLockDigest"];
             for key in input.as_object().into_iter().flat_map(|map| map.keys())
             {
                 if !LOCK_KEYS.contains(&key.as_str()) {
                     return reject(format!("unexpected field {key}"));
                 }
             }
-            if let Some(digest) = input.get("profileDigest") {
-                if digest.as_str().is_none() {
-                    return reject(
-                        "profileDigest must be a string".to_owned(),
-                    );
-                }
+            if let Err(message) = lock_host(input) {
+                return reject(message);
             }
             if let Some(stored) = input.get("storedLockDigest") {
                 if stored.as_str().is_none() {
@@ -371,20 +421,15 @@ pub(in crate::harness) fn validate_scenario_input(
             Ok(())
         }
         SUBJECT_COMPOSITION_LOCK_BUILD => {
-            const BUILD_LOCK_KEYS: [&str; 3] =
-                ["builds", "modules", "profileDigest"];
+            const BUILD_LOCK_KEYS: [&str; 3] = ["builds", "host", "modules"];
             for key in input.as_object().into_iter().flat_map(|map| map.keys())
             {
                 if !BUILD_LOCK_KEYS.contains(&key.as_str()) {
                     return reject(format!("unexpected field {key}"));
                 }
             }
-            if let Some(digest) = input.get("profileDigest") {
-                if digest.as_str().is_none() {
-                    return reject(
-                        "profileDigest must be a string".to_owned(),
-                    );
-                }
+            if let Err(message) = lock_host(input) {
+                return reject(message);
             }
             if let Some(modules) = input.get("modules") {
                 let Some(list) = modules.as_array() else {
@@ -614,25 +659,15 @@ pub(in crate::harness) fn validate_scenario_input(
             Ok(())
         }
         SUBJECT_COMPOSITION_LOCK_VERIFY => {
-            const LOCK_KEYS: [&str; 3] =
-                ["plugins", "profileDigest", "stored"];
+            const LOCK_KEYS: [&str; 3] = ["host", "plugins", "stored"];
             for key in input.as_object().into_iter().flat_map(|map| map.keys())
             {
                 if !LOCK_KEYS.contains(&key.as_str()) {
                     return reject(format!("unexpected field {key}"));
                 }
             }
-            if let Some(digest) = input.get("profileDigest") {
-                let Some(digest_text) = digest.as_str() else {
-                    return reject(
-                        "profileDigest must be a string".to_owned(),
-                    );
-                };
-                if digest_text.len() != 64 {
-                    return reject(
-                        "profileDigest must be 64 hex characters".to_owned(),
-                    );
-                }
+            if let Err(message) = lock_host(input) {
+                return reject(message);
             }
             let lock_plugins = |value: &Value| -> Result<(), String> {
                 let Some(list) = value.as_array() else {
@@ -670,7 +705,7 @@ pub(in crate::harness) fn validate_scenario_input(
                         );
                     };
                     for key in table.keys() {
-                        if !["plugins", "profileDigest", "recordedDigest"]
+                        if !["plugins", "recordedDigest"]
                             .contains(&key.as_str())
                         {
                             return reject(format!(

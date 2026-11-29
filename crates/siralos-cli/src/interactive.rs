@@ -192,7 +192,6 @@ pub use permissions::{
     pick_session_permissions, run_permissions_picker,
 };
 use profile::apply_model_switch;
-pub(crate) use profile::effective_profile_identity;
 use profile::observe_config_for_write;
 pub use profile::persist_switched_model;
 pub use profile::persist_switched_model_at;

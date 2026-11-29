@@ -221,7 +221,7 @@ an unknown `[context]` field, an over-long or duplicate skill name, and a
 refused document is echoed, so a stale credential cannot travel through a
 diagnostic.
 
-A workspace cannot declare a profile, a capability rule, a provider, a model, a
+A workspace cannot declare a capability rule, a provider, a model, a
 credential, an endpoint, a protocol, a display name, or a replay flag. Those are
 machine-local trusted settings or compiled-in posture, and the document has no
 key for them.
@@ -322,8 +322,11 @@ before writing, and refuses a mismatch with `BUILD_INPUT_DRIFT` or
 `BUILD_OUTPUT_DRIFT` rather than writing a lock that describes bytes it did not
 see. `/modules` reports the same verdict as an advisory `build:` line. A lock
 written before this block existed still loads; a workspace that now declares a
-build recomputes as version 2 and reports the lock stale until it is
-regenerated ([ADR 0042](docs/adr/0042-declared-build-identity-and-lock-v2.md)).
+build recomputes as version 4 (the schema this build writes, which carries the
+declared Host composition and no profile digest) and reports the lock stale
+until it is regenerated
+([ADR 0042](docs/adr/0042-declared-build-identity-and-lock-v2.md),
+[ADR 0044 §6](docs/adr/0044-lock-schema-v3-host-composition.md)).
 The check establishes integrity over declared bytes, not OS-enforced build
 control: command execution is permission-only on every platform, so the
 preflight is an integrity check rather than a sandbox.
@@ -360,11 +363,12 @@ are listed in [ARCHITECTURE.md](ARCHITECTURE.md) and [SECURITY.md](SECURITY.md).
 Godot support lives entirely in the external module repository
 [github.com/CrimsX/siralos-godot](https://github.com/CrimsX/siralos-godot):
 that is where Godot projects are statically inspected. This repository
-holds no Godot execution or inspection surfaces — the CLI keeps the
-`/godot` command vocabulary only to refuse it as fail-closed
-`unavailable`, and the user configuration still accepts the documented
-`godot` keys as frozen residue. Dynamic engine probes and project
-execution stay fail-closed: they report `unavailable` and launch nothing.
+holds no Godot execution or inspection surfaces and no `/godot` or
+`/godot-*` command vocabulary to dispatch, so such input takes the
+ordinary unknown-command path; the user configuration still accepts the
+documented `godot` keys as frozen residue. No engine probe, project
+execution, or inspection runner exists here to launch, refuse, or report
+`unavailable`.
 
 Siralos does not install Godot, silently enable a module, or acquire a module
 merely because `project.godot` exists. The module package and the Godot Engine

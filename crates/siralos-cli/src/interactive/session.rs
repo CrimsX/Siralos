@@ -16,9 +16,8 @@ use super::{
     SiralosApplication, Stability, ToolLoopEvent, ToolRegistry, UiFeedInputs,
     WorkspaceDocumentLoad, WorkspaceListTool, WorkspaceSearchTool, WriteTool,
     apply_reloaded_config, compose_skill_turn_segment, compose_skills_segment,
-    effective_profile_identity, effective_profile_protocol,
-    evaluate_context_claim, load_replay_store, load_sourced_user_specs,
-    load_user_configuration, load_workspace_document,
+    effective_profile_protocol, evaluate_context_claim, load_replay_store,
+    load_sourced_user_specs, load_user_configuration, load_workspace_document,
     load_workspace_document_snapshot, module_ui_state, non_live_state_digest,
     redact_skill_text, redacted_credential_display,
     reload_config_is_revalidated, reload_report_from, render_context_segment,
@@ -720,7 +719,6 @@ impl crate::session_worker::WorkerSession for SessionComposition<'_> {
                 model: None,
                 endpoint: None,
                 protocol: "revoked".to_owned(),
-                effective_profile_identity: effective_profile_identity(),
                 credential_display: None,
                 credential_resolved: false,
                 live_model_switchable: false,
@@ -784,7 +782,6 @@ impl crate::session_worker::WorkerSession for SessionComposition<'_> {
             model,
             endpoint,
             protocol,
-            effective_profile_identity: effective_profile_identity(),
             credential_display: self
                 .applied_credential_raw
                 .as_deref()

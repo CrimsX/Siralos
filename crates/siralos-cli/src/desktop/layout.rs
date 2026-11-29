@@ -1,13 +1,17 @@
-//! Per-Profile desktop layout preferences beside the trusted user configuration.
+//! Desktop layout preferences beside the trusted user configuration.
 //!
-//! One bounded token file per resolved effective Profile lives under
-//! `~/.siralos/desktop-layout/`. Each write replaces only that Profile's token
-//! through the shared atomic writer: before replacement it checks the existing
-//! bytes (or their absence). Two windows bound to different Profiles use
-//! different files and cannot erase each other. The check narrows, but does not
-//! eliminate, a simultaneous same-Profile replacement. The file is presentation
-//! state: it grants no authority and never participates in Host composition or
-//! the shared tool loop.
+//! One bounded token file lives under `~/.siralos/desktop-layout/`, keyed by a
+//! single host layout token. The layout has no profile dimension any more
+//! (ADR 0045 S4): there is one desktop, one saved width, and no identity to
+//! derive it from. Each write replaces that token through the shared atomic
+//! writer: before replacement it checks the existing bytes (or their absence).
+//! The check narrows, but does not eliminate, a simultaneous replacement. The
+//! file is presentation state: it grants no authority and never participates in
+//! Host composition or the shared tool loop.
+//!
+//! Files left behind by the retired per-profile keying — `<digest>.width` under
+//! the same directory — are **orphans**: the product never reads, rewrites, or
+//! deletes what it cannot verify, so they stay exactly as they are.
 
 use std::path::{Path, PathBuf};
 
@@ -18,12 +22,18 @@ use siralos_adapters::workspace::fs::{
     BoundedFileRead, read_complete_file_bounded,
 };
 
-use crate::session_worker::HOST_DEFAULT_PROFILE_IDENTITY;
-
 const LAYOUT_DIR: &str = "desktop-layout";
 const TOKEN_SUFFIX: &str = ".width";
 const MAX_TOKEN_BYTES: usize = 16;
-const MAX_IDENTITY_BYTES: usize = 64;
+
+/// The single host layout token: the file stem the store owns.
+///
+/// The value is unchanged from the constant this replaced, so a width already
+/// saved on this machine keeps working. What changed is what it means: it is a
+/// layout key, not an identity derived from a composition, and no caller can
+/// pass another one. Digest-named files from the retired per-profile keying are
+/// never enumerated, read, or removed.
+const HOST_LAYOUT_TOKEN: &str = "host-default";
 
 /// The two widths the built-in Tool Failures pane supports in this slice.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -106,11 +116,10 @@ pub(crate) const fn geometry(width: FailuresWidth) -> PaneGeometry {
     }
 }
 
-/// The bounded per-Profile layout store.
+/// The bounded host layout store.
 ///
-/// The store carries no loaded map: every read and write targets exactly the
-/// resolved Profile's own file. Two stores opened before either writes can
-/// therefore save different Profiles without replacing one another.
+/// The store carries no loaded map: every read and write targets the one token
+/// file this build owns.
 pub(crate) struct LayoutStore {
     root: Option<PathBuf>,
 }
@@ -132,18 +141,14 @@ impl LayoutStore {
         Self { root: Some(root) }
     }
 
-    /// Read one Profile's width. `Ok(None)` is the absent token (default
-    /// width); an unreadable or unsupported token is an error and is never
-    /// treated as permission to overwrite it.
-    pub(crate) fn read_width(
-        &self,
-        identity: &str,
-    ) -> Result<Option<FailuresWidth>, String> {
+    /// Read the saved width. `Ok(None)` is the absent token (default width);
+    /// an unreadable or unsupported token is an error and is never treated as
+    /// permission to overwrite it.
+    pub(crate) fn read_width(&self) -> Result<Option<FailuresWidth>, String> {
         let root = self.root.as_ref().ok_or_else(|| {
             "the trusted user state directory could not be resolved".to_owned()
         })?;
-        let file_name = layout_file_name(identity)?;
-        let path = root.join(file_name);
+        let path = root.join(layout_file_name());
         match std::fs::symlink_metadata(&path) {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 Ok(None)
@@ -164,7 +169,7 @@ impl LayoutStore {
         }
     }
 
-    /// Read one Profile's declared layout exactly as stored.
+    /// Read the declared layout exactly as stored.
     ///
     /// The declaration is the file's exact bytes, so the returned digest is
     /// the SHA-256 of what is on disk rather than of the parsed width: a
@@ -176,17 +181,15 @@ impl LayoutStore {
     ///
     /// # Errors
     ///
-    /// Returns a bounded diagnostic when the identity is unsupported, the
-    /// token cannot be inspected or read, or the stored token is not a width
-    /// this build understands.
+    /// Returns a bounded diagnostic when the token cannot be inspected or
+    /// read, or the stored token is not a width this build understands.
     pub(crate) fn declared_layout(
         &self,
-        identity: &str,
     ) -> Result<Option<DeclaredLayout>, String> {
         let Some(root) = self.root.as_ref() else {
             return Ok(None);
         };
-        let path = root.join(layout_file_name(identity)?);
+        let path = root.join(layout_file_name());
         match std::fs::symlink_metadata(&path) {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 Ok(None)
@@ -213,28 +216,27 @@ impl LayoutStore {
         }
     }
 
-    /// Replace one Profile's width token.
+    /// Replace the width token.
     ///
     /// Before replacement, `commit_if_digest` checks the existing bytes it
     /// observed (`commit_if_absent` checks their absence). This narrows an
-    /// ordinary same-Profile write race; the final pathname replacement is not
-    /// identity-bound. Other Profiles use other files and are untouched.
+    /// ordinary write race; the final pathname replacement is not
+    /// identity-bound. No other file in the directory is touched, so an
+    /// orphaned legacy token stays exactly as it was.
     ///
     /// # Errors
     ///
-    /// Returns a bounded diagnostic when the identity is unsupported, an
-    /// existing token is unreadable or invalid, the directory cannot be
-    /// created, or the replacement cannot be committed after the
-    /// pre-replacement check.
+    /// Returns a bounded diagnostic when an existing token is unreadable or
+    /// invalid, the directory cannot be created, or the replacement cannot be
+    /// committed after the pre-replacement check.
     pub(crate) fn save_width(
         &self,
-        identity: &str,
         width: FailuresWidth,
     ) -> Result<(), String> {
         let root = self.root.as_ref().ok_or_else(|| {
             "the trusted user state directory could not be resolved".to_owned()
         })?;
-        let file_name = layout_file_name(identity)?;
+        let file_name = layout_file_name();
         let path = root.join(&file_name);
         let existing = match std::fs::symlink_metadata(&path) {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
@@ -286,18 +288,12 @@ impl LayoutStore {
     }
 }
 
-fn layout_file_name(identity: &str) -> Result<String, String> {
-    let is_digest = identity.len() == MAX_IDENTITY_BYTES
-        && identity
-            .bytes()
-            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'));
-    if identity != HOST_DEFAULT_PROFILE_IDENTITY && !is_digest {
-        return Err(
-            "the effective Profile identity is not a supported layout key"
-                .to_owned(),
-        );
-    }
-    Ok(format!("{identity}{TOKEN_SUFFIX}"))
+/// The one file name this store reads and writes.
+///
+/// The token is a compile-time constant, so no caller-supplied value can reach
+/// the path and no separator can appear in it.
+fn layout_file_name() -> String {
+    format!("{HOST_LAYOUT_TOKEN}{TOKEN_SUFFIX}")
 }
 
 fn read_token(path: &Path) -> Result<Vec<u8>, String> {
@@ -322,7 +318,6 @@ fn parse_token(bytes: &[u8]) -> Result<FailuresWidth, String> {
 #[cfg(test)]
 mod tests {
     use super::{FailuresWidth, LayoutStore, PaneGeometry, geometry};
-    use crate::session_worker::HOST_DEFAULT_PROFILE_IDENTITY;
     use std::fs::{create_dir_all, read, remove_dir_all, write};
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -345,102 +340,57 @@ mod tests {
         byte.to_string().repeat(64)
     }
 
+    /// The one file the store owns. Spelled out on purpose: this pins the
+    /// on-disk name the upgrade path depends on.
+    fn layout_path(directory: &std::path::Path) -> PathBuf {
+        directory.join("host-default.width")
+    }
+
     #[test]
-    fn the_saved_width_survives_reopening_per_profile() {
+    fn the_saved_width_survives_reopening() {
         let directory = scratch("reopen");
         create_dir_all(&directory).expect("directory");
         let store = LayoutStore::at(directory.clone());
-        let wide_id = digest('a');
-        let narrow_id = digest('b');
 
-        assert_eq!(store.read_width(&wide_id).expect("missing"), None);
-        store.save_width(&wide_id, FailuresWidth::Wide).expect("save wide");
-        store
-            .save_width(&narrow_id, FailuresWidth::Narrow)
-            .expect("save narrow");
-        store
-            .save_width(HOST_DEFAULT_PROFILE_IDENTITY, FailuresWidth::Wide)
-            .expect("save default");
+        assert_eq!(store.read_width().expect("missing"), None);
+        store.save_width(FailuresWidth::Wide).expect("save wide");
+        store.save_width(FailuresWidth::Narrow).expect("save narrow");
 
         let reopened = LayoutStore::at(directory.clone());
         assert_eq!(
-            reopened.read_width(&wide_id).expect("wide"),
-            Some(FailuresWidth::Wide)
+            reopened.read_width().expect("width"),
+            Some(FailuresWidth::Narrow),
+            "the second save replaced the one host token",
         );
-        assert_eq!(
-            reopened.read_width(&narrow_id).expect("narrow"),
-            Some(FailuresWidth::Narrow)
-        );
-        assert_eq!(
-            reopened
-                .read_width(HOST_DEFAULT_PROFILE_IDENTITY)
-                .expect("default"),
-            Some(FailuresWidth::Wide)
-        );
-        assert!(directory.join(format!("{wide_id}.width")).is_file());
-        assert!(directory.join(format!("{narrow_id}.width")).is_file());
-        assert!(
-            directory
-                .join(format!("{HOST_DEFAULT_PROFILE_IDENTITY}.width"))
-                .is_file()
-        );
-
+        assert!(layout_path(&directory).is_file());
         let _ = remove_dir_all(directory);
     }
 
     #[test]
-    fn two_stores_opened_before_either_write_keep_both_profiles() {
-        let directory = scratch("two-stores");
+    fn an_orphaned_legacy_token_is_never_read_rewritten_or_deleted() {
+        // Exactly the state an upgrade finds: a width saved under the retired
+        // per-profile keying, named by a digest. The store owns a different
+        // file, so the orphan is neither evidence nor a blocker.
+        let directory = scratch("orphan");
         create_dir_all(&directory).expect("directory");
-        let first = LayoutStore::at(directory.clone());
-        let second = LayoutStore::at(directory.clone());
-        let first_id = digest('c');
-        let second_id = digest('d');
+        let orphan = directory.join(format!("{}.width", digest('a')));
+        write(&orphan, b"wide").expect("legacy token");
 
-        first.save_width(&first_id, FailuresWidth::Wide).expect("first save");
-        second
-            .save_width(&second_id, FailuresWidth::Narrow)
-            .expect("second save");
-
-        let reopened = LayoutStore::at(directory.clone());
+        let store = LayoutStore::at(directory.clone());
         assert_eq!(
-            reopened.read_width(&first_id).expect("first"),
-            Some(FailuresWidth::Wide)
+            store.read_width().expect("read"),
+            None,
+            "a legacy digest-named token is not the host layout",
+        );
+        store.save_width(FailuresWidth::Narrow).expect("save");
+        assert_eq!(
+            read(&orphan).expect("orphan bytes"),
+            b"wide",
+            "the orphan keeps its exact bytes",
         );
         assert_eq!(
-            reopened.read_width(&second_id).expect("second"),
-            Some(FailuresWidth::Narrow)
-        );
-        let _ = remove_dir_all(directory);
-    }
-
-    #[test]
-    fn distinct_profile_identities_do_not_share_a_token() {
-        // The interactive identity test proves two identically named effective
-        // Profiles produce different digests; this proves the store keeps those
-        // digests in separate files with independent widths.
-        let directory = scratch("distinct");
-        create_dir_all(&directory).expect("directory");
-        let first = LayoutStore::at(directory.clone());
-        let second = LayoutStore::at(directory.clone());
-        let first_id = digest('e');
-        let second_id = digest('f');
-
-        first.save_width(&first_id, FailuresWidth::Wide).expect("wide");
-        second.save_width(&second_id, FailuresWidth::Narrow).expect("narrow");
-
-        let reopened = LayoutStore::at(directory.clone());
-        assert_eq!(
-            reopened.read_width(&first_id).expect("first"),
-            Some(FailuresWidth::Wide)
-        );
-        assert_eq!(
-            reopened.read_width(&second_id).expect("second"),
-            Some(FailuresWidth::Narrow)
-        );
-        assert_ne!(
-            reopened.read_width(&first_id).expect("first"),
-            reopened.read_width(&second_id).expect("second")
+            read(layout_path(&directory)).expect("host token"),
+            b"narrow",
         );
         let _ = remove_dir_all(directory);
     }
@@ -450,7 +400,7 @@ mod tests {
         let directory = scratch("absent");
         let layout_root = directory.join("desktop-layout");
         let store = LayoutStore::at(layout_root.clone());
-        assert_eq!(store.read_width(&digest('a')).expect("missing"), None);
+        assert_eq!(store.read_width().expect("missing"), None);
         assert!(!layout_root.exists());
         let _ = remove_dir_all(directory);
     }
@@ -460,12 +410,11 @@ mod tests {
         let directory = scratch("invalid");
         create_dir_all(&directory).expect("directory");
         let store = LayoutStore::at(directory.clone());
-        let identity = digest('a');
-        let path = directory.join(format!("{identity}.width"));
+        let path = layout_path(&directory);
         write(&path, b"not-a-width").expect("layout token");
 
-        assert!(store.read_width(&identity).is_err());
-        assert!(store.save_width(&identity, FailuresWidth::Wide).is_err());
+        assert!(store.read_width().is_err());
+        assert!(store.save_width(FailuresWidth::Wide).is_err());
         assert_eq!(read(&path).expect("unchanged"), b"not-a-width");
         let _ = remove_dir_all(directory);
     }
@@ -475,29 +424,31 @@ mod tests {
         let directory = scratch("oversized");
         create_dir_all(&directory).expect("directory");
         let store = LayoutStore::at(directory.clone());
-        let identity = digest('a');
-        let path = directory.join(format!("{identity}.width"));
+        let path = layout_path(&directory);
         write(&path, vec![b'x'; 17]).expect("oversized token");
 
-        assert!(store.read_width(&identity).is_err());
-        assert!(store.save_width(&identity, FailuresWidth::Wide).is_err());
+        assert!(store.read_width().is_err());
+        assert!(store.save_width(FailuresWidth::Wide).is_err());
         assert_eq!(read(&path).expect("unchanged").len(), 17);
         let _ = remove_dir_all(directory);
     }
 
     #[test]
-    fn an_unsupported_identity_cannot_escape_the_layout_directory() {
+    fn the_store_targets_one_fixed_file_name() {
         let directory = scratch("identity");
         create_dir_all(&directory).expect("directory");
         let store = LayoutStore::at(directory.clone());
-        for identity in ["../escape", "host-default/../escape", ""] {
-            assert!(store.read_width(identity).is_err(), "{identity:?}");
-            assert!(
-                store.save_width(identity, FailuresWidth::Wide).is_err(),
-                "{identity:?}"
-            );
-        }
-        assert!(!directory.join("escape.width").exists());
+        store.save_width(FailuresWidth::Wide).expect("save");
+        // The token is a compile-time constant, so the only file the store can
+        // create is the one below; nothing caller-supplied reaches the path.
+        assert_eq!(
+            std::fs::read_dir(&directory)
+                .expect("read dir")
+                .filter_map(Result::ok)
+                .map(|entry| entry.file_name().to_string_lossy().into_owned())
+                .collect::<Vec<_>>(),
+            vec![format!("{}.width", "host-default")],
+        );
         let _ = remove_dir_all(directory);
     }
 
@@ -506,15 +457,14 @@ mod tests {
         let directory = scratch("declared");
         create_dir_all(&directory).expect("directory");
         let store = LayoutStore::at(directory.clone());
-        let identity = digest('a');
         assert_eq!(
-            store.declared_layout(&identity).expect("absent"),
+            store.declared_layout().expect("absent"),
             None,
             "an absent token declares nothing",
         );
-        store.save_width(&identity, FailuresWidth::Wide).expect("save");
+        store.save_width(FailuresWidth::Wide).expect("save");
         let declared = store
-            .declared_layout(&identity)
+            .declared_layout()
             .expect("declared")
             .expect("a saved token is a declaration");
         assert_eq!(
@@ -522,12 +472,12 @@ mod tests {
             siralos_core::identity::sha256_hex(b"wide"),
             "the digest covers exactly the stored bytes",
         );
-        assert_eq!(declared.path, directory.join(format!("{identity}.width")),);
+        assert_eq!(declared.path, layout_path(&directory));
         // A byte the parser tolerates is still part of the binding: the
         // declaration is the file, not the parsed width.
         write(&declared.path, b"wide\n").expect("padded token");
         let padded = store
-            .declared_layout(&identity)
+            .declared_layout()
             .expect("declared")
             .expect("still a regular token");
         assert_eq!(
@@ -537,16 +487,7 @@ mod tests {
         assert_ne!(padded.digest, declared.digest);
         // A token this build does not understand is refused, never bound.
         write(&declared.path, b"gigantic").expect("unsupported token");
-        assert!(store.declared_layout(&identity).is_err());
-        let _ = remove_dir_all(directory);
-    }
-
-    #[test]
-    fn an_unsupported_identity_cannot_be_declared() {
-        let directory = scratch("declared-identity");
-        create_dir_all(&directory).expect("directory");
-        let store = LayoutStore::at(directory.clone());
-        assert!(store.declared_layout("../escape").is_err());
+        assert!(store.declared_layout().is_err());
         let _ = remove_dir_all(directory);
     }
 

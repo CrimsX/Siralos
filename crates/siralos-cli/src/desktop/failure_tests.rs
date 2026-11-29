@@ -204,7 +204,6 @@ impl<P: ModelProvider> WorkerSession for ApplicationSession<'_, P> {
             model: None,
             endpoint: None,
             protocol: "openai-completions".to_owned(),
-            effective_profile_identity: None,
             credential_display: None,
             credential_resolved: false,
             live_model_switchable: false,

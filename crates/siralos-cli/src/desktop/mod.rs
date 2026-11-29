@@ -41,8 +41,8 @@ use crate::interactive::{
 };
 use crate::sanitize::{TerminalSanitizer, sanitize_for_display};
 use crate::session_worker::{
-    HOST_DEFAULT_PROFILE_IDENTITY, MAX_COMMAND_STRING_BYTES, PromptDelivery,
-    WorkerCommand, WorkerEvent, WorkerHandle, spawn_worker_with_scope,
+    MAX_COMMAND_STRING_BYTES, PromptDelivery, WorkerCommand, WorkerEvent,
+    WorkerHandle, spawn_worker_with_scope,
 };
 
 const WINDOW_TITLE: &str = "Siralos Desktop Proof";
@@ -89,8 +89,7 @@ pub(crate) struct DesktopView {
     assistant_open: bool,
     busy: bool,
     startup_notices_rendered: bool,
-    effective_profile_identity: Option<String>,
-    profile_known: bool,
+    ready: bool,
 }
 
 impl DesktopView {
@@ -150,29 +149,18 @@ impl DesktopView {
         self.revision
     }
 
-    /// The Host's effective Profile identity, when the worker is ready.
-    pub(crate) fn effective_profile_identity(&self) -> Option<&str> {
-        self.effective_profile_identity.as_deref()
+    /// Whether the worker has reported itself ready.
+    pub(crate) fn ready(&self) -> bool {
+        self.ready
     }
 
-    /// Whether the worker has reported the effective Profile identity.
-    pub(crate) fn profile_known(&self) -> bool {
-        self.profile_known
-    }
-
-    /// Record that the Tool Failures width was saved for this Profile.
-    pub(crate) fn note_layout_saved(
-        &mut self,
-        width: FailuresWidth,
-        identity: &str,
-    ) {
-        let target = if identity == HOST_DEFAULT_PROFILE_IDENTITY {
-            "the Host default Profile"
-        } else {
-            "the effective Profile"
-        };
+    /// Record that the Tool Failures width was saved.
+    ///
+    /// The layout has one host token (ADR 0045 S4), so the notice names the
+    /// desktop rather than a composition the width is keyed to.
+    pub(crate) fn note_layout_saved(&mut self, width: FailuresWidth) {
         self.append_chat(&format!(
-            "[layout] Tool Failures width {}; saved for {target}.\n",
+            "[layout] Tool Failures width {}; saved for this desktop.\n",
             width.description()
         ));
     }
@@ -260,9 +248,7 @@ impl DesktopView {
             }
             WorkerEvent::Ready(status) => {
                 self.status = sanitize_for_display(&status.status);
-                self.effective_profile_identity =
-                    status.effective_profile_identity.clone();
-                self.profile_known = true;
+                self.ready = true;
                 if !self.startup_notices_rendered {
                     self.startup_notices_rendered = true;
                     self.append_chat(&render_startup_notices(
@@ -497,9 +483,7 @@ struct DesktopApp {
     view: RefCell<DesktopView>,
     layout: LayoutStore,
     failures_width: Cell<FailuresWidth>,
-    active_identity: RefCell<Option<String>>,
-    identity_known: Cell<bool>,
-    layout_problem_noted: Cell<bool>,
+    layout_applied: Cell<bool>,
     last_revision: Cell<u64>,
     pending_approval: Cell<Option<u64>>,
     handler: RefCell<Option<nwg::EventHandler>>,
@@ -676,9 +660,7 @@ impl DesktopApp {
             view: RefCell::new(DesktopView::new()),
             layout,
             failures_width: Cell::new(FailuresWidth::Narrow),
-            active_identity: RefCell::new(None),
-            identity_known: Cell::new(false),
-            layout_problem_noted: Cell::new(false),
+            layout_applied: Cell::new(false),
             last_revision: Cell::new(0),
             pending_approval: Cell::new(None),
             handler: RefCell::new(None),
@@ -781,45 +763,31 @@ impl DesktopApp {
                 }
             }
         }
-        self.sync_profile_layout();
+        self.sync_layout();
         self.sync_view();
     }
 
-    /// Apply the saved width once the Host reports its effective Profile.
-    fn sync_profile_layout(&self) {
-        if !self.view.borrow().profile_known() {
+    /// Apply the saved width once the worker reports ready.
+    ///
+    /// The layout is keyed by the one host token, so there is no identity to
+    /// wait for and nothing to compare: the saved width is read once, and a
+    /// token this build cannot read falls back to the default width with a
+    /// display notice instead of blocking the window.
+    fn sync_layout(&self) {
+        if !self.view.borrow().ready() || self.layout_applied.get() {
             return;
         }
-        let identity =
-            self.view.borrow().effective_profile_identity().map(str::to_owned);
-        let changed = !self.identity_known.get()
-            || *self.active_identity.borrow() != identity;
-        if !changed {
-            return;
-        }
-        *self.active_identity.borrow_mut() = identity.clone();
-        self.identity_known.set(true);
-        let Some(identity) = identity else {
-            self.failures_toggle.set_enabled(false);
-            self.apply_failures_width(FailuresWidth::Narrow);
-            if !self.layout_problem_noted.get() {
-                self.layout_problem_noted.set(true);
-                self.view.borrow_mut().note_layout_problem(
-                    "the effective Profile identity could not be derived",
-                );
-            }
-            return;
-        };
+        self.layout_applied.set(true);
         self.failures_toggle.set_enabled(true);
-        match self.layout.read_width(&identity) {
+        match self.layout.read_width() {
             Ok(Some(width)) => self.apply_failures_width(width),
             Ok(None) => self.apply_failures_width(FailuresWidth::Narrow),
             Err(problem) => {
+                // A token this build cannot read is cosmetic: the window keeps
+                // the default width and says so. It never blocks startup, and
+                // the token is never repaired or rewritten.
                 self.apply_failures_width(FailuresWidth::Narrow);
-                if !self.layout_problem_noted.get() {
-                    self.layout_problem_noted.set(true);
-                    self.view.borrow_mut().note_layout_problem(&problem);
-                }
+                self.view.borrow_mut().note_layout_problem(&problem);
             }
         }
     }
@@ -845,19 +813,16 @@ impl DesktopApp {
         self.failures_width.set(width);
     }
 
-    /// Toggle the one supported width and save that choice for this Profile.
+    /// Toggle the one supported width and save that choice for this desktop.
     fn toggle_failures_width(&self) {
-        if !self.identity_known.get() {
+        if !self.layout_applied.get() {
             return;
         }
-        let Some(identity) = self.active_identity.borrow().clone() else {
-            return;
-        };
         let width = self.failures_width.get().toggled();
         self.apply_failures_width(width);
-        match self.layout.save_width(&identity, width) {
+        match self.layout.save_width(width) {
             Ok(()) => {
-                self.view.borrow_mut().note_layout_saved(width, &identity);
+                self.view.borrow_mut().note_layout_saved(width);
             }
             Err(error) => {
                 self.view.borrow_mut().note_layout_save_failed(width, &error);
@@ -1033,23 +998,19 @@ mod tests {
         DesktopAction, DesktopView, MAX_CHAT_BYTES, PROMPT_TOO_LONG,
         WORKER_UNAVAILABLE, prompt_delivery_notice,
     };
-    use crate::session_worker::{
-        HOST_DEFAULT_PROFILE_IDENTITY, PromptDelivery, SessionStatus,
-        WorkerEvent,
-    };
+    use crate::session_worker::{PromptDelivery, SessionStatus, WorkerEvent};
     use siralos_core::tool::{
         FAILURE_TRUNCATION_MARKER, FailureLedger, MAX_FAILURE_DETAIL_BYTES,
         ToolLoopEvent,
     };
 
-    fn ready(identity: Option<&str>) -> WorkerEvent {
+    fn ready() -> WorkerEvent {
         WorkerEvent::Ready(Box::new(SessionStatus {
             status: "ready".to_owned(),
             provider: None,
             model: None,
             endpoint: None,
             protocol: "openai-completions".to_owned(),
-            effective_profile_identity: identity.map(str::to_owned),
             credential_display: None,
             credential_resolved: false,
             live_model_switchable: false,
@@ -1256,31 +1217,23 @@ mod tests {
     }
 
     #[test]
-    fn ready_reports_the_effective_profile_identity_not_a_display_name() {
+    fn ready_marks_the_view_and_the_layout_notice_names_no_profile() {
         let mut view = DesktopView::new();
-        assert!(!view.profile_known());
-        let digest = "a".repeat(64);
-        view.apply(ready(Some(&digest)));
-        assert!(view.profile_known());
-        assert_eq!(view.effective_profile_identity(), Some(digest.as_str()));
+        assert!(!view.ready());
+        view.apply(ready());
+        assert!(view.ready());
 
-        view.note_layout_saved(FailuresWidth::Wide, &digest);
+        view.note_layout_saved(FailuresWidth::Wide);
         view.note_layout_save_failed(FailuresWidth::Wide, "disk full");
         view.note_layout_problem("unknown layout token");
-        assert!(view.chat().contains("saved for the effective Profile"));
+        assert!(view.chat().contains("saved for this desktop"));
+        assert!(
+            !view.chat().contains("Profile"),
+            "the layout has no profile dimension: {}",
+            view.chat(),
+        );
         assert!(view.chat().contains("not saved: disk full"));
         assert!(view.chat().contains("saved width not applied"));
-
-        view.apply(ready(Some(HOST_DEFAULT_PROFILE_IDENTITY)));
-        view.note_layout_saved(
-            FailuresWidth::Narrow,
-            HOST_DEFAULT_PROFILE_IDENTITY,
-        );
-        assert!(view.chat().contains("saved for the Host default Profile"));
-
-        view.apply(ready(None));
-        assert_eq!(view.effective_profile_identity(), None);
-        assert!(view.profile_known());
     }
 
     #[test]

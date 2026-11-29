@@ -171,13 +171,6 @@ pub enum WorkerEvent {
     Stopped,
 }
 
-/// Stable per-Profile preference identity when the Host default applies.
-///
-/// The absent-profile case has no effective-policy digest, so presentation
-/// preferences use this fixed key instead. It can never collide with a
-/// 64-character effective-policy digest.
-pub(crate) const HOST_DEFAULT_PROFILE_IDENTITY: &str = "host-default";
-
 /// The header the frontend shows: the composed status segment plus the two
 /// names it is built from.
 #[derive(Clone, PartialEq)]
@@ -195,16 +188,6 @@ pub struct SessionStatus {
     pub endpoint: Option<String>,
     /// Protocol string the provider was built with.
     pub protocol: String,
-    /// Stable identity for the effective Profile, derived exactly as the
-    /// advisory lock derives it: the `create_effective_policy_evidence`
-    /// digest for an applied profile, or
-    /// [`HOST_DEFAULT_PROFILE_IDENTITY`] when the Host default applies.
-    ///
-    /// The applied profile name is only a display label and is deliberately
-    /// not used here. `None` means the identity could not be derived; a
-    /// frontend must then refuse per-Profile persistence rather than falling
-    /// back to a shared key. It grants no authority.
-    pub effective_profile_identity: Option<String>,
     /// The credential in its display form, ALREADY REDACTED. The raw value
     /// never leaves the worker (decision 168 R2): a frontend that received it
     /// could put a secret in `TuiState`, the render path and any log.
@@ -250,13 +233,6 @@ impl std::fmt::Debug for SessionStatus {
                 &self.endpoint.as_deref().map(|_| "[PROJECTED]"),
             )
             .field("protocol", &"[PROJECTED]")
-            .field(
-                "effective_profile_identity",
-                &self
-                    .effective_profile_identity
-                    .as_deref()
-                    .map(|_| "[IDENTITY]"),
-            )
             .field("credential_display", &"[REDACTED]")
             .field("credential_resolved", &self.credential_resolved)
             .field("live_model_switchable", &self.live_model_switchable)
@@ -2548,7 +2524,6 @@ mod loop_tests {
                 model: Some("fake-model".to_owned()),
                 endpoint: None,
                 protocol: "openai-completions".to_owned(),
-                effective_profile_identity: None,
                 credential_display: None,
                 credential_resolved: false,
                 live_model_switchable: true,
@@ -2721,7 +2696,6 @@ mod loop_tests {
                     model: Some("fake-model".to_owned()),
                     endpoint: None,
                     protocol: "openai-completions".to_owned(),
-                    effective_profile_identity: None,
                     credential_display: None,
                     credential_resolved: false,
                     live_model_switchable: true,
@@ -2738,7 +2712,6 @@ mod loop_tests {
                     model: Some("fake-model".to_owned()),
                     endpoint: None,
                     protocol: "openai-completions".to_owned(),
-                    effective_profile_identity: None,
                     credential_display: None,
                     credential_resolved: false,
                     live_model_switchable: true,
@@ -3402,7 +3375,6 @@ mod loop_tests {
                 model: None,
                 endpoint: None,
                 protocol: String::new(),
-                effective_profile_identity: None,
                 credential_display: None,
                 credential_resolved: false,
                 live_model_switchable: true,
@@ -3532,7 +3504,6 @@ mod loop_tests {
             model: Some("fake-model".to_owned()),
             endpoint: None,
             protocol: "openai-completions".to_owned(),
-            effective_profile_identity: None,
             credential_display: None,
             credential_resolved: false,
             live_model_switchable: true,

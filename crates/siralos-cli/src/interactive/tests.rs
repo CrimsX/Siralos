@@ -248,7 +248,6 @@ fn ready_startup_notices_land_in_transcript_sanitized() {
                 model: Some("example/model-a".to_owned()),
                 endpoint: Some("https://api.example.com/v1".to_owned()),
                 protocol: "openai-completions".to_owned(),
-                effective_profile_identity: None,
                 credential_display: Some("env:EXAMPLE_KEY".to_owned()),
                 credential_resolved: true,
                 live_model_switchable: true,
@@ -325,7 +324,6 @@ fn the_dispatcher_asks_the_worker_and_renders_its_answer() {
                     model: Some("example/model-a".to_owned()),
                     endpoint: Some("https://api.example.com/v1".to_owned()),
                     protocol: "openai-completions".to_owned(),
-                    effective_profile_identity: None,
                     credential_display: Some("env:EXAMPLE_KEY".to_owned()),
                     credential_resolved: true,
                     live_model_switchable: true,
@@ -368,7 +366,6 @@ fn the_dispatcher_applies_the_header_pane_and_failure_it_receives() {
                 model: Some("Example A".to_owned()),
                 endpoint: Some("https://api.example.com/v1".to_owned()),
                 protocol: "openai-completions".to_owned(),
-                effective_profile_identity: None,
                 credential_display: Some("key:***".to_owned()),
                 credential_resolved: true,
                 live_model_switchable: true,
@@ -861,7 +858,6 @@ fn a_model_switch_persists_first_and_then_commands_the_worker() {
             model: Some("example/model-b".to_owned()),
             endpoint: Some("https://api.example.com/v1".to_owned()),
             protocol: "openai-completions".to_owned(),
-            effective_profile_identity: None,
             credential_display: None,
             credential_resolved: false,
             live_model_switchable: true,
@@ -1520,13 +1516,23 @@ fn the_refreshed_catalog_is_what_the_next_turns_project() {
 }
 
 #[test]
-fn layout_identity_is_the_stable_host_default_after_the_profile_retirement() {
-    // S3.3: with no workspace profile there is no composed authority identity
-    // left to derive, so the presentation identity is the one stable
-    // Host-default key. S4 moves the lock's profile digest out entirely.
-    let identity = super::effective_profile_identity().expect("identity");
-    assert_eq!(identity, crate::session_worker::HOST_DEFAULT_PROFILE_IDENTITY);
-    assert_eq!(identity, super::effective_profile_identity().expect("again"));
+fn the_layout_store_has_no_profile_dimension() {
+    // S4: the desktop layout is keyed by one host token. There is no
+    // composition identity to derive, so no caller can name a different key
+    // and a legacy digest-named token is never consulted.
+    let root = temporary_directory("layout-host-token");
+    let layout_root = root.join("desktop-layout");
+    std::fs::create_dir_all(&layout_root).expect("layout root");
+    let orphan = layout_root.join(format!("{}.width", "a".repeat(64)));
+    write(&orphan, b"wide").expect("orphan token");
+    let store = crate::desktop::LayoutStore::at(layout_root.clone());
+    assert_eq!(
+        store.read_width().expect("read"),
+        None,
+        "the profile-keyed token is an orphan, not a fallback",
+    );
+    assert_eq!(read(&orphan).expect("orphan bytes"), b"wide");
+    let _ = remove_dir_all(root);
 }
 
 #[test]
@@ -12076,8 +12082,8 @@ fn a_declared_build_is_bound_inside_the_lock() {
     let lock = current_session_lock(&root, std::slice::from_ref(&record))
         .expect("lock");
     assert_eq!(
-        lock.schema_version, 3,
-        "production always writes the version-3 lock"
+        lock.schema_version, 4,
+        "production always writes the version-4 lock"
     );
     assert_eq!(lock.builds.len(), 1);
     assert_eq!(lock.builds[0].module_id, "rust-outline");
@@ -12124,23 +12130,23 @@ fn a_version_one_lock_in_a_build_declaring_workspace_reports_stale() {
     let (regenerated, layout) =
         super::profile::current_lock_and_declaration(&root, records)
             .expect("regenerated lock");
-    assert_eq!(regenerated.schema_version, 3);
+    assert_eq!(regenerated.schema_version, 4);
     write_workspace_lock(&root, &regenerated, layout.as_ref())
-        .expect("write version three");
+        .expect("write version four");
     let current = verify_session_lock(&root, records);
     assert_eq!(current.outcome.as_str(), "current");
     let stored = siralos_adapters::lockfile::load_workspace_lock(&root)
         .expect("load")
         .expect("present");
     assert_eq!(
-        stored.schema_version, 3,
-        "a rewrite migrates the file to version 3"
+        stored.schema_version, 4,
+        "a rewrite migrates the file to version 4"
     );
     let _ = remove_dir_all(root);
 }
 
 #[test]
-fn a_declaration_without_a_build_still_writes_version_three() {
+fn a_declaration_without_a_build_still_writes_version_four() {
     use super::profile::current_session_lock;
     let root = temporary_directory("lock-build-absent");
     write(
@@ -12158,20 +12164,24 @@ fn a_declaration_without_a_build_still_writes_version_three() {
     };
     let lock = current_session_lock(&root, &[record]).expect("lock");
     assert_eq!(
-        lock.schema_version, 3,
+        lock.schema_version, 4,
         "a build-less declaration still binds the Host composition"
     );
     assert!(lock.builds.is_empty());
     assert!(
         lock.host.is_some(),
-        "the version-3 lock always names its Host composition"
+        "the version-4 lock always names its Host composition"
+    );
+    assert_eq!(
+        lock.profile_digest, None,
+        "the version-4 lock has no profile dimension"
     );
     let _ = remove_dir_all(root);
 }
 
 #[cfg(windows)]
 #[test]
-fn the_declared_layout_is_read_from_the_profile_keyed_store() {
+fn the_declared_layout_is_read_from_the_one_host_token() {
     use super::profile::declared_desktop_layout_in;
     let root = temporary_directory("lock-declared-layout");
     let layout_root = root.join("desktop-layout");
@@ -12182,16 +12192,28 @@ fn the_declared_layout_is_read_from_the_profile_keyed_store() {
         None,
         "an absent token declares nothing",
     );
-    // The declaration is keyed by the same effective-Profile identity the
-    // desktop saves under, and its digest is the exact stored bytes.
-    let identity = crate::session_worker::HOST_DEFAULT_PROFILE_IDENTITY;
-    let path = layout_root.join(format!("{identity}.width"));
+    // An orphan from the retired per-profile keying is not a declaration:
+    // the product never reads what it cannot verify.
+    let orphan = layout_root.join(format!("{}.width", "a".repeat(64)));
+    std::fs::write(&orphan, b"wide").expect("orphan token");
+    assert_eq!(
+        declared_desktop_layout_in(&store).expect("orphan ignored"),
+        None,
+    );
+    // The declaration is keyed by the one host layout token, and its digest
+    // is the exact stored bytes.
+    let path = layout_root.join("host-default.width");
     std::fs::write(&path, b"wide").expect("token");
     let declared = declared_desktop_layout_in(&store)
         .expect("declared")
         .expect("a saved token is a declaration");
     assert_eq!(declared.path, path);
     assert_eq!(declared.digest, siralos_core::identity::sha256_hex(b"wide"));
+    assert_eq!(
+        std::fs::read(&orphan).expect("orphan bytes"),
+        b"wide",
+        "reading the declaration never rewrites the orphan",
+    );
     let _ = remove_dir_all(root);
 }
 
@@ -12218,7 +12240,8 @@ fn the_lock_binds_the_host_composition() {
     use siralos_core::composition::lock::LockRenderer;
     let root = temporary_directory("lock-host-composition");
     let lock = current_session_lock(&root, &[]).expect("lock");
-    assert_eq!(lock.schema_version, 3);
+    assert_eq!(lock.schema_version, 4);
+    assert_eq!(lock.profile_digest, None);
     let declared = lock.host.clone().expect("host composition");
     assert_eq!(declared.host_version, env!("CARGO_PKG_VERSION"));
     // No production entry point in this test binary opens the desktop window,

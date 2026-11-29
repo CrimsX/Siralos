@@ -633,25 +633,26 @@ function validateCompositionLockBuildV53Result(result, label) {
   if (typeof result.lockDigest !== "string" || !LOWER_SHA256.test(result.lockDigest)) {
     throw new Error(`${label}.result.lockDigest is invalid`);
   }
+  // Schema version 4 is the only version this build writes (ADR 0045 S4): it
+  // binds the declared Host composition, modules and builds, and no profile
+  // digest. The resolved/bound distinction below is about declared builds, not
+  // about which schema version gets selected.
+  if (result.schemaVersion !== 4) {
+    throw new Error(`${label}.result lock must be schema version 4`);
+  }
   if (result.disposition === "resolved") {
-    if (result.schemaVersion !== 1) {
-      throw new Error(`${label}.result resolved lock must be schema version 1`);
-    }
     if (result.builds.length !== 0) {
       throw new Error(`${label}.result resolved lock must bind no build`);
     }
-    if (!result.rendered.startsWith("resolved schema=1 ")) {
+    if (!result.rendered.startsWith("resolved schema=4 ")) {
       throw new Error(`${label}.result resolved rendering is invalid`);
     }
     return;
   }
-  if (result.schemaVersion !== 2) {
-    throw new Error(`${label}.result bound lock must be schema version 2`);
-  }
   if (result.builds.length === 0) {
     throw new Error(`${label}.result bound lock must bind a build`);
   }
-  if (!result.rendered.startsWith("bound schema=2 ")) {
+  if (!result.rendered.startsWith("bound schema=4 ")) {
     throw new Error(`${label}.result bound rendering is invalid`);
   }
 }

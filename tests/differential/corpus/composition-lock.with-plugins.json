@@ -5,7 +5,6 @@
   "parity": "required",
   "env": {},
   "input": {
-    "profileDigest": "3338107de9d830fd0c6b5a286e43bae53e5f253ae138231964aa93b1b2b6b9c7",
     "plugins": [
       {
         "id": "guest",
@@ -17,6 +16,12 @@
         "path": "alpha.wasm",
         "digest": "c83362b0edcc79dc406892f7ba283560d1cd53423726b41bc3ef50728d36185f"
       }
-    ]
+    ],
+    "host": {
+      "hostVersion": "0.0.0",
+      "renderer": "tui",
+      "layoutDigest": "7777777777777777777777777777777777777777777777777777777777777777",
+      "guidanceDigest": "8888888888888888888888888888888888888888888888888888888888888888"
+    }
   }
 }

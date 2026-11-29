@@ -10,6 +10,10 @@ paths:
   - crates/siralos-cli/src/interactive/profile.rs
   - crates/siralos-cli/src/desktop/layout.rs
   - crates/siralos-cli/src/desktop/mod.rs
+  - crates/siralos-cli/src/session_worker.rs
+  - harness/src/harness/subjects/composition.rs
+  - tests/differential/corpus
+  - tests/differential/evidence/post-freeze
 supersedes: []
 ---
 
@@ -59,6 +63,12 @@ Four facts constrain the remaining binding:
 > described here; S4 removes the field and the desktop-layout consumer that
 > keys off the effective-profile identity. Read this section with that
 > correction; the schema itself is unchanged in this slice.
+>
+> **Status note (S4, 2026-11-28).** S4 executed: schema version 4 drops
+> `profileDigest` and re-keys the desktop layout to one host token. Section 6
+> records the payload, the read/migration rules for v1-v4, and the layout
+> re-key with its orphan-file policy. Everything in sections 1-5 below stays
+> accurate for a v3 file, which remains readable.
 
 The v3 payload is the v2 payload (profileDigest, modules, declared builds)
 plus four Host fields, bound **inside** the one lock digest:
@@ -150,13 +160,16 @@ Three rules make it truthful rather than convenient:
 ### 4. Read and migration rules
 
 - An absent `schemaVersion` still means version 1; `1`, `2` and `3` are
-  accepted and any other value is refused.
+  accepted and any other value is refused. (Section 6 widens the accepted set
+  to `1`-`4`; the rest of this section describes the v1-v3 rules as they were
+  written, and section 6 states which of them v4 changes.)
 - A version-3 file must carry `hostVersion`; a file that declares version 3
   without it is refused with `A schema version 3 siralos.lock requires
 hostVersion.`
 - A version 1 or 2 file must not carry any v3 field: it is refused with
-  "declares <field> but is not schema version 3; regenerate it", the same
-  treatment `builds` already receives below version 2.
+  "declares <field> but is not schema version 3 or 4; regenerate it" (the
+  message names both versions that bind the field), the same treatment
+  `builds` already receives below version 2.
 - Every accepted file is re-derived from its parsed identities and compared
   with the stored `lockDigest`, so a hand-edited field of any version is
   typed invalid. Unknown root fields, unknown module/build entry fields, and
@@ -164,11 +177,11 @@ hostVersion.`
 - A v1 or v2 file still loads and verifies against its own payload. A
   composition that now binds more than the file records reports the advisory
   stale condition — that is the migration signal ADR 0036 section 12 asks for,
-  not a hard failure. Re-running `siralos lock` rewrites the file at
-  version 3.
-- The v1 and v2 constructors stay because frozen digests, the differential
+  not a hard failure. Re-running `siralos lock` rewrites the file at the
+  version this build writes (version 4 since §6).
+- The v1, v2 and v3 constructors stay because frozen digests, the differential
   harness's composition subjects, and several adapter tests pin them. No
-  production path writes anything but version 3.
+  production path writes anything but the version §6 defines.
 
 ### 5. What version 3 deliberately does not bind
 
@@ -180,22 +193,130 @@ hostVersion.`
 - provider, model, endpoint, and routing, which remain routing configuration
   as recorded in decision 114 Q5.
 
+### 6. Schema version 4: the profile dimension is removed (S4)
+
+ADR 0045 retired the profile table. Version 4 is the schema that stops
+pretending the lock still describes one: it is the version-3 payload **without**
+`profileDigest`, and it is the only format this build writes.
+
+| Field            | v4                                                |
+| ---------------- | ------------------------------------------------- |
+| `hostVersion`    | required string, 1..=64 bytes, no controls        |
+| `renderer`       | optional `"tui"` or `"desktop"`                   |
+| `layoutDigest`   | optional 64-hex, the host's declared layout bytes |
+| `guidanceDigest` | optional 64-hex, the built-in guidance bytes      |
+| `modules`        | the same sorted module identities                 |
+| `builds`         | the same sorted declared build identities         |
+| `profileDigest`  | **not part of the v4 payload; refused by name**   |
+
+The reader keeps `profileDigest` in its known-key set because v1-v3 files
+still bind it; what version 4 removes is the key from its own allowlist, which
+is why a v4 file that carries it is refused by name instead of being read as a
+null. That is the one behavioural difference between "known" and "allowed" here,
+and it is deliberate: refusing loudly is the migration signal.
+
+The digest frame is `siralos:WorkspaceLock:v4\0` plus the canonical payload, so
+the version is bound and a v4 digest can never collide with a v3 digest of the
+same declarations. Absent options are still written as explicit nulls, exactly
+as in version 3. The key is not "present and null": it is gone, and a v4 file
+that carries it is refused by name (`schema version 4 does not bind
+profileDigest; regenerate it`) rather than silently read as absent — a stale v3
+file relabelled `schemaVersion = 4` is a migration mistake, not a declaration.
+
+**Read and migration rules.** They extend section 4 rather than replacing it:
+
+- `schemaVersion` accepts `1`, `2`, `3`, `4`; an absent marker is still
+  version 1, and anything else is refused.
+- A version-3 or version-4 file must carry `hostVersion`; the refusal names the
+  version it read. A version 1 or 2 file must carry no host field.
+- `profileDigest` is bound by v1-v3 only. A v4 file that carries it is refused;
+  a v1-v3 file that omits it still reads (the field was always optional).
+- Every accepted file is re-derived from its parsed identities **against its own
+  payload** and compared with the stored `lockDigest`, so a v3 file verifies as
+  `current` against itself.
+- A composition that now writes v4 compares that v4 digest with the stored one
+  and reports the advisory `stale` condition instead of failing. Re-running
+  `siralos lock` rewrites the file at version 4, which is the migration: it is
+  explicit, never automatic on read (section 12 of ADR 0036).
+- The v1, v2 and v3 constructors stay: frozen digests, the differential
+  harness's composition subjects, and adapter tests pin them. No production path
+  writes anything but version 4.
+
+### 7. The desktop layout is re-keyed to one host token
+
+The layout digest used to be keyed by the effective-profile identity. With the
+profile retired that identity collapsed to a host-default constant, which is
+the shape of a layout dimension that no longer means anything. S4 finishes the
+move:
+
+- the store has **one** token file, named by a compile-time host layout token
+  (`~/.siralos/desktop-layout/host-default.width`); no caller can supply an
+  identity, and the token is not derived from any composition;
+- `HOST_DEFAULT_PROFILE_IDENTITY` and `SessionStatus.effective_profile_identity`
+  are deleted, so no frontend can key presentation state off a profile that does
+  not exist;
+- the file stem is deliberately unchanged, so a width saved on this machine
+  before the re-key still applies. What changed is the meaning of the key, not
+  its spelling.
+- files left behind by the retired per-profile keying — `<digest>.width` under
+  the same directory — are **orphans**. The product never reads, rewrites, or
+  deletes what it cannot verify: no enumeration, no cleanup, no migration of
+  those bytes, and an orphan never blocks startup (the store simply reads its
+  own token). This is the same rule the checkpoint store already follows for
+  unexpected content.
+
+The lock's `layoutDigest` keeps binding the exact bytes of the one token, with
+the same three rules section 3 states: absent is `null`, an unreadable or
+unsupported token is an error rather than a null, and the writer re-reads and
+hashes the bytes immediately before staging (`LAYOUT_DRIFT`,
+`LAYOUT_UNREADABLE`, `LAYOUT_TOO_LARGE`).
+
+### 8. Differential evidence (corpus v101)
+
+No frozen oracle record is edited. The thirteen `composition-lock*` scenarios
+are post-freeze **expectation-backed** (none has a pinned oracle record), so the
+once-only supersession mechanism does not apply to them at all: a supersession
+must name a scenario the pinned oracle covers, and refusing that is exactly what
+the loader enforces. Each one therefore keeps its scenario id and receives a
+**successor expectation record** authored from a real candidate run at v4, the
+same way `user-config-matrix.fixed-posture` was replaced at v98 and v99:
+
+- the eight `composition-lock` and `composition-lock-verify` records now bind
+  the v4 payload (schema frame `v4`, no `profileDigest`);
+- the five `composition-lock-build` records now report `schemaVersion = 4`.
+  `composition-lock-build.undeclared-module` is the one byte-identical record
+  of the thirteen: its refusal is decided before any payload is derived, so the
+  only thing that changed for it is the scenario's `host` declaration;
+- each scenario's literal `profileDigest` input is replaced by a declared
+  `host` object (`hostVersion`, `renderer`, `layoutDigest`,
+  `guidanceDigest`), because a v4 lock binds a Host composition and the harness
+  is not one: it can only record what the scenario declares.
+
+`security-permissions-matrix.fixed-posture` stays byte-identical, the frozen
+oracle bundle is untouched, and the manifest, both corpus constants, both
+digest-bound evidence lists, the sixteen adversarial fixtures and the
+reachability ratchet move together at corpus version 101.
+
 ## Consequences
 
 - The lock now names the binary version, the renderer, the declared layout,
   and the built-in guidance, all inside the one digest a user holds. A drift in
   any of them reports stale instead of being invisible.
-- Every newly written lock is version 3, so an existing workspace reports
-  `lock: stale (advisory)` until the owner runs `siralos lock`. The
-  rewrite is explicit, as section 12 requires.
+- Every newly written lock is version 4 (§6), so an existing v1-v3 workspace
+  reports `lock: stale (advisory)` until the owner runs `siralos lock`. The
+  rewrite is explicit, as section 12 requires. Section 6 records why the
+  profile key is gone rather than kept as a permanent null.
 - A desktop composition over a terminal-written lock reports the advisory
   stale condition, truthfully: the recorded renderer is not the desktop's, and
   no command can currently produce a desktop lock (section 3). The desktop is
   presentation-only and gains no lock writer in this slice, because a
   composition-path write is exactly what section 12 forbids. This is a
   recorded limitation, not a pending implementation detail.
-- No corpus change: the composition subjects still construct v1 and v2 locks
-  through the unchanged constructors, and the frozen v1 digests still match.
+- ~~No corpus change: the composition subjects still construct v1 and v2 locks
+  through the unchanged constructors, and the frozen v1 digests still match.~~
+  **Superseded by §8**: the composition subjects construct version-4 locks now,
+  and the thirteen affected scenarios carry successor expectation records at
+  corpus v101.
 - Item 4's "selected Host, stable shared guidance, declared desktop layout,
   renderer" clause is closed. The two-root reconstruction in the same item
   remains open, and ROADMAP status is otherwise untouched by this change.

@@ -2,8 +2,10 @@
 //! resolved portable identities per ADR 0036 §8-9.
 //!
 //! The lock is derived data: it binds digests of declarations the
-//! workspace already holds — the profile identity (5.1) and the module
-//! records (decision 38/39) — and grants nothing. Regeneration is
+//! workspace already holds — the module records (decision 38/39), the
+//! declared builds, the declared Host composition, and, in a v1-v3 file
+//! only, the retired profile identity (5.1) — and grants nothing.
+//! Regeneration is
 //! deterministic and idempotent (same declarations → the same lock
 //! digest), so verification compares recomputed digests, never file
 //! bytes alone. No network, no spawn, no wall clock.
@@ -18,13 +20,21 @@
 //! previously recorded v1 digest still reproduces exactly.
 //!
 //! Lock schema version 3 adds the declared Host composition: the binary
-//! version, the renderer the composition presents through, the Profile's
-//! declared desktop layout, and the Host's built-in system guidance. All
-//! four are declarations, all four are bound **inside** the v3 payload, and
-//! the v1 and v2 payloads are untouched, so every recorded v1 or v2 digest
-//! still reproduces exactly. A personal `prompt.md` is never bound: it is
+//! version, the renderer the composition presents through, the declared
+//! desktop layout, and the Host's built-in system guidance. All four are
+//! declarations, all four are bound **inside** the v3 payload, and the v1
+//! and v2 payloads are untouched, so every recorded v1 or v2 digest still
+//! reproduces exactly. A personal `prompt.md` is never bound: it is
 //! machine-local user text, and the lock is a shared identity artifact that
 //! two machines must be able to compare.
+//!
+//! Lock schema version 4 is the v3 payload **without** `profileDigest`
+//! (ADR 0045 S4): the profile table is retired, so a lock no longer has a
+//! workspace-profile dimension, and a v4 file that carries the key is
+//! refused rather than read as "absent". The v1, v2 and v3 payloads are
+//! untouched, so every recorded digest still reproduces against its own
+//! schema, and a v4 file is a distinct digest because the schema version is
+//! inside the digest frame.
 
 use std::collections::BTreeMap;
 
@@ -43,6 +53,8 @@ pub const MAX_LOCK_BUILD_INPUTS: usize = 64;
 /// Maximum declared build field (recipe, toolchain, target) length.
 pub const MAX_LOCK_BUILD_FIELD_BYTES: usize = 128;
 /// The lock schema version this build writes for every composition.
+pub(crate) const LOCK_SCHEMA_VERSION_V4: u64 = 4;
+/// The lock schema version that added the declared Host composition.
 pub(crate) const LOCK_SCHEMA_VERSION_V3: u64 = 3;
 /// The lock schema version that added declared build identities.
 pub(crate) const LOCK_SCHEMA_VERSION_V2: u64 = 2;
@@ -317,11 +329,11 @@ impl LockRenderer {
     }
 }
 
-/// The declared Host composition bound into a version-3 lock.
+/// The declared Host composition bound into a version-3 or version-4 lock.
 ///
 /// Every field is a declaration rather than an observation: the binary
 /// version the process runs, the renderer it presents through, the SHA-256
-/// of the Profile's declared desktop layout bytes when that declaration
+/// of the host's declared desktop layout bytes when that declaration
 /// exists, and the SHA-256 of the Host's built-in system guidance. None of
 /// it grants authority, and none of it is a trust claim.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -395,19 +407,21 @@ impl LockHostIdentity {
     }
 }
 
-/// The resolved workspace lock: sorted module identities plus the
-/// profile identity, bound by one lock digest.
+/// The resolved workspace lock: sorted module identities plus, below
+/// schema version 4, the retired profile identity, bound by one lock
+/// digest.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkspaceLock {
     /// The lock schema version this lock was built for.
     pub schema_version: u64,
-    /// The profile evidence digest when a profile resolves.
+    /// The profile identity digest a v1-v3 lock binds. Always `None` for a
+    /// v4 lock, which has no profile dimension at all.
     pub profile_digest: Option<String>,
     /// Sorted module identities.
     pub modules: Vec<LockModuleIdentity>,
     /// Sorted build identities (empty for a v1 lock).
     pub builds: Vec<LockBuildIdentity>,
-    /// The declared Host composition (present for a v3 lock).
+    /// The declared Host composition (present for a v3 or v4 lock).
     pub host: Option<LockHostIdentity>,
     /// The lock digest binding every identity.
     pub lock_digest: String,
@@ -419,8 +433,9 @@ pub struct WorkspaceLock {
 /// This is the version-1 lock: profile identity plus module identities.
 /// It is preserved byte-for-byte so previously recorded v1 digests still
 /// reproduce; callers that declare build identities use
-/// [`create_workspace_lock_v2`], and production writes
-/// [`create_workspace_lock_v3`].
+/// [`create_workspace_lock_v2`], callers that also declare the Host
+/// composition use [`create_workspace_lock_v3`], and production writes
+/// [`create_workspace_lock_v4`].
 ///
 /// # Errors
 ///
@@ -457,9 +472,9 @@ pub fn create_workspace_lock_v2(
 /// desktop layout, or the built-in guidance changes
 /// [`WorkspaceLock::lock_digest`].
 ///
-/// This is the format production writes. A v1 or v2 lock still loads and
-/// re-derives against its own payload, so an existing file reports stale
-/// rather than failing; rewriting it migrates it to version 3.
+/// A v1 or v2 lock still loads and re-derives against its own payload, so
+/// an existing file reports stale rather than failing; rewriting it
+/// migrates it to the version this build writes, now version 4.
 ///
 /// # Errors
 ///
@@ -480,6 +495,29 @@ pub fn create_workspace_lock_v3(
         Some(host),
         LOCK_SCHEMA_VERSION_V3,
     )
+}
+
+/// Create a version-4 workspace lock: the v3 payload **without**
+/// `profileDigest`. The profile table is retired (ADR 0045 S4), so a lock
+/// has no workspace-profile dimension; the declared Host composition,
+/// modules and builds are bound exactly as version 3 binds them.
+///
+/// This is the format production writes. A v1, v2 or v3 lock still loads
+/// and re-derives against its own payload, so an existing file reports the
+/// advisory stale condition rather than failing; an explicit rewrite
+/// migrates it to version 4.
+///
+/// # Errors
+///
+/// Returns [`CompositionValidationError`] for every v3 refusal except the
+/// profile digest, which this schema does not carry.
+pub fn create_workspace_lock_v4(
+    modules: &[LockModuleIdentity],
+    builds: &[LockBuildIdentity],
+    host: &LockHostIdentity,
+) -> Result<WorkspaceLock, CompositionValidationError> {
+    refuse_builds_without_modules(modules, builds)?;
+    create_lock(None, modules, builds, Some(host), LOCK_SCHEMA_VERSION_V4)
 }
 
 /// A declared build must belong to a declared module.
@@ -510,10 +548,9 @@ fn create_lock(
     let fail = |message: String| CompositionValidationError { message };
     if schema_version >= LOCK_SCHEMA_VERSION_V3 {
         let declared = host.ok_or_else(|| {
-            fail(
-                "A version-3 lock requires the declared Host composition."
-                    .to_owned(),
-            )
+            fail(format!(
+                "A version-{schema_version} lock requires the declared Host composition."
+            ))
         })?;
         declared.validate()?;
     } else if host.is_some() {
@@ -523,6 +560,11 @@ fn create_lock(
         ));
     }
     if let Some(digest) = profile_digest {
+        if schema_version >= LOCK_SCHEMA_VERSION_V4 {
+            return Err(fail(format!(
+                "A version-{schema_version} lock cannot bind a profile digest."
+            )));
+        }
         if !is_hex64(digest) {
             return Err(fail(
                 "A lock profile digest must be 64 lowercase hex characters."
@@ -582,15 +624,21 @@ fn create_lock(
             ])),
         );
     }
-    let mut payload = BTreeMap::from([
-        ("modules".to_owned(), CanonicalValue::Object(module_map)),
-        (
+    let mut payload = BTreeMap::from([(
+        "modules".to_owned(),
+        CanonicalValue::Object(module_map),
+    )]);
+    // Version 4 has no profile dimension: the key is not part of the
+    // payload at all, rather than present-and-null. Below version 4 the
+    // payload is byte-identical to what it always was.
+    if schema_version < LOCK_SCHEMA_VERSION_V4 {
+        payload.insert(
             "profileDigest".to_owned(),
             profile_digest.map_or(CanonicalValue::Null, |digest| {
                 CanonicalValue::Str(digest.to_owned())
             }),
-        ),
-    ]);
+        );
+    }
     if schema_version >= LOCK_SCHEMA_VERSION_V2 {
         let mut build_map = BTreeMap::new();
         for build in &sorted_builds {
@@ -796,6 +844,96 @@ mod lock_tests {
         .expect("v3 lock");
         assert_ne!(v2.lock_digest, v3.lock_digest);
         assert_eq!(v2.host, None, "a v2 lock binds no Host composition");
+    }
+
+    fn version_four_digest(host: &LockHostIdentity) -> String {
+        let modules =
+            [module("rust-outline", "plugins/rust-outline", &hex(0x33))];
+        create_workspace_lock_v4(&modules, &[build("rust-outline")], host)
+            .expect("v4 lock")
+            .lock_digest
+    }
+
+    #[test]
+    fn version_four_drops_the_profile_digest_and_still_binds_the_host() {
+        let modules =
+            [module("rust-outline", "plugins/rust-outline", &hex(0x33))];
+        let declared = build("rust-outline");
+        let host = host(Some(LockRenderer::Tui));
+        let lock = create_workspace_lock_v4(
+            &modules,
+            std::slice::from_ref(&declared),
+            &host,
+        )
+        .expect("v4 lock");
+        assert_eq!(lock.schema_version, 4);
+        assert_eq!(
+            lock.profile_digest, None,
+            "a v4 lock has no profile dimension",
+        );
+        assert_eq!(lock.modules.len(), 1);
+        assert_eq!(lock.builds.len(), 1);
+        assert_eq!(lock.host.as_ref(), Some(&host));
+        // Idempotent: the same declarations reproduce the same digest.
+        let again = create_workspace_lock_v4(
+            &modules,
+            std::slice::from_ref(&declared),
+            &host,
+        )
+        .expect("v4 lock");
+        assert_eq!(lock.lock_digest, again.lock_digest);
+        // The version is inside the digest frame, so v4 cannot collide with
+        // a v3 lock built from the same declared identities.
+        let v3 = create_workspace_lock_v3(
+            Some(FROZEN_PROFILE),
+            &modules,
+            &[declared],
+            &host,
+        )
+        .expect("v3 lock");
+        assert_ne!(lock.lock_digest, v3.lock_digest);
+    }
+
+    #[test]
+    fn version_four_refuses_a_profile_digest() {
+        let modules =
+            [module("rust-outline", "plugins/rust-outline", &hex(0x33))];
+        let declared = host(Some(LockRenderer::Tui));
+        let error = create_lock(
+            Some(FROZEN_PROFILE),
+            &modules,
+            &[],
+            Some(&declared),
+            LOCK_SCHEMA_VERSION_V4,
+        )
+        .expect_err("a v4 lock must refuse a profile digest");
+        assert!(error.message.contains("cannot bind a profile digest"));
+    }
+
+    #[test]
+    fn version_four_requires_the_declared_host() {
+        let modules =
+            [module("rust-outline", "plugins/rust-outline", &hex(0x33))];
+        let error =
+            create_lock(None, &modules, &[], None, LOCK_SCHEMA_VERSION_V4)
+                .expect_err("a v4 lock requires a host");
+        assert!(error.message.contains("version-4 lock requires"));
+    }
+
+    #[test]
+    fn version_four_inherits_every_host_field_binding() {
+        let base = version_four_digest(&host(Some(LockRenderer::Tui)));
+        let mut drifted = host(Some(LockRenderer::Tui));
+        drifted.host_version = "0.0.1".to_owned();
+        assert_ne!(version_four_digest(&drifted), base, "hostVersion");
+        let drifted = host(Some(LockRenderer::Desktop));
+        assert_ne!(version_four_digest(&drifted), base, "renderer");
+        let mut drifted = host(Some(LockRenderer::Tui));
+        drifted.layout_digest = None;
+        assert_ne!(version_four_digest(&drifted), base, "absent layout");
+        let mut drifted = host(Some(LockRenderer::Tui));
+        drifted.guidance_digest = None;
+        assert_ne!(version_four_digest(&drifted), base, "absent guidance");
     }
 
     #[test]

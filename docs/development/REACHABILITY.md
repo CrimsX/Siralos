@@ -60,12 +60,12 @@ governed by the reference rule.
 
 <!-- reachability:begin -->
 
-stamp: corpus manifest sha256:8bc14aba168f6eec06733617d5750815aa246573755c5f40fb4e2b57fcc3c868
+stamp: corpus manifest sha256:4be9f346ad720e82e40e4d1a89966a21e89196f1fafddfd1a8a0ceabf3b7bdea
 
 | Module                                                     | Corpus subjects that mention it                                                                                                                                                                                                 | Sole consumer            |
 | ---------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------ |
 | `crates/siralos-adapters/src/language/uri.rs`              | `content-identity-contract-digest`, `language-definition`, `language-diagnostics`, `security-permissions`                                                                                                                       | harness (`harness/src/`) |
-| `crates/siralos-adapters/src/module/host.rs`               | `composition-lock-build`, `composition-skill-consumption`, `composition-skills`, `default-tools`, `evolve-proposal`, `icm.phase-contract`, `task-contract`, `ui-components`                                                     | harness (`harness/src/`) |
+| `crates/siralos-adapters/src/module/host.rs`               | `composition-lock`, `composition-lock-build`, `composition-lock-verify`, `composition-skill-consumption`, `composition-skills`, `default-tools`, `evolve-proposal`, `icm.phase-contract`, `task-contract`, `ui-components`      | harness (`harness/src/`) |
 | `crates/siralos-adapters/src/process/command_runners.rs`   | —                                                                                                                                                                                                                               | harness (`harness/src/`) |
 | `crates/siralos-adapters/src/process/output_cap.rs`        | —                                                                                                                                                                                                                               | harness (`harness/src/`) |
 | `crates/siralos-adapters/src/process/runtime_execution.rs` | —                                                                                                                                                                                                                               | harness (`harness/src/`) |

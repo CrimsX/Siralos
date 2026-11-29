@@ -441,6 +441,11 @@ audit names every move:
   makes `profileDigest` derive to null while the field and its layout consumer
   live to S4, so no lock file changes shape in this slice and no pinned lock
   record moves.
+- S4 has since executed that move: [ADR 0044](0044-lock-schema-v3-host-composition.md)
+  §6-8 record lock schema version 4 (the v3 payload without `profileDigest`,
+  with v1-v3 still readable and migrating on an explicit rewrite), the desktop
+  layout re-keyed to one host token with its orphan-file policy, and the
+  composition-lock scenarios' successor expectation records at corpus v101.
 
 ## Alternatives rejected
 

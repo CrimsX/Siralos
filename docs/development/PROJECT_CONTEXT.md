@@ -33,8 +33,12 @@ execution environment.
 
 Expanded product explanation (ADR 0036):
 
-> Profiles define how the model works. Context shows what Siralos gives it.
-> The Host controls what it can do.
+> Declarative composition determines what the model is given. Context shows what
+> Siralos gives it. The Host controls what it can do.
+
+(ADR 0036 used "Profile" vocabulary; ADR 0045 removed Profiles. The current
+composition is the closed workspace document — `[modules]`, `[context]`,
+`[skills]` — plus the trusted user configuration.)
 
 Technical tagline:
 
@@ -98,10 +102,11 @@ classification, and the read-only Git error/disposition contract;
 resolution (symlink/junction escapes rejected), bounded complete exact
 reads with EOF-verified whole-file SHA-256 identity, deterministic
 bounded listing and search,
-the fail-closed mutation-preparation boundary (prepare/apply report
-unavailable; nothing is written, approved, or checkpointed), checkpoint
-storage inspection and startup reconciliation over the reference metadata
-layout, and the typed unavailable Git inspection boundary. The differential
+the mutation-preparation boundary (the legacy `workspace.*` prepare/apply entry
+points still report `unavailable`, while the default `write`/`edit` tools write
+through the atomic commit path with a checkpoint first), checkpoint storage
+inspection and startup reconciliation over the reference metadata layout, and
+the typed unavailable Git inspection boundary. The differential
 corpus gained 23 scenarios across the `workspace-read`, `workspace-list`,
 `workspace-search`, `workspace-revision`, `workspace-prepare`,
 `checkpoint`, and `git-inspection` subjects; all required applicable
@@ -261,8 +266,8 @@ direction subject to evidence, not guaranteed commitments:
    unsafe effects truthfully unavailable.
 3. Godot-Native Development MVP - broad TypeScript reference established.
 4. Controlled Execution (Runtime and Visual QA) - complete.
-5. Composition (Profiles, Context controls, Skills, Modules, Tools, Views,
-   optional Modules) - complete.
+5. Composition (workspace document, Context controls, Skills, Modules, Tools,
+   Views) - complete.
 6. Evolution & Stabilization (/evolve, evaluation, packaging, release) -
    complete.
 
@@ -331,7 +336,7 @@ The conceptual ownership model (ADR 0036) is:
 
 ```text
 USER CONFIGURATION
-Profile · Context · Skills
+Composition · Context · Skills
             |
             v
 SIRALOS HOST
@@ -345,7 +350,7 @@ Tools · Views · Specialized intelligence
 
 Siralos is a small privileged Host: authoritative state, revision/staleness
 semantics, capability enforcement, effect execution, module containment,
-evidence/run identity, profile resolution invariants, and context
+evidence/run identity, composition and lock resolution invariants, and context
 provenance/integrity rules are non-replaceable Host responsibilities.
 Orchestration is not a foundational ownership layer; higher-level schedulers
 may consume Siralos Runs without defining Run semantics. The previous
@@ -357,8 +362,9 @@ configuration, Skills, and explicitly installed Modules whenever doing so does
 not weaken correctness, authority, determinism, or inspectability (ADR 0036
 core thesis). Canonical product primitives:
 
-- **Profile** — a named declarative AI working configuration; it requests
-  authority through resolution and Host policy, it never grants it.
+- **Composition** — the closed workspace document (`[modules]`, `[context]`,
+  `[skills]`) plus the trusted user configuration; declarative input that the
+  Host resolves and that never grants authority. ADR 0045 removed Profiles.
 - **Context** — the exact model-visible material Siralos compiles and sends
   through its provider boundary; inspectable, explainable, bounded, and
   controllable (Live / Pinned / Frozen).
@@ -378,10 +384,11 @@ core thesis). Canonical product primitives:
   realization ([ADR 0039](../adr/0039-modular-terminal-ui-components.md)):
   user specs in `.siralos/ui.toml` plus module-declared specs, projected
   by the Host and drawn through the terminal sanitizer.
-- **Run** — one bounded Siralos execution under an explicit Effective Profile
-  and Host authority state; one Run uses one stable Profile identity.
+- **Run** — one bounded Siralos execution under the compiled-in execution
+  posture and Host authority state; one Run uses one stable composed-configuration
+  identity.
 - **Evolve** — a bounded evaluation workflow that proposes measured
-  improvements, escalating Profile -> Context -> Skill -> Module -> Host.
+  improvements, escalating Context -> Skill -> Module -> Host.
 - **Permission vs Capability** — Permission is the user-facing authorization
   terminology; Capability (CapabilityRequest/CapabilityGrant) is the
   host-enforced internal security terminology. Installing or selecting a
@@ -426,8 +433,8 @@ approval != general capability
 model completion != host acceptance
 ```
 
-Missing required enforcement means fail closed. Approval, capability policy,
-sandboxing, checkpoints, revision checks, and verification are independent
+Missing required enforcement means fail closed. Approval, capability policy, the
+execution posture, checkpoints, revision checks, and verification are independent
 gates. Repository text, providers, references, research, and tool output are
 untrusted data, never policy. [SECURITY.md](../../SECURITY.md) is the complete
 security contract.
@@ -435,8 +442,8 @@ security contract.
 ### Deterministic Host guarantees are non-configurable
 
 The lean composition model does not weaken Siralos determinism. The following
-Host guarantees cannot be configured away by Profiles, Skills, Modules, or
-project configuration:
+Host guarantees cannot be configured away by the workspace document, Skills,
+Modules, or project configuration:
 
 ```text
 revision verification
@@ -460,7 +467,7 @@ product subsystem. Siralos may automatically recover from a failure only
 through bounded actions already permitted by the current Host authority and
 Run policy. Recovery uses existing authority and never creates authority: it
 never broadens capabilities, never weakens validation, never bypasses
-revision/staleness, approval, checkpoint, sandbox, or verification gates,
+revision/staleness, approval, checkpoint, execution-posture, or verification gates,
 never alters an authoritative Goal silently, never converts uncertain state
 into accepted state, never mutates Frozen state, and never retries
 indefinitely. Every recovery attempt is observable and bounded, prefers
@@ -493,9 +500,9 @@ inspect exact revision
 Approval binds exact prepared content; changing content invalidates approval.
 Git is not transactional authority. The default `write`/`edit` tools
 mutate behind per-action approval with auto-checkpoint (amended corpus,
-ADR 0038); file deletion, private run-directory management, and process launch
-remain unavailable where same-user pathname substitution cannot be defeated by
-mechanical primitives (`bash` reports typed `sandbox_unavailable`). Checkpoint
+ADR 0038); file deletion and private run-directory management remain unavailable.
+`bash` runs only the exact approved invocation under the permission-only backend
+(ADR 0043) and reports typed `sandbox_unavailable` when no usable backend exists. Checkpoint
 undo is a user operation — `/undo`, `/undo <id>`, `/undo --last` restore
 verified `write`/`edit` preimages byte-exactly behind an explicit confirmation,
 and the model gets no undo tool. Another pathname recheck, hash window,
@@ -522,7 +529,7 @@ from host-owned state. Conversation history is not authoritative state.
 Full current artifacts are authoritative. Semantic deltas are derived
 descriptions of material change, usable for targeted staleness propagation,
 incremental Context compilation, validation/review selection, cache
-invalidation, Tool-surface comparison, Profile comparison, and future
+invalidation, Tool-surface comparison, composition comparison, and future
 `/evolve` experiment comparison. Do not build a delta-only state
 reconstruction or event-sourcing architecture.
 
@@ -536,7 +543,7 @@ input identity changed
     -> invalidate only known affected derived state
 ```
 
-Conceptually: a Skill change may change affected Profile/Context identity; a
+Conceptually: a Skill change may change affected composition/Context identity; a
 Module change may change the ToolSurface; a Context policy change invalidates
 compiled Context; one changed source file invalidates only dependent derived
 Context/index artifacts where known. Do not build a universal dependency graph
@@ -560,16 +567,15 @@ reproducibility requires them. Real provider integrations are **Verified**
 (decisions 66-71, roll-up 76) -- this line said the opposite until 2026-09-12,
 when a read-only doc sweep found it contradicting the header above.
 
-### Profile / lock / Context identity
+### Lock / Context identity
 
-Future Profile semantics remain compatible with H1/H2:
+Future composition semantics remain compatible with H1/H2:
 
 ```text
-siralos.toml -> resolution -> siralos.lock -> ResolvedProfile
-                                              -> ResolvedProfileDigest
+siralos.toml -> resolution -> siralos.lock -> resolved composition identity
 ```
 
-A Run eventually records the exact ResolvedProfile identity. ContextSnapshot
+A Run eventually records the exact resolved composition identity. ContextSnapshot
 identity remains separate from `siralos.lock`: a lockfile records resolvable
 portable inputs; a ContextSnapshot records exact model-visible compiled
 material. Never merge them.
@@ -577,18 +583,20 @@ material. Never merge them.
 Since ADR 0042 a lockfile may also record one declared build identity when
 `[modules.<id>.build]` declares it: recipe, toolchain, target, ordered input
 digests and the output digest, bound inside the lock digest at schema version 2.
-Since ADR 0044 the current format is schema version 3, which adds the declared
-Host composition to the same payload: the binary version, the renderer the
-composing process presents through, the Profile's declared desktop layout
-digest, and the digest of the Host's built-in system guidance. A personal
-`prompt.md` is never bound. A v1 or v2 lock still loads and re-derives against
-its own payload, so it reports stale rather than failing, and rewriting it
-migrates it. The lock conveys no permission.
+Since ADR 0044 the format is schema version 4 (ADR 0044 §6, ADR 0045 S4),
+which binds the declared Host composition to the payload: the binary version,
+the renderer the composing process presents through, the desktop layout digest
+(one host token, no profile dimension), and the digest of the Host's built-in
+system guidance. Schema version 3 bound the same four fields next to a
+`profileDigest`; version 4 has no profile key at all, and a v4 file that carries
+one is refused. A personal `prompt.md` is never bound. A v1, v2 or v3 lock still
+loads and re-derives against its own payload, so it reports stale rather than
+failing, and an explicit rewrite migrates it. The lock conveys no permission.
 
-### Profile stability during a Run
+### Composition stability during a Run
 
-One Run uses one resolved/effective Profile identity. Provider, model, tool,
-and context composition must not silently change mid-Run; a material
+One Run uses one resolved composition identity. Provider, model, tool, and
+context composition must not silently change mid-Run; a material
 composition change requires an explicit transition, a new Run, or otherwise
 visible identity change. This supports reproducibility, explainability, cache
 stability, and Tool-surface stability.
@@ -615,9 +623,9 @@ siralos-godot decoupling (owner directive 2026-10-10, ADR 0037 option
 A, executed): no Godot module is installed, enabled, or executed here,
 and the `godot-*` differential subjects are retired, not run. What
 remains is frozen residue by design — the user-configuration `godot`
-keys (load-bearing for a superseded corpus record), the `/godot` CLI
-command vocabulary (fail-closed `unavailable`), and the versioned
-component identifiers. The Godot module itself lives in its
+keys (load-bearing for a superseded corpus record) and the versioned
+component identifiers. There is no `/godot` command vocabulary in the
+product CLI; such input takes the ordinary unknown-command path. The Godot module itself lives in its
 owner-managed standalone repository.
 
 ```text
@@ -722,12 +730,13 @@ Stage 4, Stage 5 and Stage 6 are realized in full. Their per-slice verification 
 
 ## 16. Stage 5 / 6 guardrails (lean vision, ADR 0036)
 
-Stage 5 (Composition) may later own Profiles, portable locking
+Stage 5 (Composition) may later own the composed workspace and user
+configuration, portable locking
 (`siralos.toml` / `siralos.lock` semantics), Context controls (Live /
 Pinned / Frozen, explain/diff), Skills and the Skill Creator, capability-scoped
 Modules, Tools, Views where justified, and optional Modules. Stage 6
 (Evolution & Stabilization) may later own `/evolve` with measured evaluation,
-evaluation corpora/baselines, Profile/Context optimization, Skill
+evaluation corpora/baselines, composition/context optimization, Skill
 creation/refinement, Module/Host improvement proposals, compatibility,
 performance, packaging, and release stabilization.
 
@@ -774,8 +783,7 @@ invariant, differential, effect, security, property, fuzz, transaction,
 crash/recovery, determinism, replay, module conformance, cross-platform,
 adversarial, evaluation, and performance suites. The current authoritative
 local gate is `npm run check`; R2 parity alone is `npm run
-check:differential`. Live sandbox/Godot probes are opt-in and a skip is never a
-pass. See [GOLDEN_TRACES.md](GOLDEN_TRACES.md) for scenario status.
+check:differential`. Live Godot probes are opt-in and a skip is never a pass. See [GOLDEN_TRACES.md](GOLDEN_TRACES.md) for scenario status.
 
 ### Budget categories
 

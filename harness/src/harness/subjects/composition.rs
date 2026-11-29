@@ -110,13 +110,67 @@ pub(in crate::harness) fn context_controls_record(
     }))
 }
 
+/// Read the declared Host composition a v4 lock binds.
+///
+/// The subject declares it rather than deriving one: the harness is not a
+/// composition and cannot observe a renderer, a layout file, or a binary
+/// version truthfully, so the scenario says what the lock names. The
+/// `hostVersion` field is required because schema version 4 requires it.
+pub(in crate::harness) fn lock_host_declaration(
+    input: &Value,
+) -> Result<siralos_core::composition::lock::LockHostIdentity, HarnessError> {
+    use siralos_core::composition::lock::{LockHostIdentity, LockRenderer};
+    let Some(host) = input.get("host").and_then(Value::as_object) else {
+        return Err(HarnessError::corpus(
+            "the lock subjects require a host object".to_owned(),
+        ));
+    };
+    let Some(host_version) = host.get("hostVersion").and_then(Value::as_str)
+    else {
+        return Err(HarnessError::corpus(
+            "host requires a hostVersion string".to_owned(),
+        ));
+    };
+    let renderer = match host.get("renderer") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(token)) => {
+            let Some(renderer) = LockRenderer::parse(token) else {
+                return Err(HarnessError::corpus(format!(
+                    "unknown host renderer {token:?}"
+                )));
+            };
+            Some(renderer)
+        }
+        Some(_) => {
+            return Err(HarnessError::corpus(
+                "host renderer must be a string".to_owned(),
+            ));
+        }
+    };
+    let digest = |name: &str| -> Result<Option<String>, HarnessError> {
+        match host.get(name) {
+            None | Some(Value::Null) => Ok(None),
+            Some(Value::String(digest)) => Ok(Some(digest.clone())),
+            Some(_) => Err(HarnessError::corpus(format!(
+                "host {name} must be a string"
+            ))),
+        }
+    };
+    Ok(LockHostIdentity {
+        host_version: host_version.to_owned(),
+        renderer,
+        layout_digest: digest("layoutDigest")?,
+        guidance_digest: digest("guidanceDigest")?,
+    })
+}
+
 pub(in crate::harness) fn composition_lock_record(
     input: &Value,
 ) -> Result<Value, HarnessError> {
     use siralos_core::composition::lock::{
-        LockModuleIdentity, create_workspace_lock,
+        LockModuleIdentity, create_workspace_lock_v4,
     };
-    let profile_digest = input.get("profileDigest").and_then(Value::as_str);
+    let host = lock_host_declaration(input)?;
     let mut modules = Vec::new();
     // Frozen identifier — pinned corpus key; do not rename (ADR 0037 §8).
     if let Some(list) = input.get("plugins").and_then(Value::as_array) {
@@ -136,7 +190,7 @@ pub(in crate::harness) fn composition_lock_record(
             });
         }
     }
-    let lock = create_workspace_lock(profile_digest, &modules)
+    let lock = create_workspace_lock_v4(&modules, &[], &host)
         .map_err(|error| HarnessError::corpus(error.message))?;
     let stored = input.get("storedLockDigest").and_then(Value::as_str);
     let (disposition, rendered) = match stored {
@@ -177,18 +231,19 @@ pub(in crate::harness) fn composition_lock_record(
 /// The declared-build lock subject (Phase B3).
 ///
 /// Binds declared build identities through the same constructor the product
-/// lock writer uses, so one record pins the schema selection (version 1 when
-/// nothing is declared, version 2 when a build is bound), the transitive
-/// binding (any declared build field changes `lockDigest`), and the typed
-/// refusal when a build names a module the composition does not declare.
+/// lock writer uses, so one record pins the schema version the product writes
+/// (version 4 since ADR 0045 S4, which drops `profileDigest`), the
+/// transitive binding (any declared build field changes `lockDigest`), and
+/// the typed refusal when a build names a module the composition does not
+/// declare.
 pub(in crate::harness) fn composition_lock_build_record(
     input: &Value,
 ) -> Result<Value, HarnessError> {
     use siralos_core::composition::lock::{
         LockBuildIdentity, LockBuildInput, LockModuleIdentity,
-        create_workspace_lock, create_workspace_lock_v2,
+        create_workspace_lock_v4,
     };
-    let profile_digest = input.get("profileDigest").and_then(Value::as_str);
+    let host = lock_host_declaration(input)?;
     let mut modules = Vec::new();
     if let Some(list) = input.get("modules").and_then(Value::as_array) {
         for entry in list {
@@ -256,11 +311,7 @@ pub(in crate::harness) fn composition_lock_build_record(
             });
         }
     }
-    let lock = if builds.is_empty() {
-        create_workspace_lock(profile_digest, &modules)
-    } else {
-        create_workspace_lock_v2(profile_digest, &modules, &builds)
-    };
+    let lock = create_workspace_lock_v4(&modules, &builds, &host);
     match lock {
         Ok(lock) => {
             let identities: Vec<Value> = lock
@@ -354,7 +405,7 @@ pub(in crate::harness) fn composition_lock_verify_record(
     input: &Value,
 ) -> Result<Value, HarnessError> {
     use siralos_core::composition::lock::{
-        LockModuleIdentity, create_workspace_lock,
+        LockModuleIdentity, create_workspace_lock_v4,
     };
     use siralos_core::composition::{
         StoredLockDigest, create_lock_verification_evidence,
@@ -380,21 +431,23 @@ pub(in crate::harness) fn composition_lock_verify_record(
         }
         modules
     };
-    let profile_digest = input.get("profileDigest").and_then(Value::as_str);
+    let host = lock_host_declaration(input)?;
     // Frozen identifier — pinned corpus key; do not rename (ADR 0037 §8).
-    let current_lock = create_workspace_lock(
-        profile_digest,
+    let current_lock = create_workspace_lock_v4(
         &build_identities(input.get("plugins")),
+        &[],
+        &host,
     )
     .map_err(|error| HarnessError::corpus(error.message))?;
     let stored = match input.get("stored") {
         None | Some(Value::Null) => StoredLockDigest::Missing,
         Some(table) => {
-            let stored_profile =
-                table.get("profileDigest").and_then(Value::as_str);
-            match create_workspace_lock(
-                stored_profile,
+            // The stored file is re-derived at the schema it declares, which
+            // for this corpus is the version-4 payload the product writes.
+            match create_workspace_lock_v4(
                 &build_identities(table.get("plugins")),
+                &[],
+                &host,
             ) {
                 Err(error) => StoredLockDigest::Untrusted(error.message),
                 Ok(stored_lock) => {
