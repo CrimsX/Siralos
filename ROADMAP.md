@@ -1487,8 +1487,13 @@ locate work and evidence.
    toolchain pinned by release, commit and host, 36 vendored crates per root
    with equal canonical manifests, offline builds and a path remap - and both
    roots produce 888,410 bytes with sha256 `bb0e9c62…`, equal to the digest
-   recorded on 2026-11-26. The two-root composition comparison remains open and
-   follows the v4 schema.
+   recorded on 2026-11-26. The composition half shipped too: each root stages the
+   artifact, its measured declared build and a private home, `siralos lock` writes
+   a v4 lock in each, and the two locks are byte-identical (1,122 bytes, sha256
+   `ce999a1d…`) with `modules[0].digest == builds[0].output.digest ==
+bb0e9c62…`. A flipped input byte refuses with `BUILD_INPUT_DRIFT` and leaves
+   the lock byte-unchanged, and reverting restores the same lock. Both halves of
+   this item are now proven with measured evidence; it closes.
 5. **Generated Views and module recovery** (Phases 6 and 7). Prove that the
    known-good artifact can run from its stored inputs before trying an
    update. The first manual restore criterion is proved in the 2026-11-26

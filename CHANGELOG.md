@@ -14,6 +14,16 @@ and the number does not change any of it.
 
 ### Added
 
+- **The composition reconstructs identically in two roots** (2026-11-29).
+  `npm run proof:outline-composition` stages the built artifact, its measured
+  declared build and a private home in two isolated roots, runs `siralos lock`
+  in each, and requires the two v4 locks to be byte-identical while
+  `modules[0].digest`, `builds[0].output.digest` and the artifact digest all
+  agree. A flipped declared-input byte refuses with `BUILD_INPUT_DRIFT` and
+  leaves the lock unchanged; reverting restores the same lock. The product has
+  no non-interactive lock-is-current verb, so the proof evidences idempotent
+  re-derivation rather than a status line.
+
 - **A two-root proof that the outline module builds identically** (2026-11-28).
   `npm run proof:outline-build` verifies the four input digests before any
   stage exists, pins the toolchain by release, commit and host, vendors the 36
