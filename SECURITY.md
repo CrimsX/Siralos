@@ -73,7 +73,7 @@ The model-provider adapter may contact its configured API endpoint from the Sira
 
 ## Credential isolation
 
-In the live Rust implementation, provider credentials may be declared as either an `env:NAME` reference or a literal `key:VALUE` in the workspace profile (`HostCredential::from_credential_str`). The resolved secret bytes are retained by the live provider for its provider/session lifetime, not released after one call; `Debug`/`Display` are redacted, the type is never serialized, and diagnostics never echo the value. A profile containing a credential, endpoint, replay/record-replay flag, or context-system opt-in is applied only when the trusted user configuration contains the canonical `[profile]` approval digest (`profileApproval`); `/reload` re-reads that trusted configuration before accepting a changed dangerous profile. The digest covers the parsed authority-bearing profile semantics and deliberately excludes `[modules.<id>]` declarations, so adding or removing a module does not invalidate an approved profile. The legacy exact-file SHA-256 remains accepted while the workspace bytes are unchanged. `siralos --profile-digest <dir>` computes the canonical digest read-only; it composes no session and mutates nothing. Provider HTTP adapters use TLS (`reqwest` + rustls) with bounded (1 MiB), control-character-sanitized response handling, and credentials are sent only as the endpoint's auth header.
+In the live Rust implementation, provider credentials may be declared as either an `env:NAME` reference or a literal `key:VALUE` in the trusted user configuration's `provider` section (`HostCredential::from_credential_str`). The resolved secret bytes are retained by the live provider for its provider/session lifetime, not released after one call; `Debug`/`Display` are redacted, the type is never serialized, and diagnostics never echo the value. The provider route — provider, model, credential, endpoint, protocol, display name, and the record/replay flags — lives only in `~/.siralos/config.json` (ADR 0045 S3.1); a workspace profile that declares any of those keys is refused whole, and `profileApproval` is refused as an unknown section. `/reload` re-reads and revalidates that trusted file before accepting a changed route. The three route writers (add/edit, model switch, removal) observe the exact revision, stage with mode `0600`, re-parse the staged bytes, and commit under the shared compare-and-swap primitive. Provider HTTP adapters use TLS (`reqwest` + rustls) with bounded (1 MiB), control-character-sanitized response handling, and credentials are sent only as the endpoint's auth header.
 
 Provider credentials and Siralos internal secrets stay in the provider adapter or host process. They must never be:
 
@@ -330,16 +330,15 @@ workspace declaration only requests it, and activation requires one
 id, ABI (`siralos:rust-source-outline@0.1.0`), and component SHA-256. A missing
 or mismatched tuple leaves the tool unregistered; a matching tuple is checked
 before compilation, and the compiled component's typed export and linkage are
-validated once after compilation, before registration. `profileApproval`
-covers parsed `[profile]` semantics and deliberately excludes
-`[modules.<id>]`, so it never authorizes this artifact.
+validated once after compilation, before registration. The provider route is
+trusted user configuration and never authorizes this artifact.
 
 `/rebuild` applies module declarations only. It never re-reads or applies
 `[profile]`, never writes `siralos.toml`, and never creates or updates
 `siralos.lock`; startup and `/rebuild` treat existing lock files as verify-only.
-The explicit Windows `siralos profile lock` command is the one writer; it
-recomputes the advisory lock from the approved scoped profile and prebuilt
-outline record. `[profile] modules` is accepted for compatibility but ignored
+The explicit Windows `siralos lock` command is the one writer; it
+recomputes the advisory lock from the composed profile and prebuilt outline
+record. `[profile] modules` is accepted for compatibility but ignored
 with a startup notice.
 
 ## Git inspection and recovery checkpoints

@@ -95,7 +95,7 @@ impl std::fmt::Debug for GenericProvider {
 impl GenericProvider {
     /// Create a new `GenericProvider`. `provider` and `model` are bounded
     /// strings validated at the `ProfileRecord` boundary; `credential` is
-    /// `Some` when `siralos.toml` declared `credential = "env:..."` and the
+    /// `Some` when the trusted configuration declared `credential = "env:..."` and the
     /// Host resolved it.
     pub fn new(
         provider: String,
@@ -236,7 +236,7 @@ impl GenericProvider {
     }
 
     /// Replace the live credential in place. The NEXT `stream()` reads
-    /// this cell, so a credential that appears in `siralos.toml` after the
+    /// this cell, so a credential that appears in the trusted configuration after the
     /// session was composed converges on `/reload` without a restart.
     /// `None` clears it (the request then carries no auth header, which is
     /// what a public endpoint wants).

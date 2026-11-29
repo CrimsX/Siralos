@@ -257,7 +257,7 @@ pub struct ProtocolPicker {
     pub selected: usize,
 }
 
-/// Completed add-flow data — the validated values to write as `[profile]` (S3/S4).
+/// Completed add-flow data — the validated values to write into the trusted route section.
 #[derive(Clone, PartialEq, Eq)]
 pub struct ProviderAddData {
     /// Provider id (display name) validated `[a-z0-9_-]{1,64}`.

@@ -154,6 +154,24 @@ impl From<ConfigError> for ConfigurationError {
     }
 }
 
+/// Resolve the trusted user-configuration path without creating anything.
+///
+/// The frontends resolve this once so their route writers observe the same
+/// file composition reads.
+///
+/// # Errors
+///
+/// Returns [`ConfigurationError`] when the default state directory cannot be
+/// resolved.
+pub fn user_config_path(
+    path_override: Option<&Path>,
+) -> Result<PathBuf, ConfigurationError> {
+    match path_override {
+        Some(path) => Ok(path.to_path_buf()),
+        None => Ok(default_user_config_path()?),
+    }
+}
+
 /// Load and compose the user configuration for the CLI.
 ///
 /// The default path is resolved read-only. An explicit override is used

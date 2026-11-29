@@ -138,6 +138,15 @@ pub(super) fn safe_report_text(value: &str, maximum: usize) -> String {
 pub(super) fn safe_profile_diagnostic(value: &str) -> String {
     let projected = safe_report_text(value, 512);
     let lower = projected.to_ascii_lowercase();
+    // S3.1's retired-route refusal is a fixed host string that names the
+    // offending KEYS and never a value, so it survives the credential filter
+    // (the user must be able to see which keys to remove).
+    if projected == siralos_adapters::profile_config::RETIRED_ROUTE_MESSAGE
+        || projected
+            == siralos_adapters::profile_config::RETIRED_CONTEXT_SYSTEM_MESSAGE
+    {
+        return projected;
+    }
     let env_name_diagnostic = lower.starts_with("credential (env var ")
         && lower.ends_with(" is not set)");
     // A credential that failed to RESOLVE is its own failure class, and the
@@ -248,13 +257,13 @@ pub(super) fn model_listing_diagnostic(
     match gate {
         ModelListingGate::Ready => "",
         ModelListingGate::NoProvider => {
-            "no provider configured — set [profile] provider/endpoint in siralos.toml\n"
+            "no provider configured — set \"provider\" and \"endpoint\" in ~/.siralos/config.json\n"
         }
         ModelListingGate::NoEndpoint => {
             "model listing unavailable: the effective provider has no remote endpoint\n"
         }
         ModelListingGate::MissingCredential => {
-            "provider credential is not configured — set [profile] credential = \"env:...\" in siralos.toml\n"
+            "provider credential is not configured — set \"credential\" in ~/.siralos/config.json\n"
         }
         ModelListingGate::UnresolvedCredential => {
             "provider credential is unresolved — set the referenced environment variable and reload\n"
@@ -742,7 +751,9 @@ pub(super) fn transient_status(_state: &TuiState, base: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{context_claim_text, render_context_claim};
+    use super::{
+        context_claim_text, render_context_claim, safe_profile_diagnostic,
+    };
     use serde_json::json;
     use siralos_core::context::ContextPolicy;
     use siralos_core::projection::{
@@ -751,6 +762,35 @@ mod tests {
     };
     use siralos_core::provider::{ConversationItem, ToolExecutionResult};
     use siralos_core::tool::PermissionPolicy;
+
+    /// S3.1: the retired-route refusal is a fixed host string that names the
+    /// keys and no value, so the credential filter must pass it through
+    /// verbatim (the user needs it to know what to remove).
+    #[test]
+    fn the_retired_route_refusal_survives_the_diagnostic_projection() {
+        let projected = safe_profile_diagnostic(
+            siralos_adapters::profile_config::RETIRED_ROUTE_MESSAGE,
+        );
+        assert_eq!(
+            projected,
+            siralos_adapters::profile_config::RETIRED_ROUTE_MESSAGE
+        );
+        assert!(projected.contains("provider, model, credential"));
+        assert!(projected.contains("~/.siralos/config.json"));
+        let retired = safe_profile_diagnostic(
+            siralos_adapters::profile_config::RETIRED_CONTEXT_SYSTEM_MESSAGE,
+        );
+        assert!(retired.contains("[profile.context_system]"));
+        // A diagnostic that really does carry source text is still hidden.
+        assert_eq!(
+            safe_profile_diagnostic("credential = key:literal-secret"),
+            "profile document is invalid (details hidden)"
+        );
+        assert!(
+            !safe_profile_diagnostic("credential = key:literal")
+                .contains("literal")
+        );
+    }
 
     fn last_with_read(path: &str) -> siralos_core::projection::LastProjection {
         let messages = vec![

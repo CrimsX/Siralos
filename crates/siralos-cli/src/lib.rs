@@ -45,12 +45,9 @@ pub enum Command {
     Help,
     /// Run one prompt without any interactive frontend (`--print`).
     Headless(HeadlessArgs),
-    /// Print the canonical `[profile]` approval digest for a workspace and
-    /// exit (`--profile-digest <dir>`).
-    ProfileDigest(PathBuf),
     /// Write the advisory `siralos.lock` for the current workspace
-    /// (`profile lock`).
-    ProfileLock,
+    /// (`lock`).
+    Lock,
 }
 
 /// Arguments of the headless (`--print`) invocation.
@@ -93,20 +90,17 @@ impl HeadlessArgs {
 /// siralos --permissions
 /// siralos --desktop
 /// siralos --print <prompt> [--json] [--cwd <dir>]
-/// siralos --profile-digest <dir>
-/// siralos profile lock
+/// siralos lock
 /// ```
 ///
-/// `profile lock` takes no arguments and uses the current working directory
-/// as the workspace root. It writes only the advisory `siralos.lock` on
-/// Windows.
+/// `lock` takes no arguments and uses the current working directory as the
+/// workspace root. It writes only the advisory `siralos.lock` on Windows.
 ///
 /// `--print` takes the following argument verbatim as its prompt, so a flag
 /// written after a completed prompt is still a flag. Repeating `--print`,
 /// `--cwd` or `--json` is a usage error rather than last-wins. `--` ends flag
 /// parsing; the grammar has no positional arguments, so a token after `--` is
-/// a usage error. Inspection flags never combine with headless or
-/// profile-digest flags.
+/// a usage error. Inspection flags never combine with headless flags.
 ///
 /// # Errors
 ///
@@ -122,27 +116,17 @@ where
     let mut prompt: Option<String> = None;
     let mut json = false;
     let mut workspace_root: Option<PathBuf> = None;
-    let mut profile_digest: Option<PathBuf> = None;
     let mut terminated = false;
     let mut args = args.into_iter().peekable();
 
-    // `profile lock` is the one two-word subcommand. It is recognized before
-    // flag parsing so the flag grammar below stays unchanged.
-    if args.peek().and_then(|raw| raw.to_str()) == Some("profile") {
+    // `lock` is the one subcommand. It is recognized before flag parsing so
+    // the flag grammar below stays unchanged.
+    if args.peek().and_then(|raw| raw.to_str()) == Some("lock") {
         let _ = args.next();
-        let subcommand = args.next().ok_or_else(|| {
-            UsageError::new("`profile` requires the `lock` subcommand")
-        })?;
-        let subcommand = subcommand
-            .to_str()
-            .ok_or_else(|| UsageError::new("argument is not valid UTF-8"))?;
-        if subcommand != "lock" {
-            return Err(UsageError::new("unknown profile subcommand"));
-        }
         if args.next().is_some() {
-            return Err(UsageError::new("`profile lock` takes no arguments"));
+            return Err(UsageError::new("`lock` takes no arguments"));
         }
-        return Ok(Command::ProfileLock);
+        return Ok(Command::Lock);
     }
 
     while let Some(raw) = args.next() {
@@ -194,15 +178,6 @@ where
                 }
                 json = true;
             }
-            "--profile-digest" => {
-                if profile_digest.is_some() {
-                    return Err(UsageError::new(
-                        "`--profile-digest` was given more than once",
-                    ));
-                }
-                profile_digest =
-                    Some(PathBuf::from(flag_value(&mut args, text)?));
-            }
             _ => {
                 return Err(UsageError::new("unknown argument"));
             }
@@ -210,25 +185,14 @@ where
     }
 
     if inspection.is_some()
-        && (prompt.is_some()
-            || json
-            || workspace_root.is_some()
-            || profile_digest.is_some())
+        && (prompt.is_some() || json || workspace_root.is_some())
     {
         return Err(UsageError::new(
-            "`--help`, `--version`, `--stdio`, `--permissions` and `--desktop` cannot be combined with `--print`, `--json`, `--cwd` or `--profile-digest`",
+            "`--help`, `--version`, `--stdio`, `--permissions` and `--desktop` cannot be combined with `--print`, `--json` or `--cwd`",
         ));
     }
     if let Some(command) = inspection {
         return Ok(command);
-    }
-    if let Some(root) = profile_digest {
-        if prompt.is_some() || json || workspace_root.is_some() {
-            return Err(UsageError::new(
-                "`--profile-digest` cannot be combined with `--print`, `--json` or `--cwd`",
-            ));
-        }
-        return Ok(Command::ProfileDigest(root));
     }
     if let Some(prompt) = prompt {
         return Ok(Command::Headless(HeadlessArgs {
@@ -380,36 +344,24 @@ mod tests {
     }
 
     #[test]
-    fn profile_digest_takes_a_workspace_root() {
-        match parse_args(args(&["--profile-digest", "workspace"]))
-            .expect("valid")
+    fn profile_digest_flag_is_gone() {
+        // S3.1 retired the approval digest, so its flag is an unknown argument.
+        for input in
+            [vec!["--profile-digest", "workspace"], vec!["--profile-digest"]]
         {
-            Command::ProfileDigest(root) => {
-                assert_eq!(root, std::path::PathBuf::from("workspace"));
-            }
-            other => panic!("expected profile digest, got {other:?}"),
-        }
-        for input in [
-            vec!["--profile-digest"],
-            vec!["--profile-digest", "x", "--json"],
-            vec!["--profile-digest", "x", "--cwd", "y"],
-            vec!["--profile-digest", "x", "--print", "prompt"],
-        ] {
-            assert!(parse_args(args(&input)).is_err(), "{input:?}");
+            let error = parse_args(args(&input)).expect_err("must fail");
+            assert_eq!(error.detail(), "unknown argument");
+            assert!(!error.detail().contains("profile-digest"));
         }
     }
 
     #[test]
-    fn profile_lock_is_a_two_word_subcommand() {
-        assert_eq!(
-            parse_args(args(&["profile", "lock"])).expect("valid"),
-            Command::ProfileLock
-        );
+    fn lock_is_a_one_word_subcommand() {
+        assert_eq!(parse_args(args(&["lock"])).expect("valid"), Command::Lock);
         for input in [
-            vec!["profile"],
-            vec!["profile", "other"],
-            vec!["profile", "lock", "extra"],
-            vec!["profile", "lock", "--json"],
+            vec!["profile", "lock"],
+            vec!["lock", "extra"],
+            vec!["lock", "--json"],
         ] {
             assert!(parse_args(args(&input)).is_err(), "{input:?}");
         }

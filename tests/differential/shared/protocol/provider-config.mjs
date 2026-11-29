@@ -162,11 +162,12 @@ function validateUserConfigDiagnostics(diagnostics, label, { historical = false 
     ],
     label,
   );
-  // ADR 0045 deleted the sandbox section, so the live presence list names the
-  // three sections the parser still accepts; the frozen oracle recorded four.
+  // ADR 0045 deleted the sandbox section and S3.1 added the trusted provider
+  // route section, so the live presence list names the four sections the
+  // parser still accepts; the frozen oracle recorded the four pre-S3.1 ones.
   const sectionNames = historical
     ? ["sandbox", "godot", "quality", "references"]
-    : ["godot", "quality", "references"];
+    : ["godot", "quality", "references", "provider"];
   if (
     typeof diagnostics.loaded !== "boolean" ||
     !Array.isArray(diagnostics.sections) ||
@@ -213,7 +214,9 @@ function validateUserConfigDiagnostics(diagnostics, label, { historical = false 
 function validateUserConfigValue(config, label, { historical = false } = {}) {
   assertExactKeys(
     config,
-    historical ? ["sandbox", "godot", "quality", "references"] : ["godot", "quality", "references"],
+    historical
+      ? ["sandbox", "godot", "quality", "references"]
+      : ["godot", "quality", "references", "provider"],
     label,
   );
   if (historical) {
@@ -246,6 +249,45 @@ function validateUserConfigValue(config, label, { historical = false } = {}) {
       !["standard", "dotnet", "unknown"].includes(installation.editionHint)
     ) {
       throw new Error(`${label}.installation.${id} is invalid`);
+    }
+  }
+  if (!historical) {
+    // S3.1: the provider route section is part of the live configuration
+    // surface. Its values are compared as recorded, including the redacted
+    // credential marker the harness projection emits instead of a secret.
+    const route = config.provider;
+    assertExactKeys(
+      route,
+      [
+        "provider",
+        "model",
+        "credential",
+        "endpoint",
+        "protocol",
+        "modelDisplayName",
+        "recordReplay",
+        "replay",
+      ],
+      `${label}.provider`,
+    );
+    for (const key of ["provider", "model", "endpoint", "modelDisplayName"]) {
+      if (route[key] !== null && typeof route[key] !== "string") {
+        throw new Error(`${label}.provider.${key} is invalid`);
+      }
+    }
+    if (route.credential !== null && route.credential !== "[REDACTED]") {
+      throw new Error(`${label}.provider.credential must be redacted`);
+    }
+    if (
+      !["openai-completions", "openai-responses", "anthropic-messages"].includes(route.protocol)
+    ) {
+      throw new Error(`${label}.provider.protocol is invalid`);
+    }
+    if (typeof route.recordReplay !== "boolean" || typeof route.replay !== "boolean") {
+      throw new Error(`${label}.provider replay flags are invalid`);
+    }
+    if (route.recordReplay && route.replay) {
+      throw new Error(`${label}.provider sets contradictory replay flags`);
     }
   }
   assertExactKeys(config.quality, ["reviewProvider"], `${label}.quality`);

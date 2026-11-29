@@ -1,7 +1,7 @@
 {
   "schemaVersion": 3,
-  "corpusVersion": 98,
-  "corpusSha256": "53a17e31a74282e589393ac3834763fbfda950f65e4e1a78587ed53307006972",
+  "corpusVersion": 99,
+  "corpusSha256": "79dc4b9a9faac8f2b7a6e35ceba913d5589d085113ed5c6b83c6ca82bce83f85",
   "scenarios": [
     {
       "file": "capability-doctor-injected.json",
@@ -1173,7 +1173,7 @@
     },
     {
       "file": "user-config-matrix.fixed-posture.json",
-      "sha256": "130e626ab7757f79bcc408940945e9ec172f53c081d8c021b673641e5842819f"
+      "sha256": "288ab4ba2ec188d83c462b8e987b9ab1323fb4e273e3cee217bc4691d4a178cc"
     },
     {
       "file": "user-config-symlink.posix.json",

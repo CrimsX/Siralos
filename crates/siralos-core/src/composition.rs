@@ -27,9 +27,7 @@ pub use lock::{
 use crate::context::{
     ContextControlOutcome, ContextPolicy, evaluate_context_policy,
 };
-use crate::identity::{
-    CanonicalValue, compute_artifact_digest, compute_artifact_digest_hex,
-};
+use crate::identity::{CanonicalValue, compute_artifact_digest};
 use crate::skills::{
     SkillCatalog, SkillResolution, SkillResolutionEvidence,
     create_skill_resolution_evidence, render_skill_resolution_evidence,
@@ -71,7 +69,7 @@ pub const MAX_PROFILE_MODEL_DISPLAY_NAME_BYTES: usize = 256;
 /// Returns true when `c` may appear in a `[profile]` model id: ASCII
 /// alphanumeric or one of `.` `_` `-` `/` `:` `@`. This is the single
 /// definition of the model-id charset — the write boundary
-/// (`siralos-cli::interactive::write_profile_config`) and the TUI form
+/// (`siralos-cli::interactive::write_provider_config`) and the TUI form
 /// (`siralos-cli::tui`) enforce this predicate rather than a second copy.
 #[must_use]
 pub fn is_model_id_char(c: char) -> bool {
@@ -88,7 +86,7 @@ pub fn is_model_id_char(c: char) -> bool {
 /// [`MAX_PROFILE_PROVIDER_BYTES`] bytes, and only `[a-z0-9_-]`.
 ///
 /// This is the single definition of the provider-id rule, so the write boundary
-/// (`siralos-cli::interactive::write_profile_config`), the TUI provider form,
+/// (`siralos-cli::interactive::write_provider_config`), the TUI provider form,
 /// and the credential adapter enforce one predicate instead of a copy each. NUL
 /// is refused by the character class, which is why the rule needs no separate
 /// NUL arm.
@@ -295,48 +293,6 @@ pub struct ProfileRecord {
     /// declarative guidance from the workspace catalog — never authority
     /// (Stage 5.10).
     pub skills: Option<Vec<String>>,
-    /// Optional provider selection: the profile may declare a bounded
-    /// provider identifier (e.g., "openai", "anthropic") that feeds
-    /// `EffectiveRunPolicy` but never grants network authority by itself
-    /// (Stage 8, decision 67 C1).
-    pub provider: Option<String>,
-    /// Optional model selection: the profile may declare a bounded model
-    /// identifier (e.g., "gpt-4o") that feeds `EffectiveRunPolicy`.
-    pub model: Option<String>,
-    /// Optional credential reference: the profile may declare a bounded
-    /// `env:` reference (e.g., "env:OPENAI_API_KEY") or a bounded `key:`
-    /// literal that the Host resolves at startup; the resolved bytes are
-    /// never written to `siralos.toml`/`siralos.lock`/`Context`
-    /// (decision 67 C2, 68 §1).
-    pub credential: Option<String>,
-    /// Optional endpoint override: the profile may declare a bounded
-    /// endpoint URL for the provider (e.g., OpenAI-compatible Copilot
-    /// at `https://api.githubcopilot.com/chat/completions`). When
-    /// `None`, the provider's default endpoint is used. No code
-    /// execution, no `file:` or `unix:` scheme.
-    pub endpoint: Option<String>,
-    /// When true, the session attaches the retaining recorder to the
-    /// live provider and flushes to `.siralos/replay-store.json`
-    /// (decision 78 B2).
-    pub record_replay: bool,
-    /// When true, the session composes a replay provider over the
-    /// workspace store (decision 78 B2).
-    pub replay: bool,
-    /// Activation B3b (decision 99): the additive `[profile.context_system]`
-    /// opt-in, default-off. Distinct from the decision 54 `[profile.context]`
-    /// CONTROLS key; both may coexist. When true on an applied profile, the
-    /// TUI shows its optional context pane; the pane renders the same
-    /// `LastProjection` inspector view `/context` and the footer use. The
-    /// opt-in no longer scans the workspace or registers hidden context
-    /// tools (the retired graph family lives in the developer harness).
-    /// Absent table defaults to false (byte-transparent).
-    pub context_system_enabled: bool,
-    /// Protocol for the provider — additive, absent-transparent (default openai-completions).
-    /// The protocol selects the generic provider's chat POST path; request-body shaping is future work.
-    pub protocol: Protocol,
-    /// Optional model display name — shown in header/status instead of raw model id when present.
-    /// Additive, absent -> None, malformed (oversize/non-printable) -> profile UNAPPLIED.
-    pub model_display_name: Option<String>,
 }
 
 impl fmt::Debug for ProfileRecord {
@@ -348,6 +304,46 @@ impl fmt::Debug for ProfileRecord {
             .field("module_count", &self.modules.as_ref().map(Vec::len))
             .field("context_configured", &self.context.is_some())
             .field("skill_count", &self.skills.as_ref().map(Vec::len))
+            .finish()
+    }
+}
+
+/// The provider route the trusted user configuration declares (S3.1).
+///
+/// The route — provider, model, credential, endpoint, protocol, model display
+/// name, and the replay flags — moved out of the workspace `[profile]` table
+/// into `~/.siralos/config.json` (ADR 0045, S3.1). This is the ONE validated
+/// shape both boundaries reuse: the user-config parser builds it, and
+/// [`ProviderRoute::validate`] applies the same bounds and the same
+/// record/replay mutual exclusion the retired profile fields used.
+///
+/// `Debug` never renders the credential — it prints `[REDACTED]` — and no
+/// diagnostic derived from this value may echo it.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ProviderRoute {
+    /// Optional bounded provider id.
+    pub provider: Option<String>,
+    /// Optional bounded model id.
+    pub model: Option<String>,
+    /// Optional credential reference (`env:NAME`, `key:VALUE`, or a bare
+    /// legacy env name). Never rendered.
+    pub credential: Option<String>,
+    /// Optional bounded HTTP(S) endpoint.
+    pub endpoint: Option<String>,
+    /// Wire protocol that selects the provider's POST path.
+    pub protocol: Protocol,
+    /// Optional bounded, printable model display name.
+    pub model_display_name: Option<String>,
+    /// Whether the session records provider traffic to the workspace store.
+    pub record_replay: bool,
+    /// Whether the session composes a replay provider over that store.
+    pub replay: bool,
+}
+
+impl fmt::Debug for ProviderRoute {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("ProviderRoute")
             .field("provider", &self.provider.as_ref().map(|_| "[PROJECTED]"))
             .field("model", &self.model.as_ref().map(|_| "[PROJECTED]"))
             .field(
@@ -355,118 +351,74 @@ impl fmt::Debug for ProfileRecord {
                 &self.credential.as_ref().map(|_| "[REDACTED]"),
             )
             .field("endpoint", &self.endpoint.as_ref().map(|_| "[CONFIGURED]"))
-            .field("record_replay", &self.record_replay)
-            .field("replay", &self.replay)
-            .field("context_system_enabled", &self.context_system_enabled)
             .field("protocol", &self.protocol)
             .field(
                 "model_display_name",
                 &self.model_display_name.as_ref().map(|_| "[PROJECTED]"),
             )
+            .field("record_replay", &self.record_replay)
+            .field("replay", &self.replay)
             .finish()
     }
 }
 
-/// Canonical approval digest of a profile's authority-bearing content.
-///
-/// `profileApproval` must stay stable when unrelated sections of
-/// `siralos.toml` change. In particular, adding or removing a
-/// `[modules.<id>]` declaration must not invalidate an approved profile.
-/// The digest therefore covers the parsed `[profile]` semantics (including
-/// permissions, routing, replay flags, context, and guidance selection) but
-/// deliberately excludes both the declared module table and the deprecated
-/// `[profile] modules` narrowing field, which the product no longer uses.
-#[must_use]
-pub fn profile_approval_digest(record: &ProfileRecord) -> String {
-    fn optional(value: Option<&str>) -> CanonicalValue {
-        value.map_or(CanonicalValue::Null, |value| {
-            CanonicalValue::Str(value.to_owned())
-        })
+impl Default for ProviderRoute {
+    fn default() -> Self {
+        Self::absent()
+    }
+}
+
+impl ProviderRoute {
+    /// The absent route: nothing declared, the default protocol, and both
+    /// replay flags off.
+    #[must_use]
+    pub fn absent() -> Self {
+        Self {
+            provider: None,
+            model: None,
+            credential: None,
+            endpoint: None,
+            protocol: Protocol::default(),
+            model_display_name: None,
+            record_replay: false,
+            replay: false,
+        }
     }
 
-    let mut overlay: Vec<CanonicalValue> = record
-        .overlay
-        .iter()
-        .map(|entry| {
-            CanonicalValue::Object(BTreeMap::from([
-                (
-                    "capability".to_owned(),
-                    CanonicalValue::Str(entry.capability.as_str().to_owned()),
-                ),
-                (
-                    "rule".to_owned(),
-                    CanonicalValue::Str(entry.requested.as_str().to_owned()),
-                ),
-            ]))
-        })
-        .collect();
-    overlay.sort_by_key(CanonicalValue::to_canonical);
+    /// Whether the route declares nothing at all.
+    #[must_use]
+    pub fn is_absent(&self) -> bool {
+        self.provider.is_none()
+            && self.model.is_none()
+            && self.credential.is_none()
+            && self.endpoint.is_none()
+            && self.protocol == Protocol::default()
+            && self.model_display_name.is_none()
+            && !self.record_replay
+            && !self.replay
+    }
 
-    let context = match &record.context {
-        None => CanonicalValue::Null,
-        Some(ContextPolicy::Live) => {
-            CanonicalValue::Object(BTreeMap::from([(
-                "kind".to_owned(),
-                CanonicalValue::Str("live".to_owned()),
-            )]))
+    /// Validate every route field with the same bounds, shapes, and mutual
+    /// exclusion the retired `[profile]` fields used.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ProfileValidationError`] for an empty/oversized/malformed
+    /// provider, model, credential, endpoint, or display name, and for a
+    /// route that sets both `recordReplay` and `replay`.
+    pub fn validate(&self) -> Result<(), ProfileValidationError> {
+        validate_provider_field(&self.provider)?;
+        validate_model_field(&self.model)?;
+        validate_credential_field(&self.credential)?;
+        validate_endpoint_field(&self.endpoint)?;
+        validate_model_display_name_field(&self.model_display_name)?;
+        if self.record_replay && self.replay {
+            return Err(ProfileValidationError {
+                message: "The provider route cannot set both recordReplay and replay; they are contradictory.".to_owned(),
+            });
         }
-        Some(ContextPolicy::Pinned { digest })
-        | Some(ContextPolicy::Frozen { digest }) => {
-            CanonicalValue::Object(BTreeMap::from([
-                (
-                    "kind".to_owned(),
-                    CanonicalValue::Str(
-                        record
-                            .context
-                            .as_ref()
-                            .map_or("", ContextPolicy::kind)
-                            .to_owned(),
-                    ),
-                ),
-                ("digest".to_owned(), CanonicalValue::Str(digest.clone())),
-            ]))
-        }
-    };
-
-    let skills =
-        record.skills.as_ref().map_or(CanonicalValue::Null, |skills| {
-            CanonicalValue::Array(
-                skills
-                    .iter()
-                    .map(|skill| CanonicalValue::Str(skill.clone()))
-                    .collect(),
-            )
-        });
-
-    let payload = CanonicalValue::Object(BTreeMap::from([
-        ("name".to_owned(), CanonicalValue::Str(record.name.clone())),
-        ("overlay".to_owned(), CanonicalValue::Array(overlay)),
-        ("context".to_owned(), context),
-        ("skills".to_owned(), skills),
-        ("provider".to_owned(), optional(record.provider.as_deref())),
-        ("model".to_owned(), optional(record.model.as_deref())),
-        ("credential".to_owned(), optional(record.credential.as_deref())),
-        ("endpoint".to_owned(), optional(record.endpoint.as_deref())),
-        (
-            "record_replay".to_owned(),
-            CanonicalValue::Bool(record.record_replay),
-        ),
-        ("replay".to_owned(), CanonicalValue::Bool(record.replay)),
-        (
-            "context_system_enabled".to_owned(),
-            CanonicalValue::Bool(record.context_system_enabled),
-        ),
-        (
-            "protocol".to_owned(),
-            CanonicalValue::Str(record.protocol.as_str().to_owned()),
-        ),
-        (
-            "model_display_name".to_owned(),
-            optional(record.model_display_name.as_deref()),
-        ),
-    ]));
-    compute_artifact_digest_hex("ProfileApproval", 1, &payload)
-        .expect("the profile approval artifact type is valid")
+        Ok(())
+    }
 }
 
 /// Rank of a rule for the narrowing comparison: `Deny < Ask < Allow`.
@@ -548,17 +500,6 @@ impl ProfileRecord {
         }
         validate_module_selection(&self.modules)?;
         validate_skill_selection(&self.skills)?;
-        validate_provider_field(&self.provider)?;
-        validate_model_field(&self.model)?;
-        validate_credential_field(&self.credential)?;
-        validate_endpoint_field(&self.endpoint)?;
-        validate_model_display_name_field(&self.model_display_name)?;
-        // protocol is an enum, always valid (closed set enforced at parse) — no validation needed.
-        if self.record_replay && self.replay {
-            return Err(ProfileValidationError {
-                message: "The profile cannot set both record-replay and replay; they are contradictory.".to_owned(),
-            });
-        }
         Ok(())
     }
 }
@@ -1882,8 +1823,8 @@ pub fn render_profile_evidence(evidence: &ProfileEvidence) -> String {
 mod tests {
     use super::{
         MAX_PROFILE_NAME_BYTES, MAX_PROFILE_OVERLAY_ENTRIES,
-        ProfileOverlayEntry, ProfileRecord, create_profile_evidence,
-        declare_profile, default_profile_resolution, profile_approval_digest,
+        ProfileOverlayEntry, ProfileRecord, ProviderRoute,
+        create_profile_evidence, declare_profile, default_profile_resolution,
         render_profile_evidence, resolve_profile_overlay,
     };
     use crate::tool::capability::CapabilityId;
@@ -1937,15 +1878,6 @@ mod tests {
             modules: None,
             context: None,
             skills: None,
-            provider: None,
-            model: None,
-            credential: None,
-            endpoint: None,
-            record_replay: false,
-            replay: false,
-            context_system_enabled: false,
-            protocol: super::Protocol::default(),
-            model_display_name: None,
         };
         let resolution =
             resolve_profile_overlay(&record, &host_policy()).expect("valid");
@@ -1972,15 +1904,6 @@ mod tests {
             modules: None,
             context: None,
             skills: None,
-            provider: None,
-            model: None,
-            credential: None,
-            endpoint: None,
-            record_replay: false,
-            replay: false,
-            context_system_enabled: false,
-            protocol: super::Protocol::default(),
-            model_display_name: None,
         };
         let resolution =
             resolve_profile_overlay(&record, &host_policy()).expect("valid");
@@ -2001,15 +1924,6 @@ mod tests {
             modules: None,
             context: None,
             skills: None,
-            provider: None,
-            model: None,
-            credential: None,
-            endpoint: None,
-            record_replay: false,
-            replay: false,
-            context_system_enabled: false,
-            protocol: super::Protocol::default(),
-            model_display_name: None,
         };
         let resolution =
             resolve_profile_overlay(&record, &host_policy()).expect("valid");
@@ -2027,15 +1941,6 @@ mod tests {
             modules: None,
             context: None,
             skills: None,
-            provider: None,
-            model: None,
-            credential: None,
-            endpoint: None,
-            record_replay: false,
-            replay: false,
-            context_system_enabled: false,
-            protocol: super::Protocol::default(),
-            model_display_name: None,
         };
         let error = resolve_profile_overlay(&record, &host_policy())
             .expect_err("name refused");
@@ -2049,15 +1954,6 @@ mod tests {
             modules: None,
             context: None,
             skills: None,
-            provider: None,
-            model: None,
-            credential: None,
-            endpoint: None,
-            record_replay: false,
-            replay: false,
-            context_system_enabled: false,
-            protocol: super::Protocol::default(),
-            model_display_name: None,
         };
         let error = resolve_profile_overlay(&record, &host_policy())
             .expect_err("duplicate refused");
@@ -2077,15 +1973,6 @@ mod tests {
             modules: None,
             context: None,
             skills: None,
-            provider: None,
-            model: None,
-            credential: None,
-            endpoint: None,
-            record_replay: false,
-            replay: false,
-            context_system_enabled: false,
-            protocol: super::Protocol::default(),
-            model_display_name: None,
         };
         if record.overlay.len() > MAX_PROFILE_OVERLAY_ENTRIES {
             let error = resolve_profile_overlay(&record, &host_policy())
@@ -2095,53 +1982,38 @@ mod tests {
     }
 
     #[test]
-    fn profile_approval_digest_ignores_deprecated_module_filter() {
-        let mut record = ProfileRecord {
+    fn provider_route_rejects_record_and_replay_together() {
+        // The mutual exclusion moved with the fields: the route is the one
+        // validated shape, so a route that sets both flags is refused here.
+        let route = ProviderRoute {
+            provider: Some("example".to_owned()),
+            model: Some("example/model".to_owned()),
+            record_replay: true,
+            replay: true,
+            ..ProviderRoute::absent()
+        };
+        let error = route.validate().expect_err("contradictory flags refused");
+        assert!(
+            error.message.contains("both recordReplay and replay"),
+            "{}",
+            error.message
+        );
+        // And the digest that used to bind route fields is gone: a permission
+        // overlay is the remaining authority-bearing profile content.
+        let record = ProfileRecord {
             name: "dev".to_owned(),
             overlay: Vec::new(),
             modules: None,
             context: None,
             skills: None,
-            provider: Some("example".to_owned()),
-            model: Some("example/model".to_owned()),
-            credential: None,
-            endpoint: None,
-            record_replay: false,
-            replay: false,
-            context_system_enabled: false,
-            protocol: super::Protocol::default(),
-            model_display_name: None,
         };
-        let before = profile_approval_digest(&record);
-        record.modules = Some(vec!["unused".to_owned()]);
-        assert_eq!(
-            before,
-            profile_approval_digest(&record),
-            "the deprecated [profile] modules filter must not invalidate approval"
-        );
-        record.provider = Some("different".to_owned());
-        assert_ne!(before, profile_approval_digest(&record));
+        record.validate().expect("the slim record still validates");
     }
 
     #[test]
     fn model_id_rule_accepts_provider_ids_and_bounds() {
-        fn record_with_model(model: Option<String>) -> ProfileRecord {
-            ProfileRecord {
-                name: "dev".to_owned(),
-                overlay: Vec::new(),
-                modules: None,
-                context: None,
-                skills: None,
-                provider: None,
-                model,
-                credential: None,
-                endpoint: None,
-                record_replay: false,
-                replay: false,
-                context_system_enabled: false,
-                protocol: super::Protocol::default(),
-                model_display_name: None,
-            }
+        fn record_with_model(model: Option<String>) -> ProviderRoute {
+            ProviderRoute { model, ..ProviderRoute::absent() }
         }
         let accepted: Vec<String> = vec![
             "model-a".to_owned(),
@@ -2214,15 +2086,6 @@ mod tests {
             modules: None,
             context: None,
             skills: None,
-            provider: None,
-            model: None,
-            credential: None,
-            endpoint: None,
-            record_replay: false,
-            replay: false,
-            context_system_enabled: false,
-            protocol: super::Protocol::default(),
-            model_display_name: None,
         };
         let declared = declare_profile(Some(&record), &host);
         let effective =
@@ -2413,15 +2276,6 @@ mod tests {
             modules: Some(vec!["a".to_owned(), "a".to_owned()]),
             context: None,
             skills: None,
-            provider: None,
-            model: None,
-            credential: None,
-            endpoint: None,
-            record_replay: false,
-            replay: false,
-            context_system_enabled: false,
-            protocol: super::Protocol::default(),
-            model_display_name: None,
         };
         let error = record.validate().expect_err("duplicate refused");
         assert!(error.message.contains("more than once"));
@@ -2431,15 +2285,6 @@ mod tests {
             modules: Some(vec![String::new()]),
             context: None,
             skills: None,
-            provider: None,
-            model: None,
-            credential: None,
-            endpoint: None,
-            record_replay: false,
-            replay: false,
-            context_system_enabled: false,
-            protocol: super::Protocol::default(),
-            model_display_name: None,
         };
         let error = record.validate().expect_err("empty id refused");
         assert!(error.message.contains("1..=64 bytes"));
@@ -2449,15 +2294,6 @@ mod tests {
             modules: Some(vec!["a".to_owned()]),
             context: None,
             skills: None,
-            provider: None,
-            model: None,
-            credential: None,
-            endpoint: None,
-            record_replay: false,
-            replay: false,
-            context_system_enabled: false,
-            protocol: super::Protocol::default(),
-            model_display_name: None,
         };
         record.validate().expect("valid");
     }
@@ -2754,23 +2590,13 @@ mod tests {
         // whole-value bound and the name rule both fail. The name rule is the
         // actionable one — the write boundary already reports it first — so
         // both paths must name the same rule for the same input.
-        let record = ProfileRecord {
-            name: "dev".to_owned(),
-            overlay: Vec::new(),
-            modules: None,
-            context: None,
-            skills: None,
+        let route = ProviderRoute {
             provider: Some("openai".to_owned()),
             model: Some("gpt-4o".to_owned()),
             credential: Some(format!("env:{}", "A".repeat(67))),
-            endpoint: None,
-            record_replay: false,
-            replay: false,
-            context_system_enabled: false,
-            protocol: super::Protocol::default(),
-            model_display_name: None,
+            ..ProviderRoute::absent()
         };
-        let error = record.validate().expect_err("over-long env name refused");
+        let error = route.validate().expect_err("over-long env name refused");
         assert!(
             error.message.contains("[A-Z0-9_]{1,64}"),
             "the name rule must be reported first, got: {}",

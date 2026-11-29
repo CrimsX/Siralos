@@ -29,7 +29,7 @@ use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{Block, BorderType, Borders, Paragraph, Widget};
 
-use siralos_adapters::profile_config::WorkspaceProfileWriteToken;
+use siralos_adapters::atomic::ObservedWriteToken;
 
 // Submodules hold the implementation; this module root keeps the
 // public surface at `crate::tui::*` through explicit

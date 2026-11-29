@@ -680,9 +680,11 @@ pub fn tool_abi_revision(tools: &[Value]) -> String {
 ///
 /// The sandbox section is absent because the execution posture is compiled in
 /// and no configuration can express it (ADR 0045): advertising a selectable
-/// profile section here would publish a key the parser refuses.
-pub const CONFIG_SCHEMA_SECTION_NAMES: [&str; 3] =
-    ["godot", "quality", "references"];
+/// profile section here would publish a key the parser refuses. The provider
+/// section joins in S3.1, when the provider route moved out of the workspace
+/// profile and into the trusted user configuration.
+pub const CONFIG_SCHEMA_SECTION_NAMES: [&str; 4] =
+    ["godot", "quality", "references", "provider"];
 
 /// The built-in configuration-surface summary document, mirroring the
 /// reference structure for the sections the product still accepts (ADR 0045
@@ -711,6 +713,20 @@ pub fn config_schema_summary() -> Value {
             "description": "Declared external read-only references, alias to declaration. Aliases match ^[a-z][a-z0-9._-]{1,63}$; at most 16 references. Unknown keys are rejected at every level so credential fields cannot hide.",
             "keys": [
                 { "name": "<alias>", "description": "One reference declaration: kind (local-directory|repository), path, repository, optional ref { kind: commit|tag|branch, ... }, optional description.", "allowed": ["local-directory", "repository"], "shape": "object" }
+            ]
+        },
+        {
+            "name": "provider",
+            "description": "Trusted user-level provider route (ADR 0045 S3.1). A workspace can no longer express a provider, model, credential, endpoint, protocol or replay flag; the record/replay flags are mutually exclusive.",
+            "keys": [
+                { "name": "provider", "description": "Provider id, [a-z0-9_-]{1,64}.", "shape": "string" },
+                { "name": "model", "description": "Model id, at most 256 bytes of [a-zA-Z0-9._/:@-].", "shape": "string" },
+                { "name": "credential", "description": "env:NAME, key:VALUE, or a bare legacy env name; never rendered.", "shape": "string" },
+                { "name": "endpoint", "description": "Bounded HTTP(S) endpoint with an authority and no userinfo, fragment, or controls.", "shape": "string" },
+                { "name": "protocol", "description": "openai-completions (default), openai-responses, or anthropic-messages.", "shape": "string" },
+                { "name": "modelDisplayName", "description": "Bounded printable model display name.", "shape": "string" },
+                { "name": "recordReplay", "description": "Record provider traffic to the workspace replay store (mutually exclusive with replay).", "shape": "boolean" },
+                { "name": "replay", "description": "Replay the workspace store instead of a live provider (mutually exclusive with recordReplay).", "shape": "boolean" }
             ]
         }
     ])
@@ -850,7 +866,7 @@ mod tests {
     fn config_schema_summary_binds_its_sections() {
         assert_eq!(
             CONFIG_SCHEMA_SECTION_NAMES,
-            ["godot", "quality", "references"]
+            ["godot", "quality", "references", "provider"]
         );
         assert_eq!(config_schema_revision(), config_schema_revision());
     }

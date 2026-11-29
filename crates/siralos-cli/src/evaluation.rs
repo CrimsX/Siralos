@@ -896,15 +896,15 @@ mod tests {
         root
     }
 
-    fn profile(root: &std::path::Path, lines: &[&str]) {
-        let profile = lines.join("\n");
-        std::fs::write(root.join("siralos.toml"), &profile).expect("profile");
-        let digest = siralos_core::identity::sha256_hex(profile.as_bytes());
+    /// Write the replay route exactly as the trusted configuration declares it.
+    fn route(root: &std::path::Path, model: &str, replay: bool) {
         std::fs::write(
             root.join(".test-user-config.json"),
-            format!("{{\"profileApproval\":\"{digest}\"}}"),
+            format!(
+                "{{\"provider\":{{\"provider\":\"deterministic-fake\",\"model\":\"{model}\",\"replay\":{replay}}}}}"
+            ),
         )
-        .expect("test approval config");
+        .expect("test route config");
     }
 
     fn recorded_target(
@@ -913,16 +913,7 @@ mod tests {
         answers: [&str; 3],
     ) -> PathBuf {
         let root = workspace(label);
-        profile(
-            &root,
-            &[
-                "[profile]",
-                "name = \"default\"",
-                "provider = \"deterministic-fake\"",
-                &format!("model = \"{model}\""),
-                "replay = true",
-            ],
-        );
+        route(&root, model, true);
         let recordings: Vec<ReplayRecording> =
             answers.iter().map(|answer| recording(model, answer)).collect();
         write_replay_store(
@@ -940,15 +931,7 @@ mod tests {
 
         // The deterministic fake: an echo, not a model.
         let fake_root = workspace("fake");
-        profile(
-            &fake_root,
-            &[
-                "[profile]",
-                "name = \"default\"",
-                "provider = \"deterministic-fake\"",
-                "model = \"echo\"",
-            ],
-        );
+        route(&fake_root, "echo", false);
         // Two recorded models standing in for two providers, served by the
         // replay path out of a digest-bound store.
         let good_root = recorded_target(
@@ -1071,9 +1054,13 @@ mod tests {
     #[test]
     fn an_unconfigured_workspace_is_labelled_rather_than_accused() {
         let root = workspace("bare");
+        // Explicit empty trusted configuration: "unconfigured" is a property of
+        // the route, not of the developer's real ~/.siralos/config.json.
+        let config = root.join(".test-user-config.json");
+        std::fs::write(&config, b"{}").expect("empty config");
         let run = run_evaluation(
             &evaluation_corpus(),
-            &EvaluationTarget::new(&root),
+            &EvaluationTarget::with_config(&root, &config),
             Some(root.join(".test-approval-audit")),
         )
         .expect("the run happens");

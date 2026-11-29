@@ -464,7 +464,7 @@ pub fn save_ui_document(
     document: &UiDocument,
     observed: &ObservedWriteToken,
 ) -> Result<(), UiFileError> {
-    if !observed.consume() {
+    if observed.consume().is_err() {
         return Err(error(
             UiFileErrorKind::OneShotConsumed,
             "ui.toml write authority is one-shot; reload before retrying",

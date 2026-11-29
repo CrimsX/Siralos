@@ -128,8 +128,35 @@ pub fn run_headless<W: Write>(
     approval_audit_root: Option<std::path::PathBuf>,
     out: &mut W,
 ) -> Result<(), HeadlessError> {
+    run_headless_with_config(
+        prompt,
+        json,
+        workspace_root,
+        None,
+        approval_audit_root,
+        out,
+    )
+}
+
+/// The same run under an explicit trusted configuration.
+///
+/// The binary entry resolves the default user configuration itself; this seam
+/// lets a caller (and the suite) name the configuration the run must use
+/// without reading the developer's real file.
+///
+/// # Errors
+///
+/// Same failures as [`run_headless`].
+pub fn run_headless_with_config<W: Write>(
+    prompt: &str,
+    json: bool,
+    workspace_root: Option<&Path>,
+    config_path: Option<&Path>,
+    approval_audit_root: Option<std::path::PathBuf>,
+    out: &mut W,
+) -> Result<(), HeadlessError> {
     compose_session(
-        InteractiveOptions { config_path: None, workspace_root },
+        InteractiveOptions { config_path, workspace_root },
         approval_audit_root,
         |mut session| {
             // Degraded-surface notices go to the owned writer through the
@@ -368,7 +395,8 @@ fn record(
 #[cfg(test)]
 mod tests {
     use super::{
-        HeadlessError, final_causes, replay_flush_error, run_headless,
+        HeadlessError, final_causes, replay_flush_error,
+        run_headless_with_config,
     };
     use std::path::{Path, PathBuf};
 
@@ -381,15 +409,15 @@ mod tests {
             .expect("temp workspace");
         std::fs::write(
             root.join("siralos.toml"),
-            [
-                "[profile]",
-                "name = \"default\"",
-                "provider = \"deterministic-fake\"",
-                "model = \"echo\"",
-            ]
-            .join("\n"),
+            ["[profile]", "name = \"default\""].join("\n"),
         )
         .expect("profile");
+        // S3.1: the route is trusted user configuration, beside the workspace.
+        std::fs::write(
+            root.join(".test-user-config.json"),
+            "{\"provider\":{\"provider\":\"deterministic-fake\",\"model\":\"echo\"}}",
+        )
+        .expect("route config");
         root
     }
 
@@ -410,10 +438,11 @@ mod tests {
         json: bool,
     ) -> (Result<(), HeadlessError>, String) {
         let mut out = Vec::new();
-        let result = run_headless(
+        let result = run_headless_with_config(
             prompt,
             json,
             Some(root),
+            Some(&root.join(".test-user-config.json")),
             Some(root.join(".test-approval-audit")),
             &mut out,
         );
@@ -799,10 +828,11 @@ mod tests {
         }
         let root = workspace("write-failure");
         let mut out = BrokenWriter;
-        let result = run_headless(
+        let result = run_headless_with_config(
             "hello",
             false,
             Some(&root),
+            Some(&root.join(".test-user-config.json")),
             Some(root.join(".test-approval-audit")),
             &mut out,
         );

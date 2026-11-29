@@ -1,16 +1,18 @@
-//! Provider snapshot reload: fresh-load recomposition, approval-bound
-//! authority revalidation, and the reload report the frontends print.
+//! Provider route reload: fresh recomposition from the trusted user
+//! configuration, user-configuration authority revalidation, and the reload
+//! report the frontends print.
 
 #[cfg(test)]
 use super::load_workspace_profile_snapshot;
 use super::{
     ComposedUserConfig, DeclaredProfile, EffectiveRunPolicy, HostCredential,
     Path, PermissionPolicy, PermissionRule, PolicyRule, SessionProvider,
-    WorkspaceProfileLoad, WorkspaceProfileSnapshot, compose_effective_policy,
-    declare_profile, display_endpoint_redacted, display_field_redacted,
-    load_user_configuration, read_profile_bytes_bounded,
-    redacted_credential_token, safe_profile_diagnostic,
+    WorkspaceProfileLoad, compose_effective_policy, declare_profile,
+    display_endpoint_redacted, display_field_redacted,
+    load_user_configuration, redacted_credential_token,
+    safe_profile_diagnostic,
 };
+use siralos_adapters::config::UserConfig;
 
 /// One recomposed provider snapshot — the routing configuration startup
 /// threads through the event loop (provider/model/credential/endpoint/
@@ -32,8 +34,6 @@ struct ProviderSnapshot {
     endpoint: Option<String>,
     /// Applied protocol string.
     protocol: String,
-    /// Composition refusal/validation diagnostic, if a record did not apply.
-    diagnostic: Option<String>,
 }
 
 impl std::fmt::Debug for ProviderSnapshot {
@@ -87,10 +87,6 @@ impl std::fmt::Debug for ProviderSnapshot {
                 }),
             )
             .field("protocol", &self.protocol)
-            .field(
-                "diagnostic",
-                &self.diagnostic.as_ref().map(|_| "[SANITIZED]"),
-            )
             .finish()
     }
 }
@@ -173,13 +169,10 @@ impl std::fmt::Debug for ReloadedConfig {
 
 /// Project a recomposed snapshot onto the parts `/reload` applies.
 ///
-/// The EMPTY snapshot is what `recompose_provider_snapshot` returns when no
-/// profile applied (absent, invalid or refused), so an empty projection means
+/// The EMPTY snapshot is what `recompose_provider_snapshot` returns when the
+/// trusted configuration declares no route, so an empty projection means
 /// "nothing to apply" -- never "clear every field".
 fn reloaded_config(fresh: &ProviderSnapshot) -> Option<ReloadedConfig> {
-    if fresh.diagnostic.is_some() {
-        return None;
-    }
     let empty = fresh.provider.is_none()
         && fresh.model.is_none()
         && fresh.model_display_name.is_none()
@@ -529,99 +522,22 @@ pub(super) fn declare_and_compose_profile(
     compose_effective_policy(host_rules, &declared)
 }
 
-fn profile_requires_explicit_approval(
-    record: &siralos_core::composition::ProfileRecord,
-) -> bool {
-    record.credential.is_some()
-        || record.endpoint.is_some()
-        || record.record_replay
-        || record.replay
-        || record.context_system_enabled
-}
-
-/// Apply the trusted user-config approval to an untrusted workspace snapshot.
-/// A digest mismatch refuses the whole profile rather than selectively
-/// applying a partially trusted authority set.
-pub(super) fn approve_workspace_profile(
-    snapshot: &WorkspaceProfileSnapshot,
-    approval: Option<&str>,
-) -> WorkspaceProfileLoad {
-    let load = snapshot.load();
-    let WorkspaceProfileLoad::Record(record) = load else {
-        return load.clone();
-    };
-    let profile_digest =
-        siralos_core::composition::profile_approval_digest(record);
-    if !profile_requires_explicit_approval(record)
-        || approval == Some(profile_digest.as_str())
-        || approval == Some(snapshot.raw_sha256())
-    {
-        return load.clone();
-    }
-    WorkspaceProfileLoad::Invalid {
-        diagnostic: format!(
-            "workspace profile requires explicit approval for digest {}: \
-             run `siralos --profile-digest <workspace>` and put the 64-hex \
-             result in ~/.siralos/config.json as profileApproval (the prefix \
-             is for comparison, not for copying)",
-            &profile_digest[..16]
-        ),
-    }
-}
-
-/// Revalidate both authorities before a live reload is allowed to apply.
-/// A profile is accepted only when the exact snapshot still has a bindable
-/// identity and the trusted user configuration is still the configuration
-/// whose approval was checked. Any failure is a refusal, never a partial
+/// Revalidate the trusted user configuration before a live reload applies.
+///
+/// S3.1: the route is trusted user configuration, so this is the ONLY
+/// authority the reload re-checks. Any failure is a refusal, never a partial
 /// route update.
-pub(super) fn reload_authority_is_revalidated(
-    workspace_root: &Path,
+pub(super) fn reload_config_is_revalidated(
     config_path: &Path,
-    snapshot: &WorkspaceProfileSnapshot,
-    approved: &WorkspaceProfileLoad,
-    expected_config: &ComposedUserConfig,
+    expected: &ComposedUserConfig,
 ) -> bool {
-    if matches!(approved, WorkspaceProfileLoad::Invalid { .. }) {
-        return false;
+    match load_user_configuration(Some(config_path)) {
+        Ok(current) => {
+            current.config == expected.config
+                && current.review_provider_id == expected.review_provider_id
+        }
+        Err(_) => false,
     }
-    let Some(profile_token) = snapshot.write_token() else {
-        return false;
-    };
-    let profile_path = workspace_root
-        .join(siralos_adapters::module::manifest::SIRALOS_TOML_FILE_NAME);
-    let current_bytes: Option<Vec<u8>> = match read_profile_bytes_bounded(
-        &profile_path,
-        siralos_adapters::module::manifest::MAX_SIRALOS_TOML_BYTES,
-    ) {
-        Ok(bytes) => Some(bytes),
-        Err(reason) if reason == "profile target is absent" => None,
-        Err(_) => return false,
-    };
-    if !profile_token.matches_path(&profile_path, current_bytes.as_deref()) {
-        return false;
-    }
-    let current_config = match load_user_configuration(Some(config_path)) {
-        Ok(config) => config,
-        Err(_) => return false,
-    };
-    if current_config.config != expected_config.config
-        || current_config.review_provider_id
-            != expected_config.review_provider_id
-    {
-        return false;
-    }
-    // Close the profile/config cross-read window: the trusted config was
-    // checked after the first profile observation, so re-observe the profile
-    // before accepting the live route.
-    let final_bytes: Option<Vec<u8>> = match read_profile_bytes_bounded(
-        &profile_path,
-        siralos_adapters::module::manifest::MAX_SIRALOS_TOML_BYTES,
-    ) {
-        Ok(bytes) => Some(bytes),
-        Err(reason) if reason == "profile target is absent" => None,
-        Err(_) => return false,
-    };
-    profile_token.matches_path(&profile_path, final_bytes.as_deref())
 }
 
 pub(super) fn effective_profile_protocol(
@@ -635,64 +551,40 @@ pub(super) fn effective_profile_protocol(
     }
 }
 
-/// startup uses: [`load_workspace_profile`] then
-/// [`declare_and_compose_profile`] over [`session_host_rules`], then the
-/// applied-record projection `compose_session` performs. Pure: reads the
-/// workspace file, holds no live handles, mutates nothing.
-fn recompose_provider_snapshot_from_load(
-    loaded_profile: &WorkspaceProfileLoad,
-) -> ProviderSnapshot {
-    let host_rules = session_host_rules();
-    let effective = declare_and_compose_profile(loaded_profile, &host_rules);
-    match loaded_profile {
-        WorkspaceProfileLoad::Record(record)
-            if effective.applied_profile.is_some() =>
-        {
-            ProviderSnapshot {
-                applied: true,
-                provider: record.provider.clone(),
-                model: record.model.clone(),
-                model_display_name: record.model_display_name.clone(),
-                credential_raw: record.credential.clone(),
-                endpoint: record.endpoint.clone(),
-                protocol: effective_profile_protocol(
-                    record.provider.as_deref(),
-                    record.protocol,
-                )
-                .as_str()
-                .to_owned(),
-                diagnostic: effective.diagnostic,
-            }
-        }
-        _ => ProviderSnapshot {
-            applied: false,
-            provider: None,
-            model: None,
-            model_display_name: None,
-            credential_raw: None,
-            endpoint: None,
-            protocol: siralos_core::composition::Protocol::default()
-                .as_str()
-                .to_owned(),
-            diagnostic: effective.diagnostic,
-        },
+/// The route snapshot the trusted user configuration declares.
+///
+/// The route is independent of the workspace profile: a workspace can no
+/// longer declare one (S3.1), so the user configuration is the only source.
+fn recompose_provider_snapshot(config: &UserConfig) -> ProviderSnapshot {
+    let route = &config.provider;
+    ProviderSnapshot {
+        provider: route.provider.clone(),
+        applied: !route.is_absent(),
+        model: route.model.clone(),
+        model_display_name: route.model_display_name.clone(),
+        credential_raw: route.credential.clone(),
+        endpoint: route.endpoint.clone(),
+        protocol: effective_profile_protocol(
+            route.provider.as_deref(),
+            route.protocol,
+        )
+        .as_str()
+        .to_owned(),
     }
 }
 
-/// Pure `/reload` report: recompose the session's provider configuration
-/// from the workspace `siralos.toml` WITHOUT restarting, and describe what
-/// WOULD change relative to the live session snapshot — no live-state
-/// mutation at all. Three cases:
+/// Pure `/reload` report: recompose the session's provider route from the
+/// trusted user configuration WITHOUT restarting, and describe what WOULD
+/// change relative to the live session snapshot — no live-state mutation at
+/// all. Cases:
 ///
-/// - profile EDITED: one `; `-joined line naming each changed field, e.g.
-///   `provider unchanged; model example/model-a -> example/model-b;
-///   endpoint changed`.
-/// - profile INVALID: `reload not applied: <diagnostic verbatim>` — the
-///   exact `load_workspace_profile` diagnostic, nothing recomposed.
-/// - profile ABSENT: startup falls back to the deterministic fake on pure
-///   Host policy, so the report says what that fallback WOULD do.
+/// - profile INVALID: `reload not applied: <diagnostic verbatim>`.
+/// - route ABSENT: startup falls back to the deterministic fake on pure Host
+///   policy, so the report says what that fallback WOULD do.
+/// - route DECLARED: one `; `-joined line naming each changed field.
 #[cfg(test)]
 pub(super) fn reload_report(
+    config_path: &Path,
     workspace_root: &Path,
     current_provider: Option<&str>,
     current_model: Option<&str>,
@@ -700,15 +592,25 @@ pub(super) fn reload_report(
     current_endpoint: Option<&str>,
     current_protocol: &str,
 ) -> (String, Option<ReloadedConfig>) {
+    let config = match load_user_configuration(Some(config_path)) {
+        Ok(composed) => composed.config,
+        Err(_) => {
+            return (
+                "reload not applied: trusted user configuration could not be loaded\n"
+                    .to_owned(),
+                None,
+            );
+        }
+    };
     let snapshot = load_workspace_profile_snapshot(workspace_root);
-    reload_report_with_approval(
-        &snapshot,
+    reload_report_from(
+        &config,
+        snapshot.load(),
         current_provider,
         current_model,
         current_credential_raw,
         current_endpoint,
         current_protocol,
-        Some(snapshot.raw_sha256()),
     )
 }
 
@@ -721,45 +623,22 @@ pub(super) fn non_live_state_digest(
         WorkspaceProfileLoad::Record(record) => {
             // `[profile] modules` is deprecated and ignored by the product;
             // it must not revoke live authority when edited. Module
-            // declarations are applied by `/rebuild`, not by `/reload`.
+            // declarations are applied by `/rebuild`, not by `/reload`. The
+            // route and replay flags moved to the user configuration in S3.1,
+            // so they are no longer part of the profile's non-live state.
             let payload = format!(
-                "overlay={:?};context={:?};skills={:?};record_replay={};replay={};context_system_enabled={}",
-                record.overlay,
-                record.context,
-                record.skills,
-                record.record_replay,
-                record.replay,
-                record.context_system_enabled,
+                "overlay={:?};context={:?};skills={:?}",
+                record.overlay, record.context, record.skills,
             );
             Some(siralos_core::identity::sha256_hex(payload.as_bytes()))
         }
     }
 }
 
-/// Test-only helper behind `reload_report`: its only caller is the `#[cfg(test)]`
-/// report shim, so it is not compiled into the product binary.
-#[cfg(test)]
-fn reload_report_with_approval(
-    snapshot: &WorkspaceProfileSnapshot,
-    current_provider: Option<&str>,
-    current_model: Option<&str>,
-    current_credential_raw: Option<&str>,
-    current_endpoint: Option<&str>,
-    current_protocol: &str,
-    approval: Option<&str>,
-) -> (String, Option<ReloadedConfig>) {
-    let approved = approve_workspace_profile(snapshot, approval);
-    reload_report_from_load(
-        &approved,
-        current_provider,
-        current_model,
-        current_credential_raw,
-        current_endpoint,
-        current_protocol,
-    )
-}
-
-pub(super) fn reload_report_from_load(
+/// The pure reload report over one user-configuration read and one workspace
+/// profile observation.
+pub(super) fn reload_report_from(
+    config: &UserConfig,
     loaded_profile: &WorkspaceProfileLoad,
     current_provider: Option<&str>,
     current_model: Option<&str>,
@@ -767,125 +646,109 @@ pub(super) fn reload_report_from_load(
     current_endpoint: Option<&str>,
     current_protocol: &str,
 ) -> (String, Option<ReloadedConfig>) {
-    match loaded_profile {
-        WorkspaceProfileLoad::Invalid { diagnostic } => (
+    if let WorkspaceProfileLoad::Invalid { diagnostic } = loaded_profile {
+        return (
             format!(
                 "reload not applied: {}\n",
                 safe_profile_diagnostic(diagnostic)
             ),
             None,
-        ),
-        WorkspaceProfileLoad::Absent => {
-            let fresh = recompose_provider_snapshot_from_load(loaded_profile);
-            let want_provider = fresh.provider.as_deref();
-            let want_model = fresh.model.as_deref();
-            let want_endpoint = fresh.endpoint.as_deref();
-            let provider_unchanged =
-                want_provider == current_provider.filter(|s| !s.is_empty());
-            let model_unchanged =
-                want_model == current_model.filter(|s| !s.is_empty());
-            let endpoint_unchanged =
-                want_endpoint == current_endpoint.filter(|s| !s.is_empty());
-            if provider_unchanged && model_unchanged && endpoint_unchanged {
-                ("reload: no profile configured — startup would use the deterministic fake on pure Host policy; live session already there, nothing would change\n"
-                    .to_owned(), reloaded_config(&fresh))
-            } else {
-                ("reload: no profile configured — startup would use the deterministic fake on pure Host policy; live session differs, restart to converge\n"
-                    .to_owned(), reloaded_config(&fresh))
-            }
+        );
+    }
+    let fresh = recompose_provider_snapshot(config);
+    if !fresh.applied {
+        let want_provider = fresh.provider.as_deref();
+        let want_model = fresh.model.as_deref();
+        let want_endpoint = fresh.endpoint.as_deref();
+        let provider_unchanged =
+            want_provider == current_provider.filter(|s| !s.is_empty());
+        let model_unchanged =
+            want_model == current_model.filter(|s| !s.is_empty());
+        let endpoint_unchanged =
+            want_endpoint == current_endpoint.filter(|s| !s.is_empty());
+        if provider_unchanged && model_unchanged && endpoint_unchanged {
+            ("reload: no provider route configured — startup would use the deterministic fake on pure Host policy; live session already there, nothing would change\n"
+                .to_owned(), reloaded_config(&fresh))
+        } else {
+            ("reload: no provider route configured — startup would use the deterministic fake on pure Host policy; live session differs, restart to converge\n"
+                .to_owned(), reloaded_config(&fresh))
         }
-        WorkspaceProfileLoad::Record(_) => {
-            let fresh = recompose_provider_snapshot_from_load(loaded_profile);
-            let mut parts: Vec<String> = Vec::new();
-            // Non-live profile state is compared against the applied session
-            // snapshot by `Session::reload`; this pure report function must not
-            // infer a transition merely because the new record contains keys.
-            if let Some(diagnostic) = fresh.diagnostic.as_deref() {
-                return (
-                    format!(
-                        "reload not applied: {}\n",
-                        safe_profile_diagnostic(diagnostic)
-                    ),
-                    None,
-                );
-            }
-            let incoming_credential = fresh.credential_raw.as_deref();
-            let redact_both = |value: Option<&str>| {
-                let first =
-                    display_field_redacted(value, current_credential_raw);
-                display_field_redacted(Some(&first), incoming_credential)
-            };
-            let redact_endpoint_both = |value: Option<&str>| {
-                let first =
-                    display_endpoint_redacted(value, current_credential_raw);
-                display_endpoint_redacted(Some(&first), incoming_credential)
-            };
-            let want_provider = fresh.provider.as_deref();
-            let current_provider = current_provider.filter(|s| !s.is_empty());
-            if want_provider == current_provider {
-                parts.push("provider unchanged".to_owned());
-            } else {
-                parts.push(format!(
-                    "provider {} -> {} (restart to converge)",
-                    redact_both(current_provider),
-                    redact_both(want_provider)
-                ));
-            }
-            let want_model = fresh.model.as_deref();
-            let current_model = current_model.filter(|s| !s.is_empty());
-            if want_model == current_model {
-                parts.push("model unchanged".to_owned());
-            } else {
-                parts.push(format!(
-                    "model {} -> {}",
-                    redact_both(current_model),
-                    redact_both(want_model)
-                ));
-            }
-            let credential_same =
-                fresh.credential_raw.as_deref() == current_credential_raw;
-            if credential_same {
-                parts.push("credential unchanged".to_owned());
-            } else {
-                let want_cred =
-                    redacted_credential_token(fresh.credential_raw.as_deref());
-                let current_cred =
-                    redacted_credential_token(current_credential_raw);
-                parts
-                    .push(format!("credential {current_cred} -> {want_cred}"));
-            }
-            let want_endpoint = fresh.endpoint.as_deref();
-            let current_endpoint = current_endpoint.filter(|s| !s.is_empty());
-            if want_endpoint == current_endpoint {
-                parts.push("endpoint unchanged".to_owned());
-            } else if want_endpoint.is_none() || current_endpoint.is_none() {
-                parts.push(format!(
-                    "endpoint {} -> {}",
-                    redact_endpoint_both(current_endpoint),
-                    redact_endpoint_both(want_endpoint)
-                ));
-            } else {
-                parts.push("endpoint changed".to_owned());
-            }
-            if fresh.protocol == current_protocol {
-                parts.push("protocol unchanged".to_owned());
-            } else {
-                parts.push(format!(
-                    "protocol {current_protocol} -> {}",
-                    fresh.protocol
-                ));
-            }
-            if parts.iter().all(|p| p.ends_with("unchanged")) {
-                (
-                    format!("reload: {}\n", parts.join("; ")),
-                    reloaded_config(&fresh),
-                )
-            } else {
-                (
-                    format!("reload would change: {}\n", parts.join("; ")),
-                    reloaded_config(&fresh),
-                )
-            }
+    } else {
+        let mut parts: Vec<String> = Vec::new();
+        let incoming_credential = fresh.credential_raw.as_deref();
+        let redact_both = |value: Option<&str>| {
+            let first = display_field_redacted(value, current_credential_raw);
+            display_field_redacted(Some(&first), incoming_credential)
+        };
+        let redact_endpoint_both = |value: Option<&str>| {
+            let first =
+                display_endpoint_redacted(value, current_credential_raw);
+            display_endpoint_redacted(Some(&first), incoming_credential)
+        };
+        let want_provider = fresh.provider.as_deref();
+        let current_provider = current_provider.filter(|s| !s.is_empty());
+        if want_provider == current_provider {
+            parts.push("provider unchanged".to_owned());
+        } else {
+            parts.push(format!(
+                "provider {} -> {} (restart to converge)",
+                redact_both(current_provider),
+                redact_both(want_provider)
+            ));
+        }
+        let want_model = fresh.model.as_deref();
+        let current_model = current_model.filter(|s| !s.is_empty());
+        if want_model == current_model {
+            parts.push("model unchanged".to_owned());
+        } else {
+            parts.push(format!(
+                "model {} -> {}",
+                redact_both(current_model),
+                redact_both(want_model)
+            ));
+        }
+        let credential_same =
+            fresh.credential_raw.as_deref() == current_credential_raw;
+        if credential_same {
+            parts.push("credential unchanged".to_owned());
+        } else {
+            let want_cred =
+                redacted_credential_token(fresh.credential_raw.as_deref());
+            let current_cred =
+                redacted_credential_token(current_credential_raw);
+            parts.push(format!("credential {current_cred} -> {want_cred}"));
+        }
+        let want_endpoint = fresh.endpoint.as_deref();
+        let current_endpoint = current_endpoint.filter(|s| !s.is_empty());
+        if want_endpoint == current_endpoint {
+            parts.push("endpoint unchanged".to_owned());
+        } else if want_endpoint.is_none() || current_endpoint.is_none() {
+            parts.push(format!(
+                "endpoint {} -> {}",
+                redact_endpoint_both(current_endpoint),
+                redact_endpoint_both(want_endpoint)
+            ));
+        } else {
+            parts.push("endpoint changed".to_owned());
+        }
+        if fresh.protocol == current_protocol {
+            parts.push("protocol unchanged".to_owned());
+        } else {
+            parts.push(format!(
+                "protocol {current_protocol} -> {}",
+                fresh.protocol
+            ));
+        }
+        if parts.iter().all(|p| p.ends_with("unchanged")) {
+            (
+                format!("reload: {}\n", parts.join("; ")),
+                reloaded_config(&fresh),
+            )
+        } else {
+            (
+                format!("reload would change: {}\n", parts.join("; ")),
+                reloaded_config(&fresh),
+            )
         }
     }
 }

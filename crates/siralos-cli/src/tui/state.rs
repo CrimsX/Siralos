@@ -4,9 +4,9 @@
 use super::{
     ApprovalModal, MAX_INPUT_BYTES, MAX_REASONING_BUFFER_BYTES,
     MAX_STREAM_BYTES, MAX_TRANSCRIPT_LINE_BYTES, MAX_TRANSCRIPT_LINES,
-    ModelPicker, ProviderAddForm, ProviderEntry, ProviderPicker,
-    REASONING_BYTES, REASONING_ROWS, SIRALOS_BANNER, SIRALOS_GREETING,
-    SessionMetrics, THINKING_TAIL_CHARS, WorkspaceProfileWriteToken,
+    ModelPicker, ObservedWriteToken, ProviderAddForm, ProviderEntry,
+    ProviderPicker, REASONING_BYTES, REASONING_ROWS, SIRALOS_BANNER,
+    SIRALOS_GREETING, SessionMetrics, THINKING_TAIL_CHARS,
     safe_form_message_for_credential,
 };
 
@@ -73,14 +73,14 @@ pub enum PendingApproval {
     /// token is `None` when no profile existed to observe.
     ProviderRemovalArmed {
         /// Staged revision, if one was observable.
-        token: Option<WorkspaceProfileWriteToken>,
+        token: Option<ObservedWriteToken>,
     },
     /// Provider-removal y/N modal open with its staged revision.
     ProviderRemovalConfirm {
         /// The open y/N modal.
         modal: ApprovalModal,
         /// Staged revision, if one was observable.
-        token: Option<WorkspaceProfileWriteToken>,
+        token: Option<ObservedWriteToken>,
     },
     /// Checkpoint-undo y/N modal open with its addressed record.
     /// The verdict executes the restore behind the recorded
@@ -910,7 +910,8 @@ pub fn open_provider_picker(
 }
 
 /// Open the provider-removal confirmation (y/N modal over the shared
-/// approval gate): `y` removes the `[profile]` section, `n`/`Esc` cancels.
+/// approval gate): `y` removes the `provider` section of the trusted user
+/// configuration, `n`/`Esc` cancels.
 /// Static host strings (sanitizer-clean); the decision resolves in the
 /// interactive loop through the single removal outcome.
 pub fn open_provider_remove_confirm(state: &mut TuiState) {
@@ -923,8 +924,8 @@ pub fn open_provider_remove_confirm(state: &mut TuiState) {
     };
     state.pending_approval = Some(PendingApproval::ProviderRemovalConfirm {
         modal: ApprovalModal::new(vec![
-            "Remove the configured provider from siralos.toml?".to_owned(),
-            "This deletes the [profile] section. Restart the session to apply."
+            "Remove the configured provider from ~/.siralos/config.json?".to_owned(),
+            "This deletes the provider section of the trusted user configuration. Restart the session to apply."
                 .to_owned(),
         ]),
         token,

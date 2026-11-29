@@ -12,6 +12,7 @@ use std::path::Path;
 
 use std::collections::{BTreeMap, VecDeque};
 
+use siralos_adapters::atomic::ObservedWriteToken;
 use siralos_adapters::build_identity::verify_build_identity;
 use siralos_adapters::lockfile::{LockVerification, verify_workspace_lock};
 use siralos_adapters::module::{
@@ -20,10 +21,10 @@ use siralos_adapters::module::{
     resolve_module_declaration,
 };
 use siralos_adapters::profile_config::{
-    WorkspaceProfileLoad, WorkspaceProfileSnapshot,
-    WorkspaceProfileWriteToken, load_workspace_profile_snapshot,
-    load_workspace_profile_write_token,
+    WorkspaceProfileLoad, load_workspace_profile,
+    load_workspace_profile_snapshot,
 };
+
 use siralos_adapters::provider::{
     HostCredential, HostProvider, replay::RecordedReplayProvider,
 };
@@ -33,9 +34,6 @@ use siralos_adapters::replay_store::{
 use siralos_adapters::tool::{
     BashTool, EditTool, ReadTool, WorkspaceListTool, WorkspaceSearchTool,
     WriteTool,
-};
-use siralos_adapters::workspace::fs::{
-    BoundedFileRead, read_complete_file_bounded,
 };
 use siralos_adapters::workspace::root::{
     WorkspaceRootError, resolve_workspace_root,
@@ -144,14 +142,13 @@ pub(crate) use commands::{
 #[cfg(test)]
 use config::ReloadedConfig;
 use config::apply_reloaded_config;
-use config::approve_workspace_profile;
 use config::declare_and_compose_profile;
 use config::effective_profile_protocol;
 use config::non_live_state_digest;
-use config::reload_authority_is_revalidated;
+use config::reload_config_is_revalidated;
 #[cfg(test)]
 use config::reload_report;
-use config::reload_report_from_load;
+use config::reload_report_from;
 use config::session_host_rules;
 use display::ModelListingGate;
 use display::display_endpoint_redacted;
@@ -199,16 +196,17 @@ pub use permissions::{
 };
 use profile::apply_model_switch;
 pub(crate) use profile::effective_profile_identity;
+use profile::observe_config_for_write;
 pub use profile::persist_switched_model;
 pub use profile::persist_switched_model_at;
-use profile::read_profile_bytes_bounded;
-pub use profile::remove_profile_config;
-pub use profile::remove_profile_config_at;
+pub use profile::remove_provider_config;
+pub use profile::remove_provider_config_at;
 #[cfg(test)]
 use profile::unique_scratch_name;
 use profile::verify_session_lock;
-pub use profile::write_profile_config;
-pub use profile::write_profile_config_at;
+pub use profile::write_provider_config;
+pub use profile::write_provider_config_at;
+pub use profile::{ConfigWriteError, ConfigWriteErrorKind};
 pub(crate) use session::compose_session;
 pub(crate) use session::compose_session_with_scope;
 #[cfg(test)]
@@ -224,7 +222,7 @@ pub use stdio::run_interactive_stdio;
 /// this command reuses the scoped startup's effective profile and validated
 /// module record. The workspace root is the current directory.
 #[cfg(windows)]
-pub fn run_profile_lock() -> Result<(), String> {
+pub fn run_lock() -> Result<(), String> {
     let current =
         std::env::current_dir().map_err(|error| error.to_string())?;
     let root =
@@ -286,30 +284,6 @@ use worker::pump_worker;
 use worker::relay_suspended_turn;
 use worker::spawn_tui_worker;
 use worker::switch_model_via_worker;
-
-/// Compute the canonical `[profile]` approval digest for a workspace.
-///
-/// This is the read-only companion to the startup approval gate: it parses
-/// the workspace profile with the same parser and returns the digest over the
-/// authority-bearing profile semantics. It never composes a session, starts a
-/// provider, applies modules, or mutates the workspace. The error strings are
-/// the parser's bounded diagnostics (no absolute path, credential, or raw TOML).
-pub fn profile_approval_digest_for_workspace(
-    workspace_root: &Path,
-) -> Result<String, String> {
-    let snapshot = load_workspace_profile_snapshot(workspace_root);
-    match snapshot.load() {
-        WorkspaceProfileLoad::Record(record) => {
-            Ok(siralos_core::composition::profile_approval_digest(record))
-        }
-        WorkspaceProfileLoad::Absent => {
-            Err("no workspace profile is declared".to_owned())
-        }
-        WorkspaceProfileLoad::Invalid { diagnostic } => {
-            Err(safe_profile_diagnostic(diagnostic))
-        }
-    }
-}
 
 #[cfg(test)]
 mod tests;

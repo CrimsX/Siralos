@@ -124,6 +124,57 @@
         },
         "required": ["kind"]
       }
+    },
+    "provider": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Trusted provider route (ADR 0045 S3.1). A workspace can no longer express a provider, model, credential, endpoint, protocol or replay flag; these are machine-local trusted settings. Every value is validated by the same core rules the retired profile fields used, and a route that sets both recordReplay and replay is refused whole.",
+      "properties": {
+        "provider": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-z0-9_-]+$",
+          "description": "Provider id, [a-z0-9_-]{1,64}."
+        },
+        "model": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "pattern": "^[a-zA-Z0-9._/:@-]+$",
+          "description": "Model id: 1-256 bytes from [a-zA-Z0-9._/:@-]."
+        },
+        "credential": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096,
+          "description": "env:NAME, key:VALUE, or a bare legacy env name. Never rendered: every diagnostic and Debug projection prints [REDACTED]."
+        },
+        "endpoint": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096,
+          "description": "Bounded HTTP(S) endpoint with an authority and no userinfo, fragment, or controls."
+        },
+        "protocol": {
+          "type": "string",
+          "enum": ["openai-completions", "openai-responses", "anthropic-messages"],
+          "description": "Wire protocol that selects the provider's POST path. Defaults to openai-completions."
+        },
+        "modelDisplayName": {
+          "type": "string",
+          "maxLength": 256,
+          "description": "Bounded printable display name shown instead of the raw model id."
+        },
+        "recordReplay": {
+          "type": "boolean",
+          "description": "Record provider traffic to the workspace replay store. Mutually exclusive with replay."
+        },
+        "replay": {
+          "type": "boolean",
+          "description": "Replay the workspace store instead of a live provider. Mutually exclusive with recordReplay."
+        }
+      }
     }
   }
 }

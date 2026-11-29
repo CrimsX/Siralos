@@ -29,7 +29,7 @@ pub(super) enum SlashCommand<'a> {
     ProviderRemove,
     /// `/model` with optional model id (`None` = bare command).
     /// Bare `/model` shows the applied model (U7); `/model <id>` switches
-    /// the live session model and persists it to the workspace `[profile]`.
+    /// the live session model and persists it to the trusted user configuration.
     Model(Option<&'a str>),
     /// `/models` — list provider models (I6, blocking GET).
     Models,

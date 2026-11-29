@@ -10,7 +10,7 @@ import { basename, dirname, isAbsolute, resolve } from "node:path";
 import { canonicalizeJson, sha256Hex } from "./canonical.mjs";
 
 export const CORPUS_SCHEMA_VERSION = 3;
-export const CORPUS_VERSION = 98;
+export const CORPUS_VERSION = 99;
 export const ALLOWED_SUBJECTS = new Set([
   "state-dir",
   "version-identity",
@@ -601,6 +601,9 @@ function validateUserConfigInput(input, label) {
     "missing",
     "invalid-reference-path",
     "invalid-repository",
+    // S3.1: the retired workspace approval key is refused as an unknown
+    // section, and the full matrix gains the provider projection.
+    "retired-profile-approval",
   ]);
   for (const [index, entry] of input.cases.entries()) {
     const caseLabel = `${label}.input.cases[${index}]`;

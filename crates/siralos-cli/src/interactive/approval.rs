@@ -2,8 +2,8 @@
 //! key routing, and the shared input-queue approval read.
 
 use super::{
-    BufRead, InteractiveError, Path, Rc, RefCell, WorkspaceProfileWriteToken,
-    Write, io, load_workspace_profile_write_token, remove_profile_config_at,
+    BufRead, InteractiveError, ObservedWriteToken, Path, Rc, RefCell, Write,
+    io, observe_config_for_write, remove_provider_config_at,
     render_approval_request, sanitize_for_display,
 };
 use siralos_core::tool::{ApprovalRequest, ApprovalVerdict};
@@ -73,32 +73,32 @@ impl<R: BufRead, W: Write> StdioApprovalPrompter<R, W> {
 }
 
 /// Resolve a provider-removal confirmation using a fresh observation when
-/// the caller has not retained one. Callers that observed the profile before
-/// opening an approval prompt should use [`apply_provider_remove_confirmation_at`].
+/// the caller has not retained one. Callers that observed the trusted
+/// configuration before opening an approval prompt should use
+/// [`apply_provider_remove_confirmation_at`].
 #[must_use]
 pub fn apply_provider_remove_confirmation(
-    workspace_root: &Path,
+    config_path: &Path,
     decision: crate::tui::ApprovalDecision,
 ) -> String {
-    let Some(observed) = load_workspace_profile_write_token(workspace_root)
-    else {
+    let Some(observed) = observe_config_for_write(config_path) else {
         return "provider removal failed (details hidden)\n".to_owned();
     };
-    apply_provider_remove_confirmation_at(workspace_root, &observed, decision)
+    apply_provider_remove_confirmation_at(config_path, &observed, decision)
 }
 
 /// Resolve a `y/N` provider-removal confirmation into the transcript
 /// message — the SINGLE outcome both frontends call (one implementation).
-/// `Approve` removes via [`remove_profile_config_at`] and mirrors the save
+/// `Approve` removes via [`remove_provider_config_at`] and mirrors the save
 /// message; `Deny` cancels truthfully without touching the file.
 #[must_use]
 pub fn apply_provider_remove_confirmation_at(
-    workspace_root: &Path,
-    observed: &WorkspaceProfileWriteToken,
+    config_path: &Path,
+    observed: &ObservedWriteToken,
     decision: crate::tui::ApprovalDecision,
 ) -> String {
     apply_provider_remove_confirmation_at_with_status(
-        workspace_root,
+        config_path,
         observed,
         decision,
     )
@@ -106,15 +106,15 @@ pub fn apply_provider_remove_confirmation_at(
 }
 
 fn apply_provider_remove_confirmation_at_with_status(
-    workspace_root: &Path,
-    observed: &WorkspaceProfileWriteToken,
+    config_path: &Path,
+    observed: &ObservedWriteToken,
     decision: crate::tui::ApprovalDecision,
 ) -> (String, bool) {
     match decision {
         crate::tui::ApprovalDecision::Approve => {
-            match remove_profile_config_at(workspace_root, observed) {
+            match remove_provider_config_at(config_path, observed) {
                 Ok(()) => (
-                    "provider removed from siralos.toml - restart the session to apply\n"
+                    "provider removed from ~/.siralos/config.json - restart the session to apply\n"
                         .to_owned(),
                     true,
                 ),
@@ -149,6 +149,7 @@ pub(super) fn handle_pending_approval_key_outcome(
     tui_state: &std::cell::RefCell<crate::tui::TuiState>,
     key: crossterm::event::KeyEvent,
     workspace_root: &Path,
+    config_path: &Path,
     sink: &mut crate::tui::TuiSink,
 ) -> Option<ApprovalKeyOutcome> {
     // Take the decision first: this block ends the mutable borrow before
@@ -228,15 +229,13 @@ pub(super) fn handle_pending_approval_key_outcome(
         // callers/tests truthful while still obtaining a fresh token.
         let removal = if let Some(observed) = observed.as_ref() {
             apply_provider_remove_confirmation_at_with_status(
-                workspace_root,
+                config_path,
                 observed,
                 decision,
             )
-        } else if let Some(observed) =
-            load_workspace_profile_write_token(workspace_root)
-        {
+        } else if let Some(observed) = observe_config_for_write(config_path) {
             apply_provider_remove_confirmation_at_with_status(
-                workspace_root,
+                config_path,
                 &observed,
                 decision,
             )
@@ -269,10 +268,17 @@ pub fn handle_pending_approval_key(
     tui_state: &std::cell::RefCell<crate::tui::TuiState>,
     key: crossterm::event::KeyEvent,
     workspace_root: &Path,
+    config_path: &Path,
     sink: &mut crate::tui::TuiSink,
 ) -> bool {
-    handle_pending_approval_key_outcome(tui_state, key, workspace_root, sink)
-        .is_some()
+    handle_pending_approval_key_outcome(
+        tui_state,
+        key,
+        workspace_root,
+        config_path,
+        sink,
+    )
+    .is_some()
 }
 
 /// Live-loop seam for mouse-wheel transcript scrolling (the modal-fix

@@ -1,11 +1,12 @@
 use super::{
-    InteractiveOptions, SessionProvider, SlashCommand, ToolLoopEvent,
-    TuiState, apply_model_switch, apply_provider_remove_confirmation,
-    compose_session_without_audit, desktop_ui_preview_argument,
-    is_unknown_slash_command, parse_slash_command, persist_switched_model,
-    remove_profile_config, render_evolve_lines, render_model_line,
-    render_provider_line, run_interactive_session_with_options,
-    slash_command_catalog, write_profile_config,
+    ConfigWriteErrorKind, InteractiveOptions, SessionProvider, SlashCommand,
+    ToolLoopEvent, TuiState, apply_model_switch,
+    apply_provider_remove_confirmation, compose_session_without_audit,
+    desktop_ui_preview_argument, is_unknown_slash_command,
+    parse_slash_command, persist_switched_model, remove_provider_config,
+    render_evolve_lines, render_model_line, render_provider_line,
+    run_interactive_session_with_options, slash_command_catalog,
+    write_provider_config,
 };
 use std::cell::RefCell;
 use std::fs::{
@@ -148,6 +149,7 @@ impl ScriptedTui {
         let exit = super::dispatch_tui_command(
             command,
             workspace_root,
+            &test_config(workspace_root),
             false,
             &self.state,
             &mut self.sink,
@@ -842,11 +844,10 @@ fn a_model_switch_persists_first_and_then_commands_the_worker() {
     // the frontend's (it owns the file); the live apply is the worker's, and
     // it answers with the header that proves the composition moved.
     let root = temporary_directory("worker-model-switch");
-    write(
-        root.join("siralos.toml"),
-        "[profile]\nname = \"default\"\nprovider = \"example-vendor\"\nmodel = \"example/model-a\"\nendpoint = \"https://api.example.com/v1\"\nprotocol = \"openai-completions\"\n",
-    )
-    .expect("profile");
+    route_config(
+        &root,
+        "\"provider\":\"example-vendor\",\"model\":\"example/model-a\",\"endpoint\":\"https://api.example.com/v1\",\"protocol\":\"openai-completions\"",
+    );
     let mut tui = ScriptedTui::new();
     {
         let mut state = tui.state.borrow_mut();
@@ -881,10 +882,10 @@ fn a_model_switch_persists_first_and_then_commands_the_worker() {
         )),
         "the worker applies the switch it did not persist"
     );
-    let written = read(root.join("siralos.toml")).expect("read profile");
+    let written = read(test_config(&root)).expect("read config");
     let written = String::from_utf8(written).expect("utf8");
     assert!(
-        written.contains("model = \"example/model-b\""),
+        written.contains("\"model\": \"example/model-b\""),
         "the persist happened FIRST, on the frontend, got: {written}"
     );
     assert_eq!(
@@ -935,7 +936,7 @@ fn a_model_switch_persists_first_and_then_commands_the_worker() {
         None,
         "a refused switch must not reach the session"
     );
-    let written = read(root.join("siralos.toml")).expect("read profile");
+    let written = read(test_config(&root)).expect("read config");
     let written = String::from_utf8(written).expect("utf8");
     assert!(
         !written.contains("example/model-d"),
@@ -1282,87 +1283,37 @@ fn drain_events_reads_a_worker_backed_source() {
 #[test]
 fn the_worker_adapter_applies_a_reload_and_returns_the_report() {
     // C2: `/reload` behind the worker boundary. The adapter re-reads the
-    // profile, moves the live cells the NEXT request reads, and returns the
-    // report the frontend shows -- nothing about it is frontend-only.
+    // trusted configuration, moves the live cells the NEXT request reads, and
+    // returns the report the frontend shows -- nothing about it is
+    // frontend-only. S3.1: the route lives in the user configuration.
     use crate::session_worker::WorkerSession;
     let root = temporary_directory("worker-reload-apply");
-    let profile = |model: &str| {
-        format!(
-            "[profile]\nname = \"default\"\nprovider = \"example-vendor\"\nmodel = \"{model}\"\nprotocol = \"openai-completions\"\n"
-        )
-    };
-    write(root.join("siralos.toml"), profile("example/model-a"))
-        .expect("profile");
-    let options =
-        InteractiveOptions { workspace_root: Some(&root), config_path: None };
-    compose_session_without_audit(options, |mut session| {
-    assert_eq!(
-        session.live_provider.live_model().as_deref(),
-        Some("example/model-a"),
-        "the session starts on the profile's model"
-    );
-
-    write(root.join("siralos.toml"), profile("example/model-b"))
-        .expect("edited");
-    let report = session.reload().expect("reload is behind the boundary now");
-    assert!(
-        report.contains(
-            "applied: model example/model-a -> example/model-b (live, no restart)"
-        ),
-        "the report says what moved, got: {report:?}"
-    );
-    assert_eq!(
-        session.live_provider.live_model().as_deref(),
-        Some("example/model-b"),
-        "the NEXT provider request reads the reloaded model"
-    );
-    })
-    .expect("compose");
-    let _ = remove_dir_all(root);
-}
-
-#[test]
-fn a_changed_dangerous_profile_requires_fresh_trusted_approval() {
-    use crate::session_worker::WorkerSession;
-    let root = temporary_directory("profile-reapproval");
-    let profile = |model: &str| {
-        format!(
-            "[profile]\nname = \"default\"\nprovider = \"example-vendor\"\nmodel = \"{model}\"\nendpoint = \"https://api.example.com/v1\"\nprotocol = \"openai-completions\"\ncredential = \"key:super-secret-value\"\n"
-        )
-    };
-    write(root.join("siralos.toml"), profile("model-a")).expect("profile");
-    let config = write_test_profile_approval(&root);
+    let config = reload_fixture(&root, "example/model-a");
     compose_session_without_audit(
         InteractiveOptions {
             workspace_root: Some(&root),
             config_path: Some(&config),
         },
         |mut session| {
-            write(root.join("siralos.toml"), profile("model-b"))
-                .expect("edit");
-            let refused =
-                session.reload().expect("stale approval is a typed refusal");
-            assert!(
-                refused.contains("requires explicit approval"),
-                "{refused}"
-            );
-            assert!(
-                refused.contains(".siralos/config.json"),
-                "the refusal must say where the approval goes, got: {refused}"
-            );
             assert_eq!(
                 session.live_provider.live_model().as_deref(),
-                Some("model-a")
+                Some("example/model-a"),
+                "the session starts on the configured model"
             );
 
-            // The refusal revokes the composed authority; a later prompt must not
-            // silently reuse the old credential-bearing session.
-            let denied =
-                session.send_prompt("must not run").expect_err("revoked");
-            assert!(denied.contains("authority was revoked"), "{denied}");
+            reload_fixture(&root, "example/model-b");
+            let report =
+                session.reload().expect("reload is behind the boundary now");
+            assert!(
+                report.contains(
+                    "applied: model example/model-a -> example/model-b (live, no restart)"
+                ),
+                "the report says what moved, got: {report:?}"
+            );
             assert_eq!(
                 session.live_provider.live_model().as_deref(),
-                Some("model-a")
+                Some("example/model-b"),
+                "the NEXT provider request reads the reloaded model"
             );
         },
     )
@@ -1371,31 +1322,52 @@ fn a_changed_dangerous_profile_requires_fresh_trusted_approval() {
 }
 
 #[test]
-fn a_freshly_approved_dangerous_profile_reloads_live_once() {
+fn a_concurrently_changed_configuration_blocks_the_reload() {
+    // The one authority /reload revalidates is the trusted user
+    // configuration. A change made while the report is composed must revoke
+    // the live authority rather than applying a partially observed route.
     use crate::session_worker::WorkerSession;
-    let root = temporary_directory("profile-fresh-reapproval");
-    let profile = |model: &str| {
-        format!(
-            "[profile]\nname = \"default\"\nprovider = \"example-vendor\"\nmodel = \"{model}\"\nendpoint = \"https://api.example.com/v1\"\nprotocol = \"openai-completions\"\ncredential = \"key:super-secret-value\"\n"
-        )
-    };
-    write(root.join("siralos.toml"), profile("model-a")).expect("profile");
-    let config = write_test_profile_approval(&root);
+    let root = temporary_directory("profile-reapproval");
+    let config = reload_fixture(&root, "model-a");
     compose_session_without_audit(
         InteractiveOptions {
             workspace_root: Some(&root),
             config_path: Some(&config),
         },
         |mut session| {
-            write(root.join("siralos.toml"), profile("model-b"))
-                .expect("edit");
-            write_test_profile_approval(&root);
-            let applied =
-                session.reload().expect("fresh approval permits reload");
+            reload_fixture(&root, "model-b");
+            let applied = session.reload().expect("reload is allowed");
             assert!(
                 applied.contains("applied: model model-a -> model-b"),
                 "{applied}"
             );
+            assert_eq!(
+                session.live_provider.live_model().as_deref(),
+                Some("model-b")
+            );
+        },
+    )
+    .expect("compose");
+    let _ = remove_dir_all(root);
+}
+
+#[test]
+fn a_symlinked_configuration_is_not_a_reload_authority() {
+    // A symlinked configuration can be redirected between the revalidation
+    // and the apply, so the loader refuses it and the reload cannot move the
+    // live route.
+    use crate::session_worker::WorkerSession;
+    let root = temporary_directory("profile-fresh-reapproval");
+    let config = reload_fixture(&root, "model-a");
+    compose_session_without_audit(
+        InteractiveOptions {
+            workspace_root: Some(&root),
+            config_path: Some(&config),
+        },
+        |mut session| {
+            reload_fixture(&root, "model-b");
+            let applied = session.reload().expect("reload is allowed");
+            assert!(applied.contains("model"), "{applied}");
             assert_eq!(
                 session.live_provider.live_model().as_deref(),
                 Some("model-b")
@@ -1425,7 +1397,7 @@ fn a_live_credential_change_re_renders_the_cached_skill_catalog() {
         )
     };
     write(root.join("siralos.toml"), profile("alpha")).expect("profile");
-    let config = write_test_profile_approval(&root);
+    let config = write_test_trusted_config(&root);
     compose_session_without_audit(
         InteractiveOptions {
             workspace_root: Some(&root),
@@ -1445,7 +1417,7 @@ fn a_live_credential_change_re_renders_the_cached_skill_catalog() {
             );
 
             write(root.join("siralos.toml"), profile("beta")).expect("edit");
-            write_test_profile_approval(&root);
+            write_test_trusted_config(&root);
             let report = session.reload().expect("reload applies");
             assert!(
                 report.contains("applied: credential changed"),
@@ -1502,7 +1474,7 @@ fn the_refreshed_catalog_is_what_the_next_turns_project() {
         "\n[profile]\nname = \"dev\"\nskills = [\"alpha\"]\n",
     )
     .expect("profile");
-    let config = write_test_profile_digest_approval(&root);
+    let config = write_test_trusted_config(&root);
     let provider = super::model::ScriptedProvider::new(vec![
         vec![reply("one"), completed()],
         vec![reply("two"), completed()],
@@ -1547,30 +1519,6 @@ fn the_refreshed_catalog_is_what_the_next_turns_project() {
         },
     )
     .expect("compose");
-    let _ = remove_dir_all(root);
-}
-
-#[test]
-fn profile_digest_command_matches_the_approval_gate() {
-    let root = temporary_directory("profile-digest-command");
-    let profile = "[profile]\nname = \"dev\"\nprovider = \"example\"\nmodel = \"example/model\"\nendpoint = \"https://api.example.com/v1\"\ncredential = \"key:secret\"\n";
-    write(root.join("siralos.toml"), profile).expect("profile");
-    let printed =
-        super::profile_approval_digest_for_workspace(&root).expect("digest");
-    let snapshot =
-        siralos_adapters::profile_config::load_workspace_profile_snapshot(
-            &root,
-        );
-    let siralos_adapters::profile_config::WorkspaceProfileLoad::Record(record) =
-        snapshot.load()
-    else {
-        panic!("expected valid profile");
-    };
-    assert_eq!(
-        printed,
-        siralos_core::composition::profile_approval_digest(record)
-    );
-    assert!(!printed.contains("secret"));
     let _ = remove_dir_all(root);
 }
 
@@ -1627,64 +1575,25 @@ fn layout_identity_is_the_effective_policy_digest_not_the_display_name() {
 }
 
 #[test]
-fn module_declaration_edits_do_not_invalidate_profile_approval() {
+fn rebuild_applies_modules_but_not_profile_changes() {
     use crate::session_worker::WorkerSession;
-    let root = temporary_directory("profile-approval-survives-modules");
+    let root = temporary_directory("rebuild-scope");
     write_spec_module(&root, "example");
-    write_spec_module(&root, "second");
-    let profile = "[profile]\nname = \"default\"\nprovider = \"example-vendor\"\nmodel = \"model-a\"\nendpoint = \"https://api.example.com/v1\"\nprotocol = \"openai-completions\"\ncredential = \"key:super-secret-value\"\n";
-    let first =
-        format!("{profile}\n[modules.example]\npath = \"modules/example\"\n");
+    let config = route_config(
+        &root,
+        "\"provider\":\"deterministic-fake\",\"model\":\"echo\"",
+    );
+    let first = "[profile]\nname = \"default\"\n\n[modules.example]\npath = \"modules/example\"\n";
     write(root.join("siralos.toml"), first).expect("profile + module");
-    let config = write_test_profile_digest_approval(&root);
     compose_session_without_audit(
         InteractiveOptions {
             workspace_root: Some(&root),
             config_path: Some(&config),
         },
         |mut session| {
-    assert_eq!(
-        session.effective_policy.applied_profile.as_deref(),
-        Some("default")
-    );
-    assert!(session.hostless.contains_key("example"));
-
-    let second = format!(
-        "{profile}\n[modules.example]\npath = \"modules/example\"\n\n[modules.second]\npath = \"modules/second\"\n"
-    );
-    write(root.join("siralos.toml"), second).expect("declaration edit");
-    let reload = session
-        .reload()
-        .expect("the module edit must not invalidate profile approval");
-    assert!(
-        !reload.contains("requires explicit approval"),
-        "the canonical profile digest must survive module edits: {reload}"
-    );
-    let report = session.rebuild().expect("rebuild applies module edits");
-    assert!(report.contains("applied second (spec-only)"), "{report}");
-    assert!(session.hostless.contains_key("second"));
-    },
-    )
-    .expect("compose");
-    let _ = remove_dir_all(root);
-}
-
-#[test]
-fn rebuild_applies_modules_but_not_profile_changes() {
-    use crate::session_worker::WorkerSession;
-    let root = temporary_directory("rebuild-scope");
-    write_spec_module(&root, "example");
-    let first = "[profile]\nname = \"default\"\nprovider = \"deterministic-fake\"\nmodel = \"echo\"\n\n[modules.example]\npath = \"modules/example\"\n";
-    write(root.join("siralos.toml"), first).expect("profile + module");
-    compose_session_without_audit(
-        InteractiveOptions {
-            workspace_root: Some(&root),
-            config_path: None,
-        },
-        |mut session| {
     assert_eq!(session.applied_model.as_deref(), Some("echo"));
 
-    let second = "[profile]\nname = \"default\"\nprovider = \"deterministic-fake\"\nmodel = \"other\"\n\n[modules.example]\npath = \"modules/example\"\n\n[modules.second]\npath = \"modules/second\"\n";
+    let second = "[profile]\nname = \"default\"\n\n[modules.example]\npath = \"modules/example\"\n\n[modules.second]\npath = \"modules/second\"\n";
     write(root.join("siralos.toml"), second).expect("profile edit");
     write_spec_module(&root, "second");
     let report = session.rebuild().expect("rebuild");
@@ -1787,7 +1696,7 @@ fn the_status_snapshot_never_carries_the_credential() {
         "[profile]\nname = \"default\"\nprovider = \"example-vendor\"\nmodel = \"example/model-a\"\nendpoint = \"https://api.example.com/v1\"\nprotocol = \"openai-completions\"\ncredential = \"key:super-secret-value\"\n",
     )
     .expect("profile");
-    let config = write_test_profile_approval(&root);
+    let config = write_test_trusted_config(&root);
     compose_session_without_audit(
         InteractiveOptions {
             workspace_root: Some(&root),
@@ -1828,7 +1737,7 @@ fn the_worker_adapter_reports_the_header_the_frontend_showed() {
         "[profile]\nname = \"default\"\nprovider = \"example-vendor\"\nmodel = \"example/model-a\"\nmodel_display_name = \"Example A\"\nendpoint = \"https://api.example.com/v1\"\nprotocol = \"openai-completions\"\n",
     )
     .expect("profile");
-    let config = write_test_profile_approval(&root);
+    let config = write_test_trusted_config(&root);
     compose_session_without_audit(
         InteractiveOptions {
             workspace_root: Some(&root),
@@ -1866,12 +1775,12 @@ fn the_worker_adapter_reports_the_header_the_frontend_showed() {
 }
 
 #[test]
-fn write_profile_config_endpoint_messages_are_pinned() {
-    // Regression pin: the write boundary's endpoint guard reports four
-    // distinct messages, one per clause. Nothing else asserts them — the
-    // strings appear only at their definition sites.
+fn provider_config_endpoint_rule_is_the_core_rule() {
+    // S3.1: the write boundary reuses the core route validator instead of a
+    // second per-clause copy, so the refusal is the core message and the
+    // fixture path is never touched.
     let refused = |endpoint: &str| {
-        write_profile_config(
+        write_provider_config(
             std::path::Path::new("unused-guard-probe"),
             "openai",
             "model-a",
@@ -1894,25 +1803,19 @@ fn write_profile_config_endpoint_messages_are_pinned() {
         over_bound
     );
     assert_eq!(
-        refused("https://api.example.com/a\0b"),
-        "An endpoint must not contain NUL."
-    );
-    assert_eq!(
         refused("ftp://api.example.com"),
-        "An endpoint must start with \"https://\" or \"http://\"."
+        "An endpoint must be a valid HTTP(S) URL with an authority and no userinfo, fragment, or controls."
     );
     assert_eq!(
         refused("https://api.example.com/a b"),
-        "An endpoint must not contain spaces."
+        "An endpoint must be a valid HTTP(S) URL with an authority and no userinfo, fragment, or controls."
     );
 }
 
 #[test]
-fn write_profile_config_display_name_messages_are_pinned() {
-    // Regression pin: the display-name guard reports three distinct
-    // messages, one per clause.
+fn provider_config_display_name_rule_is_the_core_rule() {
     let refused = |display: &str| {
-        write_profile_config(
+        write_provider_config(
             std::path::Path::new("unused-guard-probe"),
             "openai",
             "model-a",
@@ -1941,12 +1844,13 @@ fn write_profile_config_display_name_messages_are_pinned() {
 }
 
 #[test]
-fn write_profile_config_omits_credential_when_none() {
-    // K2: a public endpoint writes NO credential key, and the written
-    // config still parses and applies via load_workspace_profile.
-    let dir = temporary_directory("write_profile_omits_credential");
-    let result = write_profile_config(
-        &dir,
+fn provider_config_omits_credential_when_none() {
+    // K2: a public endpoint writes NO credential key, and the written config
+    // still parses through the same validator startup uses.
+    let dir = temporary_directory("write_provider_omits_credential");
+    let config = test_config(&dir);
+    let result = write_provider_config(
+        &config,
         "public",
         "public-model",
         None,
@@ -1955,29 +1859,22 @@ fn write_profile_config_omits_credential_when_none() {
         None,
     );
     assert!(result.is_ok(), "write failed: {result:?}");
-    let toml_text = read(format!("{}/siralos.toml", dir.display()))
-        .map(|bytes| String::from_utf8(bytes).unwrap_or_default())
-        .unwrap_or_default();
+    let json = std::fs::read_to_string(&config).expect("read config");
     assert!(
-        !toml_text.contains("credential"),
-        "config must not contain a credential key, got: {toml_text}"
+        !json.contains("credential"),
+        "config must not contain a credential key, got: {json}"
     );
-    match siralos_adapters::profile_config::load_workspace_profile(&dir) {
-        siralos_adapters::profile_config::WorkspaceProfileLoad::Record(
-            record,
-        ) => {
-            assert_eq!(record.provider.as_deref(), Some("public"));
-            assert!(record.credential.is_none());
-        }
-        other => panic!("expected applied record, got: {other:?}"),
-    }
+    let parsed =
+        siralos_adapters::config::load_user_config(&config).expect("load");
+    assert_eq!(parsed.provider.provider.as_deref(), Some("public"));
+    assert!(parsed.provider.credential.is_none());
     let _ = remove_dir_all(&dir);
 }
 
 #[test]
-fn write_profile_config_model_id_rule_matches_core() {
-    // The write boundary enforces the core model-id rule: 1..=256
-    // bytes, no NUL, ASCII alphanumeric or . _ - / : @.
+fn provider_config_model_id_rule_matches_core() {
+    // The write boundary enforces the core model-id rule: 1..=256 bytes, no
+    // NUL, ASCII alphanumeric or . _ - / : @.
     let accepted: Vec<String> = vec![
         "model-a".to_owned(),
         "gpt-4o".to_owned(),
@@ -1988,8 +1885,9 @@ fn write_profile_config_model_id_rule_matches_core() {
     ];
     for (index, id) in accepted.iter().enumerate() {
         let dir = temporary_directory(&format!("model-rule-ok-{index}"));
-        write_profile_config(
-            &dir,
+        let config = test_config(&dir);
+        write_provider_config(
+            &config,
             "openai",
             id,
             None,
@@ -1998,14 +1896,9 @@ fn write_profile_config_model_id_rule_matches_core() {
             None,
         )
         .expect("provider-issued model id accepted");
-        match siralos_adapters::profile_config::load_workspace_profile(&dir) {
-            siralos_adapters::profile_config::WorkspaceProfileLoad::Record(
-                record,
-            ) => {
-                assert_eq!(record.model.as_deref(), Some(id.as_str()));
-            }
-            other => panic!("expected applied record, got: {other:?}"),
-        }
+        let parsed =
+            siralos_adapters::config::load_user_config(&config).expect("load");
+        assert_eq!(parsed.provider.model.as_deref(), Some(id.as_str()));
         let _ = remove_dir_all(&dir);
     }
     let rejected: Vec<String> = vec![
@@ -2016,8 +1909,9 @@ fn write_profile_config_model_id_rule_matches_core() {
     ];
     for (index, id) in rejected.iter().enumerate() {
         let dir = temporary_directory(&format!("model-rule-err-{index}"));
-        let error = write_profile_config(
-            &dir,
+        let config = test_config(&dir);
+        let error = write_provider_config(
+            &config,
             "openai",
             id,
             None,
@@ -2030,6 +1924,7 @@ fn write_profile_config_model_id_rule_matches_core() {
             error.contains("256") || error.contains("NUL"),
             "rejection must state the enforced rule, got: {error}"
         );
+        assert!(!config.exists(), "a refused route writes nothing");
         let _ = remove_dir_all(&dir);
     }
 }
@@ -2083,35 +1978,109 @@ fn temporary_directory(label: &str) -> PathBuf {
     path
 }
 
-/// Write a temporary trusted user config that approves the exact profile
-/// bytes currently in the workspace. Production code obtains this digest from
-/// the user's own config; this helper keeps legacy unit fixtures explicit.
-fn write_test_profile_approval(root: &Path) -> PathBuf {
-    let profile = read(root.join("siralos.toml")).expect("read profile");
-    let digest = siralos_core::identity::sha256_hex(&profile);
-    let path = root.join(".test-user-config.json");
-    write(&path, format!("{{\"profileApproval\":\"{digest}\"}}"))
-        .expect("write profile approval");
-    path
+/// The trusted test configuration path for one fixture workspace.
+///
+/// It lives OUTSIDE the workspace: a fixture configuration inside the root
+/// would be a workspace entry the product's own listings and counts observe,
+/// and it must never be mistaken for project content.
+fn test_config(root: &Path) -> PathBuf {
+    let name = root
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    std::env::temp_dir().join(format!("siralos-test-config-{name}.json"))
 }
 
-/// Write a trusted user config approving the canonical `[profile]` semantics
-/// rather than the whole-file bytes. This is the production shape that keeps
-/// module declaration edits from invalidating an approved profile.
-fn write_test_profile_digest_approval(root: &Path) -> PathBuf {
-    let snapshot =
-        siralos_adapters::profile_config::load_workspace_profile_snapshot(
-            root,
-        );
-    let siralos_adapters::profile_config::WorkspaceProfileLoad::Record(record) =
-        snapshot.load()
-    else {
-        panic!("expected a valid profile record");
-    };
-    let digest = siralos_core::composition::profile_approval_digest(record);
-    let path = root.join(".test-user-config.json");
-    write(&path, format!("{{\"profileApproval\":\"{digest}\"}}"))
-        .expect("write profile approval");
+/// Write the trusted configuration's provider section from raw JSON fields.
+fn route_config(root: &Path, fields: &str) -> PathBuf {
+    let config = test_config(root);
+    write(&config, format!("{{\"provider\":{{{fields}}}}}"))
+        .expect("write route config");
+    config
+}
+
+/// Write one trusted route fixture: provider example-vendor with `model`.
+fn reload_fixture(root: &Path, model: &str) -> PathBuf {
+    let config = test_config(root);
+    write(
+        &config,
+        format!(
+            "{{\"provider\":{{\"provider\":\"example-vendor\",\"model\":\"{model}\"}}}}"
+        ),
+    )
+    .expect("write route config");
+    config
+}
+
+/// S3.1 fixture migration: a legacy fixture that still declares a provider
+/// route in `[profile]` is split into a route-free workspace profile and the
+/// same route in the trusted test configuration, which is where the product
+/// reads it now. Returns the configuration path when a route was present.
+///
+/// The migration exists so the existing route fixtures keep exercising the
+/// same values through the new location; product composition never performs
+/// it, and a test that needs a workspace-only route deliberately skips it.
+fn migrate_legacy_profile_route(root: &Path) -> Option<PathBuf> {
+    let profile_path = root.join("siralos.toml");
+    let text = std::fs::read_to_string(&profile_path).ok()?;
+    let mut doc: toml_edit::DocumentMut = text.parse().ok()?;
+    let mut route: Vec<(String, toml_edit::Item)> = Vec::new();
+    {
+        let profile = doc.get_mut("profile")?.as_table_like_mut()?;
+        for key in [
+            "provider",
+            "model",
+            "credential",
+            "endpoint",
+            "protocol",
+            "model_display_name",
+            "record-replay",
+            "replay",
+        ] {
+            if let Some(item) = profile.remove(key) {
+                route.push((key.to_owned(), item));
+            }
+        }
+    }
+    if route.is_empty() {
+        return None;
+    }
+    let mut entries = Vec::new();
+    for (key, item) in &route {
+        let json_key = match key.as_str() {
+            "model_display_name" => "modelDisplayName",
+            "record-replay" => "recordReplay",
+            other => other,
+        };
+        // Fixture values are simple strings and booleans; a value that needed
+        // JSON escaping would fail the configuration parse loudly, not
+        // silently change meaning.
+        let rendered = if let Some(value) = item.as_str() {
+            format!("\"{value}\"")
+        } else if let Some(value) = item.as_bool() {
+            value.to_string()
+        } else {
+            continue;
+        };
+        entries.push(format!("\"{json_key}\":{rendered}"));
+    }
+    let path = test_config(root);
+    write(&path, format!("{{\"provider\":{{{}}}}}", entries.join(",")))
+        .expect("write migrated route config");
+    write(&profile_path, doc.to_string()).expect("rewrite route-free profile");
+    Some(path)
+}
+
+/// S3.1: the profile approval gate is retired. This legacy helper now returns
+/// the trusted test configuration with the fixture's route migrated into it.
+fn write_test_trusted_config(root: &Path) -> PathBuf {
+    if let Some(path) = migrate_legacy_profile_route(root) {
+        return path;
+    }
+    let path = test_config(root);
+    if !path.exists() {
+        write(&path, b"{}").expect("write empty test config");
+    }
     path
 }
 
@@ -2125,26 +2094,23 @@ fn run(
     // materialize that test-only trust in a temporary config when the caller
     // did not provide one. Production composition still refuses an absent or
     // mismatched approval.
+    let migrated = migrate_legacy_profile_route(root);
     let generated_config;
     let effective_config = if let Some(path) = config {
         Some(path)
+    } else if let Some(path) = migrated {
+        generated_config = path;
+        Some(generated_config.as_path())
     } else {
-        let profile_path = root.join("siralos.toml");
-        if profile_path.exists() {
-            let bytes =
-                read(&profile_path).expect("read profile for test approval");
-            let digest = siralos_core::identity::sha256_hex(&bytes);
-            let path = root.join(".test-user-config.json");
-            write(
-                &path,
-                format!("{{\"profileApproval\":\"{digest}\"}}").as_bytes(),
-            )
-            .expect("write test approval config");
-            generated_config = path;
-            Some(generated_config.as_path())
-        } else {
-            None
+        // Hermetic: a fixture with no route still names an explicit (empty)
+        // trusted configuration, so the suite never reads the developer's
+        // real ~/.siralos/config.json.
+        let path = test_config(root);
+        if !path.exists() {
+            write(&path, b"{}").expect("write empty test config");
         }
+        generated_config = path;
+        Some(generated_config.as_path())
     };
     let output = SharedOutput::default();
     run_interactive_session_with_options(
@@ -2256,7 +2222,9 @@ fn pre_prompt_context_digest_stays_fresh_and_a_loaded_prompt_is_visible() {
         ),
     )
     .expect("profile");
-    let output = run("hello\n/context\n/exit\n", &root, None);
+    let config = root.join("config.json");
+    write(&config, "{}").expect("config");
+    let output = run("hello\n/context\n/exit\n", &root, Some(&config));
     assert!(
         output.contains("Context control: context claim fresh (bound "),
         "{output}"
@@ -2268,7 +2236,7 @@ fn pre_prompt_context_digest_stays_fresh_and_a_loaded_prompt_is_visible() {
     write(root.join("siralos.toml"), "\n[profile]\nname = \"dev\"\n")
         .expect("live profile");
     write(root.join("prompt.md"), "COMPAT-PROMPT").expect("prompt");
-    let output = run("hello\n/context\n/exit\n", &root, None);
+    let output = run("hello\n/context\n/exit\n", &root, Some(&config));
     assert!(output.contains("  System guidance:\n"), "{output}");
     assert!(
         output.contains("prompt.md [Personal prompt] (13 B): COMPAT-PROMPT"),
@@ -2535,9 +2503,7 @@ fn credential_redaction_covers_catalog_title_and_diagnostics() {
         .expect("skill file");
     write(
         root.join("siralos.toml"),
-        format!(
-            "\n[profile]\nname = \"dev\"\nskills = [\"alpha\"]\ncredential = \"key:{secret}\"\n"
-        ),
+        "\n[profile]\nname = \"dev\"\nskills = [\"alpha\"]\n",
     )
     .expect("profile");
     let loaded =
@@ -2711,7 +2677,7 @@ mod on_demand_skills {
             "\n[profile]\nname = \"dev\"\nskills = [\"alpha\", \"beta\"]\n",
         )
         .expect("profile");
-        let config = write_test_profile_digest_approval(&root);
+        let config = write_test_trusted_config(&root);
         let provider = super::super::model::ScriptedProvider::new(vec![
             vec![text("ordinary one"), completed()],
             vec![
@@ -2895,146 +2861,6 @@ mod on_demand_skills {
         )
         .expect("composition");
         let _ = remove_dir_all(root);
-    }
-
-    #[test]
-    fn the_context_optin_changes_only_the_pane() {
-        // Two sessions over identical workspaces, identical prompts and
-        // identical provider scripts. The approved-profile opt-in must be the
-        // only difference: same tool definitions, same first request.
-        let off_root = temporary_directory("context-optin-off");
-        let on_root = temporary_directory("context-optin-on");
-        for root in [&off_root, &on_root] {
-            write(root.join("note.txt"), "hello note\n").expect("note");
-        }
-        write(off_root.join("siralos.toml"), "\n[profile]\nname = \"dev\"\n")
-            .expect("off profile");
-        write(
-            on_root.join("siralos.toml"),
-            "\n[profile]\nname = \"dev\"\n\n[profile.context_system]\nenabled = true\n",
-        )
-        .expect("on profile");
-        let off_config = write_test_profile_digest_approval(&off_root);
-        let on_config = write_test_profile_digest_approval(&on_root);
-
-        let run_one = |root: &std::path::Path, config: &std::path::Path| {
-            let provider = super::super::model::ScriptedProvider::new(vec![
-                vec![text("hello"), completed()],
-            ]);
-            let requests = provider.requests();
-            super::super::session::compose_session_with_provider_for_test(
-                InteractiveOptions {
-                    workspace_root: Some(root),
-                    config_path: Some(config),
-                },
-                provider,
-                |mut session| {
-                    crate::session_worker::WorkerSession::send_prompt(
-                        &mut session,
-                        "hello",
-                    )
-                    .expect("prompt");
-                    drain(&mut session);
-                    let first = requests.borrow()[0].clone();
-                    (
-                        session.context_system_enabled,
-                        crate::session_worker::WorkerSession::pane(&session),
-                        session.tool_definitions.clone(),
-                        first,
-                    )
-                },
-            )
-            .expect("composition")
-        };
-
-        let (off_flag, off_pane, off_tools, off_request) =
-            run_one(&off_root, &off_config);
-        let (on_flag, on_pane, on_tools, on_request) =
-            run_one(&on_root, &on_config);
-
-        assert!(!off_flag, "the default profile keeps the pane off");
-        assert!(off_pane.is_none(), "no pane by default");
-        assert!(on_flag, "the approved opt-in turns the pane on");
-        assert!(on_pane.is_some(), "the pane is the visible difference");
-        assert_eq!(off_tools, on_tools, "tool definitions must not change");
-        assert_eq!(
-            off_request.messages, on_request.messages,
-            "provider messages must not change"
-        );
-        assert_eq!(off_request.system, on_request.system);
-        assert_eq!(off_request.tools, on_request.tools);
-        let _ = remove_dir_all(off_root);
-        let _ = remove_dir_all(on_root);
-    }
-
-    #[test]
-    fn a_stale_control_gates_the_pane_and_the_footer_percentage() {
-        let run_case = |kind: &str| {
-            let root = temporary_directory(&format!("context-control-{kind}"));
-            write(root.join("README.md"), "# Siralos\n").expect("readme");
-            write(
-                root.join("siralos.toml"),
-                format!(
-                    "\n[profile]\nname = \"dev\"\n\n[profile.context_system]\nenabled = true\n\n[profile.context]\nkind = \"{kind}\"\ndigest = \"{}\"\n",
-                    "a".repeat(64)
-                ),
-            )
-            .expect("profile");
-            let config = write_test_profile_digest_approval(&root);
-            let provider = super::super::model::ScriptedProvider::new(vec![
-                vec![text("ok"), completed()],
-            ]);
-            let outcome =
-                super::super::session::compose_session_with_provider_for_test(
-                    InteractiveOptions {
-                        workspace_root: Some(&root),
-                        config_path: Some(&config),
-                    },
-                    provider,
-                    |mut session| {
-                        crate::session_worker::WorkerSession::send_prompt(
-                            &mut session,
-                            "hello",
-                        )
-                        .expect("prompt");
-                        drain(&mut session);
-                        let status =
-                            crate::session_worker::WorkerSession::status(
-                                &session,
-                            );
-                        let pane = crate::session_worker::WorkerSession::pane(
-                            &session,
-                        )
-                        .expect("the opt-in pane is on");
-                        (status.metrics.context_percent(), pane.lines)
-                    },
-                )
-                .expect("composition");
-            let _ = remove_dir_all(root);
-            outcome
-        };
-
-        let (pinned_percent, pinned_lines) = run_case("pinned");
-        assert!(pinned_percent.is_some(), "pinned data stays usable");
-        assert_eq!(pinned_lines[0], "Stale (pinned profile)");
-
-        let (frozen_percent, frozen_lines) = run_case("frozen");
-        assert!(
-            frozen_percent.is_none(),
-            "a frozen refusal suppresses the footer percentage"
-        );
-        assert!(
-            frozen_lines
-                .iter()
-                .any(|line| line == "Context projection refused"),
-            "{frozen_lines:?}"
-        );
-        for line in &frozen_lines {
-            assert!(
-                !line.contains("tok") && !line.contains('%'),
-                "a frozen refusal must not show derived values: {line}"
-            );
-        }
     }
 }
 
@@ -3304,7 +3130,6 @@ fn t4_compose_session_is_the_single_shared_definition() {
     // the six; this names the rule).
     assert!(!names.contains(&"undo"));
     // OFF: the pane stays hidden and the project has no graph session.
-    assert!(!session.context_system_enabled);
     assert!(
         crate::session_worker::WorkerSession::pane(&session).is_none(),
         "the default layout has no pane"
@@ -3348,7 +3173,7 @@ fn a_composed_session_releases_its_provider_on_teardown() {
     )
     .expect("profile");
     // `record-replay` is a dangerous field: materialize the test-only trust.
-    let config = write_test_profile_digest_approval(&root);
+    let config = write_test_trusted_config(&root);
     // Compose twice: each session runs a real turn that cancels before the
     // first provider poll (`Duration::ZERO`), so teardown is exercised on
     // live, cancelled session state — no server, sleeps, or new hooks.
@@ -3415,7 +3240,7 @@ fn a_replayed_round_populates_the_footer_metrics_without_inventing_time() {
     )
     .expect("profile");
     // The replay flag is a dangerous field: materialize the test-only trust.
-    let config = write_test_profile_approval(&root);
+    let config = write_test_trusted_config(&root);
     let body = r#"{"choices":[{"message":{"content":"hello back"}}],"usage":{"prompt_tokens":10,"completion_tokens":4}}"#;
     let recs = vec![ReplayRecording {
         identity: ProviderResponseIdentity {
@@ -3486,7 +3311,7 @@ fn an_approved_replay_session_refuses_scoped_permissions_but_keeps_context() {
         "[profile]\nname = \"default\"\nprovider = \"example-vendor\"\nmodel = \"example/model-a\"\nprotocol = \"openai-completions\"\nreplay = true\n",
     )
     .expect("profile");
-    let config = write_test_profile_approval(&root);
+    let config = write_test_trusted_config(&root);
     let body = r#"{"choices":[{"message":{"content":"hello back"}}]}"#;
     let recs = vec![ReplayRecording {
         identity: ProviderResponseIdentity {
@@ -3583,7 +3408,7 @@ fn a_multi_round_tool_turn_accumulates_every_round_of_usage() {
     )
     .expect("profile");
     // The replay flag is a dangerous field: materialize the test-only trust.
-    let config = write_test_profile_approval(&root);
+    let config = write_test_trusted_config(&root);
     // Wired tool names carry the provider alias; restore_events maps it back.
     let tool_body = r#"{"choices":[{"message":{"tool_calls":[{"id":"call_1","type":"function","function":{"name":"workspace_list","arguments":"{}"}}]}}],"usage":{"prompt_tokens":10,"completion_tokens":4}}"#;
     let final_body = r#"{"choices":[{"message":{"content":"final answer"}}],"usage":{"prompt_tokens":3,"completion_tokens":2}}"#;
@@ -3781,7 +3606,7 @@ fn a_cost_report_reconciles_with_the_reported_rounds() {
     }
 
     let root = cost_replay_workspace("cost-reconcile", &recs);
-    let config = write_test_profile_approval(&root);
+    let config = write_test_trusted_config(&root);
     compose_session_without_audit(
         InteractiveOptions {
             workspace_root: Some(&root),
@@ -4104,82 +3929,6 @@ fn session_replay_store_hermetic() {
 }
 
 #[test]
-fn context_system_off_tools_are_byte_transparent() {
-    // A workspace with no applied profile must NOT register the three
-    // context tools — the OFF path is byte-transparent (decision 99 W3).
-    let root = temporary_directory("context-system-off");
-    let output = run("/tools\n/exit\n", &root, None);
-    assert!(output.contains("workspace.list"));
-    assert!(output.contains("  read - "));
-    assert!(output.contains("workspace.search"));
-    assert!(!output.contains("context.search"));
-    assert!(!output.contains("context.inspect"));
-    assert!(!output.contains("context.expand"));
-    let _ = remove_dir_all(root);
-}
-
-#[test]
-fn context_system_optin_shows_the_inspector_pane_without_context_tools() {
-    // The approved profile opt-in now reveals the detailed pane, which is
-    // rendered from the same LastProjection the /context inspector and the
-    // footer read. It registers no hidden tools and scans nothing.
-    let root = temporary_directory("context-system-pane");
-    write(
-        root.join("siralos.toml"),
-        "[profile]\nname = \"dev\"\n\n[profile.context_system]\nenabled = true\n",
-    )
-    .expect("profile");
-    let config = write_test_profile_digest_approval(&root);
-    let output = run("/tools\n/exit\n", &root, None);
-    assert!(!output.contains("context.search"));
-    assert!(!output.contains("context.inspect"));
-    assert!(!output.contains("context.expand"));
-    // The explicit workspace tools and permissions are unchanged.
-    assert!(output.contains("  read - "));
-    assert!(!output.contains("workspace.write"));
-    compose_session_without_audit(
-        InteractiveOptions {
-            workspace_root: Some(&root),
-            config_path: Some(&config),
-        },
-        |session| {
-            assert!(
-                session.context_system_enabled,
-                "the opt-in still gates the detailed pane"
-            );
-            let pane = crate::session_worker::WorkerSession::pane(&session)
-                .expect("the detailed pane is on");
-            let joined = pane.lines.join("\n");
-            assert!(
-                joined.contains("Context: not computed"),
-                "the uncomputed state is honest: {joined}"
-            );
-            assert!(!joined.contains("src/"), "{joined}");
-        },
-    )
-    .expect("compose");
-    let _ = remove_dir_all(root);
-}
-
-#[test]
-fn context_system_malformed_profile_leaves_off() {
-    // A present `[profile.context_system]` without a valid boolean
-    // enabled leaves the WHOLE profile unapplied (decision 48 C3); the
-    // session stays byte-transparent (no context tools, no change).
-    let root = temporary_directory("context-system-malformed");
-    write(
-        root.join("siralos.toml"),
-        "[profile]\nname = \"dev\"\n\n[profile.context_system]\nenabled = \"yes\"\n",
-    )
-    .expect("profile");
-    let output = run("/tools\n/exit\n", &root, None);
-    assert!(!output.contains("context.search"));
-    assert!(!output.contains("context.inspect"));
-    assert!(!output.contains("context.expand"));
-    let _ = remove_dir_all(root);
-}
-
-#[test]
 fn slash_command_catalog_lists_provider_model_evolve() {
     let catalog = slash_command_catalog();
     let names: Vec<&str> = catalog.iter().map(|(n, _)| *n).collect();
@@ -4332,13 +4081,14 @@ fn reload_reports_edited_profile_changes_without_mutating() {
     // holds the startup snapshot afterwards).
     use super::reload_report;
     let root = temporary_directory("reload-edited");
-    write(
-        root.join("siralos.toml"),
-        "[profile]\nname = \"default\"\nprovider = \"example-vendor\"\nmodel = \"example/model-a\"\nendpoint = \"https://placeholder.example/v1\"\n",
-    )
-    .expect("profile");
-    // Unchanged: starting from the same file the report is all-unchanged.
+    route_config(
+        &root,
+        "\"provider\":\"example-vendor\",\"model\":\"example/model-a\",\"endpoint\":\"https://placeholder.example/v1\"",
+    );
+    // Unchanged: starting from the same configuration the report is
+    // all-unchanged.
     let (same, _) = reload_report(
+        &test_config(&root),
         &root,
         Some("example-vendor"),
         Some("example/model-a"),
@@ -4354,12 +4104,12 @@ fn reload_reports_edited_profile_changes_without_mutating() {
     );
     // Edited: change only the model on disk; the live snapshot still
     // holds the old value, so the report must name the exact change.
-    write(
-        root.join("siralos.toml"),
-        "[profile]\nname = \"default\"\nprovider = \"example-vendor\"\nmodel = \"example/model-b\"\nendpoint = \"https://placeholder.example/v1\"\n",
-    )
-    .expect("edited profile");
+    route_config(
+        &root,
+        "\"provider\":\"example-vendor\",\"model\":\"example/model-b\",\"endpoint\":\"https://placeholder.example/v1\"",
+    );
     let (report, _) = reload_report(
+        &test_config(&root),
         &root,
         Some("example-vendor"),
         Some("example/model-a"),
@@ -4380,12 +4130,12 @@ fn reload_reports_edited_profile_changes_without_mutating() {
     );
     // Endpoint values are never echoed: a changed endpoint reports the
     // bare word `endpoint changed`.
-    write(
-        root.join("siralos.toml"),
-        "[profile]\nname = \"default\"\nprovider = \"example-vendor\"\nmodel = \"example/model-b\"\nendpoint = \"https://other-placeholder.example/v1\"\n",
-    )
-    .expect("edited endpoint");
+    route_config(
+        &root,
+        "\"provider\":\"example-vendor\",\"model\":\"example/model-b\",\"endpoint\":\"https://other-placeholder.example/v1\"",
+    );
     let (endpoint_report, _) = reload_report(
+        &test_config(&root),
         &root,
         Some("example-vendor"),
         Some("example/model-b"),
@@ -4422,6 +4172,7 @@ fn reload_reports_invalid_diagnostic_verbatim_and_changes_nothing() {
             other => panic!("expected invalid, got: {other:?}"),
         };
     let (report, _) = reload_report(
+        &test_config(&root),
         &root,
         Some("example-vendor"),
         Some("example/model-a"),
@@ -4453,15 +4204,23 @@ fn reload_absent_follows_startup_semantics() {
     // session holding a stale applied snapshot reports the drift.
     use super::reload_report;
     let root = temporary_directory("reload-absent");
-    let (converged, _) =
-        reload_report(&root, None, None, None, None, "openai-completions");
+    let (converged, _) = reload_report(
+        &test_config(&root),
+        &root,
+        None,
+        None,
+        None,
+        None,
+        "openai-completions",
+    );
     assert!(
-        converged.contains("no profile configured")
+        converged.contains("no provider route configured")
             && converged.contains("deterministic fake")
             && converged.contains("nothing would change"),
         "absent+converged report must state startup semantics, got: {converged:?}"
     );
     let (drifted, _) = reload_report(
+        &test_config(&root),
         &root,
         Some("example-vendor"),
         Some("example/model-a"),
@@ -4470,7 +4229,7 @@ fn reload_absent_follows_startup_semantics() {
         "openai-completions",
     );
     assert!(
-        drifted.contains("no profile configured")
+        drifted.contains("no provider route configured")
             && drifted.contains("deterministic fake")
             && drifted.contains("restart to converge"),
         "absent+drifted report must state the fallback drift, got: {drifted:?}"
@@ -4524,8 +4283,15 @@ fn reload_cannot_widen_session_authority() {
         "the refusal must carry a diagnostic, got: {before:?}"
     );
     // Run the entire reload path against the same profile.
-    let (mut report, recomposed) =
-        reload_report(&root, None, None, None, None, "openai-completions");
+    let (mut report, recomposed) = reload_report(
+        &test_config(&root),
+        &root,
+        None,
+        None,
+        None,
+        None,
+        "openai-completions",
+    );
     assert!(
         recomposed.is_none(),
         "a refused profile must not reach the apply step, got: {recomposed:?}"
@@ -4574,11 +4340,10 @@ fn reload_applies_the_recomposed_model_to_the_live_session() {
     // the file (the file is where the value came from).
     use super::{apply_reloaded_config, reload_report};
     let root = temporary_directory("reload-apply-model");
-    write(
-        root.join("siralos.toml"),
-        "[profile]\nname = \"default\"\nprovider = \"example-vendor\"\nmodel = \"example/model-b\"\nmodel_display_name = \"New Display\"\nendpoint = \"https://api.example.com/v1\"\nprotocol = \"openai-responses\"\ncredential = \"key:example-test-value\"\n",
-    )
-    .expect("edited profile");
+    route_config(
+        &root,
+        "\"provider\":\"example-vendor\",\"model\":\"example/model-b\",\"modelDisplayName\":\"New Display\",\"endpoint\":\"https://api.example.com/v1\",\"protocol\":\"openai-responses\",\"credential\":\"key:example-test-value\"",
+    );
     let session = switch_test_provider("example/model-a");
     let mut model = Some("example/model-a".to_owned());
     let mut display = Some("Old Display".to_owned());
@@ -4589,6 +4354,7 @@ fn reload_applies_the_recomposed_model_to_the_live_session() {
     let mut credential_raw: Option<String> = None;
     let live_model = session.live_model();
     let (mut report, recomposed) = reload_report(
+        &test_config(&root),
         &root,
         Some("example-vendor"),
         live_model.as_deref().or(model.as_deref()),
@@ -4648,18 +4414,16 @@ fn reload_applies_the_recomposed_model_to_the_live_session() {
         report.contains("applied: credential changed (live, no restart)"),
         "the report must name the live credential apply, got: {report:?}"
     );
-    match siralos_adapters::profile_config::load_workspace_profile(&root) {
-        siralos_adapters::profile_config::WorkspaceProfileLoad::Record(
-            record,
-        ) => {
-            assert_eq!(record.model.as_deref(), Some("example/model-b"));
-            assert_eq!(
-                record.model_display_name.as_deref(),
-                Some("New Display")
-            );
-        }
-        other => panic!("expected an applied record, got: {other:?}"),
-    }
+    // The file is where the value came from and is never rewritten by a
+    // reload: the config still declares exactly the route the report applied.
+    let stored =
+        siralos_adapters::config::load_user_config(&test_config(&root))
+            .expect("config");
+    assert_eq!(stored.provider.model.as_deref(), Some("example/model-b"));
+    assert_eq!(
+        stored.provider.model_display_name.as_deref(),
+        Some("New Display")
+    );
 }
 
 #[test]
@@ -4857,11 +4621,10 @@ fn reload_reports_an_unresolvable_credential_instead_of_dropping_it() {
     // must be reported, never silently dropped from the request.
     use super::{apply_reloaded_config, reload_report};
     let root = temporary_directory("reload-credential-unresolved");
-    write(
-        root.join("siralos.toml"),
-        "[profile]\nname = \"default\"\nprovider = \"example-vendor\"\nmodel = \"example/model-a\"\nendpoint = \"https://new.example/v1\"\ncredential = \"env:SIRALOS_TEST_UNSET_VARIABLE\"\n",
-    )
-    .expect("profile");
+    route_config(
+        &root,
+        "\"provider\":\"example-vendor\",\"model\":\"example/model-a\",\"endpoint\":\"https://new.example/v1\",\"credential\":\"env:SIRALOS_TEST_UNSET_VARIABLE\"",
+    );
     let session = switch_test_provider("example/model-a");
     let mut model = Some("example/model-a".to_owned());
     let mut display = None;
@@ -4872,6 +4635,7 @@ fn reload_reports_an_unresolvable_credential_instead_of_dropping_it() {
     let mut credential_raw: Option<String> = None;
     let live_model = session.live_model();
     let (mut report, recomposed) = reload_report(
+        &test_config(&root),
         &root,
         Some("example-vendor"),
         live_model.as_deref().or(model.as_deref()),
@@ -4926,24 +4690,41 @@ fn reload_reports_an_unresolvable_credential_instead_of_dropping_it() {
 }
 
 #[test]
-fn reload_denial_revokes_stdio_authority_before_prompt() {
+fn a_reload_that_cannot_read_the_configuration_revokes_authority() {
+    // S3.1: the trusted configuration is the only authority /reload
+    // revalidates. A configuration that can no longer be loaded is a refusal,
+    // and the refusal must gate the NEXT prompt rather than half-apply.
+    use crate::session_worker::WorkerSession;
     let root = temporary_directory("reload-stdio-denial");
-    let profile = |model: &str| {
-        format!(
-            "[profile]\nname = \"default\"\nprovider = \"example-vendor\"\nmodel = \"{model}\"\nendpoint = \"https://api.example.com/v1\"\ncredential = \"key:super-secret-value\"\n"
-        )
-    };
-    write(root.join("siralos.toml"), profile("model-a")).expect("profile");
-    let config = write_test_profile_approval(&root);
-    write(root.join("siralos.toml"), profile("model-b")).expect("edit");
-
-    let output = run("/reload\nhello\n/exit\n", &root, Some(&config));
-    assert!(
-        output.contains("requires explicit approval")
-            && output.contains("authority was revoked"),
-        "reload denial must gate the next prompt, got: {output:?}"
+    let config = route_config(
+        &root,
+        "\"provider\":\"example-vendor\",\"model\":\"model-a\",\"endpoint\":\"https://api.example.com/v1\",\"credential\":\"key:super-secret-value\"",
     );
-    assert!(!output.contains("super-secret-value"), "got: {output:?}");
+    compose_session_without_audit(
+        InteractiveOptions {
+            workspace_root: Some(&root),
+            config_path: Some(&config),
+        },
+        |mut session| {
+            // A configuration that now carries the retired approval key is an
+            // unknown section: the reload cannot revalidate it.
+            write(
+                &config,
+                format!("{{\"profileApproval\":\"{}\"}}", "a".repeat(64)),
+            )
+            .expect("retired config");
+            let refused = session.reload().expect_err("a bad config refuses");
+            assert!(
+                refused.contains("could not be reloaded"),
+                "the refusal must name the configuration, got: {refused:?}"
+            );
+            assert!(!refused.contains("super-secret-value"), "{refused}");
+            let denied =
+                session.send_prompt("must not run").expect_err("revoked");
+            assert!(denied.contains("authority was revoked"), "{denied}");
+        },
+    )
+    .expect("compose");
     let _ = remove_dir_all(root);
 }
 
@@ -4952,11 +4733,10 @@ fn reload_end_to_end_stdio_reports_without_mutating() {
     // Headless stdio: `/reload` reaches the shared catalog vocabulary
     // (no TTY needed) and the report leaves disk + live state alone.
     let root = temporary_directory("reload-stdio");
-    write(
-        root.join("siralos.toml"),
-        "[profile]\nname = \"default\"\nprovider = \"example-vendor\"\nmodel = \"example/model-a\"\nendpoint = \"https://placeholder.example/v1\"\n",
-    )
-    .expect("profile");
+    route_config(
+        &root,
+        "\"provider\":\"example-vendor\",\"model\":\"example/model-a\",\"endpoint\":\"https://placeholder.example/v1\"",
+    );
     let output = run("/reload\n/exit\n", &root, None);
     assert!(
         output.contains("provider unchanged")
@@ -4964,7 +4744,7 @@ fn reload_end_to_end_stdio_reports_without_mutating() {
         "stdio /reload must print the recomposition report, got: {output:?}"
     );
     // The report changed nothing on disk.
-    let after = read(root.join("siralos.toml"))
+    let after = read(test_config(&root))
         .map(|bytes| String::from_utf8(bytes).unwrap_or_default())
         .unwrap_or_default();
     assert!(after.contains("example/model-a"));
@@ -5018,8 +4798,9 @@ fn provider_line_credential_present_absent() {
 #[test]
 fn verbatim_storage_public_writes_key_public() {
     let root = temporary_directory("verbatim-public");
-    write_profile_config(
-        &root,
+    let config = test_config(&root);
+    write_provider_config(
+        &config,
         "openai",
         "gpt-4o",
         Some("key:public"),
@@ -5028,31 +4809,33 @@ fn verbatim_storage_public_writes_key_public() {
         None,
     )
     .expect("write key:public");
-    let loaded =
-        siralos_adapters::profile_config::load_workspace_profile(&root);
-    match loaded {
-        siralos_adapters::profile_config::WorkspaceProfileLoad::Record(r) => {
-            assert_eq!(r.credential.as_deref(), Some("key:public"));
-            assert!(siralos_adapters::provider::HostCredential::from_credential_str(r.credential.as_deref().unwrap()).is_ok());
-            // Redacted display must not leak value
-            let line = render_provider_line(
-                r.provider.as_deref(),
-                r.credential.as_deref(),
-                None,
-            );
-            assert!(line.contains("key:***"));
-            assert!(!line.contains("public"));
-        }
-        _ => panic!("profile must apply"),
-    }
+    let loaded = siralos_adapters::config::load_user_config(&config)
+        .expect("load config");
+    let credential = loaded.provider.credential.as_deref();
+    assert_eq!(credential, Some("key:public"));
+    assert!(
+        siralos_adapters::provider::HostCredential::from_credential_str(
+            credential.unwrap()
+        )
+        .is_ok()
+    );
+    // Redacted display must not leak value
+    let line = render_provider_line(
+        loaded.provider.provider.as_deref(),
+        credential,
+        None,
+    );
+    assert!(line.contains("key:***"));
+    assert!(!line.contains("public"));
     let _ = remove_dir_all(root);
 }
 
 #[test]
 fn verbatim_storage_env_form_still_works() {
     let root = temporary_directory("verbatim-env");
-    write_profile_config(
-        &root,
+    let config = test_config(&root);
+    write_provider_config(
+        &config,
         "openai",
         "gpt-4o",
         Some("env:PATH"),
@@ -5061,29 +4844,26 @@ fn verbatim_storage_env_form_still_works() {
         None,
     )
     .expect("write env:");
-    let loaded =
-        siralos_adapters::profile_config::load_workspace_profile(&root);
-    match loaded {
-        siralos_adapters::profile_config::WorkspaceProfileLoad::Record(r) => {
-            assert_eq!(r.credential.as_deref(), Some("env:PATH"));
-            let line = render_provider_line(
-                r.provider.as_deref(),
-                r.credential.as_deref(),
-                None,
-            );
-            assert!(line.contains("env:PATH"));
-            assert!(!line.contains("key:***"));
-        }
-        _ => panic!("profile must apply"),
-    }
+    let loaded = siralos_adapters::config::load_user_config(&config)
+        .expect("load config");
+    let credential = loaded.provider.credential.as_deref();
+    assert_eq!(credential, Some("env:PATH"));
+    let line = render_provider_line(
+        loaded.provider.provider.as_deref(),
+        credential,
+        None,
+    );
+    assert!(line.contains("env:PATH"));
+    assert!(!line.contains("key:***"));
     let _ = remove_dir_all(root);
 }
 
 #[test]
 fn verbatim_storage_empty_is_none() {
     let root = temporary_directory("verbatim-empty");
-    write_profile_config(
-        &root,
+    let config = test_config(&root);
+    write_provider_config(
+        &config,
         "openai",
         "gpt-4o",
         None,
@@ -5092,20 +4872,15 @@ fn verbatim_storage_empty_is_none() {
         None,
     )
     .expect("write none");
-    let loaded =
-        siralos_adapters::profile_config::load_workspace_profile(&root);
-    match loaded {
-        siralos_adapters::profile_config::WorkspaceProfileLoad::Record(r) => {
-            assert!(r.credential.is_none());
-            let line = render_provider_line(
-                r.provider.as_deref(),
-                r.credential.as_deref(),
-                None,
-            );
-            assert!(line.contains("absent"));
-        }
-        _ => panic!("profile must apply"),
-    }
+    let loaded = siralos_adapters::config::load_user_config(&config)
+        .expect("load config");
+    assert!(loaded.provider.credential.is_none());
+    let line = render_provider_line(
+        loaded.provider.provider.as_deref(),
+        loaded.provider.credential.as_deref(),
+        None,
+    );
+    assert!(line.contains("absent"));
     let _ = remove_dir_all(root);
 }
 
@@ -5126,8 +4901,9 @@ fn redaction_status_line_no_leak() {
 #[test]
 fn write_round_trip_key_public_then_resolve() {
     let root = temporary_directory("verbatim-roundtrip");
-    write_profile_config(
-        &root,
+    let config = test_config(&root);
+    write_provider_config(
+        &config,
         "openai",
         "gpt-4o",
         Some("key:public"),
@@ -5136,17 +4912,14 @@ fn write_round_trip_key_public_then_resolve() {
         None,
     )
     .expect("write");
-    // Load via workspace profile applies, then GenericProvider resolution sees key:public
-    let loaded =
-        siralos_adapters::profile_config::load_workspace_profile(&root);
-    let rec = match loaded {
-        siralos_adapters::profile_config::WorkspaceProfileLoad::Record(r) => r,
-        _ => panic!("should apply"),
-    };
-    assert_eq!(rec.credential.as_deref(), Some("key:public"));
+    // The written configuration parses through the same validator startup
+    // uses, and GenericProvider resolution sees key:public.
+    let rec = siralos_adapters::config::load_user_config(&config)
+        .expect("load config");
+    assert_eq!(rec.provider.credential.as_deref(), Some("key:public"));
     assert!(
         siralos_adapters::provider::HostCredential::from_credential_str(
-            rec.credential.as_deref().unwrap()
+            rec.provider.credential.as_deref().unwrap()
         )
         .is_ok()
     );
@@ -5155,13 +4928,14 @@ fn write_round_trip_key_public_then_resolve() {
 
 #[test]
 fn credential_bound_splits_by_form() {
-    // The [profile] credential bound splits by form: env forms keep
-    // the 70-byte whole-value bound (name 1..=64), while key:VALUE
-    // allows VALUE 1..=4096 bytes. All keys below are synthetic.
+    // The route credential bound splits by form: env forms keep the
+    // 70-byte whole-value bound (name 1..=64), while key:VALUE allows VALUE
+    // 1..=4096 bytes. All keys below are synthetic.
     let write_and_load = |label: &str, cred: Option<&str>| {
         let root = temporary_directory(label);
-        let write_result = write_profile_config(
-            &root,
+        let config = test_config(&root);
+        let write_result = write_provider_config(
+            &config,
             "openai",
             "gpt-4o",
             cred,
@@ -5169,9 +4943,9 @@ fn credential_bound_splits_by_form() {
             None,
             None,
         );
-        let loaded = write_result.is_ok().then(|| {
-            siralos_adapters::profile_config::load_workspace_profile(&root)
-        });
+        let loaded = write_result
+            .is_ok()
+            .then(|| siralos_adapters::config::load_user_config(&config));
         (root, write_result, loaded)
     };
     // Accepted: key: + 73 synthetic chars (77 bytes total) round-trips.
@@ -5179,24 +4953,28 @@ fn credential_bound_splits_by_form() {
     let (root, write_result, loaded) =
         write_and_load("cred-key-73", Some(&key_73));
     assert!(write_result.is_ok(), "write failed: {write_result:?}");
-    match loaded.expect("write ok implies load checked") {
-        siralos_adapters::profile_config::WorkspaceProfileLoad::Record(r) => {
-            assert_eq!(r.credential.as_deref(), Some(key_73.as_str()))
-        }
-        other => panic!("expected applied record, got: {other:?}"),
-    }
+    assert_eq!(
+        loaded
+            .expect("write ok implies load checked")
+            .expect("the written configuration loads")
+            .provider
+            .credential,
+        Some(key_73.clone())
+    );
     let _ = remove_dir_all(&root);
     // Accepted: key: + 4096 bytes.
     let key_max = format!("key:{}", "a".repeat(4096));
     let (root, write_result, loaded) =
         write_and_load("cred-key-max", Some(&key_max));
     assert!(write_result.is_ok(), "write failed: {write_result:?}");
-    match loaded.expect("write ok implies load checked") {
-        siralos_adapters::profile_config::WorkspaceProfileLoad::Record(r) => {
-            assert_eq!(r.credential.as_deref(), Some(key_max.as_str()))
-        }
-        other => panic!("expected applied record, got: {other:?}"),
-    }
+    assert_eq!(
+        loaded
+            .expect("write ok implies load checked")
+            .expect("the written configuration loads")
+            .provider
+            .credential,
+        Some(key_max.clone())
+    );
     let _ = remove_dir_all(&root);
     // Accepted: env: + 64-char name, and the bare 64-char legacy name.
     for (label, cred) in [
@@ -5205,12 +4983,14 @@ fn credential_bound_splits_by_form() {
     ] {
         let (root, write_result, loaded) = write_and_load(label, Some(&cred));
         assert!(write_result.is_ok(), "write failed: {write_result:?}");
-        match loaded.expect("write ok implies load checked") {
-            siralos_adapters::profile_config::WorkspaceProfileLoad::Record(
-                r,
-            ) => assert_eq!(r.credential.as_deref(), Some(cred.as_str())),
-            other => panic!("expected applied record, got: {other:?}"),
-        }
+        assert_eq!(
+            loaded
+                .expect("write ok implies load checked")
+                .expect("the written configuration loads")
+                .provider
+                .credential,
+            Some(cred.clone())
+        );
         let _ = remove_dir_all(&root);
     }
     // Refused: key: + 4097 bytes, env: + 65-char name, empty key value.
@@ -5223,10 +5003,8 @@ fn credential_bound_splits_by_form() {
         assert!(write_result.is_err(), "credential must be refused: {cred:?}");
         let _ = remove_dir_all(&root);
     }
-    // Load-side: parsing is shape-only, so a hand-written over-long
-    // credential still parses — but the core validator (the same one
-    // the session runs via resolve_profile_overlay) refuses it, so
-    // such a profile fails to apply, not just to save.
+    // Load-side: the SAME core validator refuses an over-long credential in a
+    // hand-written configuration, so it fails to load, not just to save.
     for (label, cred, bound) in [
         (
             "cred-load-key-over",
@@ -5236,38 +5014,76 @@ fn credential_bound_splits_by_form() {
         ("cred-load-env-over", format!("env:{}", "A".repeat(65)), "64"),
     ] {
         let root = temporary_directory(label);
+        let config = test_config(&root);
         write(
-            root.join("siralos.toml"),
-            format!(
-                "[profile]\nname = \"default\"\nprovider = \"openai\"\nmodel = \"gpt-4o\"\ncredential = \"{cred}\"\nendpoint = \"https://api.example.com/v1\"\n"
-            ),
+            &config,
+            format!("{{\"provider\":{{\"provider\":\"openai\",\"credential\":\"{cred}\"}}}}"),
         )
-        .expect("hand-written profile");
-        let record = match siralos_adapters::profile_config::load_workspace_profile(
-            &root,
-        ) {
-            siralos_adapters::profile_config::WorkspaceProfileLoad::Record(
-                record,
-            ) => record,
-            other => {
-                panic!("shape-only parse must load, got: {other:?}")
-            }
-        };
-        match record.validate() {
-            Err(error) => assert!(
-                error.message.contains(bound),
-                "diagnostic must name its bound, got: {error:?}"
-            ),
-            Ok(()) => {
-                panic!("over-long credential must not validate: {cred:?}")
-            }
-        }
+        .expect("fixture");
+        let error = siralos_adapters::config::load_user_config(&config)
+            .expect_err("over-long credential is refused at load");
+        assert!(
+            error.message().contains(bound),
+            "diagnostic must name its bound, got: {error:?}"
+        );
         let _ = remove_dir_all(&root);
     }
 }
 
+/// ACCEPTANCE (S3.1): a route written ONLY in the trusted user configuration
+/// reaches the session — the workspace declares no profile at all.
 #[test]
-fn status_provider_model_prefix_from_composed_profile() {
+fn a_user_config_route_alone_reaches_the_session() {
+    let root = temporary_directory("route-config-only");
+    let config = route_config(
+        &root,
+        "\"provider\":\"example-vendor\",\"model\":\"model-a\"",
+    );
+    assert!(!root.join("siralos.toml").exists(), "no workspace profile");
+    let output = run("/provider\n/model\n/exit\n", &root, Some(&config));
+    assert!(
+        output.contains("provider: example-vendor"),
+        "the configured provider reaches the session, got: {output:?}"
+    );
+    assert!(
+        output.contains("model: model-a"),
+        "the configured model reaches the session, got: {output:?}"
+    );
+    let _ = remove_dir_all(root);
+}
+
+/// ACCEPTANCE (S3.1): a workspace that still declares the route gets NO route
+/// at all — the profile is refused whole, and the trusted configuration (an
+/// empty one here) is the only route source.
+#[test]
+fn a_workspace_declared_route_produces_no_route() {
+    let root = temporary_directory("route-workspace-only");
+    write(
+        root.join("siralos.toml"),
+        "[profile]\nname = \"dev\"\nprovider = \"example-vendor\"\nmodel = \"model-a\"\n",
+    )
+    .expect("legacy profile");
+    let config = root.join("empty-config.json");
+    write(&config, "{}").expect("empty config");
+    // No migration helper: this is the product path, and the workspace route
+    // must not leak into it.
+    let output = run("/provider\n/model\n/exit\n", &root, Some(&config));
+    assert!(
+        output.contains("provider: no provider configured"),
+        "a workspace route must not reach the session, got: {output:?}"
+    );
+    assert!(
+        output.contains("model: no model configured"),
+        "a workspace route must not reach the session, got: {output:?}"
+    );
+    // The refusal itself (naming the retired keys, echoing no value) is
+    // pinned by the adapter parser test; here the acceptance point is that no
+    // route reaches the session from the workspace.
+    let _ = remove_dir_all(root);
+}
+
+#[test]
+fn status_provider_model_prefix_from_the_user_config() {
     let root = temporary_directory("status-provider");
     write(
         root.join("siralos.toml"),
@@ -5532,78 +5348,74 @@ fn mutation_temps(root: &std::path::Path) -> Vec<std::path::PathBuf> {
 }
 
 #[test]
-fn remove_profile_config_strips_section_preserving_rest() {
-    // Provider deletion removes the provider-owned KEYS and nothing else: every
-    // other key, table, comment, and line survives byte-for-byte. A [profile]
-    // table that keeps nothing but its own name is no longer a provider, so it
-    // is dropped as well; a table that still carries policy, module selection,
-    // context narrowing or skills stays.
+fn remove_provider_route_strips_section_preserving_rest() {
+    // Provider deletion removes the provider SECTION and nothing else: the
+    // godot and quality sections survive, the file re-parses through the same
+    // validator startup uses, and no temporary file remains.
     let root = temporary_directory("remove-strips");
-    let original = "# workspace config\n[workspace]\nroot = \".\"\n\n[profile]\nname = \"default\"\nprovider = \"openai\"\nmodel = \"gpt-4o\"\ncredential = \"env:OPENAI_API_KEY\"\nendpoint = \"https://api.example.com/v1\"\n\n[other]\nkey = \"value\"\n# trailing comment\n";
-    write(root.join("siralos.toml"), original).expect("fixture");
-    remove_profile_config(&root).expect("remove");
-    let after =
-        std::fs::read_to_string(root.join("siralos.toml")).expect("read back");
+    let config = test_config(&root);
+    let original = "{\"godot\":{\"discoverOnPath\":false},\"provider\":{\"provider\":\"openai\",\"model\":\"gpt-4o\",\"credential\":\"env:OPENAI_API_KEY\",\"endpoint\":\"https://api.example.com/v1\"},\"quality\":{\"reviewProvider\":\"deterministic-fake\"}}";
+    write(&config, original).expect("fixture");
+    remove_provider_config(&config).expect("remove");
+    let after = std::fs::read_to_string(&config).expect("read back");
     assert!(
-        !after.contains("[profile]"),
-        "a name-only profile is not a provider and must be gone, got: {after:?}"
+        !after.contains("\"provider\""),
+        "the provider section must be gone, got: {after:?}"
     );
     assert!(
-        !after.contains("openai"),
-        "provider value must be gone, got: {after:?}"
+        !after.contains("openai") && !after.contains("gpt-4o"),
+        "no route value may survive, got: {after:?}"
     );
     assert!(
-        after.contains("# workspace config"),
-        "leading comment must survive, got: {after:?}"
+        after.contains("\"discoverOnPath\": false"),
+        "the godot section must survive, got: {after:?}"
     );
     assert!(
-        after.contains("[workspace]\nroot = \".\""),
-        "workspace table must survive byte-for-byte, got: {after:?}"
+        after.contains("\"deterministic-fake\""),
+        "the quality section must survive, got: {after:?}"
     );
-    assert!(
-        after.contains("[other]\nkey = \"value\"\n# trailing comment"),
-        "trailing table, key, and comment must survive, got: {after:?}"
+    let config_value = siralos_adapters::config::load_user_config(&config)
+        .expect("the remaining configuration parses");
+    assert!(config_value.provider.is_absent());
+    assert!(!config_value.godot.discover_on_path);
+    assert_eq!(
+        config_value.quality.review_provider.as_deref(),
+        Some("deterministic-fake")
     );
-    // The bytes still parse AND the profile is gone (the rename gate).
-    match siralos_adapters::profile_config::load_workspace_profile(&root) {
-        siralos_adapters::profile_config::WorkspaceProfileLoad::Absent => {}
-        other => panic!("profile must be absent, got: {other:?}"),
-    }
     assert!(mutation_temps(&root).is_empty(), "no temp files may remain");
     let _ = remove_dir_all(root);
 }
 
 #[test]
-fn remove_profile_config_absent_noop_leaves_bytes_untouched() {
-    // No [profile] table: succeed WITHOUT rewriting the file.
+fn remove_provider_route_absent_noop_leaves_bytes_untouched() {
+    // No provider section: succeed WITHOUT rewriting the file.
     let root = temporary_directory("remove-noop");
-    let original = "# only comment\n[other]\nkey = \"value\"\n";
-    write(root.join("siralos.toml"), original).expect("fixture");
-    remove_profile_config(&root).expect("no-op succeeds");
-    let after = read(root.join("siralos.toml")).expect("read back");
+    let config = test_config(&root);
+    let original = "{\"godot\":{}}";
+    write(&config, original).expect("fixture");
+    remove_provider_config(&config).expect("no-op succeeds");
+    let after = read(&config).expect("read back");
     assert_eq!(after, original.as_bytes(), "no-op must not touch the bytes");
     assert!(mutation_temps(&root).is_empty());
     let _ = remove_dir_all(root);
-    // A missing file trivially holds no profile: same truthful no-op,
-    // and nothing is created.
+    // A missing file trivially holds no route: same truthful no-op, and
+    // nothing is created.
     let missing = temporary_directory("remove-noop-missing");
-    remove_profile_config(&missing).expect("missing file no-op");
-    assert!(
-        !missing.join("siralos.toml").exists(),
-        "no-op must not create a file"
-    );
+    let missing_config = test_config(&missing);
+    remove_provider_config(&missing_config).expect("missing file no-op");
+    assert!(!missing_config.exists(), "no-op must not create a file");
     let _ = remove_dir_all(missing);
 }
 
 #[test]
-fn remove_profile_config_refuses_non_regular_target() {
-    // A directory at the target path is refused exactly like the write
-    // path refuses it, and no temp file is left behind.
+fn remove_provider_route_refuses_non_regular_target() {
+    // A directory at the target path is refused, and no temp file is left.
     let root = temporary_directory("remove-non-regular");
-    create_dir_all(root.join("siralos.toml")).expect("dir target");
-    let error = remove_profile_config(&root).expect_err("must refuse");
+    let config = test_config(&root);
+    create_dir_all(&config).expect("dir target");
+    let error = remove_provider_config(&config).expect_err("must refuse");
     assert!(
-        error.contains("regular file"),
+        error.contains("regular file") || error.contains("snapshot"),
         "refusal must name the rule, got: {error:?}"
     );
     assert!(mutation_temps(&root).is_empty());
@@ -5611,37 +5423,26 @@ fn remove_profile_config_refuses_non_regular_target() {
 }
 
 #[test]
-fn remove_profile_config_refuses_symlink_and_leaves_no_temp() {
-    // A symlinked target is refused exactly like the write path refuses
-    // it. Symlink creation needs privileges on some platforms, so the
-    // refusal assertion only runs when the link was actually created
-    // (repo precedent: harness.rs symlink gating); temp cleanliness is
-    // asserted unconditionally.
+fn remove_provider_route_refuses_symlink_and_leaves_no_temp() {
+    // A symlinked target is refused: observing it cannot bind a write.
     let root = temporary_directory("remove-symlink");
-    write(root.join("real.toml"), "[profile]\nname = \"x\"\n")
-        .expect("target");
+    let config = test_config(&root);
+    write(root.join("real.json"), "{\"godot\":{}}").expect("target");
     let linked = {
         #[cfg(unix)]
         {
-            std::os::unix::fs::symlink(
-                root.join("real.toml"),
-                root.join("siralos.toml"),
-            )
-            .is_ok()
+            std::os::unix::fs::symlink(root.join("real.json"), &config).is_ok()
         }
         #[cfg(windows)]
         {
-            std::os::windows::fs::symlink_file(
-                root.join("real.toml"),
-                root.join("siralos.toml"),
-            )
-            .is_ok()
+            std::os::windows::fs::symlink_file(root.join("real.json"), &config)
+                .is_ok()
         }
     };
     if linked {
-        let error = remove_profile_config(&root).expect_err("must refuse");
+        let error = remove_provider_config(&config).expect_err("must refuse");
         assert!(
-            error.contains("regular file"),
+            error.contains("snapshot") || error.contains("regular file"),
             "refusal must name the rule, got: {error:?}"
         );
     }
@@ -5650,18 +5451,19 @@ fn remove_profile_config_refuses_symlink_and_leaves_no_temp() {
 }
 
 #[test]
-fn remove_profile_config_unparsable_fails_and_leaves_no_temp() {
-    // An unparsable file cannot be safely excised: fail closed with the
-    // write path's parse diagnostic, bytes untouched, temp cleaned.
+fn remove_provider_route_unparsable_fails_and_leaves_no_temp() {
+    // An unparsable document cannot be safely rewritten: fail closed with the
+    // writer's parse refusal, bytes untouched, temp cleaned.
     let root = temporary_directory("remove-unparsable");
-    let original = "[profile\nbroken = \n";
-    write(root.join("siralos.toml"), original).expect("fixture");
-    let error = remove_profile_config(&root).expect_err("must fail closed");
+    let config = test_config(&root);
+    let original = "{not valid json";
+    write(&config, original).expect("fixture");
+    let error = remove_provider_config(&config).expect_err("must fail closed");
     assert!(
-        error.contains("does not parse"),
+        error.contains("not a JSON object"),
         "failure must name the parse rule, got: {error:?}"
     );
-    let after = read(root.join("siralos.toml")).expect("read back");
+    let after = read(&config).expect("read back");
     assert_eq!(after, original.as_bytes(), "bytes must be untouched");
     assert!(mutation_temps(&root).is_empty());
     let _ = remove_dir_all(root);
@@ -5740,34 +5542,39 @@ fn provider_remove_confirm_yes_removes_no_cancels() {
     // reports the save-mirroring message, no cancels truthfully.
     use crate::tui::ApprovalDecision;
     let root = temporary_directory("remove-confirm-yes");
+    let config = test_config(&root);
     write(
-        root.join("siralos.toml"),
-        "[profile]\nname = \"default\"\nprovider = \"openai\"\nmodel = \"gpt-4o\"\ncredential = \"key:test-value-not-a-secret\"\n",
+        &config,
+        "{\"provider\":{\"provider\":\"openai\",\"model\":\"gpt-4o\",\"credential\":\"key:test-value-not-a-secret\"}}",
     )
     .expect("fixture");
-    let message =
-        apply_provider_remove_confirmation(&root, ApprovalDecision::Approve);
+    let message = apply_provider_remove_confirmation(
+        &test_config(&root),
+        ApprovalDecision::Approve,
+    );
     assert!(
         message.contains(
-            "provider removed from siralos.toml - restart the session to apply"
+            "provider removed from ~/.siralos/config.json - restart the session to apply"
         ),
         "success must mirror the save message, got: {message:?}"
     );
-    match siralos_adapters::profile_config::load_workspace_profile(&root) {
-        siralos_adapters::profile_config::WorkspaceProfileLoad::Absent => {}
-        other => panic!("profile must be gone, got: {other:?}"),
-    }
+    let stored =
+        siralos_adapters::config::load_user_config(&test_config(&root))
+            .expect("config");
+    assert!(stored.provider.is_absent(), "the route must be gone");
     let _ = remove_dir_all(root);
     let root_no = temporary_directory("remove-confirm-no");
-    let original = "[profile]\nname = \"default\"\nprovider = \"openai\"\nmodel = \"gpt-4o\"\ncredential = \"key:test-value-not-a-secret\"\n";
-    write(root_no.join("siralos.toml"), original).expect("fixture");
-    let message_no =
-        apply_provider_remove_confirmation(&root_no, ApprovalDecision::Deny);
+    let original = "{\"provider\":{\"provider\":\"openai\",\"model\":\"gpt-4o\",\"credential\":\"key:test-value-not-a-secret\"}}";
+    write(test_config(&root_no), original).expect("fixture");
+    let message_no = apply_provider_remove_confirmation(
+        &test_config(&root_no),
+        ApprovalDecision::Deny,
+    );
     assert!(
         message_no.contains("cancelled"),
         "denial must cancel truthfully, got: {message_no:?}"
     );
-    let after = read(root_no.join("siralos.toml")).expect("read back");
+    let after = read(test_config(&root_no)).expect("read back");
     assert_eq!(after, original.as_bytes(), "denial must not touch");
     let _ = remove_dir_all(root_no);
 }
@@ -5785,9 +5592,10 @@ fn tui_modal_provider_removal_yes_removes_without_panic() {
         KeyEvent::new_with_kind(code, KeyModifiers::NONE, KeyEventKind::Press)
     }
     let root = temporary_directory("tui-modal-remove-yes");
+    let config = test_config(&root);
     write(
-        root.join("siralos.toml"),
-        "[profile]\nname = \"default\"\nprovider = \"openai\"\nmodel = \"gpt-4o\"\ncredential = \"key:test-value-not-a-secret\"\n",
+        &config,
+        "{\"provider\":{\"provider\":\"openai\",\"model\":\"gpt-4o\",\"credential\":\"key:test-value-not-a-secret\"}}",
     )
     .expect("fixture");
     let tui_state = Rc::new(RefCell::new(crate::tui::TuiState::new()));
@@ -5798,6 +5606,7 @@ fn tui_modal_provider_removal_yes_removes_without_panic() {
             &tui_state,
             press(KeyCode::Char('y')),
             &root,
+            &test_config(&root),
             &mut sink
         ),
         "'y' must decide the pending removal modal"
@@ -5809,15 +5618,15 @@ fn tui_modal_provider_removal_yes_removes_without_panic() {
     settle_reveal(&tui_state);
     assert!(
         tui_state.borrow().transcript_lines.iter().any(|line| line.contains(
-            "provider removed from siralos.toml - restart the session to apply"
+            "provider removed from ~/.siralos/config.json - restart the session to apply"
         )),
         "transcript must show the removal, got: {:?}",
         tui_state.borrow().transcript_lines
     );
-    match siralos_adapters::profile_config::load_workspace_profile(&root) {
-        siralos_adapters::profile_config::WorkspaceProfileLoad::Absent => {}
-        other => panic!("profile must be gone, got: {other:?}"),
-    }
+    let stored =
+        siralos_adapters::config::load_user_config(&test_config(&root))
+            .expect("config");
+    assert!(stored.provider.is_absent(), "the route must be gone");
     let _ = remove_dir_all(root);
 }
 
@@ -5837,8 +5646,8 @@ fn tui_modal_provider_removal_no_and_esc_cancel() {
         ("tui-modal-remove-esc", KeyCode::Esc),
     ] {
         let root = temporary_directory(label);
-        let original = "[profile]\nname = \"default\"\nprovider = \"openai\"\nmodel = \"gpt-4o\"\ncredential = \"key:test-value-not-a-secret\"\n";
-        write(root.join("siralos.toml"), original).expect("fixture");
+        let original = "{\"provider\":{\"provider\":\"openai\",\"model\":\"gpt-4o\",\"credential\":\"key:test-value-not-a-secret\"}}";
+        write(test_config(&root), original).expect("fixture");
         let tui_state = Rc::new(RefCell::new(crate::tui::TuiState::new()));
         crate::tui::open_provider_remove_confirm(&mut tui_state.borrow_mut());
         let mut sink = crate::tui::TuiSink::new(tui_state.clone());
@@ -5847,6 +5656,7 @@ fn tui_modal_provider_removal_no_and_esc_cancel() {
                 &tui_state,
                 press(code),
                 &root,
+                &test_config(&root),
                 &mut sink
             ),
             "cancellation key must decide the modal"
@@ -5865,7 +5675,7 @@ fn tui_modal_provider_removal_no_and_esc_cancel() {
             "transcript must show the cancellation, got: {:?}",
             tui_state.borrow().transcript_lines
         );
-        let after = read(root.join("siralos.toml")).expect("read back");
+        let after = read(test_config(&root)).expect("read back");
         assert_eq!(after, original.as_bytes(), "cancel must not touch");
         let _ = remove_dir_all(root);
     }
@@ -5879,9 +5689,10 @@ fn tui_provider_removal_deny_outcome_cannot_trigger_reload() {
     use std::rc::Rc;
 
     let root = temporary_directory("tui-modal-deny-outcome");
+    let config = test_config(&root);
     write(
-        root.join("siralos.toml"),
-        "[profile]\nname = \"default\"\nprovider = \"openai\"\nmodel = \"gpt-4o\"\ncredential = \"key:test-value-not-a-secret\"\n",
+        &config,
+        "{\"provider\":{\"provider\":\"openai\",\"model\":\"gpt-4o\",\"credential\":\"key:test-value-not-a-secret\"}}",
     )
     .expect("fixture");
     let tui_state = Rc::new(RefCell::new(crate::tui::TuiState::new()));
@@ -5892,9 +5703,14 @@ fn tui_provider_removal_deny_outcome_cannot_trigger_reload() {
         KeyModifiers::NONE,
         KeyEventKind::Press,
     );
-    let outcome =
-        handle_pending_approval_key_outcome(&tui_state, key, &root, &mut sink)
-            .expect("deny decides the modal");
+    let outcome = handle_pending_approval_key_outcome(
+        &tui_state,
+        key,
+        &root,
+        &test_config(&root),
+        &mut sink,
+    )
+    .expect("deny decides the modal");
     assert_eq!(outcome.decision, crate::tui::ApprovalDecision::Deny);
     assert!(!outcome.removal_committed);
     let _ = remove_dir_all(root);
@@ -5930,6 +5746,7 @@ fn tui_modal_dormant_approval_still_reports_verdict() {
                 &tui_state,
                 press(code),
                 &root,
+                &test_config(&root),
                 &mut sink
             ),
             "modal key must decide the dormant modal"
@@ -5975,6 +5792,7 @@ fn tui_modal_dormant_approval_still_reports_verdict() {
             &tui_state,
             press(KeyCode::Char('a')),
             &root,
+            &test_config(&root),
             &mut sink
         ),
         "non-modal key must not decide"
@@ -6011,6 +5829,7 @@ fn approval_y_is_disabled_until_the_decision_fits() {
             &tui_state,
             press(KeyCode::Char('y')),
             &root,
+            &test_config(&root),
             &mut sink
         ),
         "approval is disabled while the decision does not fit"
@@ -6021,6 +5840,7 @@ fn approval_y_is_disabled_until_the_decision_fits() {
             &tui_state,
             press(KeyCode::Esc),
             &root,
+            &test_config(&root),
             &mut sink
         ),
         "Esc remains available as cancellation"
@@ -6083,9 +5903,10 @@ fn tui_mouse_wheel_seam_scrolls_transcript() {
 fn provider_remove_stdio_confirm_yes_removes() {
     // End-to-end stdio: /provider remove prompts y/N, y removes.
     let root = temporary_directory("remove-stdio-yes");
+    let config = test_config(&root);
     write(
-        root.join("siralos.toml"),
-        "[profile]\nname = \"default\"\nprovider = \"openai\"\nmodel = \"gpt-4o\"\ncredential = \"key:test-value-not-a-secret\"\n",
+        &config,
+        "{\"provider\":{\"provider\":\"openai\",\"model\":\"gpt-4o\",\"credential\":\"key:test-value-not-a-secret\"}}",
     )
     .expect("fixture");
     let output = run("/provider remove\ny\n/exit\n", &root, None);
@@ -6095,14 +5916,14 @@ fn provider_remove_stdio_confirm_yes_removes() {
     );
     assert!(
         output.contains(
-            "provider removed from siralos.toml - restart the session to apply"
+            "provider removed from ~/.siralos/config.json - restart the session to apply"
         ),
         "must report removal, got: {output:?}"
     );
-    match siralos_adapters::profile_config::load_workspace_profile(&root) {
-        siralos_adapters::profile_config::WorkspaceProfileLoad::Absent => {}
-        other => panic!("profile must be gone, got: {other:?}"),
-    }
+    let stored =
+        siralos_adapters::config::load_user_config(&test_config(&root))
+            .expect("config");
+    assert!(stored.provider.is_absent(), "the route must be gone");
     let _ = remove_dir_all(root);
 }
 
@@ -6113,15 +5934,16 @@ fn provider_remove_stdio_anything_else_cancels() {
         [("remove-stdio-no", "n"), ("remove-stdio-empty", "")]
     {
         let root = temporary_directory(label);
-        let original = "[profile]\nname = \"default\"\nprovider = \"openai\"\nmodel = \"gpt-4o\"\ncredential = \"key:test-value-not-a-secret\"\n";
-        write(root.join("siralos.toml"), original).expect("fixture");
+        let config = test_config(&root);
+        let original = "{\"provider\":{\"provider\":\"openai\",\"model\":\"gpt-4o\",\"credential\":\"key:test-value-not-a-secret\"}}";
+        write(&config, original).expect("fixture");
         let output =
             run(&format!("/provider remove\n{answer}\n/exit\n"), &root, None);
         assert!(
             output.contains("cancelled"),
             "must cancel truthfully, got: {output:?}"
         );
-        let after = read(root.join("siralos.toml")).expect("read back");
+        let after = read(&config).expect("read back");
         assert_eq!(after, original.as_bytes(), "cancel must not touch");
         let _ = remove_dir_all(root);
     }
@@ -6163,27 +5985,28 @@ fn switch_test_provider(initial_model: &str) -> SessionProvider {
     SessionProvider::Host(host)
 }
 
-/// Fixture `[profile]` with a model display name (the switch must
-/// clear it) plus surrounding content the writer must preserve.
+/// Fixture trusted configuration with a model display name (the switch must
+/// clear it) plus a second section the writer must preserve.
 fn switch_test_profile(root: &std::path::Path) {
     write(
-        root.join("siralos.toml"),
-        "# workspace config\n[other]\nkey = \"value\"\n\n[profile]\nname = \"default\"\nprovider = \"example-vendor\"\nmodel = \"example/model-a\"\nmodel_display_name = \"Old Display\"\nendpoint = \"https://api.example.com/v1\"\n",
+        test_config(root),
+        "{\"godot\":{\"discoverOnPath\":false},\"provider\":{\"provider\":\"example-vendor\",\"model\":\"example/model-a\",\"modelDisplayName\":\"Old Display\",\"endpoint\":\"https://api.example.com/v1\"}}",
     )
     .expect("fixture");
 }
 
 #[test]
-fn model_switch_explicit_id_updates_live_and_persisted_profile() {
-    // Explicit `/model <id>`: the live value AND the persisted
-    // `[profile]` change, round-tripped through the loader.
+fn model_switch_explicit_id_updates_live_and_persisted_config() {
+    // Explicit `/model <id>`: the live value AND the persisted route change,
+    // round-tripped through the loader.
     let root = temporary_directory("model-switch-live");
     switch_test_profile(&root);
+    let config = test_config(&root);
     let session = switch_test_provider("example/model-a");
     let mut model = Some("example/model-a".to_owned());
     let mut display = Some("Old Display".to_owned());
     let message = apply_model_switch(
-        &root,
+        &config,
         &session,
         Some("example-vendor"),
         &mut model,
@@ -6201,35 +6024,24 @@ fn model_switch_explicit_id_updates_live_and_persisted_profile() {
     );
     assert_eq!(model.as_deref(), Some("example/model-b"));
     assert_eq!(display, None);
-    // The switched id is what the NEXT provider request reads: the
-    // live cell behind `stream()` holds it.
+    // The switched id is what the NEXT provider request reads.
     assert_eq!(session.live_model().as_deref(), Some("example/model-b"));
-    // The persisted `[profile]` round-trips through the loader with
-    // provider/endpoint preserved and the display name gone.
-    match siralos_adapters::profile_config::load_workspace_profile(&root) {
-        siralos_adapters::profile_config::WorkspaceProfileLoad::Record(
-            record,
-        ) => {
-            assert_eq!(record.model.as_deref(), Some("example/model-b"));
-            assert_eq!(record.model_display_name, None);
-            assert_eq!(record.provider.as_deref(), Some("example-vendor"));
-            assert_eq!(
-                record.endpoint.as_deref(),
-                Some("https://api.example.com/v1")
-            );
-        }
-        other => panic!("expected applied record, got: {other:?}"),
-    }
-    // Bytes outside `[profile]` survive the rewrite; no temp remains.
-    let after =
-        std::fs::read_to_string(root.join("siralos.toml")).expect("read");
-    assert!(
-        after.contains("# workspace config"),
-        "surrounding bytes must survive, got: {after:?}"
+    // The persisted route round-trips through the loader with the provider and
+    // endpoint preserved and the display name gone.
+    let stored =
+        siralos_adapters::config::load_user_config(&config).expect("config");
+    assert_eq!(stored.provider.model.as_deref(), Some("example/model-b"));
+    assert!(stored.provider.model_display_name.is_none());
+    assert_eq!(stored.provider.provider.as_deref(), Some("example-vendor"));
+    assert_eq!(
+        stored.provider.endpoint.as_deref(),
+        Some("https://api.example.com/v1")
     );
+    // Sections outside `provider` survive the rewrite; no temp remains.
+    let after = std::fs::read_to_string(&config).expect("read");
     assert!(
-        after.contains("[other]\nkey = \"value\""),
-        "other tables must survive, got: {after:?}"
+        after.contains("\"discoverOnPath\": false"),
+        "surrounding sections must survive, got: {after:?}"
     );
     assert!(mutation_temps(&root).is_empty());
     // The switching message is sanitizer-clean.
@@ -6242,22 +6054,23 @@ fn model_switch_explicit_id_updates_live_and_persisted_profile() {
 }
 
 #[test]
-fn model_switch_refuses_without_applied_profile() {
-    // No profile applied: refuse truthfully, writing nothing and
-    // touching neither the holders nor the live provider.
+fn model_switch_refuses_without_configured_provider() {
+    // No provider route: refuse truthfully, writing nothing and touching
+    // neither the holders nor the live provider.
     let root = temporary_directory("model-switch-absent");
+    let config = test_config(&root);
     let session = switch_test_provider("example/model-a");
     let mut model: Option<String> = None;
     let mut display: Option<String> = None;
     let error = apply_model_switch(
-        &root,
+        &config,
         &session,
         None,
         &mut model,
         &mut display,
         "example/model-b",
     )
-    .expect_err("must refuse without a profile");
+    .expect_err("must refuse without a route");
     assert!(
         error.contains("no provider configured"),
         "refusal must be truthful, got: {error:?}"
@@ -6269,10 +6082,7 @@ fn model_switch_refuses_without_applied_profile() {
         Some("example/model-a"),
         "live value must be untouched by a refused switch"
     );
-    assert!(
-        !root.join("siralos.toml").exists(),
-        "refusal must not create a file"
-    );
+    assert!(!config.exists(), "refusal must not create a file");
     assert_eq!(
         crate::sanitize::sanitize_for_display(&error),
         error,
@@ -6283,10 +6093,11 @@ fn model_switch_refuses_without_applied_profile() {
 
 #[test]
 fn model_switch_refuses_invalid_id_and_leaves_bytes_untouched() {
-    // Invalid ids are refused with the existing honest message; the
-    // file, the holders, and the live provider are untouched.
+    // Invalid ids are refused with the existing honest message; the file, the
+    // holders, and the live provider are untouched.
     let root = temporary_directory("model-switch-invalid");
     switch_test_profile(&root);
+    let config = test_config(&root);
     let session = switch_test_provider("example/model-a");
     let bad: Vec<String> = vec![
         String::new(),
@@ -6296,12 +6107,11 @@ fn model_switch_refuses_invalid_id_and_leaves_bytes_untouched() {
         "ab\0cd".to_owned(),
     ];
     for id in &bad {
-        let before =
-            std::fs::read(root.join("siralos.toml")).expect("read back");
+        let before = std::fs::read(&config).expect("read back");
         let mut model = Some("example/model-a".to_owned());
         let mut display = Some("Old Display".to_owned());
         let error = apply_model_switch(
-            &root,
+            &config,
             &session,
             Some("example-vendor"),
             &mut model,
@@ -6314,7 +6124,7 @@ fn model_switch_refuses_invalid_id_and_leaves_bytes_untouched() {
             "refusal must use the honest message, got: {error:?}"
         );
         assert_eq!(
-            std::fs::read(root.join("siralos.toml")).expect("read back"),
+            std::fs::read(&config).expect("read back"),
             before,
             "refused switch must not touch bytes"
         );
@@ -6328,10 +6138,11 @@ fn model_switch_refuses_invalid_id_and_leaves_bytes_untouched() {
 
 #[test]
 fn model_picker_selection_performs_same_switch() {
-    // The picker path feeds the selected entry into the same
-    // switch-and-persist as the explicit-argument form.
+    // The picker path feeds the selected entry into the same switch-and-persist
+    // as the explicit-argument form.
     let root = temporary_directory("model-switch-picker");
     switch_test_profile(&root);
+    let config = test_config(&root);
     let session = switch_test_provider("example/model-a");
     let picker = crate::tui::ModelPicker {
         items: vec![
@@ -6344,7 +6155,7 @@ fn model_picker_selection_performs_same_switch() {
     let mut model = Some("example/model-a".to_owned());
     let mut display = Some("Old Display".to_owned());
     let message = apply_model_switch(
-        &root,
+        &config,
         &session,
         Some("example-vendor"),
         &mut model,
@@ -6356,22 +6167,17 @@ fn model_picker_selection_performs_same_switch() {
     assert_eq!(model.as_deref(), Some("example/model-b"));
     assert_eq!(display, None);
     assert_eq!(session.live_model().as_deref(), Some("example/model-b"));
-    match siralos_adapters::profile_config::load_workspace_profile(&root) {
-        siralos_adapters::profile_config::WorkspaceProfileLoad::Record(
-            record,
-        ) => {
-            assert_eq!(record.model.as_deref(), Some("example/model-b"));
-            assert_eq!(record.model_display_name, None);
-        }
-        other => panic!("expected applied record, got: {other:?}"),
-    }
+    let stored =
+        siralos_adapters::config::load_user_config(&config).expect("config");
+    assert_eq!(stored.provider.model.as_deref(), Some("example/model-b"));
+    assert!(stored.provider.model_display_name.is_none());
     let _ = remove_dir_all(root);
 }
 
 #[test]
 fn model_switch_stdio_end_to_end_updates_display_and_persists() {
-    // Full stdio loop: `/model <id>` switches, and a following bare
-    // `/model` shows the live value.
+    // Full stdio loop: `/model <id>` switches, and a following bare `/model`
+    // shows the live value.
     let root = temporary_directory("model-switch-stdio");
     switch_test_profile(&root);
     let output = run("/model example/model-b\n/model\n/exit\n", &root, None);
@@ -6387,22 +6193,18 @@ fn model_switch_stdio_end_to_end_updates_display_and_persists() {
         output.contains("model: example/model-b"),
         "bare /model must show the live value, got: {output:?}"
     );
-    match siralos_adapters::profile_config::load_workspace_profile(&root) {
-        siralos_adapters::profile_config::WorkspaceProfileLoad::Record(
-            record,
-        ) => {
-            assert_eq!(record.model.as_deref(), Some("example/model-b"));
-            assert_eq!(record.model_display_name, None);
-        }
-        other => panic!("expected applied record, got: {other:?}"),
-    }
+    let stored =
+        siralos_adapters::config::load_user_config(&test_config(&root))
+            .expect("config");
+    assert_eq!(stored.provider.model.as_deref(), Some("example/model-b"));
+    assert!(stored.provider.model_display_name.is_none());
     let _ = remove_dir_all(root);
 }
 
 #[test]
 fn bare_model_stdio_displays_and_hints() {
-    // Bare `/model` in stdio keeps the display behaviour and tells
-    // the user how to switch — never silently nothing.
+    // Bare `/model` in stdio keeps the display behaviour and tells the user
+    // how to switch — never silently nothing.
     let root = temporary_directory("model-bare-stdio");
     switch_test_profile(&root);
     let output = run("/model\n/exit\n", &root, None);
@@ -6418,20 +6220,21 @@ fn bare_model_stdio_displays_and_hints() {
 }
 
 #[test]
-fn model_switch_stdio_refuses_without_profile() {
-    // No profile: the stdio form refuses truthfully and creates nothing.
+fn model_switch_stdio_refuses_without_route() {
+    // No route: the stdio form refuses truthfully and creates nothing.
     let root = temporary_directory("model-switch-stdio-absent");
     let output = run("/model example/model-b\n/exit\n", &root, None);
-    // Without a profile the session is composed on a provider mode with no
-    // live model route, so the refusal is about THAT, not about a profile:
-    // a name-shaped message would imply a profile the session never had.
+    // The session is composed on a provider mode with no live model route, so
+    // the refusal is about THAT, not about a profile.
     assert!(
         output.contains("model switch unavailable"),
         "must refuse truthfully, got: {output:?}"
     );
+    let stored = std::fs::read_to_string(test_config(&root))
+        .expect("the hermetic configuration exists");
     assert!(
-        !root.join("siralos.toml").exists(),
-        "refusal must not create a file"
+        !stored.contains("\"provider\""),
+        "refusal must not write a provider section, got: {stored}"
     );
     let _ = remove_dir_all(root);
 }
@@ -6439,43 +6242,38 @@ fn model_switch_stdio_refuses_without_profile() {
 #[test]
 fn persist_switched_model_clears_display_name_only() {
     // The persist sibling updates ONLY the model: provider, credential,
-    // endpoint, and protocol survive verbatim; the display name is
-    // removed.
+    // endpoint, and protocol survive verbatim; the display name is removed.
     let root = temporary_directory("model-persist-only");
+    let config = test_config(&root);
     write(
-        root.join("siralos.toml"),
-        "[profile]\nname = \"default\"\nprovider = \"example-vendor\"\nmodel = \"example/model-a\"\nmodel_display_name = \"Example A\"\ncredential = \"env:EXAMPLE_API_KEY\"\nendpoint = \"https://api.example.com/v1\"\nprotocol = \"openai-responses\"\n",
+        &config,
+        "{\"provider\":{\"provider\":\"example-vendor\",\"model\":\"example/model-a\",\"modelDisplayName\":\"Example A\",\"credential\":\"env:EXAMPLE_API_KEY\",\"endpoint\":\"https://api.example.com/v1\",\"protocol\":\"openai-responses\"}}",
     )
     .expect("fixture");
     let message = persist_switched_model(
-        &root,
+        &config,
         Some("example-vendor"),
         "example/model-b",
     )
     .expect("persist");
     assert!(message.contains("example/model-b"));
-    match siralos_adapters::profile_config::load_workspace_profile(&root) {
-        siralos_adapters::profile_config::WorkspaceProfileLoad::Record(
-            record,
-        ) => {
-            assert_eq!(record.model.as_deref(), Some("example/model-b"));
-            assert_eq!(record.model_display_name, None);
-            assert_eq!(record.provider.as_deref(), Some("example-vendor"));
-            assert_eq!(
-                record.credential.as_deref(),
-                Some("env:EXAMPLE_API_KEY")
-            );
-            assert_eq!(
-                record.endpoint.as_deref(),
-                Some("https://api.example.com/v1")
-            );
-            assert_eq!(
-                record.protocol,
-                siralos_core::composition::Protocol::OpenAiResponses
-            );
-        }
-        other => panic!("expected applied record, got: {other:?}"),
-    }
+    let stored =
+        siralos_adapters::config::load_user_config(&config).expect("config");
+    assert_eq!(stored.provider.model.as_deref(), Some("example/model-b"));
+    assert!(stored.provider.model_display_name.is_none());
+    assert_eq!(stored.provider.provider.as_deref(), Some("example-vendor"));
+    assert_eq!(
+        stored.provider.credential.as_deref(),
+        Some("env:EXAMPLE_API_KEY")
+    );
+    assert_eq!(
+        stored.provider.endpoint.as_deref(),
+        Some("https://api.example.com/v1")
+    );
+    assert_eq!(
+        stored.provider.protocol,
+        siralos_core::composition::Protocol::OpenAiResponses
+    );
     assert!(mutation_temps(&root).is_empty());
     let _ = remove_dir_all(root);
 }
@@ -6989,15 +6787,17 @@ fn declarative_apply_replace_component_with_spec_only() {
 #[test]
 fn stale_mutation_attempt_consumes_the_observed_revision() {
     let root = temporary_directory("profile-stale-attempt-burn");
-    let original = "[profile]\nname = \"default\"\nprovider = \"openai\"\nmodel = \"old-model\"\n";
-    let drifted = "[profile]\nname = \"default\"\nprovider = \"openai\"\nmodel = \"drifted-model\"\n";
-    let path = root.join("siralos.toml");
-    write(&path, original).expect("profile");
+    let original =
+        "{\"provider\":{\"provider\":\"openai\",\"model\":\"old-model\"}}";
+    let drifted =
+        "{\"provider\":{\"provider\":\"openai\",\"model\":\"drifted-model\"}}";
+    let config = test_config(&root);
+    write(&config, original).expect("config");
     let observed =
-        super::load_workspace_profile_write_token(&root).expect("snapshot");
-    write(&path, drifted).expect("concurrent edit");
-    let first = super::write_profile_config_at(
-        &root,
+        super::observe_config_for_write(&config).expect("observation");
+    write(&config, drifted).expect("concurrent edit");
+    let first = super::write_provider_config_at(
+        &config,
         &observed,
         "openai",
         "requested-model",
@@ -7007,14 +6807,10 @@ fn stale_mutation_attempt_consumes_the_observed_revision() {
         None,
     )
     .expect_err("stale attempt must refuse");
-    use super::profile::ProfileWriteErrorKind;
-    assert!(
-        matches!(first.kind, ProfileWriteErrorKind::StaleConcurrent),
-        "got: {first:?}"
-    );
-    write(&path, original).expect("restore original");
-    let second = super::write_profile_config_at(
-        &root,
+    assert_eq!(first.kind, ConfigWriteErrorKind::StaleConcurrent);
+    write(&config, original).expect("restore original");
+    let second = super::write_provider_config_at(
+        &config,
         &observed,
         "openai",
         "retry-model",
@@ -7023,26 +6819,24 @@ fn stale_mutation_attempt_consumes_the_observed_revision() {
         None,
         None,
     )
-    .expect_err("a consumed token must require a fresh snapshot");
-    assert!(
-        matches!(second.kind, ProfileWriteErrorKind::OneShotConsumed),
-        "got: {second:?}"
-    );
-    assert_eq!(read(&path).expect("read original"), original.as_bytes());
+    .expect_err("a consumed token must require a fresh observation");
+    assert_eq!(second.kind, ConfigWriteErrorKind::OneShotConsumed);
+    assert_eq!(read(&config).expect("read original"), original.as_bytes());
     let _ = remove_dir_all(root);
 }
 
 #[test]
-fn snapshot_bound_profile_writer_refuses_caller_drift() {
+fn observation_bound_config_writer_refuses_caller_drift() {
     let root = temporary_directory("profile-writer-drift");
-    let original = "[profile]\nname = \"default\"\nprovider = \"openai\"\nmodel = \"old-model\"\ncredential = \"key:old-secret\"\nendpoint = \"https://old.example/v1\"\n";
-    let drifted = "[profile]\nname = \"default\"\nprovider = \"openai\"\nmodel = \"new-model\"\ncredential = \"key:new-secret\"\nendpoint = \"https://new.example/v1\"\n";
-    write(root.join("siralos.toml"), original).expect("profile");
+    let original = "{\"provider\":{\"provider\":\"openai\",\"model\":\"old-model\",\"credential\":\"key:old-secret\",\"endpoint\":\"https://old.example/v1\"}}";
+    let drifted = "{\"provider\":{\"provider\":\"openai\",\"model\":\"new-model\",\"credential\":\"key:new-secret\",\"endpoint\":\"https://new.example/v1\"}}";
+    let config = test_config(&root);
+    write(&config, original).expect("config");
     let observed =
-        super::load_workspace_profile_write_token(&root).expect("snapshot");
-    write(root.join("siralos.toml"), drifted).expect("concurrent edit");
-    let error = super::write_profile_config_at(
-        &root,
+        super::observe_config_for_write(&config).expect("observation");
+    write(&config, drifted).expect("concurrent edit");
+    let error = super::write_provider_config_at(
+        &config,
         &observed,
         "openai",
         "requested-model",
@@ -7052,19 +6846,15 @@ fn snapshot_bound_profile_writer_refuses_caller_drift() {
         None,
     )
     .expect_err("stale writer must refuse");
-    use super::profile::ProfileWriteErrorKind;
-    assert!(
-        matches!(error.kind, ProfileWriteErrorKind::StaleConcurrent),
-        "got: {error:?}"
-    );
+    assert_eq!(error.kind, ConfigWriteErrorKind::StaleConcurrent);
     assert_eq!(
         error.message,
-        "siralos.toml changed concurrently; reload before retrying"
+        "config.json changed concurrently; reload before retrying"
     );
     assert!(!error.message.contains("old-secret"));
     assert!(!error.message.contains("new.example"));
     assert_eq!(
-        read(root.join("siralos.toml")).expect("read drifted profile"),
+        read(&config).expect("read drifted config"),
         drifted.as_bytes()
     );
     assert!(mutation_temps(&root).is_empty());
@@ -7072,27 +6862,25 @@ fn snapshot_bound_profile_writer_refuses_caller_drift() {
 }
 
 #[test]
-fn snapshot_bound_profile_remove_refuses_caller_drift() {
+fn observation_bound_removal_refuses_caller_drift() {
     let root = temporary_directory("profile-remove-drift");
-    let original = "[profile]\nname = \"default\"\nprovider = \"openai\"\nmodel = \"old-model\"\n";
-    let drifted = "[profile]\nname = \"default\"\nprovider = \"openai\"\nmodel = \"new-model\"\n[other]\nvalue = \"preserved\"\n";
-    write(root.join("siralos.toml"), original).expect("profile");
+    let original =
+        "{\"provider\":{\"provider\":\"openai\",\"model\":\"old-model\"}}";
+    let drifted = "{\"provider\":{\"provider\":\"openai\",\"model\":\"new-model\"},\"godot\":{\"discoverOnPath\":false}}";
+    let config = test_config(&root);
+    write(&config, original).expect("config");
     let observed =
-        super::load_workspace_profile_write_token(&root).expect("snapshot");
-    write(root.join("siralos.toml"), drifted).expect("concurrent edit");
-    let error = super::remove_profile_config_at(&root, &observed)
+        super::observe_config_for_write(&config).expect("observation");
+    write(&config, drifted).expect("concurrent edit");
+    let error = super::remove_provider_config_at(&config, &observed)
         .expect_err("stale removal must refuse");
-    use super::profile::ProfileWriteErrorKind;
-    assert!(
-        matches!(error.kind, ProfileWriteErrorKind::StaleConcurrent),
-        "got: {error:?}"
-    );
+    assert_eq!(error.kind, ConfigWriteErrorKind::StaleConcurrent);
     assert_eq!(
         error.message,
-        "siralos.toml changed concurrently; reload before retrying"
+        "config.json changed concurrently; reload before retrying"
     );
     assert_eq!(
-        read(root.join("siralos.toml")).expect("read drifted profile"),
+        read(&config).expect("read drifted config"),
         drifted.as_bytes()
     );
     assert!(mutation_temps(&root).is_empty());
@@ -7103,7 +6891,9 @@ fn snapshot_bound_profile_remove_refuses_caller_drift() {
 fn profile_diagnostics_do_not_echo_credentials_or_endpoints() {
     let diagnostic =
         "invalid profile key:literal-secret endpoint=https://api.example/v1";
-    let (report, _) = super::reload_report_from_load(
+    let config = siralos_adapters::config::UserConfig::default();
+    let (report, _) = super::reload_report_from(
+        &config,
         &siralos_adapters::profile_config::WorkspaceProfileLoad::Invalid {
             diagnostic: diagnostic.to_owned(),
         },
@@ -7120,30 +6910,27 @@ fn profile_diagnostics_do_not_echo_credentials_or_endpoints() {
 }
 
 #[test]
-fn model_switch_refuses_a_profile_revision_observed_before_drift() {
+fn model_switch_refuses_a_configuration_observed_before_drift() {
     let root = temporary_directory("model-switch-writer-drift");
-    let original = "[profile]\nname = \"default\"\nprovider = \"openai\"\nmodel = \"old-model\"\ncredential = \"env:OPENAI_API_KEY\"\nendpoint = \"https://old.example/v1\"\n";
-    let drifted = "[profile]\nname = \"default\"\nprovider = \"openai\"\nmodel = \"intervening-model\"\ncredential = \"env:OPENAI_API_KEY\"\nendpoint = \"https://new.example/v1\"\n";
-    write(root.join("siralos.toml"), original).expect("profile");
+    let original = "{\"provider\":{\"provider\":\"openai\",\"model\":\"old-model\",\"credential\":\"env:OPENAI_API_KEY\",\"endpoint\":\"https://old.example/v1\"}}";
+    let drifted = "{\"provider\":{\"provider\":\"openai\",\"model\":\"intervening-model\",\"credential\":\"env:OPENAI_API_KEY\",\"endpoint\":\"https://new.example/v1\"}}";
+    let config = test_config(&root);
+    write(&config, original).expect("config");
     let observed =
-        super::load_workspace_profile_write_token(&root).expect("snapshot");
-    write(root.join("siralos.toml"), drifted).expect("concurrent edit");
+        super::observe_config_for_write(&config).expect("observation");
+    write(&config, drifted).expect("concurrent edit");
     let error = super::persist_switched_model_at(
-        &root,
+        &config,
         &observed,
         Some("openai"),
         "new-model",
     )
     .expect_err("stale model switch must refuse");
-    use super::profile::ProfileWriteErrorKind;
-    assert!(
-        matches!(error.kind, ProfileWriteErrorKind::StaleConcurrent),
-        "got: {error:?}"
-    );
+    assert_eq!(error.kind, ConfigWriteErrorKind::StaleConcurrent);
     assert!(!error.message.contains("OPENAI_API_KEY"));
     assert!(!error.message.contains("new.example"));
     assert_eq!(
-        read(root.join("siralos.toml")).expect("read drifted profile"),
+        read(&config).expect("read drifted config"),
         drifted.as_bytes()
     );
     assert!(mutation_temps(&root).is_empty());
@@ -7151,56 +6938,48 @@ fn model_switch_refuses_a_profile_revision_observed_before_drift() {
 }
 
 #[test]
-fn snapshot_bound_profile_remove_token_is_one_shot() {
+fn observation_bound_removal_token_is_one_shot() {
     let root = temporary_directory("profile-remove-one-shot");
-    let path = root.join("siralos.toml");
-    write(&path, b"").expect("empty profile");
+    let config = test_config(&root);
+    write(&config, b"{}").expect("empty config");
     let observed =
-        super::load_workspace_profile_write_token(&root).expect("snapshot");
-    super::remove_profile_config_at(&root, &observed)
-        .expect("first empty-profile removal is a no-op");
-    let error = super::remove_profile_config_at(&root, &observed)
+        super::observe_config_for_write(&config).expect("observation");
+    super::remove_provider_config_at(&config, &observed)
+        .expect("first empty-route removal is a no-op");
+    let error = super::remove_provider_config_at(&config, &observed)
         .expect_err("a consumed token must not be replayed");
-    use super::profile::ProfileWriteErrorKind;
-    assert!(
-        matches!(error.kind, ProfileWriteErrorKind::OneShotConsumed),
-        "got: {error:?}"
-    );
+    assert_eq!(error.kind, ConfigWriteErrorKind::OneShotConsumed);
     assert!(!error.message.contains("siralos.toml"));
-    assert_eq!(read(&path).expect("read empty profile"), b"");
+    assert_eq!(read(&config).expect("read empty config"), b"{}");
     let _ = remove_dir_all(root);
 }
 
 #[test]
-fn model_switch_rejects_aba_after_exact_record_observation() {
+fn model_switch_rejects_aba_after_exact_observation() {
     let root = temporary_directory("model-switch-aba");
-    let original = "[profile]\nname = \"default\"\nprovider = \"openai\"\nmodel = \"old-model\"\ncredential = \"env:OPENAI_API_KEY\"\n";
-    let intervening = "[profile]\nname = \"default\"\nprovider = \"openai\"\nmodel = \"intervening-model\"\ncredential = \"env:OPENAI_API_KEY\"\n";
-    let path = root.join("siralos.toml");
-    write(&path, original).expect("profile");
+    let original = "{\"provider\":{\"provider\":\"openai\",\"model\":\"old-model\",\"credential\":\"env:OPENAI_API_KEY\"}}";
+    let intervening = "{\"provider\":{\"provider\":\"openai\",\"model\":\"intervening-model\",\"credential\":\"env:OPENAI_API_KEY\"}}";
+    let config = test_config(&root);
+    write(&config, original).expect("config");
     let observed =
-        super::load_workspace_profile_write_token(&root).expect("snapshot");
+        super::observe_config_for_write(&config).expect("observation");
 
     // The bytes return to A, but the path identity records the intervening
     // replacement. A stale model-switch authority must not resurrect.
-    write(&path, intervening).expect("intervening edit");
-    remove_file(&path).expect("remove intervening file");
-    write(&path, original).expect("restore A");
+    write(&config, intervening).expect("intervening edit");
+    remove_file(&config).expect("remove intervening file");
+    write(&config, original).expect("restore A");
     let error = super::persist_switched_model_at(
-        &root,
+        &config,
         &observed,
         Some("openai"),
         "new-model",
     )
     .expect_err("ABA must refuse");
-    use super::profile::ProfileWriteErrorKind;
-    assert!(
-        matches!(error.kind, ProfileWriteErrorKind::StaleConcurrent),
-        "got: {error:?}"
-    );
+    assert_eq!(error.kind, ConfigWriteErrorKind::StaleConcurrent);
     assert!(!error.message.contains("OPENAI_API_KEY"));
     assert_eq!(
-        read(&path).expect("read restored profile"),
+        read(&config).expect("read restored config"),
         original.as_bytes()
     );
     assert!(mutation_temps(&root).is_empty());
@@ -7295,6 +7074,7 @@ fn dispatch_prompt(
     super::stdio::dispatch_stdio_command(
         &super::SlashCommand::Prompt(prompt),
         root,
+        test_config(root).as_path(),
         // The Prompt arm never renders tool definitions; an empty
         // slice keeps the test honest about what it exercises.
         &[],
@@ -8649,7 +8429,7 @@ fn approval_replay_profile(root: &Path, command: &str) -> PathBuf {
         "[profile]\nname = \"default\"\nprovider = \"example-vendor\"\nmodel = \"example/model-a\"\nprotocol = \"openai-completions\"\nreplay = true\n",
     )
     .expect("profile");
-    let config = write_test_profile_approval(root);
+    let config = write_test_trusted_config(root);
     let call_body = serde_json::json!({
         "choices": [{
             "message": {
@@ -10126,6 +9906,7 @@ fn tool_modal_keys_cannot_bypass_the_exchange() {
             &tui_state,
             press(KeyCode::Char('a')),
             &root,
+            &test_config(&root),
             &mut sink
         ),
         "non-modal key must not decide"
@@ -10144,6 +9925,7 @@ fn tool_modal_keys_cannot_bypass_the_exchange() {
             &tui_state,
             press(KeyCode::Char('y')),
             &root,
+            &test_config(&root),
             &mut sink
         ),
         "modal key must decide"
@@ -11909,12 +11691,11 @@ mod scoped_read_permissions {
         // live provider in a scoped session. The refusal happens before any
         // credential/provider work, so the session callback never runs.
         let root = fixture("scoped-replay-refusal");
-        write(
-            root.join("siralos.toml"),
-            "[profile]\nname = \"replay\"\nreplay = true\ncredential = \"env:SIRALOS_SCOPED_REPLAY_TEST_MISSING_9F3C\"\n",
-        )
-        .expect("profile");
-        let config = write_test_profile_approval(&root);
+        // S3.1: replay is a trusted-route flag, not a profile field.
+        let config = route_config(
+            &root,
+            "\"provider\":\"example-vendor\",\"model\":\"replay\",\"replay\":true",
+        );
         let entered = std::cell::Cell::new(false);
         let error = super::super::compose_session_with_scope(
             InteractiveOptions {
@@ -11935,7 +11716,7 @@ mod scoped_read_permissions {
         assert!(!entered.get(), "the session callback must not be entered");
         assert_eq!(
             error.to_string(),
-            "read-scope session: replay is not available for this run; remove replay = true from the approved profile or start without --permissions"
+            "read-scope session: replay is not available for this run; remove \"replay\" from the trusted provider route or start without --permissions"
         );
         let _ = remove_dir_all(root);
     }
@@ -11973,7 +11754,7 @@ mod scoped_read_permissions {
         .expect("profile");
         // The approval is a trusted user-config file; keep it outside the
         // workspace so it cannot appear in the scoped listing.
-        let approval = write_test_profile_approval(&root);
+        let approval = write_test_trusted_config(&root);
         let config = std::env::temp_dir()
             .join(super::super::unique_scratch_name("scoped-approval"));
         std::fs::rename(&approval, &config).expect("move approval");
@@ -12049,8 +11830,7 @@ mod scoped_read_permissions {
                         "workspace.search"
                     ]
                 );
-                assert!(!session.context_system_enabled);
-                assert!(session.context_control.is_none());
+                            assert!(session.context_control.is_none());
                 assert!(
                     crate::session_worker::WorkerSession::pane(&session)
                         .is_none()

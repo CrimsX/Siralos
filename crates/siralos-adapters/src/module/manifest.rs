@@ -18,7 +18,7 @@
 //! `write_replay_store`), module manifest records
 //! (`crates/siralos-adapters/src/module/manifest.rs`
 //! `write_record_document` at ~558–596), and the profile config
-//! (`crates/siralos-cli/src/interactive.rs` `write_profile_config`
+//! (`crates/siralos-cli/src/interactive.rs` `write_provider_config`
 //! per decision 122 C2) — each with conflict/symlink refusal tests
 //! (manifest: `record_conflict_is_refused`,
 //! `crafted_record_with_absolute_path_is_refused` and symlink checks at

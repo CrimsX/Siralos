@@ -9,14 +9,13 @@ use super::{
     drain_ui_spec_form, execute_ui_remove,
     handle_pending_approval_key_outcome, handle_tui_mouse, io,
     is_unknown_slash_command, load_sourced_user_specs,
-    load_workspace_profile_write_token, model_listing_diagnostic,
-    model_listing_gate, open_model_picker_via_worker, parse_slash_command,
-    relay_suspended_turn, render_answer, render_cost_segment,
-    render_evolve_lines, render_model_line, render_modules,
-    render_provider_line_display, render_ui_list_text, resolve_workspace_root,
-    safe_alias_for_display, sanitize_for_display, slash_command_catalog,
-    spawn_tui_worker, switch_model_via_worker, transient_status,
-    write_profile_config_at,
+    model_listing_diagnostic, model_listing_gate, observe_config_for_write,
+    open_model_picker_via_worker, parse_slash_command, relay_suspended_turn,
+    render_answer, render_cost_segment, render_evolve_lines,
+    render_model_line, render_modules, render_provider_line_display,
+    render_ui_list_text, resolve_workspace_root, safe_alias_for_display,
+    sanitize_for_display, slash_command_catalog, spawn_tui_worker,
+    switch_model_via_worker, transient_status, write_provider_config_at,
 };
 
 /// Whether the running turn is suspended on trusted input or approval.
@@ -273,6 +272,7 @@ fn arm_undo_modal(
 pub(super) fn dispatch_tui_command(
     command: &SlashCommand<'_>,
     workspace_root: &Path,
+    config_path: &Path,
     scoped: bool,
     state: &Rc<RefCell<TuiState>>,
     sink: &mut crate::tui::TuiSink,
@@ -509,7 +509,7 @@ pub(super) fn dispatch_tui_command(
                 }
                 Some(id) => {
                     switch_model_via_worker(
-                        workspace_root,
+                        config_path,
                         sink,
                         state,
                         worker,
@@ -967,6 +967,10 @@ fn run_interactive_tui_inner(
             .map_err(InteractiveError::CurrentDirectory)?,
     };
     let workspace_root = resolve_workspace_root(&workspace_root)?;
+    // The route writers observe the same trusted file composition reads.
+    let config_path =
+        crate::configuration::user_config_path(options.config_path)
+            .map_err(InteractiveError::Configuration)?;
     let pane_cache: Rc<RefCell<Option<crate::tui::ContextPaneData>>> =
         Rc::new(RefCell::new(None));
     let tui_state = Rc::new(RefCell::new(TuiState::new()));
@@ -1300,6 +1304,7 @@ fn run_interactive_tui_inner(
                                         &tui_state,
                                         key,
                                         &workspace_root,
+                                        &config_path,
                                         &mut sink,
                                     );
                                 if outcome.is_some() {
@@ -1491,11 +1496,9 @@ fn run_interactive_tui_inner(
                 }
             };
             if let Some(data) = completed_opt {
-                let write_result = match load_workspace_profile_write_token(
-                &workspace_root,
-            ) {
-                Some(observed) => write_profile_config_at(
-                    &workspace_root,
+                let write_result = match observe_config_for_write(&config_path) {
+                Some(observed) => write_provider_config_at(
+                    &config_path,
                     &observed,
                     &data.provider,
                     &data.model,
@@ -1514,7 +1517,7 @@ fn run_interactive_tui_inner(
                     Ok(()) => {
                         let _ = sink.write_all(
                         sanitize_for_display(
-                            "provider saved to siralos.toml - restart the session to apply\n",
+                            "provider saved to ~/.siralos/config.json - restart the session to apply\n",
                         )
                         .as_bytes(),
                     );
@@ -1717,8 +1720,7 @@ fn run_interactive_tui_inner(
                         model.as_deref(),
                         endpoint.as_deref(),
                     );
-                    let observed =
-                        load_workspace_profile_write_token(&workspace_root);
+                    let observed = observe_config_for_write(&config_path);
                     let mut state = tui_state.borrow_mut();
                     state.pending_approval = Some(
                         crate::tui::PendingApproval::ProviderRemovalArmed {
@@ -1754,7 +1756,7 @@ fn run_interactive_tui_inner(
                         );
                         let _ = sink.write_all(msg.as_bytes());
                     } else if let Some(observed) =
-                        load_workspace_profile_write_token(&workspace_root)
+                        observe_config_for_write(&config_path)
                     {
                         let mut state = tui_state.borrow_mut();
                         state.pending_approval = Some(
@@ -1806,6 +1808,7 @@ fn run_interactive_tui_inner(
                     let should_exit = dispatch_tui_command(
                         &command,
                         &workspace_root,
+                        &config_path,
                         scope.is_some(),
                         &tui_state,
                         &mut sink,
@@ -1836,7 +1839,7 @@ fn run_interactive_tui_inner(
                     tui_state.borrow_mut().pending_model_switch.take();
                 if let Some(selected) = pending_model {
                     switch_model_via_worker(
-                        &workspace_root,
+                        &config_path,
                         &mut sink,
                         &tui_state,
                         worker.source(),

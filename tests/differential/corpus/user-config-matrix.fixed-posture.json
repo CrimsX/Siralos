@@ -21,7 +21,8 @@
       { "name": "over-file-boundary", "mode": "over-boundary" },
       { "name": "nonregular-directory", "mode": "directory" },
       { "name": "invalid-reference-path", "mode": "invalid-reference-path" },
-      { "name": "invalid-repository-origin", "mode": "invalid-repository" }
+      { "name": "invalid-repository-origin", "mode": "invalid-repository" },
+      { "name": "retired-profile-approval", "mode": "retired-profile-approval" }
     ]
   }
 }

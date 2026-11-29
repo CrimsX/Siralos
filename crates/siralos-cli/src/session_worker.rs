@@ -2270,9 +2270,11 @@ mod loop_tests {
             std::thread::current().id()
         ));
         std::fs::create_dir_all(&dir).expect("temp workspace");
+        let config = dir.join("config.json");
+        std::fs::write(&config, b"{}").expect("empty config");
         let mut worker = super::spawn_worker(
             Some(dir.clone()),
-            None,
+            Some(config),
             Some(dir.join(".test-approval-audit")),
         );
         assert!(
@@ -2318,9 +2320,14 @@ mod loop_tests {
             std::thread::current().id()
         ));
         std::fs::create_dir_all(&dir).expect("temp workspace");
+        // Explicit empty trusted configuration: the worker must not read the
+        // developer's real ~/.siralos/config.json (S3.1 retires the old
+        // approval key, so an inherited file can be refused).
+        let config = dir.join("config.json");
+        std::fs::write(&config, b"{}").expect("empty config");
         let mut worker = super::spawn_worker_with_scope(
             Some(dir.clone()),
-            None,
+            Some(config),
             Some(crate::interactive::SessionReadScope {
                 denied_items: 1,
                 policy: ReadPolicy::new(
@@ -3011,18 +3018,17 @@ mod loop_tests {
         std::fs::create_dir_all(&dir).expect("temp workspace");
         std::fs::write(
             dir.join("siralos.toml"),
-            "[profile]\nname = \"default\"\nprovider = \"example-vendor\"\nmodel = \"example/model-a\"\nendpoint = \"https://api.example.com/v1\"\nprotocol = \"openai-completions\"\nrecord-replay = true\n",
+            "[profile]\nname = \"default\"\n",
         )
         .expect("profile");
-        let profile_bytes = std::fs::read(dir.join("siralos.toml"))
-            .expect("read profile for approval");
-        let digest = siralos_core::identity::sha256_hex(&profile_bytes);
+        // S3.1: the route, the endpoint, and the record-replay flag live in the
+        // trusted user configuration, so no workspace approval is involved.
         let config = dir.join(".test-user-config.json");
         std::fs::write(
             &config,
-            format!("{{\"profileApproval\":\"{digest}\"}}"),
+            "{\"provider\":{\"provider\":\"example-vendor\",\"model\":\"example/model-a\",\"endpoint\":\"https://api.example.com/v1\",\"protocol\":\"openai-completions\",\"recordReplay\":true}}",
         )
-        .expect("write test approval config");
+        .expect("write test route config");
         let store = dir.join(".siralos").join("replay-store.json");
         assert!(!store.exists(), "nothing is written before the shutdown");
 

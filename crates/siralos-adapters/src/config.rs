@@ -17,6 +17,7 @@ use crate::paths::{StateDirError, state_dir};
 use crate::workspace::fs::{
     BoundedFileRead, decode_utf8, read_complete_file_bounded,
 };
+use siralos_core::composition::{Protocol, ProviderRoute};
 
 /// Maximum complete configuration-file size, including the JSON bytes.
 pub const MAX_CONFIG_FILE_BYTES: usize = 1024 * 1024;
@@ -28,9 +29,8 @@ pub const MAX_REFERENCES: usize = 16;
 pub const MAX_IDENTIFIER_LENGTH: usize = 64;
 /// Maximum configured review-provider identifier length.
 pub const MAX_REVIEW_PROVIDER_LENGTH: usize = 128;
-/// Workspace-profile approval is an exact 64-character SHA-256 digest.
-pub const PROFILE_APPROVAL_DIGEST_LENGTH: usize = 64;
-
+/// Module approval binds an exact 64-character SHA-256 digest.
+pub const MODULE_APPROVAL_DIGEST_LENGTH: usize = 64;
 /// Maximum module id length in one Host-owned module approval.
 pub const MAX_MODULE_APPROVAL_ID_LENGTH: usize = 64;
 
@@ -214,7 +214,7 @@ impl fmt::Debug for UserReferenceConfig {
 /// Host-owned approval for one prebuilt module artifact.
 ///
 /// The workspace `[modules]` declaration is only the requested selection:
-/// the canonical `profileApproval` digest deliberately excludes modules, so
+/// the module approval binds one module tuple and deliberately excludes the
 /// authorizing an artifact requires this exact `(id, abi, digest)` tuple in
 /// the trusted user configuration.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -237,9 +237,10 @@ pub struct UserConfig {
     pub quality: UserQualityConfig,
     /// External reference declarations.
     pub references: BTreeMap<String, UserReferenceConfig>,
-    /// Optional exact SHA-256 approval for a workspace profile that requests
-    /// credential-bearing or otherwise authority-bearing profile fields.
-    pub profile_approval: Option<String>,
+    /// The trusted provider route (S3.1): provider, model, credential,
+    /// endpoint, protocol, display name, and the replay flags. A workspace can
+    /// no longer express any of these.
+    pub provider: ProviderRoute,
     /// Optional exact tuple approval for one prebuilt module artifact.
     pub module_approval: Option<ModuleApproval>,
 }
@@ -251,10 +252,7 @@ impl fmt::Debug for UserConfig {
             .field("godot", &self.godot)
             .field("quality", &self.quality)
             .field("reference_count", &self.references.len())
-            .field(
-                "profile_approval",
-                &self.profile_approval.as_ref().map(|_| "[DIGEST]"),
-            )
+            .field("provider", &self.provider)
             .field(
                 "module_approval",
                 &self.module_approval.as_ref().map(|_| "[APPROVED]"),
@@ -273,7 +271,7 @@ impl Default for UserConfig {
             },
             quality: UserQualityConfig { review_provider: None },
             references: BTreeMap::new(),
-            profile_approval: None,
+            provider: ProviderRoute::absent(),
             module_approval: None,
         }
     }
@@ -530,17 +528,17 @@ pub fn read_configuration_diagnostics(
         }
         Err(_) => ConfigurationFileState::Unreadable,
     };
-    // The diagnostics projection is a FROZEN differential contract: the pinned
-    // oracle records the sections that existed at the freeze (parity required),
-    // so a section added to the product after the freeze is parsed and honored
-    // but must not appear here — and a section the product DELETED must stop
-    // appearing, because a presence list naming a section no configuration can
-    // carry would report a surface that does not exist. Both moves are reviewed
-    // oracle amendments (`user-config-matrix.fixed-posture`), not code changes.
+    // The diagnostics projection is a digest-bound differential contract: any
+    // move in this list is a reviewed corpus amendment, not a code change. The
+    // `sandbox` section left with ADR 0045, and S3.1 added `provider`; both
+    // moves are pinned by `user-config-matrix.fixed-posture` and the v99
+    // supersessions, so the list always names exactly the sections the parser
+    // accepts.
     let mut sections = [
         ConfigurationSectionPresence { name: "godot", present: false },
         ConfigurationSectionPresence { name: "quality", present: false },
         ConfigurationSectionPresence { name: "references", present: false },
+        ConfigurationSectionPresence { name: "provider", present: false },
     ];
     if let BoundedFileRead::Complete(bytes) =
         read_complete_file_bounded(path, MAX_CONFIG_FILE_BYTES)
@@ -574,13 +572,7 @@ pub fn parse_user_config(value: &Value) -> Result<UserConfig, ConfigError> {
     let root = object(value, "Siralos configuration")?;
     if first_unknown(
         root,
-        &[
-            "godot",
-            "quality",
-            "references",
-            "profileApproval",
-            "moduleApproval",
-        ],
+        &["godot", "quality", "references", "provider", "moduleApproval"],
     )
     .is_some()
     {
@@ -602,9 +594,9 @@ pub fn parse_user_config(value: &Value) -> Result<UserConfig, ConfigError> {
             Some(value) => parse_references(value)?,
             None => BTreeMap::new(),
         },
-        profile_approval: match root.get("profileApproval") {
-            None | Some(Value::Null) => None,
-            Some(value) => Some(parse_profile_approval(value)?),
+        provider: match root.get("provider") {
+            Some(value) => parse_provider(value)?,
+            None => ProviderRoute::absent(),
         },
         module_approval: match root.get("moduleApproval") {
             None | Some(Value::Null) => None,
@@ -690,17 +682,77 @@ fn parse_quality(value: &Value) -> Result<UserQualityConfig, ConfigError> {
     Ok(UserQualityConfig { review_provider })
 }
 
-fn parse_profile_approval(value: &Value) -> Result<String, ConfigError> {
-    let digest = string_value(value, "profileApproval")?;
-    if digest.len() != PROFILE_APPROVAL_DIGEST_LENGTH
-        || !digest.bytes().all(|byte| byte.is_ascii_hexdigit())
-    {
-        return Err(ConfigError::new(
-            ConfigErrorCategory::InvalidValue,
-            "profileApproval must be exactly 64 hexadecimal SHA-256 characters.",
-        ));
+/// Parse the trusted provider route (S3.1).
+///
+/// Every value goes through the SAME core validators, bounds, and mutual
+/// exclusion the retired `[profile]` route fields used, so a route that is
+/// accepted here is one the session could previously have applied. A malformed
+/// value refuses the whole section, and no diagnostic echoes a value.
+fn parse_provider(value: &Value) -> Result<ProviderRoute, ConfigError> {
+    let object = object(value, "Siralos configuration section \"provider\"")?;
+    reject_unknown(
+        object,
+        &[
+            "provider",
+            "model",
+            "credential",
+            "endpoint",
+            "protocol",
+            "modelDisplayName",
+            "recordReplay",
+            "replay",
+        ],
+        "Siralos provider configuration",
+    )?;
+    let mut route = ProviderRoute::absent();
+    if let Some(value) = object.get("provider") {
+        route.provider =
+            Some(string_value(value, "provider.provider")?.to_owned());
     }
-    Ok(digest.to_ascii_lowercase())
+    if let Some(value) = object.get("model") {
+        route.model = Some(string_value(value, "provider.model")?.to_owned());
+    }
+    if let Some(value) = object.get("credential") {
+        route.credential =
+            Some(string_value(value, "provider.credential")?.to_owned());
+    }
+    if let Some(value) = object.get("endpoint") {
+        route.endpoint =
+            Some(string_value(value, "provider.endpoint")?.to_owned());
+    }
+    if let Some(value) = object.get("modelDisplayName") {
+        route.model_display_name =
+            Some(string_value(value, "provider.modelDisplayName")?.to_owned());
+    }
+    if let Some(value) = object.get("protocol") {
+        let text = string_value(value, "provider.protocol")?;
+        let Some(protocol) = Protocol::parse(text) else {
+            return Err(ConfigError::new(
+                ConfigErrorCategory::InvalidValue,
+                "provider.protocol must be \"openai-completions\", \"openai-responses\", or \"anthropic-messages\".",
+            ));
+        };
+        route.protocol = protocol;
+    }
+    if let Some(value) = object.get("recordReplay") {
+        route.record_replay = boolean_value(value, "provider.recordReplay")?;
+    }
+    if let Some(value) = object.get("replay") {
+        route.replay = boolean_value(value, "provider.replay")?;
+    }
+    route.validate().map_err(|error| {
+        ConfigError::new(ConfigErrorCategory::InvalidValue, error.message)
+    })?;
+    Ok(route)
+}
+
+fn boolean_value(value: &Value, subject: &str) -> Result<bool, ConfigError> {
+    value.as_bool().ok_or_else(|| {
+        ConfigError::new(
+            ConfigErrorCategory::InvalidValue,
+            format!("{subject} must be a boolean."),
+        )
+    })
 }
 
 fn parse_module_approval(
@@ -728,7 +780,7 @@ fn parse_module_approval(
     }
     let digest = module_approval_field(object, "digest")?;
     let digest = digest.strip_prefix("sha256:").unwrap_or(digest);
-    if digest.len() != PROFILE_APPROVAL_DIGEST_LENGTH
+    if digest.len() != MODULE_APPROVAL_DIGEST_LENGTH
         || !digest.bytes().all(|byte| byte.is_ascii_hexdigit())
     {
         return Err(ConfigError::new(
@@ -1282,6 +1334,56 @@ mod tests {
             .expect("clock")
             .as_nanos();
         std::env::temp_dir().join(format!("siralos-r7-4-{label}-{nonce}"))
+    }
+
+    /// ACCEPTANCE (S3.1): the retired workspace approval key is refused as an
+    /// unknown top-level section, with the same generic refusal every unknown
+    /// section gets (it never names the key back).
+    #[test]
+    fn retired_profile_approval_is_refused_as_an_unknown_section() {
+        let error = parse_user_config(&json!({
+            "profileApproval": "a".repeat(64)
+        }))
+        .expect_err("the retired approval key is refused");
+        assert_eq!(error.message(), "Unknown Siralos configuration section.");
+        assert!(!error.message().contains("profileApproval"));
+        assert!(!error.message().contains(&"a".repeat(64)));
+    }
+
+    /// S3.1: the provider section parses through the same core validators the
+    /// retired profile fields used, including the record/replay exclusion.
+    #[test]
+    fn provider_section_parses_and_rejects_contradictory_replay_flags() {
+        let config = parse_user_config(&json!({
+            "provider": {
+                "provider": "openai",
+                "model": "gpt-4o",
+                "credential": "key:literal-secret",
+                "endpoint": "https://api.example.com/v1",
+                "protocol": "anthropic",
+                "modelDisplayName": "Example",
+                "recordReplay": true
+            }
+        }))
+        .expect("valid route");
+        assert_eq!(config.provider.provider.as_deref(), Some("openai"));
+        assert_eq!(
+            config.provider.protocol,
+            siralos_core::composition::Protocol::AnthropicMessages
+        );
+        assert!(config.provider.record_replay);
+        // Neither the Debug projection nor a validation diagnostic echoes it.
+        assert!(!format!("{config:?}").contains("literal-secret"));
+        let error = parse_user_config(&json!({
+            "provider": {
+                "provider": "openai",
+                "recordReplay": true,
+                "replay": true
+            }
+        }))
+        .expect_err("contradictory flags refused");
+        assert!(error.message().contains("both recordReplay and replay"));
+        assert!(!error.message().contains("literal-secret"));
     }
 
     #[test]

@@ -1,14 +1,20 @@
 //! Bounded profile-document parsing (Stage 5.1, decision 47).
 //!
-//! Owns the portable `siralos.toml` profile declaration shape for this
-//! slice: a `[profile]` table with a bounded `name` and a bounded
-//! `[profile.permissions]` table of capability → rule strings. Parsing is
-//! pure, bounded, and deterministic: the document is size-capped, unknown
-//! keys are rejected, every capability id and rule string is validated at
-//! the boundary, and the output feeds
+//! Owns the portable `siralos.toml` profile declaration shape: a `[profile]`
+//! table with a bounded `name`, a bounded `[profile.permissions]` table of
+//! capability → rule strings, the context control, and the skill selection.
+//! Parsing is pure, bounded, and deterministic: the document is size-capped,
+//! unknown keys are rejected, every capability id and rule string is validated
+//! at the boundary, and the output feeds
 //! `siralos_core::composition::resolve_profile_overlay` unchanged. No
-//! filesystem, network, or process access happens here — callers hand in
-//! the document bytes they already hold.
+//! filesystem, network, or process access happens here — callers hand in the
+//! document bytes they already hold.
+//!
+//! **S3.1 (ADR 0045):** a workspace can no longer express a provider route. The
+//! provider, model, credential, endpoint, protocol, model display name, and the
+//! replay flags moved to `~/.siralos/config.json`; a document that still
+//! declares one is refused whole (see `RETIRED_ROUTE_MESSAGE`) rather than
+//! silently ignored.
 
 use crate::module::manifest::{
     MAX_SIRALOS_TOML_BYTES, SIRALOS_TOML_FILE_NAME,
@@ -22,12 +28,9 @@ use siralos_core::context::ContextPolicy;
 use siralos_core::tool::capability::CapabilityId;
 use siralos_core::tool::permission::PermissionRule;
 use std::path::Path;
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, Ordering},
-};
 
-use crate::workspace::fs::{FileIdentity, capture_file_identity};
+use crate::atomic::{ObservedFile, ObservedWriteToken};
+use crate::workspace::fs::capture_file_identity;
 /// Maximum complete profile-document size in UTF-8 bytes.
 pub const MAX_PROFILE_DOCUMENT_BYTES: usize =
     crate::module::manifest::MAX_SIRALOS_TOML_BYTES;
@@ -39,6 +42,38 @@ pub const MAX_PROFILE_SKILL_NAME_BYTES: usize = 128;
 pub const MAX_PROFILE_MODULE_ENTRIES: usize = 16;
 /// Maximum bytes in one selected module id.
 pub const MAX_PROFILE_MODULE_ID_BYTES: usize = 64;
+
+/// The route keys a workspace used to declare in `[profile]` (S3.1).
+///
+/// They are refused before any value is read, so a stale document cannot even
+/// describe a route that the product would ignore.
+const RETIRED_ROUTE_KEYS: [&str; 8] = [
+    "provider",
+    "model",
+    "credential",
+    "endpoint",
+    "protocol",
+    "model_display_name",
+    "record-replay",
+    "replay",
+];
+
+/// The hard-refusal diagnostic for a workspace that still declares a route.
+///
+/// Public because the CLI's report projection special-cases exactly these
+/// bytes: the message names the key `credential` but never a value, so the
+/// generic "mentions a credential ⇒ hide" rule must not swallow it.
+///
+/// It names the keys and never a value: the retired `credential` key used to
+/// hold a literal secret here.
+pub const RETIRED_ROUTE_MESSAGE: &str = "The [profile] table cannot declare provider, model, credential, endpoint, protocol, model_display_name, record-replay or replay: the provider route lives in the trusted user configuration (~/.siralos/config.json). Remove the route keys from siralos.toml.";
+
+/// The hard refusal for the retired `[profile.context_system]` opt-in.
+///
+/// Public for the same reason as [`RETIRED_ROUTE_MESSAGE`]: the CLI's report
+/// projection must not hide this fixed host string behind its generic
+/// credential filter.
+pub const RETIRED_CONTEXT_SYSTEM_MESSAGE: &str = "The [profile.context_system] opt-in is retired: the detailed context pane is no longer configured, and /context remains the inspector view. Remove the table from siralos.toml.";
 
 /// A typed profile-document parse failure.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -72,215 +107,16 @@ pub enum WorkspaceProfileLoad {
     },
 }
 
-/// One exact profile-document read and its parse outcome. The raw bytes stay
-/// private so diagnostics cannot accidentally persist a credential; callers
-/// receive only the digest/length and detached parsed load state.
-#[derive(Clone)]
-pub struct WorkspaceProfileSnapshot {
-    load: WorkspaceProfileLoad,
-    raw_sha256: String,
-    raw_len: usize,
-    // Whether the target existed when this snapshot was observed. This is
-    // separate from `WorkspaceProfileLoad::Absent`, because an empty present
-    // file has no profile but must not authorize an absent-target commit.
-    present: bool,
-    // Filesystem identity evidence for a present target. It is deliberately
-    // private and is carried only into a one-shot write token.
-    file_identity: Option<FileIdentity>,
-    // A snapshot may be produced by a failed lstat/read. Such a snapshot must
-    // not become a write expectation: an absent-file digest would otherwise
-    // look like permission to create a file after an unreadable target.
-    bindable: bool,
-    // All tokens minted from this observation share this gate. Keeping the
-    // gate on the snapshot prevents two independent `write_token()` calls
-    // from replaying the same observed revision.
-    write_authority: Arc<AtomicBool>,
-}
-
-impl PartialEq for WorkspaceProfileSnapshot {
-    fn eq(&self, other: &Self) -> bool {
-        self.load == other.load
-            && self.raw_sha256 == other.raw_sha256
-            && self.raw_len == other.raw_len
-            && self.present == other.present
-            && self.file_identity == other.file_identity
-            && self.bindable == other.bindable
-    }
-}
-
-impl Eq for WorkspaceProfileSnapshot {}
+/// One exact profile-document observation plus its parsed load.
+///
+/// The observed-write discipline itself (digest, length, presence, identity,
+/// one-shot gate, and the A→B→A refusal) lives in [`crate::atomic`] once; this
+/// alias only names the payload it carries.
+pub type WorkspaceProfileSnapshot = ObservedFile<WorkspaceProfileLoad>;
 
 /// A secret-free, one-shot identity for one observed profile-document
-/// revision.
-///
-/// This is the only profile write input that may cross the frontend/worker
-/// boundary. It contains no parsed profile fields, raw bytes, credential, or
-/// endpoint. A writer must compare the current bounded bytes and filesystem
-/// identity with this token before it parses or replaces them. Clones share
-/// the one-shot gate: an attempted mutation consumes the authority, so a
-/// retry must reload and observe a new revision.
-#[derive(Clone)]
-pub struct WorkspaceProfileWriteToken {
-    raw_sha256: String,
-    raw_len: usize,
-    present: bool,
-    file_identity: Option<FileIdentity>,
-    consumed: Arc<AtomicBool>,
-}
-
-impl PartialEq for WorkspaceProfileWriteToken {
-    fn eq(&self, other: &Self) -> bool {
-        self.raw_sha256 == other.raw_sha256
-            && self.raw_len == other.raw_len
-            && self.present == other.present
-            && self.file_identity == other.file_identity
-            && self.consumed.load(Ordering::Acquire)
-                == other.consumed.load(Ordering::Acquire)
-    }
-}
-
-impl Eq for WorkspaceProfileWriteToken {}
-
-impl std::fmt::Debug for WorkspaceProfileWriteToken {
-    fn fmt(
-        &self,
-        formatter: &mut std::fmt::Formatter<'_>,
-    ) -> std::fmt::Result {
-        formatter
-            .debug_struct("WorkspaceProfileWriteToken")
-            .field("raw_sha256", &self.raw_sha256)
-            .field("raw_len", &self.raw_len)
-            .field("present", &self.present)
-            .field("identity_present", &self.file_identity.is_some())
-            .field("consumed", &self.consumed.load(Ordering::Acquire))
-            .finish()
-    }
-}
-
-impl WorkspaceProfileWriteToken {
-    /// Return whether `bytes` are the exact content represented by this token.
-    /// `None` means the target was absent when it was observed; an empty file
-    /// is therefore not equivalent to an absent file.
-    #[must_use]
-    pub fn matches_bytes(&self, bytes: Option<&[u8]>) -> bool {
-        match bytes {
-            None => !self.present,
-            Some(bytes) => {
-                self.present
-                    && self.raw_len == bytes.len()
-                    && self.raw_sha256
-                        == siralos_core::identity::sha256_hex(bytes)
-            }
-        }
-    }
-
-    /// Return whether the path and bytes still represent the exact observed
-    /// filesystem revision. This catches a normal A→B→A replacement even
-    /// when the final bytes hash back to the original content. The atomic
-    /// commit primitive separately documents its residual pathname race; this
-    /// check is the immediately preceding identity gate, not a cryptographic
-    /// claim about a hostile process racing `rename`.
-    #[must_use]
-    pub fn matches_path(&self, path: &Path, bytes: Option<&[u8]>) -> bool {
-        if !self.matches_bytes(bytes) {
-            return false;
-        }
-        match (&self.file_identity, bytes) {
-            (None, None) => matches!(
-                std::fs::symlink_metadata(path),
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound
-            ),
-            (Some(expected), Some(_)) => {
-                let Ok(metadata) = std::fs::symlink_metadata(path) else {
-                    return false;
-                };
-                !metadata.file_type().is_symlink()
-                    && capture_file_identity(&metadata).as_ref()
-                        == Some(expected)
-            }
-            _ => false,
-        }
-    }
-
-    /// Consume this one-shot write authority.
-    ///
-    /// A token is deliberately not renewable: a failed or stale attempt must
-    /// be followed by a fresh snapshot, rather than replaying an old approval
-    /// after an intervening edit.
-    pub fn consume(&self) -> Result<(), String> {
-        if self.consumed.swap(true, Ordering::AcqRel) {
-            Err("profile write authority is one-shot; reload before retrying"
-                .to_owned())
-        } else {
-            Ok(())
-        }
-    }
-
-    /// Whether this token has already been consumed by a mutation attempt.
-    #[must_use]
-    pub fn is_consumed(&self) -> bool {
-        self.consumed.load(Ordering::Acquire)
-    }
-}
-
-impl std::fmt::Debug for WorkspaceProfileSnapshot {
-    fn fmt(
-        &self,
-        formatter: &mut std::fmt::Formatter<'_>,
-    ) -> std::fmt::Result {
-        let load_kind = match &self.load {
-            WorkspaceProfileLoad::Absent => "absent",
-            WorkspaceProfileLoad::Record(_) => "record",
-            WorkspaceProfileLoad::Invalid { .. } => "invalid",
-        };
-        formatter
-            .debug_struct("WorkspaceProfileSnapshot")
-            // `WorkspaceProfileLoad::Record` contains the declared credential;
-            // never derive snapshot debug output from that value.
-            .field("load_kind", &load_kind)
-            .field("raw_sha256", &self.raw_sha256)
-            .field("raw_len", &self.raw_len)
-            .field("present", &self.present)
-            .field("identity_present", &self.file_identity.is_some())
-            .finish()
-    }
-}
-
-impl WorkspaceProfileSnapshot {
-    /// The detached parse outcome.
-    #[must_use]
-    pub fn load(&self) -> &WorkspaceProfileLoad {
-        &self.load
-    }
-
-    /// SHA-256 over the exact bytes read once from `siralos.toml`.
-    #[must_use]
-    pub fn raw_sha256(&self) -> &str {
-        &self.raw_sha256
-    }
-
-    /// Exact byte length of the source document.
-    #[must_use]
-    pub fn raw_len(&self) -> usize {
-        self.raw_len
-    }
-
-    /// Project this observed revision into a secret-free write token.
-    ///
-    /// `None` means the source could not be read completely enough to bind a
-    /// later mutation to it (for example an unreadable or oversize target).
-    /// Callers must refuse such a snapshot rather than treating it as absent.
-    #[must_use]
-    pub fn write_token(&self) -> Option<WorkspaceProfileWriteToken> {
-        self.bindable.then(|| WorkspaceProfileWriteToken {
-            raw_sha256: self.raw_sha256.clone(),
-            raw_len: self.raw_len,
-            present: self.present,
-            file_identity: self.file_identity.clone(),
-            consumed: Arc::clone(&self.write_authority),
-        })
-    }
-}
+/// revision (the shared type in [`crate::atomic`]).
+pub type WorkspaceProfileWriteToken = ObservedWriteToken;
 
 /// Load only a secret-free write identity for the workspace profile.
 ///
@@ -371,97 +207,79 @@ pub fn parse_workspace_profile_bytes(bytes: &[u8]) -> WorkspaceProfileLoad {
     }
 }
 
-/// composition/reload seam; callers retain the returned digest and use this
-/// same object for all decisions instead of re-reading a second revision.
+/// Load one observed profile revision: the parsed load plus the exact bytes'
+/// digest/length/identity evidence that the shared observed-write token binds.
+///
+/// composition/reload seam; callers retain the returned observation and use
+/// this same object for all decisions instead of re-reading a second revision.
 #[must_use]
 pub fn load_workspace_profile_snapshot(
     root: &Path,
 ) -> WorkspaceProfileSnapshot {
     let path = root.join(SIRALOS_TOML_FILE_NAME);
+    // An observation that cannot bind a write still carries its truthful
+    // diagnostic; it must never become an absent-target authority.
+    let unbound = |load: WorkspaceProfileLoad, digest: String| {
+        ObservedFile::from_observation(load, digest, 0, true, None, false)
+    };
     let metadata = match std::fs::symlink_metadata(&path) {
         Ok(metadata) => metadata,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return WorkspaceProfileSnapshot {
-                load: WorkspaceProfileLoad::Absent,
-                raw_sha256: siralos_core::identity::sha256_hex(&[]),
-                raw_len: 0,
-                present: false,
-                file_identity: None,
-                bindable: true,
-                write_authority: Arc::new(AtomicBool::new(false)),
-            };
+            return ObservedFile::from_observation(
+                WorkspaceProfileLoad::Absent,
+                siralos_core::identity::sha256_hex(&[]),
+                0,
+                false,
+                None,
+                true,
+            );
         }
         Err(_error) => {
-            return WorkspaceProfileSnapshot {
-                load: WorkspaceProfileLoad::Invalid {
+            return unbound(
+                WorkspaceProfileLoad::Invalid {
                     diagnostic: "siralos.toml is unreadable".to_owned(),
                 },
-                raw_sha256: siralos_core::identity::sha256_hex(&[]),
-                raw_len: 0,
-                present: true,
-                file_identity: None,
-                bindable: false,
-                write_authority: Arc::new(AtomicBool::new(false)),
-            };
+                siralos_core::identity::sha256_hex(&[]),
+            );
         }
     };
     if metadata.file_type().is_symlink() || !metadata.is_file() {
-        return WorkspaceProfileSnapshot {
-            load: WorkspaceProfileLoad::Invalid {
+        return unbound(
+            WorkspaceProfileLoad::Invalid {
                 diagnostic: "siralos.toml must be a regular file; refusing symlink or special file".to_owned(),
             },
-            raw_sha256: siralos_core::identity::sha256_hex(&[]),
-            raw_len: 0,
-            present: true,
-            file_identity: None,
-            bindable: false,
-            write_authority: Arc::new(AtomicBool::new(false)),
-        };
+            siralos_core::identity::sha256_hex(&[]),
+        );
     }
     let file_identity = capture_file_identity(&metadata);
     let bytes = match read_complete_file_bounded(&path, MAX_SIRALOS_TOML_BYTES)
     {
         BoundedFileRead::Complete(bytes) => bytes,
         BoundedFileRead::TooLarge => {
-            return WorkspaceProfileSnapshot {
-                load: WorkspaceProfileLoad::Invalid {
+            return unbound(
+                WorkspaceProfileLoad::Invalid {
                     diagnostic: format!(
                         "siralos.toml exceeds the {MAX_SIRALOS_TOML_BYTES}-byte bound."
                     ),
                 },
-                raw_sha256: String::new(),
-                raw_len: 0,
-                present: true,
-                file_identity: None,
-                bindable: false,
-                write_authority: Arc::new(AtomicBool::new(false)),
-            };
+                String::new(),
+            );
         }
         BoundedFileRead::NotReadable => {
-            return WorkspaceProfileSnapshot {
-                load: WorkspaceProfileLoad::Invalid {
+            return unbound(
+                WorkspaceProfileLoad::Invalid {
                     diagnostic: "siralos.toml must be a regular file; refusing symlink or special file".to_owned(),
                 },
-                raw_sha256: String::new(),
-                raw_len: 0,
-                present: true,
-                file_identity: None,
-                bindable: false,
-                write_authority: Arc::new(AtomicBool::new(false)),
-            };
+                String::new(),
+            );
         }
         BoundedFileRead::IoError(_error) => {
-            return WorkspaceProfileSnapshot {
-                load: WorkspaceProfileLoad::Invalid {
+            return unbound(
+                WorkspaceProfileLoad::Invalid {
                     diagnostic: "siralos.toml is unreadable".to_owned(),
                 },
-                raw_sha256: String::new(),
-                raw_len: 0,
-                present: true,
-                file_identity: None,
-                bindable: false,
-                write_authority: Arc::new(AtomicBool::new(false)),
-            };
+                String::new(),
+            );
         }
     };
     let final_metadata = match std::fs::symlink_metadata(&path) {
@@ -471,52 +289,41 @@ pub fn load_workspace_profile_snapshot(
             metadata
         }
         _ => {
-            return WorkspaceProfileSnapshot {
-                load: WorkspaceProfileLoad::Invalid {
+            return unbound(
+                WorkspaceProfileLoad::Invalid {
                     diagnostic: "siralos.toml changed while being read"
                         .to_owned(),
                 },
-                raw_sha256: String::new(),
-                raw_len: 0,
-                present: true,
-                file_identity: None,
-                bindable: false,
-                write_authority: Arc::new(AtomicBool::new(false)),
-            };
+                String::new(),
+            );
         }
     };
     let final_identity = capture_file_identity(&final_metadata);
     if file_identity != final_identity {
-        return WorkspaceProfileSnapshot {
-            load: WorkspaceProfileLoad::Invalid {
+        return unbound(
+            WorkspaceProfileLoad::Invalid {
                 diagnostic: "siralos.toml changed while being read".to_owned(),
             },
-            raw_sha256: String::new(),
-            raw_len: 0,
-            present: true,
-            file_identity: None,
-            bindable: false,
-            write_authority: Arc::new(AtomicBool::new(false)),
-        };
+            String::new(),
+        );
     }
     let raw_len = bytes.len();
     let raw_sha256 = siralos_core::identity::sha256_hex(&bytes);
-    let load = match String::from_utf8(bytes.clone()) {
+    let load = match String::from_utf8(bytes) {
         Ok(text) => load_workspace_profile_text(&text),
         Err(_) => WorkspaceProfileLoad::Invalid {
             diagnostic: "siralos.toml is not valid UTF-8.".to_owned(),
         },
     };
     let bindable = file_identity.is_some();
-    WorkspaceProfileSnapshot {
+    ObservedFile::from_observation(
         load,
         raw_sha256,
         raw_len,
-        present: true,
+        true,
         file_identity,
         bindable,
-        write_authority: Arc::new(AtomicBool::new(false)),
-    }
+    )
 }
 
 fn load_workspace_profile_text(text: &str) -> WorkspaceProfileLoad {
@@ -645,20 +452,20 @@ pub fn parse_profile_value(
         return Err(error("The [profile] entry must be a table."));
     };
     for key in profile_table.keys() {
+        if RETIRED_ROUTE_KEYS.contains(&key.as_str()) {
+            return Err(error(RETIRED_ROUTE_MESSAGE));
+        }
+        if key == "context_system" {
+            // The opt-in retired with the route: no configuration expresses
+            // it any more, so a stale document is refused with its own reason
+            // instead of a generic unknown-key message.
+            return Err(error(RETIRED_CONTEXT_SYSTEM_MESSAGE));
+        }
         if key != "name"
             && key != "permissions"
             && key != "modules"
             && key != "context"
             && key != "skills"
-            && key != "provider"
-            && key != "model"
-            && key != "credential"
-            && key != "endpoint"
-            && key != "record-replay"
-            && key != "replay"
-            && key != "context_system"
-            && key != "protocol"
-            && key != "model_display_name"
         {
             return Err(error("Unknown profile field."));
         }
@@ -780,155 +587,12 @@ pub fn parse_profile_value(
         }
         skills = Some(names);
     }
-    let mut provider: Option<String> = None;
-    if let Some(value) = profile.get("provider") {
-        let Some(text) = value.as_str() else {
-            return Err(error(
-                "The [profile.provider] entry must be a string.".to_owned(),
-            ));
-        };
-        provider = Some(text.to_owned());
-    }
-    let mut model: Option<String> = None;
-    if let Some(value) = profile.get("model") {
-        let Some(text) = value.as_str() else {
-            return Err(error(
-                "The [profile.model] entry must be a string.".to_owned(),
-            ));
-        };
-        model = Some(text.to_owned());
-    }
-    let mut credential: Option<String> = None;
-    if let Some(value) = profile.get("credential") {
-        let Some(text) = value.as_str() else {
-            return Err(error(
-                "The [profile.credential] entry must be a string.".to_owned(),
-            ));
-        };
-        credential = Some(text.to_owned());
-    }
-    let mut endpoint: Option<String> = None;
-    if let Some(value) = profile.get("endpoint") {
-        let Some(text) = value.as_str() else {
-            return Err(error(
-                "The [profile.endpoint] entry must be a string.".to_owned(),
-            ));
-        };
-        endpoint = Some(text.to_owned());
-    }
-    let mut context_system_enabled = false;
-    let mut record_replay = false;
-    if let Some(value) = profile.get("record-replay") {
-        let Some(flag) = value.as_bool() else {
-            return Err(error(
-                "The [profile.record-replay] entry must be a boolean."
-                    .to_owned(),
-            ));
-        };
-        record_replay = flag;
-    }
-    let mut replay = false;
-    if let Some(value) = profile.get("replay") {
-        let Some(flag) = value.as_bool() else {
-            return Err(error(
-                "The [profile.replay] entry must be a boolean.".to_owned(),
-            ));
-        };
-        replay = flag;
-    }
-    if record_replay && replay {
-        return Err(error(
-            "The profile cannot set both record-replay and replay; they are contradictory.".to_owned(),
-        ));
-    }
-    // Activation B3b (decision 99): the additive `[profile.context_system]`
-    // table with exactly one key `enabled: bool`. Absent table -> default
-    // false (byte-transparent, the session behavior matches a non-opted-in
-    // session); a present table without a valid boolean `enabled` leaves the
-    // whole profile unapplied (the established malformed-leaves-unapplied
-    // pattern, decision 48 C3). Distinct from the decision 54
-    // `[profile.context]` CONTROLS key; both may coexist. The flag now only
-    // reveals the TUI's optional context pane; the retired graph family is
-    // harness-only.
-    if let Some(value) = profile.get("context_system") {
-        let Some(table) = value.as_table() else {
-            return Err(error(
-                "The [profile.context_system] entry must be a table.",
-            ));
-        };
-        for key in table.keys() {
-            if key != "enabled" {
-                return Err(error(
-                    "Unknown profile context_system field.".to_owned(),
-                ));
-            }
-        }
-        let Some(flag) = table.get("enabled").and_then(toml::Value::as_bool)
-        else {
-            return Err(error(
-                "The [profile.context_system] table requires a boolean enabled.".to_owned(),
-            ));
-        };
-        context_system_enabled = flag;
-    }
-    let mut protocol = siralos_core::composition::Protocol::default();
-    if let Some(value) = profile.get("protocol") {
-        let Some(text) = value.as_str() else {
-            return Err(error(
-                "The [profile.protocol] entry must be a string.".to_owned(),
-            ));
-        };
-        let Some(parsed) = siralos_core::composition::Protocol::parse(text)
-        else {
-            return Err(error(
-                "The [profile.protocol] entry must be \"openai-completions\", \"openai-responses\", or \"anthropic-messages\".".to_owned(),
-            ));
-        };
-        protocol = parsed;
-    }
-    let mut model_display_name: Option<String> = None;
-    if let Some(value) = profile.get("model_display_name") {
-        let Some(text) = value.as_str() else {
-            return Err(error(
-                "The [profile.model_display_name] entry must be a string."
-                    .to_owned(),
-            ));
-        };
-        if text.len()
-            > siralos_core::composition::MAX_PROFILE_MODEL_DISPLAY_NAME_BYTES
-        {
-            return Err(error(format!(
-                "The model display name exceeds the {}-byte bound.",
-                siralos_core::composition::MAX_PROFILE_MODEL_DISPLAY_NAME_BYTES
-            )));
-        }
-        if text.contains('\0') {
-            return Err(error(
-                "A model display name must not contain NUL.".to_owned(),
-            ));
-        }
-        if !text.chars().all(|c| !c.is_control()) {
-            return Err(error(
-                "A model display name must be printable.".to_owned(),
-            ));
-        }
-        model_display_name = Some(text.to_owned());
-    }
     Ok(ProfileRecord {
         name: name.to_owned(),
         overlay,
         modules,
         context,
         skills,
-        provider,
-        model,
-        credential,
-        endpoint,
-        record_replay,
-        replay,
-        context_system_enabled,
-        protocol,
-        model_display_name,
     })
 }
 
@@ -961,23 +625,59 @@ mod tests {
     }
 
     #[test]
-    fn profile_debug_never_exposes_literal_credentials_or_endpoints() {
+    fn a_declared_route_is_refused_without_echoing_its_values() {
+        // S3.1: a workspace used to declare the route here. It is now refused
+        // whole, and neither the diagnostic nor any Debug output may echo the
+        // retired credential or endpoint values.
         let root = workspace();
         let document = "[profile]\nname = \"dev\"\ncredential = \"key:literal-secret\"\nendpoint = \"https://user:pass@example.com/v1?token=top-secret\"\n";
         std::fs::write(root.join(SIRALOS_TOML_FILE_NAME), document)
             .expect("profile document");
         let snapshot = load_workspace_profile_snapshot(&root);
         let snapshot_debug = format!("{snapshot:?}");
-        let load_debug = match snapshot.load() {
-            WorkspaceProfileLoad::Record(record) => format!("{record:?}"),
-            other => panic!("expected record, got {other:?}"),
+        let WorkspaceProfileLoad::Invalid { diagnostic } = snapshot.load()
+        else {
+            panic!("a declared route must be refused, got {snapshot:?}");
         };
-        for rendered in [snapshot_debug, load_debug] {
+        assert!(
+            diagnostic.contains("cannot declare provider"),
+            "{diagnostic}"
+        );
+        assert!(diagnostic.contains("~/.siralos/config.json"), "{diagnostic}");
+        for rendered in [snapshot_debug, diagnostic.clone()] {
             assert!(!rendered.contains("literal-secret"), "{rendered}");
             assert!(!rendered.contains("top-secret"), "{rendered}");
             assert!(!rendered.contains("user:pass"), "{rendered}");
         }
+        // A route-free document still loads: the refusal is the route keys,
+        // never the profile shape itself.
+        std::fs::write(
+            root.join(SIRALOS_TOML_FILE_NAME),
+            "[profile]\nname = \"dev\"\n",
+        )
+        .expect("profile document");
+        let snapshot = load_workspace_profile_snapshot(&root);
+        let WorkspaceProfileLoad::Record(record) = snapshot.load() else {
+            panic!("a route-free profile must still load: {snapshot:?}");
+        };
+        assert_eq!(record.name, "dev");
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// S3.1: the retired context-system opt-in is refused with its own
+    /// reason, and the refusal names the table without echoing source text.
+    #[test]
+    fn retired_context_system_is_refused_with_its_own_reason() {
+        let error = parse_profile_document(
+            "[profile]\nname = \"dev\"\n\n[profile.context_system]\nenabled = true\n",
+        )
+        .expect_err("the retired opt-in is refused");
+        assert!(
+            error.message.contains("[profile.context_system]"),
+            "{}",
+            error.message
+        );
+        assert!(error.message.contains("retired"), "{}", error.message);
     }
 
     #[test]
@@ -1190,317 +890,5 @@ widgets = ["x"]
             panic!("expected invalid, got {load:?}");
         };
         assert!(diagnostic.contains("does not parse"));
-    }
-
-    #[test]
-    fn context_system_parses_and_malformed_leaves_unapplied() {
-        // Absent table -> default off (byte-transparent).
-        let absent = parse_profile_document("\n[profile]\nname = \"dev\"\n")
-            .expect("absent");
-        assert!(!absent.context_system_enabled);
-        // enabled = true -> on; enabled = false -> off.
-        let on = parse_profile_document(
-            "\n[profile]\nname = \"dev\"\n\n[profile.context_system]\nenabled = true\n",
-        )
-        .expect("on");
-        assert!(on.context_system_enabled);
-        let off = parse_profile_document(
-            "\n[profile]\nname = \"dev\"\n\n[profile.context_system]\nenabled = false\n",
-        )
-        .expect("off");
-        assert!(!off.context_system_enabled);
-        // A present table without a valid boolean enabled leaves the whole
-        // profile unapplied (parsing fails -> Invalid, decision 48 C3).
-        for document in [
-            "\n[profile]\nname = \"dev\"\n\n[profile.context_system]\n",
-            "\n[profile]\nname = \"dev\"\n\n[profile.context_system]\nenabled = \"yes\"\n",
-            "\n[profile]\nname = \"dev\"\n\n[profile.context_system]\nenabled = 1\n",
-            "\n[profile]\nname = \"dev\"\n\n[profile.context_system]\nother = true\n",
-            "\n[profile]\nname = \"dev\"\n\n[profile.context_system]\nenabled = true\nsurprise = 1\n",
-            "\n[profile]\nname = \"dev\"\ncontext_system = true\n",
-        ] {
-            let error = parse_profile_document(document)
-                .expect_err("malformed context_system refused");
-            assert!(!error.message.is_empty());
-        }
-    }
-
-    #[test]
-    fn context_system_coexists_with_decision_54_controls() {
-        // Both the decision 54 [profile.context] CONTROLS key and the
-        // decision 99 [profile.context_system] opt-in may coexist.
-        let document = "\n[profile]\nname = \"dev\"\ncontext = \"live\"\n\n[profile.context_system]\nenabled = true\n";
-        let record = parse_profile_document(document).expect("coexist");
-        assert!(matches!(
-            record.context,
-            Some(siralos_core::context::ContextPolicy::Live)
-        ));
-        assert!(record.context_system_enabled);
-        // Also via workspace load -> profile carries the opt-in.
-        let root = workspace();
-        std::fs::write(
-            root.join("siralos.toml"),
-            "[profile]\nname = \"dev\"\n\n[profile.context_system]\nenabled = true\n",
-        )
-        .expect("write");
-        let load = super::load_workspace_profile(&root);
-        let super::WorkspaceProfileLoad::Record(record) = load else {
-            panic!("expected a record, got {load:?}");
-        };
-        assert!(record.context_system_enabled);
-        // And via load with a malformed context_system -> Invalid (not applied).
-        std::fs::write(
-            root.join("siralos.toml"),
-            "[profile]\nname = \"dev\"\n\n[profile.context_system]\nenabled = \"x\"\n",
-        )
-        .expect("write");
-        let load = super::load_workspace_profile(&root);
-        let super::WorkspaceProfileLoad::Invalid { diagnostic } = load else {
-            panic!("expected invalid, got {load:?}");
-        };
-        assert!(diagnostic.contains("boolean enabled"));
-    }
-
-    #[test]
-    fn replay_flags_parse_and_validate() {
-        // Valid booleans.
-        let record = parse_profile_document(
-            "\n[profile]\nname = \"dev\"\nrecord-replay = true\n",
-        )
-        .expect("record-replay true");
-        assert!(record.record_replay);
-        assert!(!record.replay);
-        let record = parse_profile_document(
-            "\n[profile]\nname = \"dev\"\nreplay = true\n",
-        )
-        .expect("replay true");
-        assert!(record.replay);
-        assert!(!record.record_replay);
-        // Absent -> transparent false.
-        let record = parse_profile_document("\n[profile]\nname = \"dev\"\n")
-            .expect("absent");
-        assert!(!record.record_replay);
-        assert!(!record.replay);
-        // Malformed string -> whole profile unapplied (Invalid via parse error).
-        let malformed = parse_profile_document(
-            "\n[profile]\nname = \"dev\"\nreplay = \"true\"\n",
-        );
-        assert!(malformed.is_err());
-        assert!(malformed.unwrap_err().message.contains("must be a boolean"));
-        let malformed = parse_profile_document(
-            "\n[profile]\nname = \"dev\"\nrecord-replay = \"true\"\n",
-        );
-        assert!(malformed.is_err());
-        // Both true -> contradictory, profile unapplied.
-        let both = parse_profile_document(
-            "\n[profile]\nname = \"dev\"\nrecord-replay = true\nreplay = true\n",
-        );
-        assert!(both.is_err());
-        assert!(both.unwrap_err().message.contains("both record-replay"));
-        // Also via workspace load -> Invalid.
-        let root = workspace();
-        std::fs::write(
-            root.join("siralos.toml"),
-            "[profile]\nname = \"dev\"\nreplay = \"true\"\n",
-        )
-        .expect("write");
-        let load = super::load_workspace_profile(&root);
-        let super::WorkspaceProfileLoad::Invalid { diagnostic } = load else {
-            panic!("expected invalid");
-        };
-        assert!(diagnostic.contains("must be a boolean"));
-        std::fs::write(
-            root.join("siralos.toml"),
-            "[profile]\nname = \"dev\"\nrecord-replay = true\nreplay = true\n",
-        )
-        .expect("write");
-        let load = super::load_workspace_profile(&root);
-        let super::WorkspaceProfileLoad::Invalid { diagnostic } = load else {
-            panic!("expected invalid");
-        };
-        assert!(diagnostic.contains("both record-replay"));
-    }
-
-    #[test]
-    fn profile_parse_protocol_matrix() {
-        // Present: openai-completions
-        let record = parse_profile_document(
-            "\n[profile]\nname = \"dev\"\nprotocol = \"openai-completions\"\n",
-        )
-        .expect("openai-completions");
-        assert_eq!(
-            record.protocol,
-            siralos_core::composition::Protocol::OpenAiCompletions
-        );
-        // Present: openai-responses
-        let record = parse_profile_document(
-            "\n[profile]\nname = \"dev\"\nprotocol = \"openai-responses\"\n",
-        )
-        .expect("openai-responses");
-        assert_eq!(
-            record.protocol,
-            siralos_core::composition::Protocol::OpenAiResponses
-        );
-        // Present: anthropic-messages
-        let record = parse_profile_document(
-            "\n[profile]\nname = \"dev\"\nprotocol = \"anthropic-messages\"\n",
-        )
-        .expect("anthropic-messages");
-        assert_eq!(
-            record.protocol,
-            siralos_core::composition::Protocol::AnthropicMessages
-        );
-        // Legacy alias: openai-compatible -> OpenAiCompletions
-        let record = parse_profile_document(
-            "\n[profile]\nname = \"dev\"\nprotocol = \"openai-compatible\"\n",
-        )
-        .expect("openai-compatible legacy");
-        assert_eq!(
-            record.protocol,
-            siralos_core::composition::Protocol::OpenAiCompletions
-        );
-        // Legacy alias: anthropic -> AnthropicMessages
-        let record = parse_profile_document(
-            "\n[profile]\nname = \"dev\"\nprotocol = \"anthropic\"\n",
-        )
-        .expect("anthropic legacy");
-        assert_eq!(
-            record.protocol,
-            siralos_core::composition::Protocol::AnthropicMessages
-        );
-        // Absent -> default openai-completions
-        let record = parse_profile_document("\n[profile]\nname = \"dev\"\n")
-            .expect("absent");
-        assert_eq!(
-            record.protocol,
-            siralos_core::composition::Protocol::OpenAiCompletions
-        );
-        // Malformed: unknown protocol -> error (profile unapplied)
-        let malformed = parse_profile_document(
-            "\n[profile]\nname = \"dev\"\nprotocol = \"gopher\"\n",
-        );
-        assert!(malformed.is_err());
-        assert!(malformed.unwrap_err().message.contains("protocol"));
-        // Via workspace load -> Invalid
-        let root = workspace();
-        std::fs::write(
-            root.join("siralos.toml"),
-            "[profile]\nname = \"dev\"\nprotocol = \"gopher\"\n",
-        )
-        .expect("write");
-        let load = super::load_workspace_profile(&root);
-        let super::WorkspaceProfileLoad::Invalid { diagnostic } = load else {
-            panic!("expected invalid");
-        };
-        assert!(diagnostic.contains("protocol"));
-    }
-
-    #[test]
-    fn profile_parse_model_display_matrix() {
-        // Present
-        let record = parse_profile_document(
-            "\n[profile]\nname = \"dev\"\nmodel_display_name = \"My GPT\"\n",
-        )
-        .expect("present");
-        assert_eq!(record.model_display_name.as_deref(), Some("My GPT"));
-        // Absent -> None
-        let record = parse_profile_document("\n[profile]\nname = \"dev\"\n")
-            .expect("absent");
-        assert!(record.model_display_name.is_none());
-        // Oversize -> error
-        let long = "a".repeat(257);
-        let malformed = parse_profile_document(&format!(
-            "\n[profile]\nname = \"dev\"\nmodel_display_name = \"{long}\"\n"
-        ));
-        assert!(malformed.is_err());
-        assert!(malformed.unwrap_err().message.contains("model display name"));
-        // Via workspace load -> Invalid
-        let root = workspace();
-        std::fs::write(
-            root.join("siralos.toml"),
-            format!(
-                "[profile]\nname = \"dev\"\nmodel_display_name = \"{long}\"\n"
-            ),
-        )
-        .expect("write");
-        let load = super::load_workspace_profile(&root);
-        let super::WorkspaceProfileLoad::Invalid { diagnostic } = load else {
-            panic!("expected invalid");
-        };
-        assert!(diagnostic.contains("model display name"));
-    }
-
-    #[test]
-    fn write_includes_new_keys() {
-        // Protocol omitted when default, display omitted when empty — tested via write_profile_config
-        // Here we test parse round-trip: writing default should not include protocol key
-        let record = parse_profile_document(
-            "\n[profile]\nname = \"dev\"\nprotocol = \"openai-completions\"\n",
-        )
-        .expect("default");
-        assert_eq!(
-            record.protocol,
-            siralos_core::composition::Protocol::OpenAiCompletions
-        );
-        // Anthropic-messages is non-default and should be present
-        let record = parse_profile_document(
-            "\n[profile]\nname = \"dev\"\nprotocol = \"anthropic-messages\"\n",
-        )
-        .expect("anthropic-messages");
-        assert_eq!(
-            record.protocol,
-            siralos_core::composition::Protocol::AnthropicMessages
-        );
-    }
-
-    #[test]
-    fn write_token_distinguishes_absent_from_empty_present() {
-        let root = workspace();
-        let absent = super::load_workspace_profile_write_token(&root)
-            .expect("absent token");
-        assert!(absent.matches_bytes(None));
-        assert!(!absent.matches_bytes(Some(&[])));
-
-        std::fs::write(root.join("siralos.toml"), b"").expect("empty profile");
-        let empty = super::load_workspace_profile_write_token(&root)
-            .expect("empty-present token");
-        assert!(empty.matches_bytes(Some(&[])));
-        assert!(!empty.matches_bytes(None));
-    }
-
-    #[test]
-    fn write_token_rejects_aba_identity_and_is_one_shot() {
-        let root = workspace();
-        let path = root.join("siralos.toml");
-        let original = b"[profile]\nname = \"dev\"\nmodel = \"a\"\n";
-        std::fs::write(&path, original).expect("write original");
-        let snapshot = super::load_workspace_profile_snapshot(&root);
-        let token = snapshot.write_token().expect("original token");
-        let sibling = snapshot.write_token().expect("sibling token");
-        let cloned_snapshot = snapshot.clone();
-        let cloned_sibling =
-            cloned_snapshot.write_token().expect("cloned token");
-        assert!(token.matches_path(&path, Some(original)));
-
-        // A transient different revision followed by byte-identical A is
-        // still a different filesystem observation. Recreating the path gives
-        // the portable identity evidence a deterministic A→B→A case.
-        std::fs::write(&path, b"[profile]\nname = \"dev\"\nmodel = \"b\"\n")
-            .expect("write intervening");
-        std::fs::remove_file(&path).expect("remove intervening");
-        std::fs::write(&path, original).expect("restore original bytes");
-        assert!(
-            !token.matches_path(&path, Some(original)),
-            "content equality must not resurrect an ABA-stale write authority"
-        );
-
-        assert!(token.consume().is_ok());
-        assert!(sibling.consume().is_err());
-        assert!(cloned_sibling.consume().is_err());
-
-        let one_shot = super::load_workspace_profile_write_token(&root)
-            .expect("fresh token");
-        assert!(one_shot.consume().is_ok());
-        assert!(one_shot.consume().is_err());
     }
 }

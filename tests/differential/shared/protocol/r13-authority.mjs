@@ -292,11 +292,12 @@ function validateCapabilityDoctorResultCase(entry, label, options = {}) {
     return;
   }
   assertExactKeys(entry, ["sectionNames", "stable"], label);
-  // ADR 0045 deleted the sandbox section from the config surface; the frozen
-  // record still names it, and only historical evidence may.
+  // ADR 0045 deleted the sandbox section from the config surface and S3.1
+  // added the trusted provider route; the frozen record still names the
+  // pre-S3.1 four, and only historical evidence may.
   const expectedSections = options.historical
     ? "sandbox,godot,quality,references"
-    : "godot,quality,references";
+    : "godot,quality,references,provider";
   if (
     !Array.isArray(entry.sectionNames) ||
     entry.sectionNames.join(",") !== expectedSections ||

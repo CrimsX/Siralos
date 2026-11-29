@@ -93,11 +93,11 @@ What that buys you:
   Nothing is enabled merely because `project.godot` exists.
 - **Not a credential store.** `env:NAME` credentials are resolved from the
   environment and copied into a redacted, non-serializable credential retained
-  by the live provider for its provider/session lifetime. The profile format
-  also accepts a literal `key:VALUE`; that value remains plaintext in the
-  workspace profile and is also copied into the live credential. The CLI
-  composition paths require the exact profile digest in trusted user
-  configuration before they apply a profile with authority-bearing fields.
+  by the live provider for its provider/session lifetime. The trusted user
+  configuration's `provider` section also accepts a literal `key:VALUE`; that
+  value remains plaintext in `~/.siralos/config.json` and is also copied into
+  the live credential. A workspace profile cannot declare a credential, an
+  endpoint, or any other route field: it is refused whole (ADR 0045 S3.1).
 
 ## Status vocabulary
 
@@ -148,11 +148,12 @@ mkdir demo
 # demo/siralos.toml
 [profile]
 name = "offline-demo"
-provider = "deterministic-fake"
-model = "echo"
 ```
 
-and run one turn headlessly against it:
+The route is machine-local, in `~/.siralos/config.json` (a workspace cannot
+declare one); omit it to use the deterministic fake, or declare
+`{"provider":{"provider":"deterministic-fake","model":"echo"}}` there. Then run
+one turn headlessly against the workspace:
 
 ```bash
 cargo run --locked --bin siralos -- --cwd demo --print "hello" --json
@@ -195,20 +196,14 @@ A profile is the composition unit: declarative, versioned, and **narrowing-only*
 — it may restrict what the host permits, never widen it. It lives in
 `siralos.toml` at the workspace root. This repository ignores `siralos.toml` at
 its root and in nested directories, but its ignore rules do not reach a separate
-workspace repository. If a literal credential is used anywhere, keep that
-workspace's profile out of version control with that repository's own ignore
-configuration.
+workspace repository. A literal credential never lives in a workspace profile any
+more; keep `~/.siralos/config.json` private, which is the trusted file's job.
 
 ```toml
 [profile]
-name = "openrouter-default"
-provider = "openrouter"                  # any OpenAI-compatible endpoint
-model = "cohere/north-mini-code:free"
-endpoint = "https://openrouter.ai/api/v1"
-credential = "env:OPENROUTER_API_KEY"    # resolved from the environment at use time
+name = "offline-dev"
 context = "live"                         # live | pinned | frozen
 skills = []                              # declarative guidance by name, e.g. ["my-skill"]
-model_display_name = "OpenRouter"
 
 [profile.permissions]
 "workspace.read" = "allow"               # allow | ask | deny; governs read, workspace.list, workspace.search
@@ -217,13 +212,36 @@ model_display_name = "OpenRouter"
 ```
 
 Every field is validated by the composition parser: an unknown key, a permission
-rule that is not `allow`/`ask`/`deny`, a malformed capability id, or a malformed
-credential reference leaves the profile unapplied rather than half-applied.
+rule that is not `allow`/`ask`/`deny`, or a malformed capability id leaves the
+profile unapplied rather than half-applied. A route key in `[profile]` refuses
+the whole document, so a stale example cannot silently lose its permission
+overlay.
 
 Selected skills are advertised by name only. Load one for a single turn with
 `/skill <name> <task>` in the TUI or `--stdio`, or
 `siralos --print "/skill <name> <task>"`; the skill body is not sent on
 ordinary prompts.
+
+The provider route lives in your own trusted configuration at
+`~/.siralos/config.json`, which sits outside every workspace so no repository
+can write it. A workspace cannot declare a provider, model, credential,
+endpoint, protocol, model display name, or replay flag: `[profile]` refuses
+those keys whole, with a message naming them. The shape is one `provider`
+section (every key optional; `recordReplay` and `replay` are mutually
+exclusive):
+
+```json
+{
+  "provider": {
+    "provider": "openai",
+    "model": "gpt-4o",
+    "credential": "env:OPENAI_API_KEY",
+    "endpoint": "https://api.example.com/v1",
+    "protocol": "openai-completions",
+    "modelDisplayName": "Example Model"
+  }
+}
+```
 
 Credential references come in two forms:
 
@@ -231,42 +249,19 @@ Credential references come in two forms:
   composed. The resulting credential is retained by the live provider for its
   lifetime, not released after one call;
 - `key:VALUE` — a literal token. It works, but it leaves the secret in plaintext
-  in the workspace profile; prefer the environment.
+  in the trusted user configuration; prefer the environment.
 
-In the CLI composition paths, a profile that declares a credential or endpoint,
-enables replay/record-replay, or enables `[profile.context_system]` is gated by
-the trusted user configuration's `profileApproval` digest. `/reload` re-reads
-that trusted file before it accepts a changed dangerous profile. This approval
-binds authority to the profile's parsed semantics; it does not convert a
-plaintext literal credential into a secret store.
+The credential is never rendered: status lines print `key:***`, and no
+diagnostic echoes it. `/reload` re-reads the trusted configuration and
+revalidates it before applying a changed route; adding or removing
+`moduleApproval` takes effect at the next start.
 
-Approving one takes two steps. Compute the canonical profile digest, then put
-it in your own trusted configuration at `~/.siralos/config.json`, which lives
-outside every workspace so no repository can write it:
-
-```powershell
-cargo run --locked --bin siralos -- --profile-digest .
-```
-
-```json
-{ "profileApproval": "<the 64 hex characters the command printed>" }
-```
-
-The digest covers the `[profile]` section and ignores `[modules.<id>]`, so
-adding or removing a module declaration does not need a fresh profile approval.
-Editing the profile's authority-bearing fields does. Selecting the prebuilt
-`rust_outline` component is separate: the trusted configuration also needs one
-`moduleApproval` object naming the exact module id, ABI, and component SHA-256;
-without it the tool is left out of the session. Compute that digest from the
-component file yourself (for example `Get-FileHash <component> -Algorithm
-SHA256` on Windows) rather than copying the workspace manifest, so the approval
-records bytes you verified out of band. For `profileApproval`, the startup
-message prints the first 16 characters of the digest it wanted; compare those
-against the value you computed instead of copying what is on screen. Existing
-whole-file approvals remain valid until the first module edit; after that,
-regenerate with `--profile-digest`.
-`/reload` re-reads the trusted file, so a changed profile approval does not need
-a restart; adding or removing `moduleApproval` takes effect at the next start.
+Selecting the prebuilt `rust_outline` component is separate: the trusted
+configuration needs one `moduleApproval` object naming the exact module id,
+ABI, and component SHA-256; without it the tool is left out of the session.
+Compute that digest from the component file yourself (for example
+`Get-FileHash <component> -Algorithm SHA256` on Windows) rather than copying
+the workspace manifest, so the approval records bytes you verified out of band.
 
 ## Install modules declaratively
 
@@ -308,7 +303,7 @@ path = "plugins/rust-outline/outline.wasm"
 digest = "sha256:<64 hex characters>"
 ```
 
-`siralos profile lock` re-reads and hashes every declared input and the output
+`siralos lock` re-reads and hashes every declared input and the output
 before writing, and refuses a mismatch with `BUILD_INPUT_DRIFT` or
 `BUILD_OUTPUT_DRIFT` rather than writing a lock that describes bytes it did not
 see. `/modules` reports the same verdict as an advisory `build:` line. A lock
@@ -322,8 +317,8 @@ preflight is an integrity check rather than a sandbox.
 `/rebuild` applies module declarations only. It never re-applies `[profile]`,
 never edits `siralos.toml`, and never writes `siralos.lock`. Lock files, when
 present, are verified at startup and on `/rebuild`; the explicit Windows
-`siralos profile lock` command is the one writer, and it recomputes the
-advisory lock from the approved scoped profile and prebuilt outline record.
+`siralos lock` command is the one writer, and it recomputes the
+advisory lock from the composed profile and prebuilt outline record.
 The old `/modules-add`, `/modules-enable`, and `/modules-activate` commands are
 removed. `[profile] modules` is accepted for compatibility but ignored with a
 startup notice; move that selection to `[modules.<id>]`.
@@ -337,7 +332,6 @@ startup notice; move that selection to `[modules.<id>]`.
 | `cargo run --locked --bin siralos -- --print "<prompt>"` | one headless turn                      |
 | `... --print "<prompt>" --json`                          | the same turn as one structured record |
 | `... --print "<prompt>" --cwd <dir>`                     | run against another workspace root     |
-| `... --profile-digest <dir>`                             | print the canonical profile approval   |
 | `... --stdio`                                            | interactive stdio frontend             |
 
 Effects that cannot be enforced are reported as a typed `unavailable` before
@@ -436,9 +430,10 @@ gate:
 npm run evaluate -- --run first=<workspace-a> --run second=<workspace-b> --out eval.json
 ```
 
-Each `--run <label>=<dir>` composes a session for that workspace's own
-`siralos.toml`, so the provider, model, and credential are the profile's. This
-spends the profiles' real provider budget, so it is never part of `npm run check`.
+Each `--run <label>=<dir>` composes a session for that workspace's profile and
+the trusted user configuration, so the provider, model, and credential are the
+route's. This spends the real provider budget, so it is never part of
+`npm run check`.
 
 ## Documentation
 

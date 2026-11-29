@@ -588,7 +588,7 @@ pub(super) fn open_model_picker_via_worker(
 /// about it, and the header it re-announces is the proof the live cells moved.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn switch_model_via_worker(
-    workspace_root: &Path,
+    config_path: &Path,
     sink: &mut crate::tui::TuiSink,
     state: &Rc<RefCell<TuiState>>,
     worker: &mut WorkerSource,
@@ -609,11 +609,7 @@ pub(super) fn switch_model_via_worker(
         sink.write_all(rendered.as_bytes()).map_err(InteractiveError::Io)?;
         return Ok(());
     }
-    match persist_switched_model(
-        workspace_root,
-        provider.as_deref(),
-        new_model,
-    ) {
+    match persist_switched_model(config_path, provider.as_deref(), new_model) {
         Ok(message) => {
             // Apply it where the session lives. Do not claim success until the
             // worker acknowledges the live switch; a dead worker is a partial

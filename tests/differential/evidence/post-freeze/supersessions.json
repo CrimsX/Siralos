@@ -1,6 +1,6 @@
 {
-  "corpusVersion": 98,
-  "entriesSha256": "aa71fd57f9835b3e8d588c948ea30cb540fb6296b1b9061d52d692b9911cf0d9",
+  "corpusVersion": 99,
+  "entriesSha256": "ee9c0cce3c4161aab59ac9057c6cce6f4794785fd877292419296042ab30e9d0",
   "schemaVersion": 1,
   "supersessions": [
     {
@@ -165,7 +165,7 @@
         "subject": "context-projection"
       },
       "scenarioId": "context-projection.estimate",
-      "supersededIn": 98
+      "supersededIn": 99
     },
     {
       "decision": "Post-freeze amendment: apply the inclusive hard threshold when choosing earlier turns, and skip one oversized turn instead of stopping the scan.",
@@ -355,7 +355,7 @@
         "subject": "context-projection"
       },
       "scenarioId": "context-projection.trim",
-      "supersededIn": 98
+      "supersededIn": 99
     },
     {
       "decision": "Post-freeze amendment: the corrected estimator exposes an oversized tool result and blocks the provider call under a tight working maximum.",
@@ -530,12 +530,12 @@
         "subject": "context-projection"
       },
       "scenarioId": "context-projection.pipeline",
-      "supersededIn": 98
+      "supersededIn": 99
     },
     {
-      "decision": "Post-freeze amendment: the doctor's published configuration surface loses the sandbox section ADR 0045 deleted, so the record's section list changes. The configSchemaRevision moves with it; the record pins the section names, not the digest. No frozen record is edited.",
+      "decision": "Post-freeze amendment: the doctor publishes the provider configuration section S3.1 added and no longer claims the sandbox section ADR 0045 deleted; the section list and configSchemaRevision move with the surface.",
       "oracleRecordSha256": "90c58d3feb47254022555ebeb0d1522ee0608f4c5199fbc8dd7327f40870b04d",
-      "reason": "The capability doctor reports the configuration sections the parser accepts; the sandbox section is gone, so sectionNames shrinks to godot,quality,references and the stable summary digest changes.",
+      "reason": "S3.1 moved the provider route into the trusted user configuration, so the doctor configuration surface gains the provider section. The record pins the section names (godot,quality,references,provider) and the stable-summary digest, not their values. No frozen record is edited.",
       "record": {
         "outcome": "COMPLETED",
         "result": {
@@ -625,7 +625,8 @@
               "sectionNames": [
                 "godot",
                 "quality",
-                "references"
+                "references",
+                "provider"
               ],
               "stable": true
             }
@@ -635,7 +636,7 @@
         "subject": "capability-doctor"
       },
       "scenarioId": "capability-doctor-injected",
-      "supersededIn": 98
+      "supersededIn": 99
     },
     {
       "decision": "Post-freeze amendment: the frozen profile sweep is replaced by the fixed-posture gate record — the deny policy's decision, both refusal branches, and zero source-port calls in either branch.",
@@ -915,7 +916,7 @@
         "subject": "research-policy"
       },
       "scenarioId": "research-policy-set",
-      "supersededIn": 98
+      "supersededIn": 99
     }
   ]
 }

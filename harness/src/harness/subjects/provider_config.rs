@@ -127,6 +127,16 @@ fn user_config_content(mode: &str) -> Option<String> {
             "references": {
                 "aa": { "kind": "local-directory", "path": "/srv/assets", "description": "Assets" },
                 "bb": { "kind": "repository", "repository": "godotengine/godot", "ref": { "kind": "commit", "commit": "0123456" } }
+            },
+            // S3.1: the provider route moved here from the workspace profile.
+            "provider": {
+                "provider": "example-vendor",
+                "model": "example/model-a",
+                "credential": "env:EXAMPLE_API_KEY",
+                "endpoint": "https://api.example.com/v1",
+                "protocol": "openai-responses",
+                "modelDisplayName": "Example A",
+                "recordReplay": true
             }
         }).to_string(),
         "unknown-top" => json!({ "permissions": {} }).to_string(),
@@ -135,6 +145,11 @@ fn user_config_content(mode: &str) -> Option<String> {
         // same refusal as any other section the schema does not name.
         "unknown-sandbox" => {
             json!({ "sandbox": { "profile": "inspect" } }).to_string()
+        }
+        // S3.1 retired the workspace approval digest: a configuration that
+        // still carries it is refused as an unknown top-level section.
+        "retired-profile-approval" => {
+            json!({ "profileApproval": "a".repeat(64) }).to_string()
         }
         "unknown-nested" => json!({ "godot": { "credential": "secret" } }).to_string(),
         "invalid-edition" => json!({
@@ -211,6 +226,18 @@ fn user_config_value(config: &siralos_adapters::config::UserConfig) -> Value {
         },
         "quality": { "reviewProvider": config.quality.review_provider },
         "references": references,
+        "provider": {
+            "provider": config.provider.provider,
+            "model": config.provider.model,
+            // The credential is never echoed: the projection reports only
+            // whether one is declared (S3.1's no-echo rule).
+            "credential": config.provider.credential.as_ref().map(|_| "[REDACTED]"),
+            "endpoint": config.provider.endpoint,
+            "protocol": config.provider.protocol.as_str(),
+            "modelDisplayName": config.provider.model_display_name,
+            "recordReplay": config.provider.record_replay,
+            "replay": config.provider.replay,
+        },
     })
 }
 
@@ -927,10 +954,11 @@ pub(in crate::harness) fn validate_user_config_input(
             "user-config cases must contain 1-64 entries",
         ));
     }
-    const MODES: [&str; 17] = [
+    const MODES: [&str; 18] = [
         "full",
         "unknown-top",
         "unknown-sandbox",
+        "retired-profile-approval",
         "unknown-nested",
         "invalid-edition",
         "installations-bound",

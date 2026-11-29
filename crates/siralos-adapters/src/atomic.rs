@@ -40,7 +40,12 @@
 use std::fs::{File, OpenOptions, remove_file, rename, symlink_metadata};
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, AtomicU64, Ordering},
+};
+
+use crate::workspace::fs::{FileIdentity, capture_file_identity};
 
 /// Monotonic component of a staged file name, so two stages in the same
 /// nanosecond still differ.
@@ -722,6 +727,401 @@ fn staged_nonce() -> String {
         .unwrap_or_default();
     let sequence = SEQUENCE.fetch_add(1, Ordering::Relaxed);
     format!("{nanos:x}-{sequence:x}")
+}
+
+/// Why a one-shot authority refused a mutation attempt.
+///
+/// The value deliberately carries no state: the caller already holds the token
+/// and must reload before it tries again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AlreadyConsumed;
+
+/// A secret-free, one-shot identity for one observed file revision.
+///
+/// This is the ONE observed-write discipline: the bounded bytes' SHA-256 and
+/// length, whether the target existed, the filesystem identity captured beside
+/// those bytes, and a shared one-shot gate. It carries no parsed fields and no
+/// raw bytes, so it is the only write input that may cross a
+/// frontend/worker boundary.
+///
+/// A writer compares the current bounded bytes AND the filesystem identity with
+/// this token before it parses or replaces them. Identity alone never
+/// authorizes, and content equality never resurrects an A→B→A replacement: each
+/// observation mints a distinct identity, so restoring the original bytes at a
+/// recreated path still fails `matches_path`. Clones share the one-shot gate,
+/// so an attempted mutation consumes the authority and a retry must observe a
+/// fresh revision.
+#[derive(Clone)]
+pub struct ObservedWriteToken {
+    raw_sha256: String,
+    raw_len: usize,
+    present: bool,
+    file_identity: Option<FileIdentity>,
+    consumed: Arc<AtomicBool>,
+}
+
+impl PartialEq for ObservedWriteToken {
+    fn eq(&self, other: &Self) -> bool {
+        self.raw_sha256 == other.raw_sha256
+            && self.raw_len == other.raw_len
+            && self.present == other.present
+            && self.file_identity == other.file_identity
+            && self.is_consumed() == other.is_consumed()
+    }
+}
+
+impl Eq for ObservedWriteToken {}
+
+impl std::fmt::Debug for ObservedWriteToken {
+    fn fmt(
+        &self,
+        formatter: &mut std::fmt::Formatter<'_>,
+    ) -> std::fmt::Result {
+        formatter
+            .debug_struct("ObservedWriteToken")
+            .field("raw_len", &self.raw_len)
+            .field("present", &self.present)
+            .field("identity_present", &self.file_identity.is_some())
+            .field("consumed", &self.is_consumed())
+            .finish_non_exhaustive()
+    }
+}
+
+impl ObservedWriteToken {
+    /// Mint the authority for one observation a reader just completed.
+    ///
+    /// The caller owns the observation: a token is only as honest as the bytes
+    /// and identity it is handed, and `matches_path` is what refuses a target
+    /// that moved after this call.
+    #[must_use]
+    pub(crate) fn from_observation(
+        raw_sha256: String,
+        raw_len: usize,
+        present: bool,
+        file_identity: Option<FileIdentity>,
+    ) -> Self {
+        Self {
+            raw_sha256,
+            raw_len,
+            present,
+            file_identity,
+            consumed: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    /// Return whether `bytes` are the exact content represented by this token.
+    ///
+    /// `None` means the target was absent when observed; an empty file is not
+    /// equivalent to an absent file.
+    #[must_use]
+    pub fn matches_bytes(&self, bytes: Option<&[u8]>) -> bool {
+        match bytes {
+            None => !self.present,
+            Some(bytes) => {
+                self.present
+                    && self.raw_len == bytes.len()
+                    && self.raw_sha256
+                        == siralos_core::identity::sha256_hex(bytes)
+            }
+        }
+    }
+
+    /// Return whether the path and bytes still represent the exact observed
+    /// filesystem revision.
+    ///
+    /// This catches a normal A→B→A replacement even when the final bytes hash
+    /// back to the original content. The atomic commit primitive separately
+    /// documents its residual pathname race; this check is the immediately
+    /// preceding identity gate, not a cryptographic claim about a hostile
+    /// process racing `rename`. The absence case needs no caller guard:
+    /// `None` matches only an observed-and-still-absent target.
+    #[must_use]
+    pub fn matches_path(&self, path: &Path, bytes: Option<&[u8]>) -> bool {
+        if !self.matches_bytes(bytes) {
+            return false;
+        }
+        match (&self.file_identity, bytes) {
+            (None, None) => matches!(
+                std::fs::symlink_metadata(path),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound
+            ),
+            (Some(expected), Some(_)) => {
+                let Ok(metadata) = std::fs::symlink_metadata(path) else {
+                    return false;
+                };
+                !metadata.file_type().is_symlink()
+                    && capture_file_identity(&metadata).as_ref()
+                        == Some(expected)
+            }
+            _ => false,
+        }
+    }
+
+    /// Consume this one-shot write authority.
+    ///
+    /// A token is deliberately not renewable: a failed or stale attempt must be
+    /// followed by a fresh observation rather than replaying an old approval
+    /// after an intervening edit.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AlreadyConsumed`] when a clone already spent the authority.
+    pub fn consume(&self) -> Result<(), AlreadyConsumed> {
+        if self.consumed.swap(true, Ordering::AcqRel) {
+            Err(AlreadyConsumed)
+        } else {
+            Ok(())
+        }
+    }
+
+    /// Whether this token has already been consumed by a mutation attempt.
+    #[must_use]
+    pub fn is_consumed(&self) -> bool {
+        self.consumed.load(Ordering::Acquire)
+    }
+}
+
+/// One exact file observation plus the value parsed from those bytes.
+///
+/// The observation (digest, length, presence, filesystem identity, and whether
+/// it can bind a write at all) and the detach-safe parsed load travel together,
+/// so a caller never pairs bytes from one revision with a value from another.
+/// Every token minted from this observation shares one one-shot gate: two
+/// independent `write_token` calls cannot replay the same observed revision.
+#[derive(Clone)]
+pub struct ObservedFile<T> {
+    load: T,
+    raw_sha256: String,
+    raw_len: usize,
+    present: bool,
+    file_identity: Option<FileIdentity>,
+    bindable: bool,
+    write_authority: Arc<AtomicBool>,
+}
+
+impl<T> ObservedFile<T> {
+    /// Pair one parsed load with the exact observation it came from.
+    ///
+    /// `bindable == false` marks an observation that must never authorize a
+    /// write (an unreadable, oversized, or identity-less target), so
+    /// [`ObservedFile::write_token`] returns `None` rather than a
+    /// falsely-absent authority.
+    #[must_use]
+    pub(crate) fn from_observation(
+        load: T,
+        raw_sha256: String,
+        raw_len: usize,
+        present: bool,
+        file_identity: Option<FileIdentity>,
+        bindable: bool,
+    ) -> Self {
+        Self {
+            load,
+            raw_sha256,
+            raw_len,
+            present,
+            file_identity,
+            bindable,
+            write_authority: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    /// The detached parse outcome.
+    #[must_use]
+    pub fn load(&self) -> &T {
+        &self.load
+    }
+
+    /// Take the detached parse outcome.
+    #[must_use]
+    pub fn into_load(self) -> T {
+        self.load
+    }
+
+    /// SHA-256 over the exact bytes read once for this observation.
+    #[must_use]
+    pub fn raw_sha256(&self) -> &str {
+        &self.raw_sha256
+    }
+
+    /// Exact byte length of the observed document.
+    #[must_use]
+    pub fn raw_len(&self) -> usize {
+        self.raw_len
+    }
+
+    /// Whether the target existed when this observation was taken.
+    #[must_use]
+    pub fn present(&self) -> bool {
+        self.present
+    }
+
+    /// Project this observed revision into a secret-free write token.
+    #[must_use]
+    pub fn write_token(&self) -> Option<ObservedWriteToken> {
+        self.bindable.then(|| ObservedWriteToken {
+            raw_sha256: self.raw_sha256.clone(),
+            raw_len: self.raw_len,
+            present: self.present,
+            file_identity: self.file_identity.clone(),
+            consumed: Arc::clone(&self.write_authority),
+        })
+    }
+}
+
+impl<T: PartialEq> PartialEq for ObservedFile<T> {
+    fn eq(&self, other: &Self) -> bool {
+        self.load == other.load
+            && self.raw_sha256 == other.raw_sha256
+            && self.raw_len == other.raw_len
+            && self.present == other.present
+            && self.file_identity == other.file_identity
+            && self.bindable == other.bindable
+    }
+}
+
+impl<T: Eq> Eq for ObservedFile<T> {}
+
+impl<T: std::fmt::Debug> std::fmt::Debug for ObservedFile<T> {
+    fn fmt(
+        &self,
+        formatter: &mut std::fmt::Formatter<'_>,
+    ) -> std::fmt::Result {
+        formatter
+            .debug_struct("ObservedFile")
+            .field("load", &self.load)
+            .field("raw_len", &self.raw_len)
+            .field("present", &self.present)
+            .field("identity_present", &self.file_identity.is_some())
+            .field("bindable", &self.bindable)
+            .finish_non_exhaustive()
+    }
+}
+
+#[cfg(test)]
+mod observed_file_tests {
+    use super::{AlreadyConsumed, ObservedFile};
+    use crate::workspace::fs::capture_file_identity;
+    use std::path::Path;
+
+    fn scratch(label: &str) -> std::path::PathBuf {
+        let root = std::env::temp_dir().join(format!(
+            "siralos-observed-{}-{}",
+            std::process::id(),
+            label
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).expect("scratch");
+        root
+    }
+
+    /// Observe one target with the same evidence the production loaders
+    /// capture: bounded bytes, digest, length, presence, and identity.
+    fn observe(path: &Path) -> ObservedFile<Vec<u8>> {
+        match std::fs::symlink_metadata(path) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                ObservedFile::from_observation(
+                    Vec::new(),
+                    siralos_core::identity::sha256_hex(&[]),
+                    0,
+                    false,
+                    None,
+                    true,
+                )
+            }
+            Ok(metadata) => {
+                let bytes = std::fs::read(path).expect("read");
+                let identity = capture_file_identity(&metadata);
+                ObservedFile::from_observation(
+                    bytes.clone(),
+                    siralos_core::identity::sha256_hex(&bytes),
+                    bytes.len(),
+                    true,
+                    identity.clone(),
+                    identity.is_some(),
+                )
+            }
+            Err(_) => ObservedFile::from_observation(
+                Vec::new(),
+                String::new(),
+                0,
+                true,
+                None,
+                false,
+            ),
+        }
+    }
+
+    #[test]
+    fn write_token_distinguishes_absent_from_empty_present() {
+        let root = scratch("atomic-absent");
+        let absent = observe(&root.join("missing.toml"));
+        let token = absent.write_token().expect("absent token");
+        assert!(token.matches_bytes(None));
+        assert!(!token.matches_bytes(Some(&[])));
+        std::fs::write(root.join("missing.toml"), b"").expect("empty file");
+        let empty = observe(&root.join("missing.toml"));
+        let token = empty.write_token().expect("empty-present token");
+        assert!(token.matches_bytes(Some(&[])));
+        assert!(!token.matches_bytes(None));
+        // Absent authority needs no caller guard: an empty present file does
+        // not match it, and neither does the created path.
+        let absent = observe(&root.join("other.toml"));
+        let token = absent.write_token().expect("absent token");
+        assert!(token.matches_path(&root.join("other.toml"), None));
+        std::fs::write(root.join("other.toml"), b"v = 1\n").expect("seed");
+        assert!(!token.matches_path(&root.join("other.toml"), None));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn write_token_rejects_aba_identity_and_is_one_shot() {
+        let root = scratch("atomic-aba");
+        let path = root.join("config.json");
+        let original = b"{\"provider\":\"openai\"}\n";
+        std::fs::write(&path, original).expect("write original");
+        let snapshot = observe(&path);
+        let token = snapshot.write_token().expect("original token");
+        let sibling = snapshot.write_token().expect("sibling token");
+        let cloned_snapshot = snapshot.clone();
+        let cloned_sibling =
+            cloned_snapshot.write_token().expect("cloned token");
+        assert!(token.matches_path(&path, Some(original)));
+
+        // A transient different revision followed by byte-identical A is still
+        // a different filesystem observation. Recreating the path gives the
+        // portable identity evidence a deterministic A→B→A case.
+        std::fs::write(&path, b"{\"provider\":\"anthropic\"}\n")
+            .expect("write intervening");
+        std::fs::remove_file(&path).expect("remove intervening");
+        std::fs::write(&path, original).expect("restore original bytes");
+        assert!(
+            !token.matches_path(&path, Some(original)),
+            "content equality must not resurrect an ABA-stale write authority"
+        );
+
+        assert_eq!(token.consume(), Ok(()));
+        assert_eq!(sibling.consume(), Err(AlreadyConsumed));
+        assert_eq!(cloned_sibling.consume(), Err(AlreadyConsumed));
+        assert!(token.is_consumed());
+
+        let one_shot = observe(&path);
+        let one_shot = one_shot.write_token().expect("fresh token");
+        assert!(one_shot.consume().is_ok());
+        assert!(one_shot.consume().is_err());
+        // A token minted for an unreadable/identity-less observation never
+        // authorizes a write at all.
+        let unbindable = ObservedFile::<Vec<u8>>::from_observation(
+            Vec::new(),
+            String::new(),
+            0,
+            true,
+            None,
+            false,
+        );
+        assert!(unbindable.write_token().is_none());
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }
 
 #[cfg(test)]

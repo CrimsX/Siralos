@@ -1,22 +1,17 @@
 //! Observed-file write tokens: secret-free, one-shot write
 //! authority for one observed file revision (ADR 0039 authoring
-//! flow; same pattern as the profile write token).
+//! flow).
 //!
-//! A writer observes the current bounded bytes plus filesystem
-//! identity, carries only the digest/length/identity across the
-//! approval or form-completion boundary, consumes the authority
-//! once, and re-verifies bytes plus identity immediately before
-//! parsing or replacing. Clones share the one-shot gate: an
-//! attempted mutation consumes the authority, so a retry must
-//! reload and observe a new revision.
+//! The token itself — digest, length, presence, filesystem identity, and the
+//! shared one-shot gate — is [`crate::atomic::ObservedWriteToken`]. This module
+//! only observes a bounded workspace-relative file and hands back its bytes
+//! beside that token, so the UI writer uses the same discipline the profile and
+//! user-config writers use instead of a second copy.
 
 use std::path::{Path, PathBuf};
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, Ordering},
-};
 
-use crate::workspace::fs::FileIdentity;
+pub use crate::atomic::ObservedWriteToken;
+use crate::workspace::fs::capture_file_identity;
 
 /// One exact file read plus its write authority, or the reason the
 /// revision cannot authorize a write.
@@ -36,103 +31,6 @@ pub enum ObservedRevision {
     },
 }
 
-/// A secret-free, one-shot identity for one observed file
-/// revision. The only write input that may cross a
-/// frontend/worker boundary: it carries digests, lengths, and
-/// identity — never parsed fields or raw bytes.
-#[derive(Clone)]
-pub struct ObservedWriteToken {
-    raw_sha256: String,
-    raw_len: usize,
-    present: bool,
-    file_identity: Option<FileIdentity>,
-    consumed: Arc<AtomicBool>,
-}
-
-impl PartialEq for ObservedWriteToken {
-    fn eq(&self, other: &Self) -> bool {
-        self.raw_sha256 == other.raw_sha256
-            && self.raw_len == other.raw_len
-            && self.present == other.present
-            && self.file_identity == other.file_identity
-            && self.consumed.load(Ordering::Acquire)
-                == other.consumed.load(Ordering::Acquire)
-    }
-}
-
-impl Eq for ObservedWriteToken {}
-
-impl std::fmt::Debug for ObservedWriteToken {
-    fn fmt(
-        &self,
-        formatter: &mut std::fmt::Formatter<'_>,
-    ) -> std::fmt::Result {
-        formatter
-            .debug_struct("ObservedWriteToken")
-            .field("raw_len", &self.raw_len)
-            .field("present", &self.present)
-            .field("identity_present", &self.file_identity.is_some())
-            .field("consumed", &self.consumed.load(Ordering::Acquire))
-            .finish_non_exhaustive()
-    }
-}
-
-impl ObservedWriteToken {
-    /// Return whether `bytes` are the exact content represented by
-    /// this token. `None` means the target was absent when
-    /// observed; an empty file is not equivalent to absence.
-    #[must_use]
-    pub fn matches_bytes(&self, bytes: Option<&[u8]>) -> bool {
-        match bytes {
-            None => !self.present,
-            Some(bytes) => {
-                self.present
-                    && self.raw_len == bytes.len()
-                    && self.raw_sha256
-                        == siralos_core::identity::sha256_hex(bytes)
-            }
-        }
-    }
-
-    /// Return whether the path and bytes still represent the
-    /// exact observed filesystem revision. The absence case is
-    /// expressible through `bytes`: `None` matches only when the
-    /// target was absent when observed and is still absent, so
-    /// callers need no absence guard beside this check. Identity
-    /// alone never authorizes.
-    #[must_use]
-    pub fn matches_path(&self, path: &Path, bytes: Option<&[u8]>) -> bool {
-        if !self.matches_bytes(bytes) {
-            return false;
-        }
-        match (&self.file_identity, bytes) {
-            (None, None) => matches!(
-                std::fs::symlink_metadata(path),
-                Err(error)
-                    if error.kind() == std::io::ErrorKind::NotFound
-            ),
-            (Some(expected), Some(_)) => {
-                let Ok(metadata) = std::fs::symlink_metadata(path) else {
-                    return false;
-                };
-                !metadata.file_type().is_symlink()
-                    && crate::workspace::fs::capture_file_identity(&metadata)
-                        .as_ref()
-                        == Some(expected)
-            }
-            _ => false,
-        }
-    }
-
-    /// Consume the one-shot authority. Returns whether this call
-    /// consumed it (a second call reports `false`).
-    pub fn consume(&self) -> bool {
-        self.consumed
-            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-            .is_ok()
-    }
-}
-
 /// Observe one workspace-relative file for a later guarded write:
 /// bounded read, digest, identity. Unreadable, oversized, linked,
 /// or special targets yield [`ObservedRevision::Unbindable`], never
@@ -149,13 +47,12 @@ pub fn observe_file_for_write(
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             return ObservedRevision::Bound {
                 bytes: Vec::new(),
-                token: ObservedWriteToken {
-                    raw_sha256: siralos_core::identity::sha256_hex(&[]),
-                    raw_len: 0,
-                    present: false,
-                    file_identity: None,
-                    consumed: Arc::new(AtomicBool::new(false)),
-                },
+                token: ObservedWriteToken::from_observation(
+                    siralos_core::identity::sha256_hex(&[]),
+                    0,
+                    false,
+                    None,
+                ),
             };
         }
         Err(_) => {
@@ -187,22 +84,19 @@ pub fn observe_file_for_write(
             reason: "target changed during observation".to_owned(),
         };
     }
-    let Some(identity) =
-        crate::workspace::fs::capture_file_identity(&metadata)
-    else {
+    let Some(identity) = capture_file_identity(&metadata) else {
         return ObservedRevision::Unbindable {
             reason: "target identity is unavailable".to_owned(),
         };
     };
     ObservedRevision::Bound {
-        bytes: bytes.clone(),
-        token: ObservedWriteToken {
-            raw_sha256: siralos_core::identity::sha256_hex(&bytes),
-            raw_len: bytes.len(),
-            present: true,
-            file_identity: Some(identity),
-            consumed: Arc::new(AtomicBool::new(false)),
-        },
+        token: ObservedWriteToken::from_observation(
+            siralos_core::identity::sha256_hex(&bytes),
+            bytes.len(),
+            true,
+            Some(identity),
+        ),
+        bytes,
     }
 }
 
@@ -257,8 +151,8 @@ mod tests {
             !token.matches_path(&root.join("doc.toml"), Some(b"v = 2\n")),
             "bytes mismatch refuses before identity"
         );
-        assert!(token.consume());
-        assert!(!token.consume(), "second consume refuses");
+        assert!(token.consume().is_ok());
+        assert!(!token.consume().is_ok(), "second consume refuses");
         std::fs::write(root.join("doc.toml"), b"v = 2\n").expect("mutate");
         assert!(!token.matches_bytes(Some(b"v = 2\n")));
         let _ = std::fs::remove_dir_all(&root);

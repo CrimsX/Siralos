@@ -6,16 +6,16 @@ use super::{
     InteractiveOptions, ModelListingGate, ModuleHost, ModuleLifecycle,
     ModuleManifest, Path, PermissionPolicy, Rc, RefCell, SKILL_USAGE,
     SessionProvider, SiralosApplication, SlashCommand, StdioApprovalPrompter,
-    WorkspaceProfileLoad, Write, apply_model_switch,
-    apply_provider_remove_confirmation_at, compose_session, drain_events,
-    execute_ui_remove, io, is_unknown_slash_command,
-    load_workspace_profile_snapshot, model_listing_diagnostic,
-    model_listing_gate, parse_slash_command, read_approval_via_input_queue,
-    render_context_segment, render_cost_segment, render_evolve_lines,
-    render_model_line, render_modules, render_provider_line,
-    render_startup_notices, render_tools_segment, render_ui_list_text,
-    render_ui_preview_text, safe_alias_for_display, sanitize_for_display,
-    slash_command_catalog, verify_session_lock,
+    Write, apply_model_switch, apply_provider_remove_confirmation_at,
+    compose_session, drain_events, execute_ui_remove, io,
+    is_unknown_slash_command, model_listing_diagnostic, model_listing_gate,
+    observe_config_for_write, parse_slash_command,
+    read_approval_via_input_queue, render_context_segment,
+    render_cost_segment, render_evolve_lines, render_model_line,
+    render_modules, render_provider_line, render_startup_notices,
+    render_tools_segment, render_ui_list_text, render_ui_preview_text,
+    safe_alias_for_display, sanitize_for_display, slash_command_catalog,
+    verify_session_lock,
 };
 /// Run the default interactive session over process stdin/stdout.
 ///
@@ -301,6 +301,7 @@ where
                 if dispatch_stdio_command(
                     &command,
                     &session.workspace_root,
+                    &session.config_path,
                     &session.tool_definitions,
                     &session.policy,
                     &mut session.application,
@@ -418,6 +419,7 @@ where
 pub(super) fn dispatch_stdio_command<P, W, R>(
     command: &SlashCommand<'_>,
     workspace_root: &Path,
+    config_path: &Path,
     tool_definitions: &[siralos_core::tool::registry::RegisteredToolInfo],
     policy: &PermissionPolicy,
     application: &mut SiralosApplication<'_, P>,
@@ -615,14 +617,28 @@ where
                 .map_err(InteractiveError::Io)?;
         }
         SlashCommand::ProviderRemove => {
-            // Removal entry point (stdio): absent profile is the truthful
-            // no-op without prompting; otherwise retain the exact revision
+            // Removal entry point (stdio): the trusted configuration decides
+            // whether a route exists; otherwise retain the exact revision
             // observed before the input-queue approval and bind removal to it.
-            let profile_snapshot =
-                load_workspace_profile_snapshot(workspace_root);
-            let observed = profile_snapshot.write_token();
-            match profile_snapshot.load() {
-                WorkspaceProfileLoad::Absent => {
+            let loaded =
+                siralos_adapters::config::load_user_config(config_path);
+            if loaded.is_err() {
+                // An unloadable configuration is not an absent route: say so
+                // instead of claiming there is nothing to remove.
+                let rendered = sanitize_for_display(
+                    "provider removal failed: the trusted configuration could not be loaded\n",
+                );
+                writer
+                    .borrow_mut()
+                    .write_all(rendered.as_bytes())
+                    .map_err(InteractiveError::Io)?;
+                return Ok(false);
+            }
+            let configured =
+                loaded.ok().filter(|config| !config.provider.is_absent());
+            let observed = observe_config_for_write(config_path);
+            match configured {
+                None => {
                     let rendered = sanitize_for_display(
                         "no provider configured - nothing to remove\n",
                     );
@@ -631,7 +647,7 @@ where
                         .write_all(rendered.as_bytes())
                         .map_err(InteractiveError::Io)?;
                 }
-                _ => {
+                Some(_) => {
                     let Some(observed) = observed else {
                         let rendered = sanitize_for_display(
                             "provider removal failed (details hidden)\n",
@@ -643,7 +659,7 @@ where
                         return Ok(false);
                     };
                     let prompt = sanitize_for_display(
-                        "remove the configured provider from siralos.toml? (y/N)\n",
+                        "remove the configured provider from ~/.siralos/config.json? (y/N)\n",
                     );
                     writer
                         .borrow_mut()
@@ -657,7 +673,7 @@ where
                         &mut *reader.borrow_mut(),
                     )?;
                     let removal_report = apply_provider_remove_confirmation_at(
-                        workspace_root,
+                        config_path,
                         &observed,
                         decision,
                     );
@@ -710,7 +726,7 @@ where
                     // Explicit switch: validate + persist, then update
                     // the live provider cell and the display holders.
                     match apply_model_switch(
-                        workspace_root,
+                        config_path,
                         live_provider,
                         provider,
                         applied_model,

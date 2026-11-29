@@ -135,19 +135,20 @@ are composed.
 Two decisions belong to later slices and are named **open** here rather than
 smuggled in:
 
-1. **Provider-route relocation (open).** The provider route is still resolved
-   from the workspace profile document. Moving it out of the profile — and
-   deciding what, if anything, replaces the profile's authority-bearing fields
-   — is a separate decision with its own corpus impact.
+1. **Provider-route relocation (executed, section 5).** The route now lives in
+   the trusted user configuration; a workspace cannot express a provider, model,
+   credential, endpoint, protocol, display name, replay flag or approval. The
+   corpus moved to v99 with the route projection and the retired approval key.
 2. **Context and skills re-homing (open).** Context policy and skill selection
    are still carried by the workspace profile. Re-homing them, and retiring the
    remaining profile-composition vocabulary, is a separate decision.
 
-Until those land, the workspace profile document survives as a **composition
-input** (provider route, context policy, skills, modules) and not as an
-execution-posture selector. ADR 0036's Profile-as-composition-unit language is
-superseded only in that respect: nothing in this slice changes how a workspace
-profile is declared, approved, locked, or reloaded.
+Until the context and skills re-homing lands, the workspace profile document
+survives as a **composition input** (context policy, skills, modules) and not as
+an execution-posture selector or a provider route. ADR 0036's
+Profile-as-composition-unit language is superseded only in these respects:
+nothing in S1 changes how a workspace profile is declared, approved, locked or
+reloaded, and S3.1 changes only where the route lives.
 
 ### 4. Differential evidence
 
@@ -165,6 +166,82 @@ No frozen record is edited. The corpus moves to v98 with a printed audit:
   `user-config-matrix.fixed-posture`: the sandbox echo dies with the echo,
   the invalid-profile case dies with the profile vocabulary, and the deleted
   section is refused as an unknown section by its own case.
+
+### 5. S3.1 — the provider route moves into the trusted user configuration
+
+The route was the last authority-bearing part of the workspace profile, and it
+was the wrong shape for the job: a repository could name the provider, model,
+credential, endpoint, protocol, display name, and replay flags that the session
+then used. Those are machine-local trusted settings, so S3.1 moves them into
+`~/.siralos/config.json` and removes them from `[profile]` entirely.
+
+**The exact configuration shape.** One new top-level section, camelCase keys,
+every value validated at the boundary by the same core validators, bounds, and
+mutual exclusion the retired profile fields used:
+
+```json
+{
+  "provider": {
+    "provider": "openai",
+    "model": "gpt-4o",
+    "credential": "env:OPENAI_API_KEY",
+    "endpoint": "https://api.example.com/v1",
+    "protocol": "openai-responses",
+    "modelDisplayName": "Example Model",
+    "recordReplay": false,
+    "replay": false
+  }
+}
+```
+
+Every key is optional; an absent section declares no route. The credential may
+be `env:NAME`, `key:VALUE`, or a bare legacy env name. `recordReplay` and
+`replay` are mutually exclusive, and `protocol` is the closed set
+`openai-completions` (default), `openai-responses`, `anthropic-messages`.
+The credential is never rendered: every Debug projection prints `[REDACTED]`,
+and no diagnostic derived from the route echoes a value.
+
+**A workspace that used to declare a route is refused, not ignored.** Parsing
+`[profile]` now rejects `provider`, `model`, `credential`, `endpoint`,
+`protocol`, `model_display_name`, `record-replay`, and `replay` with one
+hard refusal that names the keys and the file the route belongs in. Silently
+ignoring them would leave a repository that believes it configures a model
+while the session reads a different one — the exact mismatch the split is
+for. The refusal is whole-profile, so an old document cannot half-apply, and
+it never echoes a value (that `credential` key used to hold a literal secret).
+The same rule covers `[profile.context_system]`, whose opt-in retired in this
+slice.
+
+**Approval and relocation consequences.**
+
+- `profileApproval` is removed from the trusted configuration and is refused
+  as an unknown section, exactly like `sandbox` after S1. There is no
+  approval digest to print: `--profile-digest` is gone, and the trusted
+  configuration projects no profile digest at all (always null, because no
+  such field exists).
+- The advisory lock's `profileDigest` key is unchanged in this slice (the
+  lock schema does not move here) and is removed in S4, when the lock itself
+  stops describing a workspace profile.
+- The three route writers (add/edit, model switch, removal) write the trusted
+  configuration through the shared observed-write token and `stage_atomic`
+  with mode `0600`, re-parsing the staged bytes before the swap. They create
+  no workspace file, so a route write cannot widen what a repository can say.
+- `/reload` recomposes the route from the trusted configuration and keeps
+  only its user-configuration revalidation half. The workspace profile is
+  still read for policy, context, and skills — and still cannot express a
+  route.
+
+**Differential evidence (v99).** No frozen record is edited:
+
+- `capability-doctor-injected` is **superseded** in place: the published
+  configuration surface gains the `provider` section, so the section list —
+  and the `configSchemaRevision` it derives — moves with the surface the
+  product actually parses.
+- `user-config-matrix.fixed-posture` gains the provider projection in its
+  full case and a `retired-profile-approval` case that is refused as an
+  unknown section, replacing its post-freeze expectation record.
+- `security-permissions-matrix.fixed-posture` stays byte-identical: the
+  compiled posture table is untouched, which is the no-widening proof.
 
 ## Consequences
 

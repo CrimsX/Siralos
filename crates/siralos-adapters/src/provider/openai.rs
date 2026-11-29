@@ -68,7 +68,7 @@ impl std::fmt::Debug for OpenAiProvider {
 impl OpenAiProvider {
     /// Create a new `OpenAiProvider` with a redacted `HostCredential` and a
     /// bounded `model` id. The credential is held in memory only for the
-    /// `ModelProvider` call and never written to `siralos.toml`/`siralos.lock`.
+    /// `ModelProvider` call and never written to the trusted configuration or the workspace lock.
     pub fn new(credential: HostCredential, model: String) -> Self {
         let model = if siralos_core::composition::is_model_id(&model) {
             model

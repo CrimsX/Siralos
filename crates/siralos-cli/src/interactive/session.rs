@@ -16,22 +16,23 @@ use super::{
     SessionProvider, SessionReadScope, SiralosApplication, Stability,
     ToolLoopEvent, ToolRegistry, UiFeedInputs, WorkspaceListTool,
     WorkspaceProfileLoad, WorkspaceSearchTool, WriteTool,
-    apply_reloaded_config, approve_workspace_profile,
-    compose_skill_turn_segment, compose_skills_segment,
+    apply_reloaded_config, compose_skill_turn_segment, compose_skills_segment,
     declare_and_compose_profile, effective_profile_identity,
     effective_profile_protocol, evaluate_context_claim, load_replay_store,
-    load_sourced_user_specs, load_user_configuration,
+    load_sourced_user_specs, load_user_configuration, load_workspace_profile,
     load_workspace_profile_snapshot, module_ui_state, non_live_state_digest,
     redact_skill_text, redacted_credential_display,
-    reload_authority_is_revalidated, reload_report_from_load,
-    render_context_segment, render_tools_segment, render_ui_preview_text,
-    resolve_spec_content, resolve_workspace_root, safe_alias_for_display,
-    safe_profile_diagnostic, safe_report_text, session_host_rules,
-    skill_catalog_segment, verify_session_lock, write_replay_store,
+    reload_config_is_revalidated, reload_report_from, render_context_segment,
+    render_tools_segment, render_ui_preview_text, resolve_spec_content,
+    resolve_workspace_root, safe_alias_for_display, safe_profile_diagnostic,
+    safe_report_text, session_host_rules, skill_catalog_segment,
+    verify_session_lock, write_replay_store,
 };
 
 #[cfg(test)]
 use super::model::ScriptedProvider;
+#[cfg(test)]
+use std::path::PathBuf;
 
 use crate::configuration::{UserPromptLoad, load_user_prompt};
 
@@ -302,12 +303,6 @@ pub(crate) struct SessionComposition<'a> {
     pub(super) effective_policy: EffectiveRunPolicy,
     /// Applied profile's context control, if any.
     pub(super) context_control: Option<ContextPolicy>,
-    /// Whether the approved profile opted into the detailed context pane.
-    ///
-    /// This is a display opt-in only: the pane renders the shared
-    /// `LastProjection` inspector view, so enabling it performs no workspace
-    /// scan and registers no tools.
-    pub(super) context_system_enabled: bool,
     /// Host-observed provider facts for the bottom row: token totals and
     /// accumulated provider round time, exactly as the session observed
     /// them. Display-only; never recorded, digested, or replayed.
@@ -334,17 +329,17 @@ pub(crate) struct SessionComposition<'a> {
         Option<siralos_adapters::provider::HostCredential>,
     /// Raw credential string for redacted display (key:*** / env:NAME).
     pub(super) applied_credential_raw: Option<String>,
-    /// The trusted user-config path to re-read before `/reload` accepts a
-    /// changed profile. The approval is intentionally not cached across a
-    /// profile edit: updating this file is the reapproval operation.
-    pub(super) profile_approval_path: std::path::PathBuf,
+    /// The trusted user-configuration path the route is read from and every
+    /// `/reload` re-checks. S3.1: the provider route lives here, not in the
+    /// workspace profile.
+    pub(super) config_path: std::path::PathBuf,
     /// Protocol string the session's provider was built with (snapshot of
     /// `applied_protocol.as_str()` at composition; `/reload` diffs this).
     pub(super) applied_protocol_str: String,
-    /// Digest of applied non-route profile state (overlay/context/skills/
-    /// replay flags/context-system). Reload compares this before deciding
-    /// whether live authority must be revoked. Module declarations are
-    /// applied by `/rebuild`, not by `/reload`.
+    /// Digest of applied non-route profile state (overlay/context/skills).
+    /// Reload compares this before deciding whether live authority must be
+    /// revoked. Module declarations are applied by `/rebuild`, not by
+    /// `/reload`, and the route/replay flags left the profile in S3.1.
     pub(super) applied_non_live_digest: Option<String>,
     /// Set when a reload invalidates/absent the trusted profile. Further turns
     /// are refused until a fresh composition is created.
@@ -510,8 +505,11 @@ impl crate::session_worker::WorkerSession for SessionComposition<'_> {
                 crate::tui::PaneControl::Refused
             }
         };
+        // S3.1 retired the `[profile.context_system]` opt-in, so no session
+        // carries a pane enable any more; the inspector view stays reachable
+        // through `/context` and the footer.
         crate::tui::build_context_pane(
-            self.context_system_enabled,
+            false,
             self.application.last_projection(),
             control,
         )
@@ -832,53 +830,43 @@ impl crate::session_worker::WorkerSession for SessionComposition<'_> {
         let live_provider = self.live_provider;
         let live_model = live_provider.live_model();
         let fresh_config = match load_user_configuration(Some(
-            &self.profile_approval_path,
+            &self.config_path,
         )) {
             Ok(config) => config,
             Err(_error) => {
                 self.invalidate_live_authority();
                 return Err(
-                    "reload not applied: trusted user configuration could not be reloaded (details hidden)"
-                        .to_owned(),
-                );
+                        "reload not applied: trusted user configuration could not be reloaded (details hidden)"
+                            .to_owned(),
+                    );
             }
         };
+        // S3.1: the route is trusted user configuration, so the only authority
+        // this reload revalidates is that file. The workspace profile no
+        // longer carries a route or an approval digest.
+        let reload_authorized =
+            reload_config_is_revalidated(&self.config_path, &fresh_config);
         let fresh_snapshot =
             load_workspace_profile_snapshot(&self.workspace_root);
-        let fresh_approved = approve_workspace_profile(
-            &fresh_snapshot,
-            fresh_config.config.profile_approval.as_deref(),
-        );
-        let reload_authorized = reload_authority_is_revalidated(
-            &self.workspace_root,
-            &self.profile_approval_path,
-            &fresh_snapshot,
-            &fresh_approved,
-            &fresh_config,
-        );
-        let fresh_non_live = non_live_state_digest(&fresh_approved);
-        let (mut report, recomposed) = reload_report_from_load(
-            &fresh_approved,
+        let fresh_profile = fresh_snapshot.load();
+        let fresh_non_live = non_live_state_digest(fresh_profile);
+        let (mut report, recomposed) = reload_report_from(
+            &fresh_config.config,
+            fresh_profile,
             self.applied_provider.as_deref(),
             live_model.as_deref().or(self.applied_model.as_deref()),
             self.applied_credential_raw.as_deref(),
             self.applied_endpoint.as_deref(),
             self.applied_protocol_str.as_str(),
         );
-        // Recompose/report work above is pure, but authority can drift while
-        // it runs. Revalidate the exact snapshot and trusted config again at
-        // the last gate before any live-cell mutation.
+        // Recompose/report work above is pure, but the trusted configuration
+        // can drift while it runs. Revalidate it again at the last gate before
+        // any live-cell mutation.
         let reload_authorized = reload_authorized
-            && reload_authority_is_revalidated(
-                &self.workspace_root,
-                &self.profile_approval_path,
-                &fresh_snapshot,
-                &fresh_approved,
-                &fresh_config,
-            );
+            && reload_config_is_revalidated(&self.config_path, &fresh_config);
         if !reload_authorized {
             report.push_str(
-                "reload not applied: profile authority could not be revalidated\n",
+                "reload not applied: configuration authority could not be revalidated\n",
             );
         }
         let non_live_changed = reload_authorized
@@ -1155,6 +1143,26 @@ pub fn trusted_approval_audit_root() -> Option<std::path::PathBuf> {
     siralos_adapters::paths::state_dir().ok()
 }
 
+/// A process-wide empty trusted configuration for test compositions.
+///
+/// Production resolves the real user path; a test that omits an override must
+/// not read the developer's `~/.siralos/config.json`, so the test-only entry
+/// points substitute this one (an absent route, exactly like an absent file).
+#[cfg(test)]
+fn test_empty_config_path() -> PathBuf {
+    use std::sync::OnceLock;
+    static ONCE: OnceLock<PathBuf> = OnceLock::new();
+    ONCE.get_or_init(|| {
+        let path = std::env::temp_dir().join(format!(
+            "siralos-test-empty-config-{}.json",
+            std::process::id()
+        ));
+        let _ = std::fs::write(&path, b"{}");
+        path
+    })
+    .clone()
+}
+
 /// Compose one session with no approval-audit sink.
 ///
 /// Test-only: the production entry points always pass the root they
@@ -1164,6 +1172,11 @@ pub(crate) fn compose_session_without_audit<R>(
     options: InteractiveOptions<'_>,
     run: impl for<'s> FnOnce(SessionComposition<'s>) -> R,
 ) -> Result<R, InteractiveError> {
+    let empty = options.config_path.is_none().then(test_empty_config_path);
+    let options = InteractiveOptions {
+        workspace_root: options.workspace_root,
+        config_path: options.config_path.or(empty.as_deref()),
+    };
     compose_session_with_scope_inner(options, None, None, false, None, run)
 }
 
@@ -1180,6 +1193,11 @@ pub(crate) fn compose_session_with_scope_for_test<R>(
     provider: ScriptedProvider,
     run: impl for<'s> FnOnce(SessionComposition<'s>) -> R,
 ) -> Result<R, InteractiveError> {
+    let empty = options.config_path.is_none().then(test_empty_config_path);
+    let options = InteractiveOptions {
+        workspace_root: options.workspace_root,
+        config_path: options.config_path.or(empty.as_deref()),
+    };
     compose_session_with_scope_inner(
         options,
         scope,
@@ -1197,6 +1215,11 @@ pub(crate) fn compose_session_with_provider_for_test<R>(
     provider: ScriptedProvider,
     run: impl for<'s> FnOnce(SessionComposition<'s>) -> R,
 ) -> Result<R, InteractiveError> {
+    let empty = options.config_path.is_none().then(test_empty_config_path);
+    let options = InteractiveOptions {
+        workspace_root: options.workspace_root,
+        config_path: options.config_path.or(empty.as_deref()),
+    };
     compose_session_with_scope_inner(
         options,
         None,
@@ -1265,24 +1288,20 @@ pub(super) fn composed_host_rules(scoped: bool) -> Vec<PolicyRule> {
     host_rules
 }
 
-/// Why a scoped session must refuse this loaded profile, if anything.
+/// Why a scoped session must refuse the trusted route, if anything.
 ///
-/// The explicit `siralos profile lock` command and scoped startup both call
-/// this so the lock describes a configuration startup would actually accept.
-pub(super) fn scoped_profile_refusal(
-    loaded_profile: &WorkspaceProfileLoad,
-    effective: &EffectiveRunPolicy,
+/// The explicit `siralos lock` command and scoped startup both call this so
+/// the lock describes a configuration startup would actually accept.
+pub(super) fn scoped_route_refusal(
+    route: &siralos_core::composition::ProviderRoute,
 ) -> Option<String> {
-    match loaded_profile {
-        WorkspaceProfileLoad::Record(record)
-            if effective.applied_profile.is_some() && record.replay =>
-        {
-            Some(
-                "read-scope session: replay is not available for this run; remove replay = true from the approved profile or start without --permissions"
-                    .to_owned(),
-            )
-        }
-        _ => None,
+    if route.replay {
+        Some(
+            "read-scope session: replay is not available for this run; remove \"replay\" from the trusted provider route or start without --permissions"
+                .to_owned(),
+        )
+    } else {
+        None
     }
 }
 
@@ -1422,11 +1441,10 @@ fn compose_session_with_scope_inner<R>(
     // with a truthful diagnostic (C3). `/reload` recomposes through the
     // same [`declare_and_compose_profile`] below — one composition path.
     let host_rules = composed_host_rules(scoped);
-    let profile_snapshot = load_workspace_profile_snapshot(&workspace_root);
-    let loaded_profile = approve_workspace_profile(
-        &profile_snapshot,
-        composed.config.profile_approval.as_deref(),
-    );
+    // S3.1: the route is the trusted user configuration's business. The
+    // workspace profile still supplies policy, context, and skills, and it can
+    // no longer declare a route at all.
+    let loaded_profile = load_workspace_profile(&workspace_root);
     let effective = declare_and_compose_profile(&loaded_profile, &host_rules);
     if let Some(diagnostic) = &effective.diagnostic {
         // Host-side startup diagnostic (never model output): the declared
@@ -1437,74 +1455,50 @@ fn compose_session_with_scope_inner<R>(
             safe_profile_diagnostic(diagnostic)
         );
     }
-    // Stage 8 B2: additive [profile] record-replay / replay wiring
+    // Stage 8 B2: additive trusted-route record-replay / replay wiring
     let replay_store_path =
         workspace_root.join(".siralos").join("replay-store.json");
+    let route = &composed.config.provider;
     let (want_record_replay, want_replay) = if scoped {
         // A scoped session must never fall through to a live provider because
-        // the approved profile asked for replay. Refuse before any credential
-        // is resolved, any provider is constructed, or readiness is
-        // announced. `record-replay` alone remains disabled as before.
-        if let Some(reason) =
-            scoped_profile_refusal(&loaded_profile, &effective)
-        {
+        // the trusted route asked for replay. Refuse before any credential is
+        // resolved, any provider is constructed, or readiness is announced.
+        // `record-replay` alone remains disabled as before.
+        if let Some(reason) = scoped_route_refusal(route) {
             return Err(InteractiveError::Permissions(reason));
         }
         (false, false)
     } else {
-        match &loaded_profile {
-            WorkspaceProfileLoad::Record(record)
-                if effective.applied_profile.is_some() =>
-            {
-                (record.record_replay, record.replay)
-            }
-            _ => (false, false),
-        }
+        (route.record_replay, route.replay)
     };
-    let (provider_name_owned, model_opt, credential_opt, endpoint_opt) =
-        match &loaded_profile {
-            WorkspaceProfileLoad::Record(record)
-                if effective.applied_profile.is_some() =>
-            {
-                let cred = match record.credential.as_deref() {
-                    Some(c) => Some(
-                        HostCredential::from_credential_str(c).map_err(|e| {
-                            InteractiveError::Provider(format!(
-                                "declared credential could not be resolved: {e}"
-                            ))
-                        })?,
-                    ),
-                    None => None,
-                };
-                (
-                    record
-                        .provider
-                        .as_deref()
-                        .unwrap_or("deterministic-fake")
-                        .to_owned(),
-                    record.model.clone(),
-                    cred,
-                    record.endpoint.clone(),
-                )
+    let (provider_name_owned, model_opt, credential_opt, endpoint_opt) = {
+        let cred = match route.credential.as_deref() {
+            Some(c) => {
+                Some(HostCredential::from_credential_str(c).map_err(|e| {
+                    InteractiveError::Provider(format!(
+                        "declared credential could not be resolved: {e}"
+                    ))
+                })?)
             }
-            _ => ("deterministic-fake".to_owned(), None, None, None),
+            None => None,
         };
+        (
+            route
+                .provider
+                .as_deref()
+                .unwrap_or("deterministic-fake")
+                .to_owned(),
+            route.model.clone(),
+            cred,
+            route.endpoint.clone(),
+        )
+    };
     // One effective snapshot owns one resolution. The provider constructor
     // and status projection below reuse this value rather than resolving an
     // env reference a second time.
     let resolved_profile_credential = credential_opt.clone();
     let applied_protocol: siralos_core::composition::Protocol =
-        effective_profile_protocol(
-            (provider_name_owned == "anthropic").then_some("anthropic"),
-            match &loaded_profile {
-                WorkspaceProfileLoad::Record(record)
-                    if effective.applied_profile.is_some() =>
-                {
-                    record.protocol
-                }
-                _ => siralos_core::composition::Protocol::default(),
-            },
-        );
+        effective_profile_protocol(route.provider.as_deref(), route.protocol);
     // I5/U7 + H6: applied provider/model/credential/endpoint for status + display + picker + /models (I6).
     // S5: model display name prefers over raw model id for header/status.
     let (
@@ -1515,24 +1509,17 @@ fn compose_session_with_scope_inner<R>(
         credential_present,
         applied_credential,
         applied_credential_raw,
-    ) = match &loaded_profile {
-        WorkspaceProfileLoad::Record(record)
-            if effective.applied_profile.is_some() =>
-        {
-            let resolved_credential = resolved_profile_credential.clone();
-            let cred_present = resolved_credential.is_some();
-            let cred = resolved_credential;
-            (
-                record.provider.clone(),
-                record.model.clone(),
-                record.model_display_name.clone(),
-                record.endpoint.clone(),
-                cred_present,
-                cred,
-                record.credential.clone(),
-            )
-        }
-        _ => (None, None, None, None, false, None, None),
+    ) = {
+        let cred_present = resolved_profile_credential.is_some();
+        (
+            route.provider.clone(),
+            route.model.clone(),
+            route.model_display_name.clone(),
+            route.endpoint.clone(),
+            cred_present,
+            resolved_profile_credential.clone(),
+            route.credential.clone(),
+        )
     };
     let mut live_host_provider: Option<HostProvider> = None;
     let mut replay_provider_holder: Option<RecordedReplayProvider> = None;
@@ -1721,25 +1708,6 @@ fn compose_session_with_scope_inner<R>(
     } else {
         None
     };
-    // Activation B3b (decision 99, retired in the live CLI): the approved
-    // profile's `[profile.context_system]` opt-in now only reveals the
-    // detailed context pane. The pane renders the same `LastProjection`
-    // inspector view `/context` and the footer use, so composition performs
-    // no workspace graph scan, registers no hidden context tools, and runs no
-    // per-turn scheduler work. The graph family remains in the developer
-    // harness and its pinned subjects.
-    let context_system_enabled: bool = if scoped {
-        false
-    } else if effective.applied_profile.is_some() {
-        match &loaded_profile {
-            WorkspaceProfileLoad::Record(record) => {
-                record.context_system_enabled
-            }
-            _ => false,
-        }
-    } else {
-        false
-    };
     let registry = ToolRegistry::new(tools)?;
     // Declarative module application: `[modules.<id>]` is the desired set.
     // Resolution and verification happen before any lifecycle mutation;
@@ -1917,7 +1885,6 @@ fn compose_session_with_scope_inner<R>(
         manifests,
         effective_policy: effective.clone(),
         context_control,
-        context_system_enabled,
         session_metrics: crate::tui::SessionMetrics::default(),
         record_recorder,
         replay_store_path,
@@ -1928,7 +1895,7 @@ fn compose_session_with_scope_inner<R>(
         credential_present,
         applied_credential,
         applied_credential_raw,
-        profile_approval_path: composed.path.clone(),
+        config_path: composed.path.clone(),
         applied_protocol_str: applied_protocol.as_str().to_owned(),
         applied_non_live_digest: non_live_state_digest(&loaded_profile),
         authority_revoked: false,

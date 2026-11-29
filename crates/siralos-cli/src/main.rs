@@ -157,20 +157,17 @@ fn main() -> ExitCode {
                 }
             }
         }
-        Ok(Command::ProfileDigest(workspace_root)) => {
-            print_profile_digest(&workspace_root)
-        }
-        Ok(Command::ProfileLock) => {
+        Ok(Command::Lock) => {
             #[cfg(not(windows))]
             {
                 eprintln!(
-                    "siralos: profile lock is available only on Windows; no lock was written"
+                    "siralos: lock is available only on Windows; no lock was written"
                 );
                 ExitCode::from(1)
             }
             #[cfg(windows)]
             {
-                match siralos_cli::interactive::run_profile_lock() {
+                match siralos_cli::interactive::run_lock() {
                     Ok(()) => {
                         println!("siralos.lock written (advisory)");
                         ExitCode::SUCCESS
@@ -205,25 +202,6 @@ fn main() -> ExitCode {
     }
 }
 
-/// Print the canonical profile approval digest for a workspace.
-fn print_profile_digest(workspace_root: &std::path::Path) -> ExitCode {
-    match siralos_cli::interactive::profile_approval_digest_for_workspace(
-        workspace_root,
-    ) {
-        Ok(digest) => {
-            println!("{digest}");
-            ExitCode::SUCCESS
-        }
-        Err(diagnostic) => {
-            eprintln!(
-                "siralos: {}",
-                siralos_cli::sanitize::sanitize_for_display(&diagnostic)
-            );
-            ExitCode::from(1)
-        }
-    }
-}
-
 /// Print the product version and exit successfully.
 fn print_version() -> ExitCode {
     // The package version is declared in Cargo.toml and is always a
@@ -250,8 +228,7 @@ fn print_usage() -> ExitCode {
          \x20   siralos --permissions\n\
          \x20   siralos --desktop\n\
          \x20   siralos --print <prompt> [--json] [--cwd <dir>]\n\
-         \x20   siralos --profile-digest <dir>\n\
-         \x20   siralos profile lock\n\
+         \x20   siralos lock\n\
          \n\
          OPTIONS:\n\
          \x20   -h, --help      Print this usage information\n\
@@ -265,10 +242,8 @@ fn print_usage() -> ExitCode {
          \x20                   Send one prompt, print the answer, and exit without an interactive frontend\n\
          \x20       --json      With --print, emit one structured record instead of the answer text\n\
          \x20       --cwd <dir> With --print, use <dir> as the workspace root (default: the working directory)\n\
-         \x20       --profile-digest <dir>\n\
-         \x20                   Print the canonical [profile] approval digest for <dir> and exit\n\
-         \x20       profile lock\n\
-         \x20                   On Windows, write the advisory siralos.lock for the current workspace's approved profile and prebuilt rust_outline plugin\n\
+         \x20       lock\n\
+         \x20                   On Windows, write the advisory siralos.lock for the current workspace's profile and prebuilt rust_outline plugin\n\
          \n\
          With no arguments, start the interactive terminal session.\n\
          Interactive command: /skill <name> <task> loads one selected skill for the next turn (also accepted by --stdio and --print).\n\

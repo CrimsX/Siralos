@@ -2,8 +2,8 @@
 //!
 //! `HostCredential` is a newtype for the resolved `env:` reference that is
 //! `!Serialize`, `!Debug` (redacted), and never written to
-//! `siralos.toml`/`siralos.lock`/`Context`/`logs`. The `env:` name is
-//! validated at the `siralos.toml` boundary (`profile_config.rs`), and the
+//! the trusted configuration, the workspace lock, `Context`, and logs. The `env:` name is
+//! validated at the trusted-configuration boundary (`config.rs`), and the
 //! Host resolves `std::env::var` at startup, holding the bytes only for the
 //! `ModelProvider` call.
 
@@ -77,7 +77,7 @@ impl HostCredential {
     /// credential on success, or a typed error that never echoes the value.
     ///
     /// The `env:` prefix and name were already validated at the
-    /// `siralos.toml` boundary, but this re-checks for defense in depth.
+    /// trusted-configuration boundary, but this re-checks for defense in depth.
     pub fn from_env_ref(value: &str) -> Result<Self, String> {
         if !value.starts_with("env:") {
             return Err("A credential must start with \"env:\".".to_owned());
@@ -126,7 +126,7 @@ impl HostCredential {
 
     /// Expose the bytes only to the `ModelProvider` adapters in this crate.
     /// The returned slice must never be logged, serialized, or stored in
-    /// `siralos.toml`/`siralos.lock`/`Context`.
+    /// the trusted configuration, the workspace lock, and `Context`.
     pub(crate) fn as_bytes(&self) -> &[u8] {
         &self.bytes
     }
