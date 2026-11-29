@@ -3,11 +3,11 @@
 //! report the frontends print.
 
 #[cfg(test)]
-use super::load_workspace_profile_snapshot;
+use super::load_workspace_document_snapshot;
 use super::{
     ComposedUserConfig, DeclaredProfile, EffectiveRunPolicy, HostCredential,
     Path, PermissionPolicy, PermissionRule, PolicyRule, SessionProvider,
-    WorkspaceProfileLoad, compose_effective_policy, declare_profile,
+    WorkspaceDocumentLoad, compose_effective_policy, declare_profile,
     display_endpoint_redacted, display_field_redacted,
     load_user_configuration, redacted_credential_token,
     safe_profile_diagnostic,
@@ -473,7 +473,7 @@ pub(super) fn apply_reloaded_config(
 /// The ONE rule set `compose_session` composes the workspace profile
 /// against (R7.4 fail-closed posture; Stage 5.2 narrowing-only). `/reload`
 /// recomposes against these same rules through
-/// [`declare_and_compose_profile`] — the same composition path, never a
+/// [`declare_and_compose_document`] — the same composition path, never a
 /// second one.
 pub(super) fn session_host_rules() -> Vec<PolicyRule> {
     vec![
@@ -501,21 +501,25 @@ pub(super) fn session_host_rules() -> Vec<PolicyRule> {
     ]
 }
 
-/// Declare + compose a loaded profile — the SAME declare/compose pair
-/// `compose_session` runs at startup (`load_workspace_profile` →
+/// Declare + compose a loaded workspace document — the SAME declare/compose
+/// pair `compose_session` runs at startup (`load_workspace_document` →
 /// `declare_profile` → `compose_effective_policy`). Both the startup path
 /// and `/reload` call this one function; there is no second composition.
-pub(super) fn declare_and_compose_profile(
-    loaded_profile: &WorkspaceProfileLoad,
+///
+/// S3.2: the context control and skill selection are document-level and are
+/// composed by their own consumers, not here; this function composes the
+/// `[profile]` authority overlay only.
+pub(super) fn declare_and_compose_document(
+    loaded_document: &WorkspaceDocumentLoad,
     host_rules: &[PolicyRule],
 ) -> EffectiveRunPolicy {
-    let declared = match loaded_profile {
-        WorkspaceProfileLoad::Record(record) => declare_profile(
-            Some(record),
+    let declared = match loaded_document {
+        WorkspaceDocumentLoad::Loaded(document) => declare_profile(
+            document.profile.as_ref(),
             &PermissionPolicy::from_rules(host_rules.to_vec()),
         ),
-        WorkspaceProfileLoad::Absent => DeclaredProfile::Absent,
-        WorkspaceProfileLoad::Invalid { diagnostic } => {
+        WorkspaceDocumentLoad::Absent => DeclaredProfile::Absent,
+        WorkspaceDocumentLoad::Invalid { diagnostic } => {
             DeclaredProfile::Invalid { diagnostic: diagnostic.clone() }
         }
     };
@@ -602,7 +606,7 @@ pub(super) fn reload_report(
             );
         }
     };
-    let snapshot = load_workspace_profile_snapshot(workspace_root);
+    let snapshot = load_workspace_document_snapshot(workspace_root);
     reload_report_from(
         &config,
         snapshot.load(),
@@ -615,20 +619,26 @@ pub(super) fn reload_report(
 }
 
 pub(super) fn non_live_state_digest(
-    loaded_profile: &WorkspaceProfileLoad,
+    loaded_document: &WorkspaceDocumentLoad,
 ) -> Option<String> {
-    match loaded_profile {
-        WorkspaceProfileLoad::Invalid { .. } => None,
-        WorkspaceProfileLoad::Absent => Some("absent".to_owned()),
-        WorkspaceProfileLoad::Record(record) => {
+    match loaded_document {
+        WorkspaceDocumentLoad::Invalid { .. } => None,
+        WorkspaceDocumentLoad::Absent => Some("absent".to_owned()),
+        WorkspaceDocumentLoad::Loaded(document) => {
             // `[profile] modules` is deprecated and ignored by the product;
             // it must not revoke live authority when edited. Module
             // declarations are applied by `/rebuild`, not by `/reload`. The
             // route and replay flags moved to the user configuration in S3.1,
-            // so they are no longer part of the profile's non-live state.
+            // and S3.2 moved the context control and skill selection to the
+            // document level, so they are read from the document here.
+            let overlay: &[siralos_core::composition::ProfileOverlayEntry] =
+                document
+                    .profile
+                    .as_ref()
+                    .map_or(&[], |profile| profile.overlay.as_slice());
             let payload = format!(
-                "overlay={:?};context={:?};skills={:?}",
-                record.overlay, record.context, record.skills,
+                "overlay={overlay:?};context={:?};skills={:?}",
+                document.context, document.skills,
             );
             Some(siralos_core::identity::sha256_hex(payload.as_bytes()))
         }
@@ -639,14 +649,14 @@ pub(super) fn non_live_state_digest(
 /// profile observation.
 pub(super) fn reload_report_from(
     config: &UserConfig,
-    loaded_profile: &WorkspaceProfileLoad,
+    loaded_document: &WorkspaceDocumentLoad,
     current_provider: Option<&str>,
     current_model: Option<&str>,
     current_credential_raw: Option<&str>,
     current_endpoint: Option<&str>,
     current_protocol: &str,
 ) -> (String, Option<ReloadedConfig>) {
-    if let WorkspaceProfileLoad::Invalid { diagnostic } = loaded_profile {
+    if let WorkspaceDocumentLoad::Invalid { diagnostic } = loaded_document {
         return (
             format!(
                 "reload not applied: {}\n",

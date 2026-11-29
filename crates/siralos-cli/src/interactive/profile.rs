@@ -422,8 +422,8 @@ pub(super) fn lock_workspace_profile_at(
     let host_rules = super::session::composed_host_rules(true);
     // S3.1: the profile carries no route and no approval digest, so the lock
     // verification composes exactly the workspace profile the session would.
-    let loaded = super::load_workspace_profile(workspace_root);
-    let effective = super::declare_and_compose_profile(&loaded, &host_rules);
+    let loaded = super::load_workspace_document(workspace_root);
+    let effective = super::declare_and_compose_document(&loaded, &host_rules);
     if let Some(reason) =
         super::session::scoped_route_refusal(&composed.config.provider)
     {

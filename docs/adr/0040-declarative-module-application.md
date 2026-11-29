@@ -8,7 +8,7 @@ paths:
   - SECURITY.md
   - CHANGELOG.md
   - crates/siralos-adapters/src/module/manifest.rs
-  - crates/siralos-adapters/src/profile_config.rs
+  - crates/siralos-adapters/src/workspace_config.rs
   - crates/siralos-cli/src/interactive/modules.rs
   - crates/siralos-cli/src/interactive/config.rs
   - crates/siralos-cli/src/interactive/session.rs

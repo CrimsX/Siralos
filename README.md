@@ -200,16 +200,22 @@ workspace repository. A literal credential never lives in a workspace profile an
 more; keep `~/.siralos/config.json` private, which is the trusted file's job.
 
 ```toml
-[profile]
-name = "offline-dev"
 context = "live"                         # live | pinned | frozen
 skills = []                              # declarative guidance by name, e.g. ["my-skill"]
+
+[profile]
+name = "offline-dev"
 
 [profile.permissions]
 "workspace.read" = "allow"               # allow | ask | deny; governs read, workspace.list, workspace.search
 "workspace.write" = "deny"               # governs write and edit
 "process.execute" = "deny"               # governs bash
 ```
+
+The context control and the skill selection are top-level document keys: they
+apply whenever `siralos.toml` validates, whether or not a profile table is
+declared. The retired `[profile.context]` and `[profile.skills]` spellings are
+refused by name rather than silently ignored.
 
 Every field is validated by the composition parser: an unknown key, a permission
 rule that is not `allow`/`ask`/`deny`, or a malformed capability id leaves the

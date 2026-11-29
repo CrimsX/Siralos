@@ -1393,7 +1393,7 @@ fn a_live_credential_change_re_renders_the_cached_skill_catalog() {
         .expect("skill file");
     let profile = |secret: &str| {
         format!(
-            "[profile]\nname = \"default\"\nprovider = \"example-vendor\"\nmodel = \"example/model\"\nendpoint = \"https://api.example.com/v1\"\nprotocol = \"openai-completions\"\ncredential = \"key:{secret}\"\nskills = [\"alpha\"]\n"
+            "skills = [\"alpha\"]\n\n[profile]\nname = \"default\"\nprovider = \"example-vendor\"\nmodel = \"example/model\"\nendpoint = \"https://api.example.com/v1\"\nprotocol = \"openai-completions\"\ncredential = \"key:{secret}\"\n"
         )
     };
     write(root.join("siralos.toml"), profile("alpha")).expect("profile");
@@ -1471,9 +1471,9 @@ fn the_refreshed_catalog_is_what_the_next_turns_project() {
         .expect("skill file");
     write(
         root.join("siralos.toml"),
-        "\n[profile]\nname = \"dev\"\nskills = [\"alpha\"]\n",
+        "skills = [\"alpha\"]\n\n[profile]\nname = \"dev\"\n",
     )
-    .expect("profile");
+    .expect("document");
     let config = write_test_trusted_config(&root);
     let provider = super::model::ScriptedProvider::new(vec![
         vec![reply("one"), completed()],
@@ -2218,10 +2218,10 @@ fn pre_prompt_context_digest_stays_fresh_and_a_loaded_prompt_is_visible() {
     write(
         root.join("siralos.toml"),
         format!(
-            "\n[profile]\nname = \"dev\"\n\n[profile.context]\nkind = \"frozen\"\ndigest = \"{PRE_PROMPT_CLAIM}\"\n"
+            "[context]\nkind = \"frozen\"\ndigest = \"{PRE_PROMPT_CLAIM}\"\n\n[profile]\nname = \"dev\"\n"
         ),
     )
-    .expect("profile");
+    .expect("document");
     let config = root.join("config.json");
     write(&config, "{}").expect("config");
     let output = run("hello\n/context\n/exit\n", &root, Some(&config));
@@ -2406,12 +2406,8 @@ fn component_declaration_is_activated_at_startup() {
 
 #[test]
 fn session_skill_consumption_surfaces_names_only_guidance() {
+    use super::WorkspaceDocumentLoad;
     use super::compose_skills_segment;
-    use super::{
-        DeclaredProfile, EffectiveRunPolicy, PermissionPolicy, PermissionRule,
-        PolicyRule, WorkspaceProfileLoad, compose_effective_policy,
-        declare_profile,
-    };
     let root = temporary_directory("skill-consume");
     create_dir_all(root.join(".siralos").join("skills")).expect("skills dir");
     write(
@@ -2419,45 +2415,19 @@ fn session_skill_consumption_surfaces_names_only_guidance() {
         "guidance for alpha",
     )
     .expect("skill file");
-    let host_rules = vec![PolicyRule {
-        capability: siralos_core::tool::CapabilityId::parse("workspace.read")
-            .expect("capability id"),
-        rule: PermissionRule::Allow,
-    }];
-    let effective: EffectiveRunPolicy =
-        compose_effective_policy(&host_rules, &DeclaredProfile::Absent);
-    // Without an applied profile nothing binds (transparent).
-    let absent_profile = compose_skills_segment(
-        &root,
-        &WorkspaceProfileLoad::Absent,
-        &effective,
-        None,
-    );
-    assert!(absent_profile.segment.is_none());
-    assert!(absent_profile.selected.is_empty());
-    // Applied profile with an opt-in selection: only eligible names are
-    // advertised. The body is not part of ordinary composition.
-    write(
-        root.join("siralos.toml"),
-        "\n[profile]\nname = \"dev\"\nskills = [\"ghost\", \"alpha\"]\n",
-    )
-    .expect("profile");
+    // Without a workspace document nothing binds (transparent).
+    let absent_document =
+        compose_skills_segment(&root, &WorkspaceDocumentLoad::Absent, None);
+    assert!(absent_document.segment.is_none());
+    assert!(absent_document.selected.is_empty());
+    // S3.2: a top-level selection applies with NO profile at all. Only
+    // eligible names are advertised. The body is not part of ordinary
+    // composition.
+    write(root.join("siralos.toml"), "skills = [\"ghost\", \"alpha\"]\n")
+        .expect("document");
     let loaded =
-        siralos_adapters::profile_config::load_workspace_profile(&root);
-    let declared = match &loaded {
-        WorkspaceProfileLoad::Record(record) => declare_profile(
-            Some(record),
-            &PermissionPolicy::from_rules(host_rules.clone()),
-        ),
-        WorkspaceProfileLoad::Absent => DeclaredProfile::Absent,
-        WorkspaceProfileLoad::Invalid { diagnostic } => {
-            DeclaredProfile::Invalid { diagnostic: diagnostic.clone() }
-        }
-    };
-    let effective_with_profile =
-        compose_effective_policy(&host_rules, &declared);
-    let composed =
-        compose_skills_segment(&root, &loaded, &effective_with_profile, None);
+        siralos_adapters::workspace_config::load_workspace_document(&root);
+    let composed = compose_skills_segment(&root, &loaded, None);
     let segment = composed.segment.as_ref().expect("skills segment");
     assert_eq!(segment.id, "workspace-skill-catalog");
     assert_eq!(segment.title, "Selected skills");
@@ -2466,30 +2436,31 @@ fn session_skill_consumption_surfaces_names_only_guidance() {
     assert!(!segment.content.contains("ghost"));
     assert!(composed.declared.contains("alpha"));
     assert!(composed.selected.contains(&"ghost".to_owned()));
-    // A malformed skills key leaves the profile unapplied (5.2):
-    // nothing binds, session proceeds transparently.
+    // The same selection beside an applied profile is unchanged: the gate is
+    // gone, not the advertised behaviour.
     write(
         root.join("siralos.toml"),
-        "\n[profile]\nname = \"dev\"\nskills = \"alpha\"\n",
+        "skills = [\"alpha\"]\n\n[profile]\nname = \"dev\"\n",
     )
-    .expect("bad profile");
-    let loaded_bad =
-        siralos_adapters::profile_config::load_workspace_profile(&root);
-    let segment = compose_skills_segment(
-        &root,
-        &loaded_bad,
-        &effective_with_profile,
-        None,
+    .expect("document");
+    let loaded =
+        siralos_adapters::workspace_config::load_workspace_document(&root);
+    assert!(
+        compose_skills_segment(&root, &loaded, None).segment.is_some(),
+        "a document-selected skill still advertises beside a profile"
     );
+    // A malformed skills key leaves the document unapplied (5.2):
+    // nothing binds, session proceeds transparently.
+    write(root.join("siralos.toml"), "skills = \"alpha\"\n")
+        .expect("bad document");
+    let loaded_bad =
+        siralos_adapters::workspace_config::load_workspace_document(&root);
+    let segment = compose_skills_segment(&root, &loaded_bad, None);
     assert!(segment.segment.is_none());
     let _ = remove_dir_all(root);
 }
 #[test]
 fn credential_redaction_covers_catalog_title_and_diagnostics() {
-    use super::{
-        DeclaredProfile, PermissionPolicy, PermissionRule, PolicyRule,
-        WorkspaceProfileLoad, compose_effective_policy, declare_profile,
-    };
     use super::{
         compose_skill_turn_segment, compose_skills_segment, redact_skill_text,
     };
@@ -2501,34 +2472,14 @@ fn credential_redaction_covers_catalog_title_and_diagnostics() {
     create_dir_all(root.join(".siralos").join("skills")).expect("skills dir");
     write(root.join(".siralos").join("skills").join("alpha.md"), "guidance")
         .expect("skill file");
-    write(
-        root.join("siralos.toml"),
-        "\n[profile]\nname = \"dev\"\nskills = [\"alpha\"]\n",
-    )
-    .expect("profile");
+    write(root.join("siralos.toml"), "skills = [\"alpha\"]\n")
+        .expect("document");
     let loaded =
-        siralos_adapters::profile_config::load_workspace_profile(&root);
-    let host_rules = vec![PolicyRule {
-        capability: siralos_core::tool::CapabilityId::parse("workspace.read")
-            .expect("capability id"),
-        rule: PermissionRule::Allow,
-    }];
-    let declared = match &loaded {
-        WorkspaceProfileLoad::Record(record) => declare_profile(
-            Some(record),
-            &PermissionPolicy::from_rules(host_rules.clone()),
-        ),
-        WorkspaceProfileLoad::Absent => DeclaredProfile::Absent,
-        WorkspaceProfileLoad::Invalid { diagnostic } => {
-            DeclaredProfile::Invalid { diagnostic: diagnostic.clone() }
-        }
-    };
-    let effective = compose_effective_policy(&host_rules, &declared);
+        siralos_adapters::workspace_config::load_workspace_document(&root);
     let credential =
         HostCredential::from_credential_str(&format!("key:{secret}"))
             .expect("credential");
-    let composed =
-        compose_skills_segment(&root, &loaded, &effective, Some(&credential));
+    let composed = compose_skills_segment(&root, &loaded, Some(&credential));
     let segment = composed.segment.as_ref().expect("catalog segment");
     assert!(!segment.content.contains(secret), "{segment:?}");
     assert!(
@@ -2613,7 +2564,7 @@ fn stdio_unavailable_skill_is_a_local_result() {
     let output = run("/skill alpha do it\n/exit\n", &root, None);
     assert!(
         output.contains(
-            "skill unavailable: no skills are selected by the applied profile"
+            "skill unavailable: no skills are selected by siralos.toml"
         ),
         "{output}"
     );
@@ -2674,9 +2625,9 @@ mod on_demand_skills {
         write(skills_dir.join("beta.md"), &beta).expect("beta");
         write(
             root.join("siralos.toml"),
-            "\n[profile]\nname = \"dev\"\nskills = [\"alpha\", \"beta\"]\n",
+            "skills = [\"alpha\", \"beta\"]\n\n[profile]\nname = \"dev\"\n",
         )
-        .expect("profile");
+        .expect("document");
         let config = write_test_trusted_config(&root);
         let provider = super::super::model::ScriptedProvider::new(vec![
             vec![text("ordinary one"), completed()],
@@ -2927,21 +2878,20 @@ fn session_lock_verification_reports_without_gating() {
 }
 #[test]
 fn profile_context_control_gates_context_claims() {
-    // Transparent without a profile: byte-for-byte R7.5 render.
+    // Transparent without a document control: byte-for-byte R7.5 render.
     let root = temporary_directory("context-control-gate");
     let bound = "a".repeat(64);
     let output = run("/context\n/exit\n", &root, None);
     assert!(output.contains("Context projection: not yet computed"));
     assert!(!output.contains("Context control:"));
     assert!(!output.contains("Context projection refused"));
-    // Pinned stale: the claim stays usable but is labelled.
+    // S3.2: the top-level control applies with NO profile at all. Pinned
+    // stale: the claim stays usable but is labelled.
     write(
         root.join("siralos.toml"),
-        format!(
-            "\n[profile]\nname = \"dev\"\n\n[profile.context]\nkind = \"pinned\"\ndigest = \"{bound}\"\n",
-        ),
+        format!("[context]\nkind = \"pinned\"\ndigest = \"{bound}\"\n"),
     )
-    .expect("profile");
+    .expect("document");
     let output = run("/context\n/exit\n", &root, None);
     assert!(output.contains("Context projection: not yet computed"));
     assert!(output
@@ -2949,22 +2899,53 @@ fn profile_context_control_gates_context_claims() {
     // Frozen stale: the claim use is refused before rendering.
     write(
         root.join("siralos.toml"),
-        format!(
-            "\n[profile]\nname = \"dev\"\n\n[profile.context]\nkind = \"frozen\"\ndigest = \"{bound}\"\n",
-        ),
+        format!("[context]\nkind = \"frozen\"\ndigest = \"{bound}\"\n"),
     )
-    .expect("profile");
+    .expect("document");
     let output = run("/context\n/exit\n", &root, None);
     assert!(!output.contains("Context projection: not yet computed"));
     assert!(output.contains(
         "Context projection refused: the frozen content changed: expected "
     ));
-    // Invalid control: the profile is not applied, gate transparent.
+    // The control also applies beside a profile: the gate is the document
+    // load state, never the applied profile.
     write(
         root.join("siralos.toml"),
-        "\n[profile]\nname = \"dev\"\n\n[profile.context]\nkind = \"pinned\"\n",
+        format!(
+            "[context]\nkind = \"pinned\"\ndigest = \"{bound}\"\n\n[profile]\nname = \"dev\"\n",
+        ),
     )
-    .expect("profile");
+    .expect("document");
+    let output = run("/context\n/exit\n", &root, None);
+    assert!(output
+        .contains("Context control: context claim stale (the pinned content changed: expected "));
+    // Even a profile REFUSED for widening leaves the document valid, so the
+    // control still applies: the consequence the applied-profile gate removed.
+    write(
+        root.join("siralos.toml"),
+        format!(
+            "[context]\nkind = \"pinned\"\ndigest = \"{bound}\"\n\n[profile]\nname = \"wide\"\n\n[profile.permissions]\n\"workspace.write\" = \"allow\"\n",
+        ),
+    )
+    .expect("document");
+    let output = run("/context\n/exit\n", &root, None);
+    assert!(output
+        .contains("Context control: context claim stale (the pinned content changed: expected "));
+    // Invalid control: the document is not applied, gate transparent.
+    write(root.join("siralos.toml"), "[context]\nkind = \"pinned\"\n")
+        .expect("document");
+    let output = run("/context\n/exit\n", &root, None);
+    assert!(output.contains("Context projection: not yet computed"));
+    assert!(!output.contains("Context control:"));
+    // The retired nested spelling cannot silently keep a control: the document
+    // is refused whole, so the gate stays transparent.
+    write(
+        root.join("siralos.toml"),
+        format!(
+            "[profile]\nname = \"dev\"\n\n[profile.context]\nkind = \"pinned\"\ndigest = \"{bound}\"\n",
+        ),
+    )
+    .expect("document");
     let output = run("/context\n/exit\n", &root, None);
     assert!(output.contains("Context projection: not yet computed"));
     assert!(!output.contains("Context control:"));
@@ -4156,17 +4137,17 @@ fn reload_reports_edited_profile_changes_without_mutating() {
 
 #[test]
 fn reload_reports_invalid_diagnostic_verbatim_and_changes_nothing() {
-    // Profile INVALID: the exact `load_workspace_profile` diagnostic
+    // Document INVALID: the exact `load_workspace_document` diagnostic
     // is reported verbatim; nothing is recomposed and nothing mutates.
     use super::reload_report;
     let root = temporary_directory("reload-invalid");
     let bad = "[profile]\nname = \"default\"\nprovider = 7\n";
     write(root.join("siralos.toml"), bad).expect("bad profile");
     let expected =
-        match siralos_adapters::profile_config::load_workspace_profile(
+        match siralos_adapters::workspace_config::load_workspace_document(
             &root,
         ) {
-            siralos_adapters::profile_config::WorkspaceProfileLoad::Invalid {
+            siralos_adapters::workspace_config::WorkspaceDocumentLoad::Invalid {
                 diagnostic,
             } => diagnostic,
             other => panic!("expected invalid, got: {other:?}"),
@@ -4247,7 +4228,7 @@ fn reload_cannot_widen_session_authority() {
     // session may do: the composition refuses it and the effective rules
     // stay the Host's own.
     use super::{
-        apply_reloaded_config, declare_and_compose_profile, reload_report,
+        apply_reloaded_config, declare_and_compose_document, reload_report,
         session_host_rules,
     };
     let root = temporary_directory("reload-no-widen");
@@ -4258,8 +4239,8 @@ fn reload_cannot_widen_session_authority() {
     )
     .expect("widening profile");
     let host_rules = session_host_rules();
-    let before = declare_and_compose_profile(
-        &siralos_adapters::profile_config::load_workspace_profile(&root),
+    let before = declare_and_compose_document(
+        &siralos_adapters::workspace_config::load_workspace_document(&root),
         &host_rules,
     );
     // Order-insensitive: the property is set equality (no added or
@@ -4317,8 +4298,8 @@ fn reload_cannot_widen_session_authority() {
         recomposed,
         &mut report,
     );
-    let after = declare_and_compose_profile(
-        &siralos_adapters::profile_config::load_workspace_profile(&root),
+    let after = declare_and_compose_document(
+        &siralos_adapters::workspace_config::load_workspace_document(&root),
         &host_rules,
     );
     assert_eq!(after, before, "a reload must not change composed authority");
@@ -6894,7 +6875,7 @@ fn profile_diagnostics_do_not_echo_credentials_or_endpoints() {
     let config = siralos_adapters::config::UserConfig::default();
     let (report, _) = super::reload_report_from(
         &config,
-        &siralos_adapters::profile_config::WorkspaceProfileLoad::Invalid {
+        &siralos_adapters::workspace_config::WorkspaceDocumentLoad::Invalid {
             diagnostic: diagnostic.to_owned(),
         },
         None,
@@ -11749,9 +11730,9 @@ mod scoped_read_permissions {
         .expect("skill file");
         write(
             root.join("siralos.toml"),
-            "[profile]\nname = \"scoped\"\nskills = [\"alpha\"]\n",
+            "skills = [\"alpha\"]\n\n[profile]\nname = \"scoped\"\n",
         )
-        .expect("profile");
+        .expect("document");
         // The approval is a trusted user-config file; keep it outside the
         // workspace so it cannot appear in the scoped listing.
         let approval = write_test_trusted_config(&root);

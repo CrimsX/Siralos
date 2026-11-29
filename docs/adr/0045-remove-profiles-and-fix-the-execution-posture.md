@@ -139,16 +139,19 @@ smuggled in:
    the trusted user configuration; a workspace cannot express a provider, model,
    credential, endpoint, protocol, display name, replay flag or approval. The
    corpus moved to v99 with the route projection and the retired approval key.
-2. **Context and skills re-homing (open).** Context policy and skill selection
-   are still carried by the workspace profile. Re-homing them, and retiring the
-   remaining profile-composition vocabulary, is a separate decision.
+2. **Context and skills re-homing (executed, section 6).** The context control
+   and the skill selection now live at the top level of the workspace document,
+   apply whenever the document validates, and are no longer profile fields. The
+   remaining profile vocabulary (name, permissions, modules) is retired in S3.3.
 
-Until the context and skills re-homing lands, the workspace profile document
-survives as a **composition input** (context policy, skills, modules) and not as
-an execution-posture selector or a provider route. ADR 0036's
-Profile-as-composition-unit language is superseded only in these respects:
-nothing in S1 changes how a workspace profile is declared, approved, locked or
-reloaded, and S3.1 changes only where the route lives.
+The workspace profile document now survives as a **composition input** for the
+permission overlay and the accepted-but-ignored module filter, and not as an
+execution-posture selector, a provider route, a context control, or a skill
+selection. ADR 0036's Profile-as-composition-unit language is superseded only in
+these respects: nothing in S1 changes how a workspace profile is declared,
+approved, locked or reloaded, S3.1 changes only where the route lives, and S3.2
+changes only where the context control and skill selection are declared and when
+they apply.
 
 ### 4. Differential evidence
 
@@ -242,6 +245,83 @@ slice.
   unknown section, replacing its post-freeze expectation record.
 - `security-permissions-matrix.fixed-posture` stays byte-identical: the
   compiled posture table is untouched, which is the no-widening proof.
+
+### 6. S3.2 — context policy and skill selection move to the document level
+
+The context control and the skill selection were the last two composition
+values living inside `[profile]`. Neither has a granting direction: a context
+control can only narrow what the session claims about content (Live/Pinned/
+Frozen visibility), and a skill selection can only bind declarative guidance
+whose resolution digest literally carries `authority = none`. They are
+therefore not posture, and S3.2 moves them to top-level keys of the workspace
+document.
+
+**The exact shape.** Two top-level keys beside the still-existing `[profile]`
+table:
+
+```toml
+context = "live"                 # or: [context] kind = "pinned", digest = "<64 hex>"
+skills = ["my-skill", "guest"]   # unique printable names, at most 128
+
+[profile]
+name = "offline-dev"
+
+[profile.permissions]
+"workspace.read" = "allow"
+```
+
+`context` accepts the same two forms, the same frozen 5.3 constructor, and the
+same bounds the nested key did (`live` must not carry a digest;
+`pinned`/`frozen` require one; an unknown field refuses the document).
+`skills` accepts the same bounded array (128 entries, 128 bytes per name,
+unique, printable). Both are parsed by the same parser bodies, bounds, and
+diagnostics that read the nested keys, retargeted from the
+`[profile.context]`/`[profile.skills]` key path to `[context]`/`[skills]`.
+A malformed value still leaves the whole document unapplied with a truthful
+diagnostic (5.2 semantics). An unknown top-level key is still ignored by the
+workspace loader; S3.3 closes the top-level set. The harness's profile-document
+projection keeps its pre-existing closed root key set, so a differential
+`composition-profile` document still refuses any root key but `profile`.
+
+**Why no digest is needed.** A digest exists to bind something that can grant
+or widen authority. The composition digests bind the permission overlay (the
+effective-policy identity) and the module/build identities; context and skills
+cannot widen anything, so hashing them into the advisory lock would claim an
+authority identity they do not have. `siralos.lock` therefore keeps its
+current `profileDigest` payload in this slice (the lock itself moves in S4),
+and the corpus needs no new record. The session's non-live-state digest still
+covers both values: a live reload that changes them must revoke live authority,
+which is change detection, not an authority identity.
+
+**The behavioural consequence: a control now applies whenever the document
+validates.** Both consumers used to gate on
+`effective.applied_profile.is_some()`: with no profile, or with a profile
+refused for widening, a declared context control and a declared skill selection
+were silently dead. S3.2 removes that gate. The document is the unit that
+validates, so a top-level control applies whether or not a profile applied, and
+a selection advertises whether or not a profile applied. An invalid document
+still applies neither. The retired nested spellings are refused by name —
+`[profile.context]` and `[profile.skills]` each get a message naming the
+top-level replacement — because silently ignoring them would leave a repository
+believing it configured a control the session never composes.
+`[profile.context_system]` keeps its own S3.1 refusal.
+
+**Renames.** `siralos-adapters::profile_config` is
+`siralos-adapters::workspace_config`; `WorkspaceProfileLoad`,
+`WorkspaceProfileSnapshot`, and `WorkspaceProfileWriteToken` are
+`WorkspaceDocumentLoad`, `WorkspaceDocumentSnapshot`, and
+`WorkspaceDocumentWriteToken`; the loaders are `load_workspace_document*`,
+and the observed-write extraction in `crate::atomic` is untouched. The shared
+skill resolver `resolve_profile_skills` is `resolve_skill_selection`, whose
+name-level half `resolve_skill_names` is what the names-only session
+advertisement calls, so the shipped path and the pinned scenarios share one
+selection rule.
+
+**Differential evidence (v99, unchanged).** No corpus record moves and no
+frozen record is edited: the eight `composition-skills` scenarios
+(four `composition-skills`, four `composition-skill-consumption`) and the
+four `composition-context-control` scenarios stay byte-identical, the corpus
+version stays 99, and the manifest digest does not move.
 
 ## Consequences
 

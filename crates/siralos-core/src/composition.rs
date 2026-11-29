@@ -31,7 +31,7 @@ use crate::identity::{CanonicalValue, compute_artifact_digest};
 use crate::skills::{
     SkillCatalog, SkillResolution, SkillResolutionEvidence,
     create_skill_resolution_evidence, render_skill_resolution_evidence,
-    resolve_profile_skills,
+    resolve_skill_selection,
 };
 use crate::tool::capability::CapabilityId;
 use crate::tool::permission::{
@@ -276,6 +276,11 @@ pub struct ProfileOverlayEntry {
 }
 
 /// A named declarative working configuration.
+///
+/// The `context` and `skills` fields are retired carriers (S3.2): the
+/// adapter never populates them, because the context control and the skill
+/// selection are top-level workspace-document keys now. They are removed with
+/// the rest of the profile vocabulary in S3.3.
 #[derive(Clone, PartialEq, Eq)]
 pub struct ProfileRecord {
     /// Non-empty, bounded profile name.
@@ -285,13 +290,11 @@ pub struct ProfileRecord {
     /// Optional module-selection filter: the profile may only narrow
     /// which Host-enabled modules a session activates (Stage 5.5).
     pub modules: Option<Vec<String>>,
-    /// Optional context control: the profile may only narrow what the
-    /// session claims about content — Live/Pinned/Frozen visibility
-    /// (Stage 5.8).
+    /// Retired (S3.2): the workspace document's top-level `context` key
+    /// carries the control; the adapter always sets this field to `None`.
     pub context: Option<ContextPolicy>,
-    /// Optional opt-in skill selection: the profile may only bind
-    /// declarative guidance from the workspace catalog — never authority
-    /// (Stage 5.10).
+    /// Retired (S3.2): the workspace document's top-level `skills` key
+    /// carries the selection; the adapter always sets this field to `None`.
     pub skills: Option<Vec<String>>,
 }
 
@@ -1008,9 +1011,9 @@ pub struct ContextControlDecision {
     pub reason: Option<String>,
 }
 
-/// Decide the session's context claim under the applied profile's
-/// control. `None` (no control declared, or no applied profile) is
-/// transparent: the claim behaves exactly as `Live`.
+/// Decide the session's context claim under the workspace document's
+/// control (S3.2). `None` (no control declared, or a document that did not
+/// validate) is transparent: the claim behaves exactly as `Live`.
 #[must_use]
 pub fn decide_context_control(
     policy: Option<&ContextPolicy>,
@@ -1318,7 +1321,7 @@ pub fn compose_skill_consumption(
             SkillResolution { bound: Vec::new(), unknown: Vec::new() }
         }
         (SkillCatalogState::Loaded(catalog), Some(selected)) => {
-            resolve_profile_skills(catalog, Some(selected))
+            resolve_skill_selection(catalog, Some(selected))
         }
     };
     let outcome =

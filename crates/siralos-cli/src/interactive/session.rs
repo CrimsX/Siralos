@@ -14,13 +14,13 @@ use super::{
     RetainingReplayRecorder, SCOPED_SYSTEM_INSTRUCTIONS,
     SIRALOS_SYSTEM_INSTRUCTIONS, SKILL_CATALOG_SEGMENT_ID, SegmentInput,
     SessionProvider, SessionReadScope, SiralosApplication, Stability,
-    ToolLoopEvent, ToolRegistry, UiFeedInputs, WorkspaceListTool,
-    WorkspaceProfileLoad, WorkspaceSearchTool, WriteTool,
-    apply_reloaded_config, compose_skill_turn_segment, compose_skills_segment,
-    declare_and_compose_profile, effective_profile_identity,
+    ToolLoopEvent, ToolRegistry, UiFeedInputs, WorkspaceDocumentLoad,
+    WorkspaceListTool, WorkspaceSearchTool, WriteTool, apply_reloaded_config,
+    compose_skill_turn_segment, compose_skills_segment,
+    declare_and_compose_document, effective_profile_identity,
     effective_profile_protocol, evaluate_context_claim, load_replay_store,
-    load_sourced_user_specs, load_user_configuration, load_workspace_profile,
-    load_workspace_profile_snapshot, module_ui_state, non_live_state_digest,
+    load_sourced_user_specs, load_user_configuration, load_workspace_document,
+    load_workspace_document_snapshot, module_ui_state, non_live_state_digest,
     redact_skill_text, redacted_credential_display,
     reload_config_is_revalidated, reload_report_from, render_context_segment,
     render_tools_segment, render_ui_preview_text, resolve_spec_content,
@@ -159,7 +159,7 @@ impl SessionSkills {
         }
         if self.selected.is_empty() {
             return Err(redact_skill_text(
-                "skill unavailable: no skills are selected by the applied profile"
+                "skill unavailable: no skills are selected by siralos.toml"
                     .to_owned(),
                 credential,
             ));
@@ -168,7 +168,7 @@ impl SessionSkills {
         if !self.selected.iter().any(|selected| selected == name) {
             return Err(redact_skill_text(
                 format!(
-                    "skill unavailable: {safe_name} (not selected by the applied profile)"
+                    "skill unavailable: {safe_name} (not selected by siralos.toml)"
                 ),
                 credential,
             ));
@@ -301,7 +301,8 @@ pub(crate) struct SessionComposition<'a> {
     /// Effective Host policy captured at composition. `/rebuild` reuses it
     /// for advisory lock verification; it never re-applies `[profile]`.
     pub(super) effective_policy: EffectiveRunPolicy,
-    /// Applied profile's context control, if any.
+    /// The workspace document's context control, if any (S3.2: it applies
+    /// whenever the document validates, not only when a profile applied).
     pub(super) context_control: Option<ContextPolicy>,
     /// Host-observed provider facts for the bottom row: token totals and
     /// accumulated provider round time, exactly as the session observed
@@ -336,7 +337,7 @@ pub(crate) struct SessionComposition<'a> {
     /// Protocol string the session's provider was built with (snapshot of
     /// `applied_protocol.as_str()` at composition; `/reload` diffs this).
     pub(super) applied_protocol_str: String,
-    /// Digest of applied non-route profile state (overlay/context/skills).
+    /// Digest of non-route workspace-document state (overlay/context/skills).
     /// Reload compares this before deciding whether live authority must be
     /// revoked. Module declarations are applied by `/rebuild`, not by
     /// `/reload`, and the route/replay flags left the profile in S3.1.
@@ -518,7 +519,7 @@ impl crate::session_worker::WorkerSession for SessionComposition<'_> {
     fn context_report(&self) -> String {
         // The SAME renderer the stdio dispatcher writes: the projection claim,
         // the shared workspace-source and history-reduction inspector view,
-        // and the applied profile's context control. All inputs live here
+        // and the workspace document's context control. All inputs live here
         // (decision 168 R4: a report belongs where the control is applied).
         // Ordinary TUI, `--stdio`, and scoped sessions render the same
         // inspector bytes.
@@ -847,12 +848,12 @@ impl crate::session_worker::WorkerSession for SessionComposition<'_> {
         let reload_authorized =
             reload_config_is_revalidated(&self.config_path, &fresh_config);
         let fresh_snapshot =
-            load_workspace_profile_snapshot(&self.workspace_root);
-        let fresh_profile = fresh_snapshot.load();
-        let fresh_non_live = non_live_state_digest(fresh_profile);
+            load_workspace_document_snapshot(&self.workspace_root);
+        let fresh_document = fresh_snapshot.load();
+        let fresh_non_live = non_live_state_digest(fresh_document);
         let (mut report, recomposed) = reload_report_from(
             &fresh_config.config,
-            fresh_profile,
+            fresh_document,
             self.applied_provider.as_deref(),
             live_model.as_deref().or(self.applied_model.as_deref()),
             self.applied_credential_raw.as_deref(),
@@ -1439,13 +1440,17 @@ fn compose_session_with_scope_inner<R>(
     // rules - composition can never produce a rule broader than the
     // Host's own, and a refused or invalid profile is simply not applied
     // with a truthful diagnostic (C3). `/reload` recomposes through the
-    // same [`declare_and_compose_profile`] below — one composition path.
+    // same [`declare_and_compose_document`] below — one composition path.
     let host_rules = composed_host_rules(scoped);
     // S3.1: the route is the trusted user configuration's business. The
-    // workspace profile still supplies policy, context, and skills, and it can
-    // no longer declare a route at all.
-    let loaded_profile = load_workspace_profile(&workspace_root);
-    let effective = declare_and_compose_profile(&loaded_profile, &host_rules);
+    // workspace document still supplies the policy overlay, and it can no
+    // longer declare a route at all.
+    // S3.2: the context control and skill selection are document-level keys,
+    // so they are read from the same observation but are not composed into the
+    // authority overlay.
+    let loaded_document = load_workspace_document(&workspace_root);
+    let effective =
+        declare_and_compose_document(&loaded_document, &host_rules);
     if let Some(diagnostic) = &effective.diagnostic {
         // Host-side startup diagnostic (never model output): the declared
         // profile was not applied; the session proceeds on pure Host
@@ -1683,30 +1688,32 @@ fn compose_session_with_scope_inner<R>(
     // `[modules.<id>]`; the field is accepted for compatibility but has no
     // effect. Say so once rather than silently changing its meaning.
     if effective.applied_profile.is_some()
-        && matches!(
-            &loaded_profile,
-            WorkspaceProfileLoad::Record(record) if record.modules.is_some()
-        )
+        && let WorkspaceDocumentLoad::Loaded(document) = &loaded_document
+        && document
+            .profile
+            .as_ref()
+            .is_some_and(|profile| profile.modules.is_some())
     {
         startup_notices.push(
             "siralos: [profile] modules is ignored; declare modules under [modules.<id>]"
                 .to_owned(),
         );
     }
-    // Stage 5.8 (decision 54): the applied profile's context control
-    // narrows what the session claims about content. Only an
-    // actually-applied profile contributes a control; invalid or refused
-    // profiles contribute none (5.2 semantics), and without one the
-    // session is transparent (Live).
+    // Stage 5.8 (decision 54), S3.2 (ADR 0045): the context control is a
+    // top-level document key. It applies whenever the document validates,
+    // whether or not a profile was applied; only an invalid document (or a
+    // scoped session, which composes no workspace controls) contributes none.
+    // Without a control the session is transparent (Live).
     let context_control: Option<ContextPolicy> = if scoped {
         None
-    } else if effective.applied_profile.is_some() {
-        match &loaded_profile {
-            WorkspaceProfileLoad::Record(record) => record.context.clone(),
-            _ => None,
-        }
     } else {
-        None
+        match &loaded_document {
+            WorkspaceDocumentLoad::Loaded(document) => {
+                document.context.clone()
+            }
+            WorkspaceDocumentLoad::Absent
+            | WorkspaceDocumentLoad::Invalid { .. } => None,
+        }
     };
     let registry = ToolRegistry::new(tools)?;
     // Declarative module application: `[modules.<id>]` is the desired set.
@@ -1763,11 +1770,11 @@ fn compose_session_with_scope_inner<R>(
             eprintln!("siralos: lock not trusted: {reason}");
         }
     }
-    // Stage 5.10 (decision 56) is deliberately narrowed for the CLI:
-    // an approved ordinary profile advertises only its eligible selected
-    // skill names. Bodies are loaded by an explicit `/skill` invocation
-    // for one turn, never by ordinary composition. A scoped session
-    // omits workspace skills entirely.
+    // Stage 5.10 (decision 56), S3.2 (ADR 0045): an ordinary session
+    // advertises the document's eligible selected skill names, whether or not a
+    // profile applied. Bodies are loaded by an explicit `/skill` invocation
+    // for one turn, never by ordinary composition. A scoped session omits
+    // workspace skills entirely.
     let composed_skills = if scoped {
         ComposedSkills {
             segment: None,
@@ -1778,8 +1785,7 @@ fn compose_session_with_scope_inner<R>(
     } else {
         compose_skills_segment(
             &workspace_root,
-            &loaded_profile,
-            &effective,
+            &loaded_document,
             resolved_profile_credential.as_ref(),
         )
     };
@@ -1897,7 +1903,7 @@ fn compose_session_with_scope_inner<R>(
         applied_credential_raw,
         config_path: composed.path.clone(),
         applied_protocol_str: applied_protocol.as_str().to_owned(),
-        applied_non_live_digest: non_live_state_digest(&loaded_profile),
+        applied_non_live_digest: non_live_state_digest(&loaded_document),
         authority_revoked: false,
         startup_notices,
     }))

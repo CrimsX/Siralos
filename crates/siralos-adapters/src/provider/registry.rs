@@ -1,7 +1,7 @@
 //! Provider registry — bounded `provider` string → `ModelProvider` (Stage 8, decision 67 C1, 68 §2, all-purpose per user direction 2026-08-31).
 //!
 //! The registry maps the `provider` field from `ProfileRecord` (validated at
-//! `profile_config.rs` and `composition.rs`) to a concrete `ModelProvider`.
+//! `workspace_config.rs` and `composition.rs`) to a concrete `ModelProvider`.
 //! Three provider kinds are typed (`deterministic-fake`, `openai`,
 //! `anthropic`) via `ProviderKind`; any other bounded provider string is
 //! accepted via `GenericProvider` (all-purpose, `endpoint` override, no

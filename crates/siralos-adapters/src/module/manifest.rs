@@ -2111,9 +2111,11 @@ mod tests {
     #[test]
     fn record_preserves_independent_profile_module_fields() {
         let temp = workspace();
+        // S3.2: the context control is a top-level table beside the profile
+        // table, and both must survive an unrelated module record write.
         write(
             temp.join(SIRALOS_TOML_FILE_NAME),
-            "[profile]\nname = \"dev\"\nmodules = [\"selected\"]\n\n[profile.context]\nkind = \"live\"\n\n[modules.existing]\npath = \"plugins/existing\"\ndigest = \"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"\n",
+            "[context]\nkind = \"live\"\n\n[profile]\nname = \"dev\"\nmodules = [\"selected\"]\n\n[modules.existing]\npath = \"plugins/existing\"\ndigest = \"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"\n",
         )
         .expect("write");
         let record = ModuleRecord {
@@ -2138,7 +2140,7 @@ mod tests {
         assert_eq!(selected.len(), 1);
         assert_eq!(selected[0].as_str(), Some("selected"));
         assert_eq!(
-            profile
+            document
                 .get("context")
                 .and_then(toml::Value::as_table)
                 .and_then(|context| context.get("kind"))

@@ -2672,7 +2672,7 @@ mod loop_tests {
     fn a_refused_skill_is_a_local_report_not_a_worker_failure() {
         let mut session = FakeSession {
             skill_refusal: Some(
-                "skill unavailable: alpha (not selected by the applied profile)"
+                "skill unavailable: alpha (not selected by siralos.toml)"
                     .to_owned(),
             ),
             ..FakeSession::default()
@@ -2687,10 +2687,12 @@ mod loop_tests {
             &cancel,
         );
         assert_eq!(session.settled, 0);
-        assert!(events.contains(&WorkerEvent::Report(
-            "skill unavailable: alpha (not selected by the applied profile)\n"
-                .to_owned()
-        )));
+        assert!(
+            events.contains(&WorkerEvent::Report(
+                "skill unavailable: alpha (not selected by siralos.toml)\n"
+                    .to_owned()
+            ))
+        );
         assert!(
             !events
                 .iter()

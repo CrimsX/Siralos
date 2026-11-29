@@ -4,7 +4,7 @@ use crate::harness::*;
 pub(in crate::harness) fn composition_profile_record(
     input: &Value,
 ) -> Result<Value, HarnessError> {
-    use siralos_adapters::profile_config::parse_profile_document;
+    use siralos_adapters::workspace_config::parse_profile_document;
     use siralos_core::composition::{
         ProfileResolution, create_profile_evidence,
         default_profile_resolution, render_profile_evidence,
@@ -108,7 +108,7 @@ pub(in crate::harness) fn composition_profile_record(
 pub(in crate::harness) fn composition_effective_record(
     input: &Value,
 ) -> Result<Value, HarnessError> {
-    use siralos_adapters::profile_config::parse_profile_document;
+    use siralos_adapters::workspace_config::parse_profile_document;
     use siralos_core::composition::{
         DeclaredProfile, compose_effective_policy,
         create_effective_policy_evidence, declare_profile,
@@ -1076,7 +1076,7 @@ pub(in crate::harness) fn composition_skills_record(
 ) -> Result<Value, HarnessError> {
     use siralos_core::skills::{
         SkillCatalog, SkillDefinition, create_skill_resolution_evidence,
-        render_skill_resolution_evidence, resolve_profile_skills,
+        render_skill_resolution_evidence, resolve_skill_selection,
     };
     let mut definitions = Vec::new();
     if let Some(list) = input.get("skills").and_then(Value::as_array) {
@@ -1103,7 +1103,7 @@ pub(in crate::harness) fn composition_skills_record(
                 .map(|value| value.as_str().unwrap_or("").to_owned())
                 .collect()
         });
-    let resolution = resolve_profile_skills(&catalog, selected.as_deref());
+    let resolution = resolve_skill_selection(&catalog, selected.as_deref());
     let evidence = create_skill_resolution_evidence(&resolution)
         .map_err(|error| HarnessError::corpus(error.message))?;
     let reason = if resolution.unknown.is_empty() {

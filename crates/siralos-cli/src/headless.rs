@@ -599,7 +599,7 @@ mod tests {
         assert!(matches!(result, Err(HeadlessError::Prompt(_))), "{result:?}");
         assert_eq!(
             out,
-            "skill unavailable: no skills are selected by the applied profile\n"
+            "skill unavailable: no skills are selected by siralos.toml\n"
         );
         let _ = std::fs::remove_dir_all(root);
     }
@@ -617,7 +617,7 @@ mod tests {
         assert_eq!(
             value["failure"],
             serde_json::json!(
-                "skill unavailable: no skills are selected by the applied profile"
+                "skill unavailable: no skills are selected by siralos.toml"
             )
         );
         let _ = std::fs::remove_dir_all(root);

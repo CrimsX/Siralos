@@ -18,7 +18,6 @@ pub mod module;
 pub mod observed_write;
 pub mod paths;
 pub mod process;
-pub mod profile_config;
 pub mod provider;
 pub mod reference;
 pub mod replay_store;
@@ -28,6 +27,7 @@ pub mod tool;
 pub mod ui_feeds;
 pub mod user_config;
 pub mod workspace;
+pub mod workspace_config;
 
 pub use paths::state_dir;
 #[cfg(windows)]

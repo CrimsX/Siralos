@@ -58,7 +58,7 @@ pub(super) enum SlashCommand<'a> {
     /// `/skill <name> <task>` — load one approved selected skill body for
     /// this turn, with the task kept separate from the guidance.
     Skill {
-        /// Skill name selected by the applied profile.
+        /// Skill name selected by the workspace document.
         name: &'a str,
         /// The user's task for the requested turn.
         task: &'a str,

@@ -20,9 +20,9 @@ use siralos_adapters::module::{
     ModuleRecord, ResolvedModuleDeclaration, load_module_declarations,
     resolve_module_declaration,
 };
-use siralos_adapters::profile_config::{
-    WorkspaceProfileLoad, load_workspace_profile,
-    load_workspace_profile_snapshot,
+use siralos_adapters::workspace_config::{
+    WorkspaceDocumentLoad, load_workspace_document,
+    load_workspace_document_snapshot,
 };
 
 use siralos_adapters::provider::{
@@ -142,7 +142,7 @@ pub(crate) use commands::{
 #[cfg(test)]
 use config::ReloadedConfig;
 use config::apply_reloaded_config;
-use config::declare_and_compose_profile;
+use config::declare_and_compose_document;
 use config::effective_profile_protocol;
 use config::non_live_state_digest;
 use config::reload_config_is_revalidated;

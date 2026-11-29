@@ -211,31 +211,80 @@ impl SkillResolution {
     }
 }
 
-/// Resolve an opt-in selection against the declared catalog. `selected`
-/// is the profile/session list (`None` = nothing selected; skills are
-/// opt-in, so nothing binds by default).
+/// The declared-name half of a selection resolution: every requested name, the
+/// subset the declared set contains, and the subset it does not. No digest is
+/// bound here, so a caller that only advertises names (the ordinary session
+/// skill catalog) never reads a skill body.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SkillNameSelection {
+    /// Sorted, deduplicated requested names.
+    pub selected: Vec<String>,
+    /// The requested names the declared set contains, sorted.
+    pub declared: Vec<String>,
+    /// The requested names the declared set does not contain, sorted.
+    pub unknown: Vec<String>,
+}
+
+/// Resolve an opt-in selection against a declared-name set. `selected` is the
+/// workspace document's list (`None` = nothing selected; skills are opt-in, so
+/// nothing binds by default).
+///
+/// This is the ONE name-level selection rule: [`resolve_skill_selection`]
+/// calls it for the digest-bound resolution the pinned corpus exercises, and
+/// the CLI's names-only advertisement calls it directly, so the two paths
+/// cannot disagree about which names resolve.
 #[must_use]
-pub fn resolve_profile_skills(
+pub fn resolve_skill_names(
+    declared: &BTreeSet<String>,
+    selected: Option<&[String]>,
+) -> SkillNameSelection {
+    let Some(selected) = selected else {
+        return SkillNameSelection {
+            selected: Vec::new(),
+            declared: Vec::new(),
+            unknown: Vec::new(),
+        };
+    };
+    let requested: BTreeSet<&String> = selected.iter().collect();
+    let mut names = Vec::with_capacity(requested.len());
+    let mut declared_names = Vec::new();
+    let mut unknown = Vec::new();
+    for name in requested {
+        names.push((*name).clone());
+        if declared.contains(name) {
+            declared_names.push((*name).clone());
+        } else {
+            unknown.push((*name).clone());
+        }
+    }
+    SkillNameSelection { selected: names, declared: declared_names, unknown }
+}
+
+/// Resolve an opt-in selection against the declared catalog. `selected` is the
+/// workspace document's list (`None` = nothing selected; skills are opt-in, so
+/// nothing binds by default).
+///
+/// The name-level decision is [`resolve_skill_names`]; this function adds the
+/// content digest each bound reference carries.
+#[must_use]
+pub fn resolve_skill_selection(
     catalog: &SkillCatalog,
     selected: Option<&[String]>,
 ) -> SkillResolution {
-    let Some(selected) = selected else {
-        return SkillResolution { bound: Vec::new(), unknown: Vec::new() };
-    };
-    let selected_set: BTreeSet<&String> = selected.iter().collect();
-    let mut bound = Vec::new();
-    let mut unknown = Vec::new();
-    for name in &selected_set {
-        match catalog.get(name) {
-            Some(skill) => bound.push(SkillReference {
+    let declared: BTreeSet<String> =
+        catalog.skills().iter().map(|skill| skill.name.clone()).collect();
+    let names = resolve_skill_names(&declared, selected);
+    let bound = names
+        .declared
+        .iter()
+        .filter_map(|name| {
+            catalog.get(name).map(|skill| SkillReference {
                 digest: skill.digest.clone(),
                 name: skill.name.clone(),
-            }),
-            None => unknown.push((*name).clone()),
-        }
-    }
-    bound.sort_by(|left, right| left.name.cmp(&right.name));
-    SkillResolution { bound, unknown }
+            })
+        })
+        .collect();
+    SkillResolution { bound, unknown: names.unknown }
 }
 
 /// Digest-bound evidence for one skill resolution. The payload binds
@@ -329,8 +378,9 @@ mod skills_tests {
     use super::{
         MAX_SKILL_NAME_BYTES, SkillCatalog, SkillDefinition,
         create_skill_resolution_evidence, render_skill_resolution_evidence,
-        resolve_profile_skills,
+        resolve_skill_names, resolve_skill_selection,
     };
+    use std::collections::BTreeSet;
 
     fn skill(name: &str) -> SkillDefinition {
         SkillDefinition::new(name, &format!("guidance for {name}"))
@@ -345,7 +395,7 @@ mod skills_tests {
             skill("guest"),
         ])
         .expect("catalog");
-        let selection = resolve_profile_skills(
+        let selection = resolve_skill_selection(
             &catalog,
             Some(&["guest".to_owned(), "ghost".to_owned()]),
         );
@@ -353,10 +403,10 @@ mod skills_tests {
         assert_eq!(selection.bound.len(), 1);
         assert_eq!(selection.bound[0].name, "guest");
         assert_eq!(selection.unknown, vec!["ghost".to_owned()]);
-        let none = resolve_profile_skills(&catalog, None);
+        let none = resolve_skill_selection(&catalog, None);
         assert_eq!(none.disposition(), "none");
         assert!(none.bound.is_empty());
-        let empty = resolve_profile_skills(&catalog, Some(&[]));
+        let empty = resolve_skill_selection(&catalog, Some(&[]));
         assert_eq!(empty.disposition(), "none");
         let evidence =
             create_skill_resolution_evidence(&selection).expect("evidence");
@@ -364,10 +414,9 @@ mod skills_tests {
             render_skill_resolution_evidence(&evidence),
             "bound skills=1 (guidance only) unknown=1"
         );
-        let plain = create_skill_resolution_evidence(&resolve_profile_skills(
-            &catalog,
-            Some(&["alpha".to_owned()]),
-        ))
+        let plain = create_skill_resolution_evidence(
+            &resolve_skill_selection(&catalog, Some(&["alpha".to_owned()])),
+        )
         .expect("evidence");
         assert_eq!(
             render_skill_resolution_evidence(&plain),
@@ -382,11 +431,11 @@ mod skills_tests {
         let second = SkillCatalog::new(vec![skill("alpha"), skill("zeta")])
             .expect("catalog");
         assert_eq!(first, second);
-        let selection_a = resolve_profile_skills(
+        let selection_a = resolve_skill_selection(
             &first,
             Some(&["zeta".to_owned(), "alpha".to_owned()]),
         );
-        let selection_b = resolve_profile_skills(
+        let selection_b = resolve_skill_selection(
             &second,
             Some(&["alpha".to_owned(), "zeta".to_owned()]),
         );
@@ -405,5 +454,50 @@ mod skills_tests {
         assert!(
             error.expect_err("oversize refused").message.contains("64 bytes")
         );
+    }
+
+    /// S3.2: the names-only selection the CLI uses must agree with the
+    /// digest-bound resolution the pinned composition-skills scenarios
+    /// exercise, name for name.
+    #[test]
+    fn names_only_selection_matches_the_digest_bound_resolution() {
+        let catalog = SkillCatalog::new(vec![
+            skill("zeta"),
+            skill("alpha"),
+            skill("guest"),
+        ])
+        .expect("catalog");
+        let declared: BTreeSet<String> =
+            catalog.skills().iter().map(|s| s.name().to_owned()).collect();
+        let selected = vec![
+            "ghost".to_owned(),
+            "zeta".to_owned(),
+            "alpha".to_owned(),
+            "alpha".to_owned(),
+        ];
+        let names = resolve_skill_names(&declared, Some(&selected));
+        assert_eq!(
+            names.selected,
+            vec!["alpha".to_owned(), "ghost".to_owned(), "zeta".to_owned()]
+        );
+        assert_eq!(
+            names.declared,
+            vec!["alpha".to_owned(), "zeta".to_owned()]
+        );
+        assert_eq!(names.unknown, vec!["ghost".to_owned()]);
+        let resolution = resolve_skill_selection(&catalog, Some(&selected));
+        assert_eq!(
+            resolution
+                .bound
+                .iter()
+                .map(|reference| reference.name.clone())
+                .collect::<Vec<_>>(),
+            names.declared
+        );
+        assert_eq!(resolution.unknown, names.unknown);
+        let absent = resolve_skill_names(&declared, None);
+        assert!(absent.selected.is_empty());
+        let empty = resolve_skill_names(&declared, Some(&[]));
+        assert!(empty.selected.is_empty() && empty.declared.is_empty());
     }
 }

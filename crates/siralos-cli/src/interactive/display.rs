@@ -2,11 +2,11 @@
 //! redaction helpers, segment rendering, and transient status text.
 
 use super::{
-    ContextPolicy, EffectiveRunPolicy, HostCredential, InteractiveError, Path,
-    PermissionPolicy, SegmentInput, SiralosApplication, Stability,
-    TerminalSanitizer, TuiState, WorkerEvent, WorkspaceProfileLoad,
-    decide_context_control, format_context_status, format_tool_projection,
-    format_tools, sanitize_for_display,
+    ContextPolicy, HostCredential, InteractiveError, Path, PermissionPolicy,
+    SegmentInput, SiralosApplication, Stability, TerminalSanitizer, TuiState,
+    WorkerEvent, WorkspaceDocumentLoad, decide_context_control,
+    format_context_status, format_tool_projection, format_tools,
+    sanitize_for_display,
 };
 use crate::output::{format_context_reduction, format_context_sources};
 
@@ -141,9 +141,9 @@ pub(super) fn safe_profile_diagnostic(value: &str) -> String {
     // S3.1's retired-route refusal is a fixed host string that names the
     // offending KEYS and never a value, so it survives the credential filter
     // (the user must be able to see which keys to remove).
-    if projected == siralos_adapters::profile_config::RETIRED_ROUTE_MESSAGE
+    if projected == siralos_adapters::workspace_config::RETIRED_ROUTE_MESSAGE
         || projected
-            == siralos_adapters::profile_config::RETIRED_CONTEXT_SYSTEM_MESSAGE
+            == siralos_adapters::workspace_config::RETIRED_CONTEXT_SYSTEM_MESSAGE
     {
         return projected;
     }
@@ -488,7 +488,7 @@ pub(super) enum ContextClaimDecision {
     },
 }
 
-/// Evaluate the applied profile's control over the complete claim.
+/// Evaluate the workspace document's control over the complete claim.
 pub(super) fn evaluate_context_claim(
     last: Option<&siralos_core::projection::LastProjection>,
     control: Option<&ContextPolicy>,
@@ -514,8 +514,8 @@ pub(super) fn evaluate_context_claim(
     }
 }
 
-/// Stage 5.8 (decision 54): evaluate the applied profile's context
-/// control against the rendered `/context` claim. Without a control the
+/// Stage 5.8 (decision 54), S3.2: evaluate the workspace document's
+/// context control against the rendered `/context` claim. Without a control the
 /// render is byte-for-byte transparent (R7.5 rubric). `Pinned`-stale
 /// keeps the claim usable but appends a truthful label; `Frozen`-stale
 /// refuses the claim use with a typed refusal before anything renders.
@@ -574,7 +574,8 @@ pub(super) struct ComposedSkills {
     /// Names-only guidance segment, when at least one selected skill is
     /// declared. No body is read for this segment.
     pub segment: Option<SegmentInput>,
-    /// Approved selected names from the applied profile, sorted.
+    /// Selected names from the workspace document, sorted (S3.2: the
+    /// selection is a top-level document key, not a profile field).
     pub selected: Vec<String>,
     /// Names declared by the workspace catalog, read without opening bodies.
     pub declared: std::collections::BTreeSet<String>,
@@ -609,34 +610,34 @@ pub(super) fn redact_skill_text(
     }
 }
 
-/// Advertise the applied profile's eligible selected skill names.
+/// Advertise the workspace document's eligible selected skill names.
+///
+/// S3.2: the skill selection is a top-level document key, so there is no
+/// applied-profile gate — a document that validates selects, whether or not a
+/// profile applied.
 ///
 /// Guidance only: names are bound from the workspace catalog's directory
 /// stems, never from a body. With no selection the catalog is not read at
 /// all. The body is loaded only by an explicit `/skill` invocation.
+///
+/// The name-level decision is [`siralos_core::skills::resolve_skill_names`]:
+/// the same rule `resolve_skill_selection` wraps with content digests for the
+/// pinned `composition-skills` scenarios. Calling that digest-bound function
+/// here would require reading every selected body at composition time, which
+/// is exactly what the names-only advertisement avoids.
 pub(super) fn compose_skills_segment(
     workspace_root: &Path,
-    loaded_profile: &WorkspaceProfileLoad,
-    effective: &EffectiveRunPolicy,
+    loaded_document: &WorkspaceDocumentLoad,
     active_credential: Option<&HostCredential>,
 ) -> ComposedSkills {
-    let selected: Option<Vec<String>> = if effective.applied_profile.is_some()
-    {
-        match loaded_profile {
-            WorkspaceProfileLoad::Record(record) => record.skills.clone(),
-            _ => None,
-        }
-    } else {
-        None
+    let selected = match loaded_document {
+        WorkspaceDocumentLoad::Loaded(document) => document.skills.clone(),
+        WorkspaceDocumentLoad::Absent
+        | WorkspaceDocumentLoad::Invalid { .. } => None,
     };
     let Some(selected) = selected else {
         return ComposedSkills::none();
     };
-    let selected: Vec<String> = selected
-        .into_iter()
-        .collect::<std::collections::BTreeSet<_>>()
-        .into_iter()
-        .collect();
     if selected.is_empty() {
         return ComposedSkills::none();
     }
@@ -660,14 +661,13 @@ pub(super) fn compose_skills_segment(
                 std::collections::BTreeSet::new()
             }
         };
-    let eligible: Vec<String> = selected
+    let selection =
+        siralos_core::skills::resolve_skill_names(&declared, Some(&selected));
+    let selected = selection.selected;
+    let eligible = selection.declared;
+    let unknown: Vec<String> = selection
+        .unknown
         .iter()
-        .filter(|name| declared.contains(*name))
-        .cloned()
-        .collect();
-    let unknown: Vec<String> = selected
-        .iter()
-        .filter(|name| !declared.contains(*name))
         .map(|name| safe_report_identifier(name))
         .collect();
     if !unknown.is_empty() {
@@ -769,18 +769,30 @@ mod tests {
     #[test]
     fn the_retired_route_refusal_survives_the_diagnostic_projection() {
         let projected = safe_profile_diagnostic(
-            siralos_adapters::profile_config::RETIRED_ROUTE_MESSAGE,
+            siralos_adapters::workspace_config::RETIRED_ROUTE_MESSAGE,
         );
         assert_eq!(
             projected,
-            siralos_adapters::profile_config::RETIRED_ROUTE_MESSAGE
+            siralos_adapters::workspace_config::RETIRED_ROUTE_MESSAGE
         );
         assert!(projected.contains("provider, model, credential"));
         assert!(projected.contains("~/.siralos/config.json"));
         let retired = safe_profile_diagnostic(
-            siralos_adapters::profile_config::RETIRED_CONTEXT_SYSTEM_MESSAGE,
+            siralos_adapters::workspace_config::RETIRED_CONTEXT_SYSTEM_MESSAGE,
         );
         assert!(retired.contains("[profile.context_system]"));
+        // S3.2: both re-homing refusals name the retired key and the top-level
+        // replacement, and neither carries source text.
+        let moved = safe_profile_diagnostic(
+            siralos_adapters::workspace_config::RETIRED_PROFILE_CONTEXT_MESSAGE,
+        );
+        assert!(moved.contains("[profile.context]"), "{moved}");
+        assert!(moved.contains("top level of siralos.toml"), "{moved}");
+        let moved = safe_profile_diagnostic(
+            siralos_adapters::workspace_config::RETIRED_PROFILE_SKILLS_MESSAGE,
+        );
+        assert!(moved.contains("[profile.skills]"), "{moved}");
+        assert!(moved.contains("top level of siralos.toml"), "{moved}");
         // A diagnostic that really does carry source text is still hidden.
         assert_eq!(
             safe_profile_diagnostic("credential = key:literal-secret"),
