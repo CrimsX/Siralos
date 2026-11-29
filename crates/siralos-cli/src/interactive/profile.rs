@@ -1,18 +1,22 @@
 //! Workspace profile configuration persistence: bounded reads,
 //! observed-byte-consumption writes, model switching, and removal.
 
+use super::model::{SIRALOS_SYSTEM_INSTRUCTIONS, composition_renderer};
 use super::{
     BoundedFileRead, EffectiveRunPolicy, LockBuildIdentity,
     LockModuleIdentity, LockVerification, LockVerificationDecision,
     ModuleDeclaration, Path, SessionProvider, StoredLockDigest,
     WorkspaceProfileLoad, WorkspaceProfileWriteToken,
-    create_effective_policy_evidence, create_workspace_lock,
-    create_workspace_lock_v2, decide_lock_verification,
+    create_effective_policy_evidence, decide_lock_verification,
     display_field_redacted, io, load_module_declarations,
     load_workspace_profile_write_token, read_complete_file_bounded,
     verify_build_identity, verify_workspace_lock,
 };
+use siralos_adapters::lockfile::DeclaredLayout;
 use siralos_core::composition::Protocol;
+use siralos_core::composition::lock::{
+    LockHostIdentity, WorkspaceLock, create_workspace_lock_v3,
+};
 
 /// Machine-branchable class of a profile write failure. The
 /// `message` phrases stay stable for display and tests; control
@@ -264,23 +268,146 @@ pub(crate) fn effective_profile_identity(
         .map(|evidence| evidence.effective_digest)
 }
 
+/// The declared Host composition bound into the advisory lock, beside the
+/// layout declaration the writer must re-read before it stages anything.
+struct HostDeclaration {
+    identity: LockHostIdentity,
+    layout: Option<DeclaredLayout>,
+}
+
+/// The declared Host composition of this workspace configuration.
+///
+/// One derivation: the startup verifier and the explicit lock writer both
+/// call it, so they cannot record different binary versions, renderers,
+/// layouts, or guidance. Every field is a declaration the Host can truthfully
+/// establish — the version this binary runs, the frontend this process
+/// composes through, the Profile's saved desktop layout, and the built-in
+/// system guidance compiled into this binary. The user's personal `prompt.md`
+/// is deliberately absent: it is machine-local user text, and a lock two
+/// machines compare must not depend on it.
+fn lock_host_declaration(
+    effective: &EffectiveRunPolicy,
+) -> Result<HostDeclaration, String> {
+    let layout = declared_desktop_layout(effective)?;
+    Ok(HostDeclaration {
+        identity: LockHostIdentity {
+            host_version: env!("CARGO_PKG_VERSION").to_owned(),
+            renderer: Some(composition_renderer()),
+            layout_digest: declared_layout_digest(layout.as_ref()),
+            guidance_digest: Some(siralos_core::identity::sha256_hex(
+                SIRALOS_SYSTEM_INSTRUCTIONS.as_bytes(),
+            )),
+        },
+        layout,
+    })
+}
+
+/// The layout digest a Profile's declaration contributes to the identity.
+///
+/// The declaration is the file and its exact bytes; the lock binds that
+/// digest verbatim. `None` means no declaration exists, which is the only
+/// reason the field is ever absent.
+pub(super) fn declared_layout_digest(
+    layout: Option<&DeclaredLayout>,
+) -> Option<String> {
+    layout.map(|declared| declared.digest.clone())
+}
+
+/// The Profile's declared desktop layout, when the desktop has saved one.
+///
+/// The declaration is keyed by the same effective-Profile identity the layout
+/// store uses, so two Profiles never share one, and it is read as bytes: the
+/// bound digest is the SHA-256 of exactly what is on disk. An unreadable or
+/// unsupported token is an error rather than a silent absence, because the
+/// lock must not claim "no layout" while one exists.
+#[cfg(windows)]
+fn declared_desktop_layout(
+    effective: &EffectiveRunPolicy,
+) -> Result<Option<DeclaredLayout>, String> {
+    declared_desktop_layout_in(
+        &crate::desktop::LayoutStore::load_default(),
+        effective,
+    )
+}
+
+/// The same read against an explicit store.
+///
+/// Splitting the store out keeps the identity rule (the same effective-Profile
+/// identity the desktop saves under) checkable without touching the real user
+/// state directory.
+#[cfg(windows)]
+pub(super) fn declared_desktop_layout_in(
+    store: &crate::desktop::LayoutStore,
+    effective: &EffectiveRunPolicy,
+) -> Result<Option<DeclaredLayout>, String> {
+    let identity = effective_profile_identity(effective).ok_or_else(|| {
+        "the effective Profile identity could not be derived".to_owned()
+    })?;
+    store.declared_layout(&identity)
+}
+
+/// No desktop renderer exists off Windows, so no layout can be declared.
+#[cfg(not(windows))]
+fn declared_desktop_layout(
+    _effective: &EffectiveRunPolicy,
+) -> Result<Option<DeclaredLayout>, String> {
+    Ok(None)
+}
+
 /// Compute the lock the current authority, module records, and declared
 /// build identities describe.
 ///
 /// Kept separate from verification so the explicit `siralos profile lock`
-/// command can write exactly the lock the verifier recomputes. Both paths call
-/// this one function, which is why they cannot derive different build sets.
+/// command can write exactly the lock the verifier recomputes. Both paths
+/// reach the same `create_workspace_lock_v3`, and the declared build set comes
+/// from the same one derivation, which is why they cannot disagree.
 ///
-/// A composition that declares no build binds the version-1 payload exactly as
-/// before, so an existing advisory lock stays current until the workspace
-/// actually declares a build. A declared build moves the lock to version 2 and
-/// is bound inside the payload, so any drift in a build field changes the one
-/// digest the user holds.
+/// Every lock this build produces is version 3: it binds the v2 payload
+/// (Profile identity, modules, builds) plus the declared Host composition. An
+/// older v1 or v2 file still loads and re-derives against its own payload, so
+/// it reports stale rather than failing, and rewriting it migrates it.
 pub(super) fn current_session_lock(
     workspace_root: &Path,
     effective: &EffectiveRunPolicy,
     records: &[siralos_adapters::module::ModuleRecord],
-) -> Result<siralos_core::composition::WorkspaceLock, String> {
+) -> Result<WorkspaceLock, String> {
+    let declaration = lock_host_declaration(effective)?;
+    current_session_lock_with(
+        workspace_root,
+        effective,
+        records,
+        &declaration.identity,
+    )
+}
+
+/// The current lock together with the layout declaration it binds.
+///
+/// This is the pair the writer needs: the lock's `layoutDigest` and the exact
+/// file whose bytes produced it, from one derivation. A caller that writes the
+/// lock without the declaration would make the adapter refuse (it never drops
+/// a declared layout), so this is the only shape the writer accepts.
+pub(super) fn current_lock_and_declaration(
+    workspace_root: &Path,
+    effective: &EffectiveRunPolicy,
+    records: &[siralos_adapters::module::ModuleRecord],
+) -> Result<(WorkspaceLock, Option<DeclaredLayout>), String> {
+    let declaration = lock_host_declaration(effective)?;
+    let lock = current_session_lock_with(
+        workspace_root,
+        effective,
+        records,
+        &declaration.identity,
+    )?;
+    Ok((lock, declaration.layout))
+}
+
+/// The same derivation under an explicitly supplied Host composition.
+pub(super) fn current_session_lock_with(
+    workspace_root: &Path,
+    effective: &EffectiveRunPolicy,
+    records: &[siralos_adapters::module::ModuleRecord],
+    host: &LockHostIdentity,
+) -> Result<WorkspaceLock, String> {
     let lock_profile_digest: Option<String> =
         if effective.applied_profile.is_some() {
             Some(
@@ -304,17 +431,13 @@ pub(super) fn current_session_lock(
         })
         .collect();
     let builds = declared_build_identities(workspace_root, records)?;
-    if builds.is_empty() {
-        create_workspace_lock(lock_profile_digest.as_deref(), &lock_identities)
-            .map_err(|error| error.message)
-    } else {
-        create_workspace_lock_v2(
-            lock_profile_digest.as_deref(),
-            &lock_identities,
-            &builds,
-        )
-        .map_err(|error| error.message)
-    }
+    create_workspace_lock_v3(
+        lock_profile_digest.as_deref(),
+        &lock_identities,
+        &builds,
+        host,
+    )
+    .map_err(|error| error.message)
 }
 
 /// Write the advisory `siralos.lock` for the current scoped composition.
@@ -362,15 +485,23 @@ pub(super) fn lock_workspace_profile_at(
     let Some((_tool, record)) = activation else {
         return Err("no rust_outline module is declared".to_owned());
     };
-    let lock = current_session_lock(
+    // ONE derivation: the Host composition the lock records and the layout
+    // declaration the writer re-reads both come from here, so the file cannot
+    // describe a renderer, layout, or version this composition did not have.
+    let (lock, layout) = current_lock_and_declaration(
         workspace_root,
         &effective,
         std::slice::from_ref(&record),
     )?;
-    // Declared-build verification lives in the adapter writer, so the
-    // refusal holds wherever a lock is written rather than on one caller.
-    siralos_adapters::lockfile::write_workspace_lock(workspace_root, &lock)
-        .map_err(|failure| failure.message)
+    // Declared-build and declared-layout verification live in the adapter
+    // writer, so the refusal holds wherever a lock is written rather than on
+    // one caller.
+    siralos_adapters::lockfile::write_workspace_lock(
+        workspace_root,
+        &lock,
+        layout.as_ref(),
+    )
+    .map_err(|failure| failure.message)
 }
 
 #[cfg(test)]

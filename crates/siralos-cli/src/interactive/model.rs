@@ -6,7 +6,50 @@ use super::{
     ConfigurationError, HostCredential, HostProvider, Path,
     RecordedReplayProvider, ToolRegistryError, WorkspaceRootError, fmt, io,
 };
+use siralos_core::composition::lock::LockRenderer;
 use siralos_core::tool::permission::ReadPolicy;
+
+/// The renderer this process composes through.
+///
+/// The advisory lock records the renderer of the composition that produced
+/// it, and a frontend is decided once by the entry point, before any session
+/// exists: a process that opens no window is the terminal composition, and
+/// the Windows desktop declares itself before it spawns its worker. The value
+/// is process-wide because the frontend is; no session, Profile, or task can
+/// change it, and nothing reads it as authority.
+///
+/// Only Windows has a second frontend, so the whole declaration is compiled
+/// where it can be used: an unused global and an unused setter would be dead
+/// surface on every other platform.
+#[cfg(windows)]
+static COMPOSITION_RENDERER: std::sync::atomic::AtomicU8 =
+    std::sync::atomic::AtomicU8::new(RENDERER_TERMINAL);
+/// The terminal composition (the default for every entry point).
+#[cfg(windows)]
+const RENDERER_TERMINAL: u8 = 0;
+/// The Windows desktop window composition.
+#[cfg(windows)]
+const RENDERER_DESKTOP: u8 = 1;
+
+/// Declare that this process composes through the Windows desktop window.
+#[cfg(windows)]
+pub(crate) fn declare_desktop_composition() {
+    COMPOSITION_RENDERER
+        .store(RENDERER_DESKTOP, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The renderer this process composes through.
+pub(crate) fn composition_renderer() -> LockRenderer {
+    #[cfg(windows)]
+    {
+        if COMPOSITION_RENDERER.load(std::sync::atomic::Ordering::Relaxed)
+            == RENDERER_DESKTOP
+        {
+            return LockRenderer::Desktop;
+        }
+    }
+    LockRenderer::Tui
+}
 
 /// Session provider enum for B2 replay/record composition.
 pub(super) enum SessionProvider {

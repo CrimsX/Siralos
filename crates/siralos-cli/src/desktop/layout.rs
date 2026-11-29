@@ -12,6 +12,7 @@
 use std::path::{Path, PathBuf};
 
 use siralos_adapters::atomic::{AtomicWriteFailure, stage_atomic};
+use siralos_adapters::lockfile::DeclaredLayout;
 use siralos_adapters::paths::state_dir;
 use siralos_adapters::workspace::fs::{
     BoundedFileRead, read_complete_file_bounded,
@@ -125,8 +126,9 @@ impl LayoutStore {
         }
     }
 
+    /// A store rooted at an explicit directory (tests only).
     #[cfg(test)]
-    fn at(root: PathBuf) -> Self {
+    pub(crate) fn at(root: PathBuf) -> Self {
         Self { root: Some(root) }
     }
 
@@ -158,6 +160,55 @@ impl LayoutStore {
             Ok(_) => {
                 let bytes = read_token(&path)?;
                 Ok(Some(parse_token(&bytes)?))
+            }
+        }
+    }
+
+    /// Read one Profile's declared layout exactly as stored.
+    ///
+    /// The declaration is the file's exact bytes, so the returned digest is
+    /// the SHA-256 of what is on disk rather than of the parsed width: a
+    /// trailing newline or any other byte a hand-edit introduced is part of
+    /// the identity the advisory lock binds. `Ok(None)` is the absent
+    /// declaration (including an unresolvable user state directory, where no
+    /// file can have been saved); an unreadable, oversize, non-regular, or
+    /// unsupported token is an error and never a silent absence.
+    ///
+    /// # Errors
+    ///
+    /// Returns a bounded diagnostic when the identity is unsupported, the
+    /// token cannot be inspected or read, or the stored token is not a width
+    /// this build understands.
+    pub(crate) fn declared_layout(
+        &self,
+        identity: &str,
+    ) -> Result<Option<DeclaredLayout>, String> {
+        let Some(root) = self.root.as_ref() else {
+            return Ok(None);
+        };
+        let path = root.join(layout_file_name(identity)?);
+        match std::fs::symlink_metadata(&path) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                Ok(None)
+            }
+            Err(_) => {
+                Err("the saved layout token could not be inspected".to_owned())
+            }
+            Ok(metadata)
+                if metadata.file_type().is_symlink()
+                    || !metadata.is_file() =>
+            {
+                Err("the saved layout token must be a regular file".to_owned())
+            }
+            Ok(_) => {
+                let bytes = read_token(&path)?;
+                // A token this build does not understand is refused rather
+                // than bound: the lock never records bytes it cannot read.
+                let _ = parse_token(&bytes)?;
+                Ok(Some(DeclaredLayout {
+                    digest: siralos_core::identity::sha256_hex(&bytes),
+                    path,
+                }))
             }
         }
     }
@@ -447,6 +498,55 @@ mod tests {
             );
         }
         assert!(!directory.join("escape.width").exists());
+        let _ = remove_dir_all(directory);
+    }
+
+    #[test]
+    fn the_declared_layout_digest_is_the_exact_stored_bytes() {
+        let directory = scratch("declared");
+        create_dir_all(&directory).expect("directory");
+        let store = LayoutStore::at(directory.clone());
+        let identity = digest('a');
+        assert_eq!(
+            store.declared_layout(&identity).expect("absent"),
+            None,
+            "an absent token declares nothing",
+        );
+        store.save_width(&identity, FailuresWidth::Wide).expect("save");
+        let declared = store
+            .declared_layout(&identity)
+            .expect("declared")
+            .expect("a saved token is a declaration");
+        assert_eq!(
+            declared.digest,
+            siralos_core::identity::sha256_hex(b"wide"),
+            "the digest covers exactly the stored bytes",
+        );
+        assert_eq!(declared.path, directory.join(format!("{identity}.width")),);
+        // A byte the parser tolerates is still part of the binding: the
+        // declaration is the file, not the parsed width.
+        write(&declared.path, b"wide\n").expect("padded token");
+        let padded = store
+            .declared_layout(&identity)
+            .expect("declared")
+            .expect("still a regular token");
+        assert_eq!(
+            padded.digest,
+            siralos_core::identity::sha256_hex(b"wide\n"),
+        );
+        assert_ne!(padded.digest, declared.digest);
+        // A token this build does not understand is refused, never bound.
+        write(&declared.path, b"gigantic").expect("unsupported token");
+        assert!(store.declared_layout(&identity).is_err());
+        let _ = remove_dir_all(directory);
+    }
+
+    #[test]
+    fn an_unsupported_identity_cannot_be_declared() {
+        let directory = scratch("declared-identity");
+        create_dir_all(&directory).expect("directory");
+        let store = LayoutStore::at(directory.clone());
+        assert!(store.declared_layout("../escape").is_err());
         let _ = remove_dir_all(directory);
     }
 

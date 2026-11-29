@@ -19,7 +19,10 @@ use std::fmt;
 
 pub mod lock;
 
-pub use lock::{LockModuleIdentity, WorkspaceLock, create_workspace_lock};
+pub use lock::{
+    LockHostIdentity, LockModuleIdentity, LockRenderer, WorkspaceLock,
+    create_workspace_lock, create_workspace_lock_v3,
+};
 
 use crate::context::{
     ContextControlOutcome, ContextPolicy, evaluate_context_policy,

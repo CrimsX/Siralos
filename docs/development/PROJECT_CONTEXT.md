@@ -577,7 +577,13 @@ material. Never merge them.
 Since ADR 0042 a lockfile may also record one declared build identity when
 `[modules.<id>.build]` declares it: recipe, toolchain, target, ordered input
 digests and the output digest, bound inside the lock digest at schema version 2.
-A v1 lock still loads, and the lock conveys no permission.
+Since ADR 0044 the current format is schema version 3, which adds the declared
+Host composition to the same payload: the binary version, the renderer the
+composing process presents through, the Profile's declared desktop layout
+digest, and the digest of the Host's built-in system guidance. A personal
+`prompt.md` is never bound. A v1 or v2 lock still loads and re-derives against
+its own payload, so it reports stale rather than failing, and rewriting it
+migrates it. The lock conveys no permission.
 
 ### Profile stability during a Run
 

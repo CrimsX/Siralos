@@ -16,6 +16,15 @@
 //! holds — the claim stays transitive rather than becoming a second,
 //! independent statement. Version 1 payloads are unchanged, so every
 //! previously recorded v1 digest still reproduces exactly.
+//!
+//! Lock schema version 3 adds the declared Host composition: the binary
+//! version, the renderer the composition presents through, the Profile's
+//! declared desktop layout, and the Host's built-in system guidance. All
+//! four are declarations, all four are bound **inside** the v3 payload, and
+//! the v1 and v2 payloads are untouched, so every recorded v1 or v2 digest
+//! still reproduces exactly. A personal `prompt.md` is never bound: it is
+//! machine-local user text, and the lock is a shared identity artifact that
+//! two machines must be able to compare.
 
 use std::collections::BTreeMap;
 
@@ -33,11 +42,14 @@ pub const MAX_LOCK_PATH_BYTES: usize = 256;
 pub const MAX_LOCK_BUILD_INPUTS: usize = 64;
 /// Maximum declared build field (recipe, toolchain, target) length.
 pub const MAX_LOCK_BUILD_FIELD_BYTES: usize = 128;
-/// The lock schema version this build writes for a composition that
-/// declares at least one build identity.
+/// The lock schema version this build writes for every composition.
+pub(crate) const LOCK_SCHEMA_VERSION_V3: u64 = 3;
+/// The lock schema version that added declared build identities.
 pub(crate) const LOCK_SCHEMA_VERSION_V2: u64 = 2;
 /// The lock schema version for a composition that declares none.
 pub(crate) const LOCK_SCHEMA_VERSION_V1: u64 = 1;
+/// Maximum `hostVersion` length in UTF-8 bytes.
+pub const MAX_LOCK_HOST_VERSION_BYTES: usize = 64;
 
 fn is_hex64(digest: &str) -> bool {
     digest.len() == 64
@@ -269,6 +281,120 @@ impl LockBuildIdentity {
     }
 }
 
+/// The presentation frontend a composition runs through.
+///
+/// The lock records it because the terminal frontends and the Windows
+/// desktop are distinct compositions of the same Host: a v3 lock states
+/// which one it describes, and a composition that presents through the
+/// other one reports the advisory stale condition instead of pretending to
+/// describe it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LockRenderer {
+    /// The terminal frontend (TUI, stdio, or a one-shot terminal command).
+    Tui,
+    /// The Windows desktop window.
+    Desktop,
+}
+
+impl LockRenderer {
+    /// The stable token written to the lock and bound inside its digest.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Tui => "tui",
+            Self::Desktop => "desktop",
+        }
+    }
+
+    /// Parse one stored token; `None` for a token this schema does not define.
+    #[must_use]
+    pub fn parse(token: &str) -> Option<Self> {
+        match token {
+            "tui" => Some(Self::Tui),
+            "desktop" => Some(Self::Desktop),
+            _ => None,
+        }
+    }
+}
+
+/// The declared Host composition bound into a version-3 lock.
+///
+/// Every field is a declaration rather than an observation: the binary
+/// version the process runs, the renderer it presents through, the SHA-256
+/// of the Profile's declared desktop layout bytes when that declaration
+/// exists, and the SHA-256 of the Host's built-in system guidance. None of
+/// it grants authority, and none of it is a trust claim.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LockHostIdentity {
+    /// The `siralos` binary version (`CARGO_PKG_VERSION`).
+    pub host_version: String,
+    /// The renderer the composition presents through.
+    pub renderer: Option<LockRenderer>,
+    /// SHA-256 of the declared desktop layout bytes.
+    pub layout_digest: Option<String>,
+    /// SHA-256 of the Host's built-in system guidance bytes.
+    pub guidance_digest: Option<String>,
+}
+
+impl LockHostIdentity {
+    /// Validate one Host composition at the lock boundary.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ProfileValidationError`] for an empty, oversize, or
+    /// control-bearing host version, and for a non-hex layout or guidance
+    /// digest.
+    pub fn validate(&self) -> Result<(), ProfileValidationError> {
+        let fail = |message: String| ProfileValidationError { message };
+        if self.host_version.is_empty()
+            || self.host_version.len() > MAX_LOCK_HOST_VERSION_BYTES
+            || self.host_version.chars().any(char::is_control)
+        {
+            return Err(fail(format!(
+                "A lock hostVersion must be 1..={MAX_LOCK_HOST_VERSION_BYTES} bytes without controls."
+            )));
+        }
+        for (digest, name) in [
+            (&self.layout_digest, "layoutDigest"),
+            (&self.guidance_digest, "guidanceDigest"),
+        ] {
+            if let Some(digest) = digest {
+                if !is_hex64(digest) {
+                    return Err(fail(format!(
+                        "A lock {name} must be 64 lowercase hex characters."
+                    )));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Canonical payload for this identity (absent options stay explicit
+    /// nulls, so a hand-edited file cannot drop a key and stay consistent).
+    fn canonical(&self) -> CanonicalValue {
+        fn optional(value: &Option<String>) -> CanonicalValue {
+            match value {
+                Some(text) => CanonicalValue::Str(text.clone()),
+                None => CanonicalValue::Null,
+            }
+        }
+        CanonicalValue::Object(BTreeMap::from([
+            ("guidanceDigest".to_owned(), optional(&self.guidance_digest)),
+            (
+                "hostVersion".to_owned(),
+                CanonicalValue::Str(self.host_version.clone()),
+            ),
+            ("layoutDigest".to_owned(), optional(&self.layout_digest)),
+            (
+                "renderer".to_owned(),
+                self.renderer.map_or(CanonicalValue::Null, |renderer| {
+                    CanonicalValue::Str(renderer.as_str().to_owned())
+                }),
+            ),
+        ]))
+    }
+}
+
 /// The resolved workspace lock: sorted module identities plus the
 /// profile identity, bound by one lock digest.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -281,6 +407,8 @@ pub struct WorkspaceLock {
     pub modules: Vec<LockModuleIdentity>,
     /// Sorted build identities (empty for a v1 lock).
     pub builds: Vec<LockBuildIdentity>,
+    /// The declared Host composition (present for a v3 lock).
+    pub host: Option<LockHostIdentity>,
     /// The lock digest binding every identity.
     pub lock_digest: String,
 }
@@ -291,7 +419,8 @@ pub struct WorkspaceLock {
 /// This is the version-1 lock: profile identity plus module identities.
 /// It is preserved byte-for-byte so previously recorded v1 digests still
 /// reproduce; callers that declare build identities use
-/// [`create_workspace_lock_v2`].
+/// [`create_workspace_lock_v2`], and production writes
+/// [`create_workspace_lock_v3`].
 ///
 /// # Errors
 ///
@@ -303,7 +432,7 @@ pub fn create_workspace_lock(
     profile_digest: Option<&str>,
     modules: &[LockModuleIdentity],
 ) -> Result<WorkspaceLock, ProfileValidationError> {
-    create_lock(profile_digest, modules, &[], LOCK_SCHEMA_VERSION_V1)
+    create_lock(profile_digest, modules, &[], None, LOCK_SCHEMA_VERSION_V1)
 }
 
 /// Create a version-2 workspace lock that also binds declared build
@@ -319,6 +448,45 @@ pub fn create_workspace_lock_v2(
     modules: &[LockModuleIdentity],
     builds: &[LockBuildIdentity],
 ) -> Result<WorkspaceLock, ProfileValidationError> {
+    refuse_builds_without_modules(modules, builds)?;
+    create_lock(profile_digest, modules, builds, None, LOCK_SCHEMA_VERSION_V2)
+}
+
+/// Create a version-3 workspace lock: the v2 payload plus the declared Host
+/// composition. Any drift in the binary version, the renderer, the declared
+/// desktop layout, or the built-in guidance changes
+/// [`WorkspaceLock::lock_digest`].
+///
+/// This is the format production writes. A v1 or v2 lock still loads and
+/// re-derives against its own payload, so an existing file reports stale
+/// rather than failing; rewriting it migrates it to version 3.
+///
+/// # Errors
+///
+/// Returns [`ProfileValidationError`] for every v2 refusal plus an empty,
+/// oversize, or control-bearing host version and a non-hex layout or
+/// guidance digest.
+pub fn create_workspace_lock_v3(
+    profile_digest: Option<&str>,
+    modules: &[LockModuleIdentity],
+    builds: &[LockBuildIdentity],
+    host: &LockHostIdentity,
+) -> Result<WorkspaceLock, ProfileValidationError> {
+    refuse_builds_without_modules(modules, builds)?;
+    create_lock(
+        profile_digest,
+        modules,
+        builds,
+        Some(host),
+        LOCK_SCHEMA_VERSION_V3,
+    )
+}
+
+/// A declared build must belong to a declared module.
+fn refuse_builds_without_modules(
+    modules: &[LockModuleIdentity],
+    builds: &[LockBuildIdentity],
+) -> Result<(), ProfileValidationError> {
     for build in builds {
         if !modules.iter().any(|module| module.id == build.module_id) {
             return Err(ProfileValidationError {
@@ -329,16 +497,31 @@ pub fn create_workspace_lock_v2(
             });
         }
     }
-    create_lock(profile_digest, modules, builds, LOCK_SCHEMA_VERSION_V2)
+    Ok(())
 }
 
 fn create_lock(
     profile_digest: Option<&str>,
     modules: &[LockModuleIdentity],
     builds: &[LockBuildIdentity],
+    host: Option<&LockHostIdentity>,
     schema_version: u64,
 ) -> Result<WorkspaceLock, ProfileValidationError> {
     let fail = |message: String| ProfileValidationError { message };
+    if schema_version >= LOCK_SCHEMA_VERSION_V3 {
+        let declared = host.ok_or_else(|| {
+            fail(
+                "A version-3 lock requires the declared Host composition."
+                    .to_owned(),
+            )
+        })?;
+        declared.validate()?;
+    } else if host.is_some() {
+        return Err(fail(
+            "A lock below schema version 3 cannot bind a Host composition."
+                .to_owned(),
+        ));
+    }
     if let Some(digest) = profile_digest {
         if !is_hex64(digest) {
             return Err(fail(
@@ -415,6 +598,13 @@ fn create_lock(
         }
         payload.insert("builds".to_owned(), CanonicalValue::Object(build_map));
     }
+    if let Some(host) =
+        host.filter(|_| schema_version >= LOCK_SCHEMA_VERSION_V3)
+    {
+        if let CanonicalValue::Object(entries) = host.canonical() {
+            payload.extend(entries);
+        }
+    }
     let lock_digest = compute_artifact_digest(
         "WorkspaceLock",
         schema_version,
@@ -427,6 +617,9 @@ fn create_lock(
         profile_digest: profile_digest.map(str::to_owned),
         modules: sorted,
         builds: sorted_builds,
+        host: host
+            .filter(|_| schema_version >= LOCK_SCHEMA_VERSION_V3)
+            .cloned(),
         lock_digest,
     })
 }
@@ -516,6 +709,195 @@ mod lock_tests {
             .expect("v1 lock");
         assert_eq!(lock.lock_digest, FROZEN_TWO_MODULE_LOCK);
         assert_eq!(lock.modules[0].id, "alpha", "modules are sorted by id");
+    }
+
+    fn host(renderer: Option<LockRenderer>) -> LockHostIdentity {
+        LockHostIdentity {
+            host_version: "0.0.0".to_owned(),
+            renderer,
+            layout_digest: Some(hex(0x77)),
+            guidance_digest: Some(hex(0x88)),
+        }
+    }
+
+    fn version_three_digest(host: &LockHostIdentity) -> String {
+        let modules =
+            [module("rust-outline", "plugins/rust-outline", &hex(0x33))];
+        create_workspace_lock_v3(
+            Some(FROZEN_PROFILE),
+            &modules,
+            &[build("rust-outline")],
+            host,
+        )
+        .expect("v3 lock")
+        .lock_digest
+    }
+
+    #[test]
+    fn the_renderer_tokens_round_trip_and_refuse_anything_else() {
+        for renderer in [LockRenderer::Tui, LockRenderer::Desktop] {
+            assert_eq!(
+                LockRenderer::parse(renderer.as_str()),
+                Some(renderer),
+                "{} must round-trip",
+                renderer.as_str(),
+            );
+        }
+        assert_eq!(LockRenderer::parse("Tui"), None);
+        assert_eq!(LockRenderer::parse(""), None);
+        assert_eq!(LockRenderer::parse("web"), None);
+    }
+
+    #[test]
+    fn version_three_binds_the_host_composition_and_keeps_v2_builds() {
+        let modules =
+            [module("rust-outline", "plugins/rust-outline", &hex(0x33))];
+        let declared = build("rust-outline");
+        let lock = create_workspace_lock_v3(
+            Some(FROZEN_PROFILE),
+            &modules,
+            std::slice::from_ref(&declared),
+            &host(Some(LockRenderer::Tui)),
+        )
+        .expect("v3 lock");
+        assert_eq!(lock.schema_version, 3);
+        assert_eq!(lock.builds.len(), 1);
+        assert_eq!(lock.builds[0].module_id, "rust-outline");
+        let declared_host = lock.host.expect("the v3 lock binds a host");
+        assert_eq!(declared_host.host_version, "0.0.0");
+        assert_eq!(declared_host.renderer, Some(LockRenderer::Tui));
+        assert_eq!(declared_host.layout_digest, Some(hex(0x77)));
+        assert_eq!(declared_host.guidance_digest, Some(hex(0x88)));
+        // Idempotent: the same declarations reproduce the same digest.
+        let again = create_workspace_lock_v3(
+            Some(FROZEN_PROFILE),
+            &modules,
+            std::slice::from_ref(&declared),
+            &host(Some(LockRenderer::Tui)),
+        )
+        .expect("v3 lock");
+        assert_eq!(lock.lock_digest, again.lock_digest);
+    }
+
+    #[test]
+    fn version_three_is_a_distinct_digest_from_version_two() {
+        let modules =
+            [module("rust-outline", "plugins/rust-outline", &hex(0x33))];
+        let builds = [build("rust-outline")];
+        let v2 =
+            create_workspace_lock_v2(Some(FROZEN_PROFILE), &modules, &builds)
+                .expect("v2 lock");
+        let v3 = create_workspace_lock_v3(
+            Some(FROZEN_PROFILE),
+            &modules,
+            &builds,
+            &host(Some(LockRenderer::Tui)),
+        )
+        .expect("v3 lock");
+        assert_ne!(v2.lock_digest, v3.lock_digest);
+        assert_eq!(v2.host, None, "a v2 lock binds no Host composition");
+    }
+
+    #[test]
+    fn every_declared_host_field_drifts_the_lock_digest() {
+        let base = version_three_digest(&host(Some(LockRenderer::Tui)));
+        let mut drifted = host(Some(LockRenderer::Tui));
+        drifted.host_version = "0.0.1".to_owned();
+        assert_ne!(version_three_digest(&drifted), base, "hostVersion");
+        let drifted = host(Some(LockRenderer::Desktop));
+        assert_ne!(version_three_digest(&drifted), base, "renderer");
+        let mut drifted = host(Some(LockRenderer::Tui));
+        drifted.renderer = None;
+        assert_ne!(version_three_digest(&drifted), base, "absent renderer");
+        let mut drifted = host(Some(LockRenderer::Tui));
+        drifted.layout_digest = Some(hex(0x99));
+        assert_ne!(version_three_digest(&drifted), base, "layoutDigest");
+        let mut drifted = host(Some(LockRenderer::Tui));
+        drifted.layout_digest = None;
+        assert_ne!(version_three_digest(&drifted), base, "absent layout");
+        let mut drifted = host(Some(LockRenderer::Tui));
+        drifted.guidance_digest = Some(hex(0xaa));
+        assert_ne!(version_three_digest(&drifted), base, "guidanceDigest");
+        let mut drifted = host(Some(LockRenderer::Tui));
+        drifted.guidance_digest = None;
+        assert_ne!(version_three_digest(&drifted), base, "absent guidance");
+    }
+
+    #[test]
+    fn a_version_three_lock_without_a_host_version_is_refused() {
+        let modules =
+            [module("rust-outline", "plugins/rust-outline", &hex(0x33))];
+        for host_version in
+            [String::new(), "h".repeat(65), "0\u{7}".to_owned()]
+        {
+            let mut declared = host(Some(LockRenderer::Tui));
+            declared.host_version = host_version.clone();
+            let error = create_workspace_lock_v3(
+                Some(FROZEN_PROFILE),
+                &modules,
+                &[],
+                &declared,
+            )
+            .expect_err("an invalid hostVersion must refuse the lock");
+            assert!(
+                error.message.contains("hostVersion"),
+                "{}",
+                error.message
+            );
+        }
+    }
+
+    #[test]
+    fn a_non_hex_host_digest_is_refused() {
+        let modules =
+            [module("rust-outline", "plugins/rust-outline", &hex(0x33))];
+        for drifted in [
+            LockHostIdentity {
+                layout_digest: Some("not-hex".to_owned()),
+                ..host(Some(LockRenderer::Tui))
+            },
+            LockHostIdentity {
+                guidance_digest: Some("sha256:not-hex".to_owned()),
+                ..host(Some(LockRenderer::Tui))
+            },
+        ] {
+            let error = create_workspace_lock_v3(
+                Some(FROZEN_PROFILE),
+                &modules,
+                &[],
+                &drifted,
+            )
+            .expect_err("a non-hex digest must refuse the lock");
+            assert!(
+                error.message.contains("64 lowercase hex"),
+                "{}",
+                error.message
+            );
+        }
+    }
+
+    #[test]
+    fn version_two_cannot_carry_a_host_composition() {
+        let modules =
+            [module("rust-outline", "plugins/rust-outline", &hex(0x33))];
+        let error = create_lock(
+            Some(FROZEN_PROFILE),
+            &modules,
+            &[],
+            Some(&host(Some(LockRenderer::Tui))),
+            LOCK_SCHEMA_VERSION_V2,
+        )
+        .expect_err("v2 must refuse a host composition");
+        assert!(error.message.contains("cannot bind a Host composition"));
+        let error = create_lock(
+            Some(FROZEN_PROFILE),
+            &modules,
+            &[],
+            None,
+            LOCK_SCHEMA_VERSION_V3,
+        )
+        .expect_err("v3 must require a host composition");
+        assert!(error.message.contains("requires the declared Host"));
     }
 
     #[test]

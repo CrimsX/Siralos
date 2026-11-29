@@ -3059,8 +3059,10 @@ fn session_lock_verification_reports_without_gating() {
     let decision = verify_session_lock(&root, &effective, &[]);
     assert_eq!(decision.outcome.as_str(), "missing");
     // Current: a written lock matching the recomputed state verifies.
-    let empty = create_workspace_lock(None, &[]).expect("empty lock");
-    write_workspace_lock(&root, &empty).expect("write lock");
+    let (empty, layout) =
+        super::profile::current_lock_and_declaration(&root, &effective, &[])
+            .expect("empty lock");
+    write_workspace_lock(&root, &empty, layout.as_ref()).expect("write lock");
     let decision = verify_session_lock(&root, &effective, &[]);
     assert_eq!(decision.outcome.as_str(), "current");
     assert_eq!(decision.reason, None);
@@ -3075,7 +3077,7 @@ fn session_lock_verification_reports_without_gating() {
         }],
     )
     .expect("drifted lock");
-    write_workspace_lock(&root, &drifted).expect("write drifted");
+    write_workspace_lock(&root, &drifted, None).expect("write drifted");
     let decision = verify_session_lock(&root, &effective, &[]);
     assert_eq!(decision.outcome.as_str(), "stale");
     assert!(decision.reason.as_deref().is_some_and(|reason| {
@@ -11102,7 +11104,7 @@ mod scoped_read_permissions {
             }],
         )
         .expect("stored lock");
-        siralos_adapters::lockfile::write_workspace_lock(&root, &stored)
+        siralos_adapters::lockfile::write_workspace_lock(&root, &stored, None)
             .expect("write lock");
         let config = root.join("config.json");
         write(&config, "{}").expect("config");
@@ -12300,8 +12302,9 @@ mod scoped_read_permissions {
 fn write_lock(
     root: &std::path::Path,
     lock: &siralos_core::composition::WorkspaceLock,
+    layout: Option<&siralos_adapters::lockfile::DeclaredLayout>,
 ) -> Result<(), String> {
-    siralos_adapters::lockfile::write_workspace_lock(root, lock)
+    siralos_adapters::lockfile::write_workspace_lock(root, lock, layout)
         .map_err(|failure| failure.message)
 }
 
@@ -12355,8 +12358,8 @@ fn a_declared_build_is_bound_inside_the_lock() {
         current_session_lock(&root, &effective, std::slice::from_ref(&record))
             .expect("lock");
     assert_eq!(
-        lock.schema_version, 2,
-        "a declared build moves the lock to v2"
+        lock.schema_version, 3,
+        "production always writes the version-3 lock"
     );
     assert_eq!(lock.builds.len(), 1);
     assert_eq!(lock.builds[0].module_id, "rust-outline");
@@ -12368,7 +12371,6 @@ fn a_declared_build_is_bound_inside_the_lock() {
 
 #[test]
 fn a_version_one_lock_in_a_build_declaring_workspace_reports_stale() {
-    use super::profile::current_session_lock;
     use super::{
         DeclaredProfile, PermissionRule, PolicyRule, compose_effective_policy,
         verify_session_lock,
@@ -12401,24 +12403,37 @@ fn a_version_one_lock_in_a_build_declaring_workspace_reports_stale() {
         }],
     )
     .expect("version one lock");
-    write_workspace_lock(&root, &version_one).expect("write version one");
+    write_workspace_lock(&root, &version_one, None)
+        .expect("write version one");
     let stale = verify_session_lock(&root, &effective, records);
     assert_eq!(
         stale.outcome.as_str(),
         "stale",
         "a v1 lock cannot describe a workspace that now declares a build"
     );
-    // Regenerating binds the declared build and clears the report.
-    let version_two =
-        current_session_lock(&root, &effective, records).expect("version two");
-    write_workspace_lock(&root, &version_two).expect("write version two");
+    // Regenerating binds the declared build and the Host composition, and
+    // clears the report: the rewrite is the migration.
+    let (regenerated, layout) = super::profile::current_lock_and_declaration(
+        &root, &effective, records,
+    )
+    .expect("regenerated lock");
+    assert_eq!(regenerated.schema_version, 3);
+    write_workspace_lock(&root, &regenerated, layout.as_ref())
+        .expect("write version three");
     let current = verify_session_lock(&root, &effective, records);
     assert_eq!(current.outcome.as_str(), "current");
+    let stored = siralos_adapters::lockfile::load_workspace_lock(&root)
+        .expect("load")
+        .expect("present");
+    assert_eq!(
+        stored.schema_version, 3,
+        "a rewrite migrates the file to version 3"
+    );
     let _ = remove_dir_all(root);
 }
 
 #[test]
-fn a_declaration_without_a_build_keeps_the_version_one_lock() {
+fn a_declaration_without_a_build_still_writes_version_three() {
     use super::profile::current_session_lock;
     use super::{
         DeclaredProfile, PermissionRule, PolicyRule, compose_effective_policy,
@@ -12446,14 +12461,153 @@ fn a_declaration_without_a_build_keeps_the_version_one_lock() {
         compose_effective_policy(&host_rules, &DeclaredProfile::Absent);
     let lock =
         current_session_lock(&root, &effective, &[record]).expect("lock");
-    assert_eq!(lock.schema_version, 1, "no declared build, no format change");
+    assert_eq!(
+        lock.schema_version, 3,
+        "a build-less declaration still binds the Host composition"
+    );
     assert!(lock.builds.is_empty());
+    assert!(
+        lock.host.is_some(),
+        "the version-3 lock always names its Host composition"
+    );
+    let _ = remove_dir_all(root);
+}
+
+#[cfg(windows)]
+#[test]
+fn the_declared_layout_is_read_from_the_profile_keyed_store() {
+    use super::profile::declared_desktop_layout_in;
+    use super::{
+        DeclaredProfile, PermissionRule, PolicyRule, compose_effective_policy,
+    };
+    let root = temporary_directory("lock-declared-layout");
+    let layout_root = root.join("desktop-layout");
+    std::fs::create_dir_all(&layout_root).expect("layout root");
+    let store = crate::desktop::LayoutStore::at(layout_root.clone());
+    let host_rules = vec![PolicyRule {
+        capability: siralos_core::tool::CapabilityId::parse("workspace.read")
+            .expect("capability id"),
+        rule: PermissionRule::Allow,
+    }];
+    let effective =
+        compose_effective_policy(&host_rules, &DeclaredProfile::Absent);
+    assert_eq!(
+        declared_desktop_layout_in(&store, &effective).expect("absent"),
+        None,
+        "an absent token declares nothing",
+    );
+    // The declaration is keyed by the same effective-Profile identity the
+    // desktop saves under, and its digest is the exact stored bytes.
+    let identity = crate::session_worker::HOST_DEFAULT_PROFILE_IDENTITY;
+    let path = layout_root.join(format!("{identity}.width"));
+    std::fs::write(&path, b"wide").expect("token");
+    let declared = declared_desktop_layout_in(&store, &effective)
+        .expect("declared")
+        .expect("a saved token is a declaration");
+    assert_eq!(declared.path, path);
+    assert_eq!(declared.digest, siralos_core::identity::sha256_hex(b"wide"));
+    let _ = remove_dir_all(root);
+}
+
+#[test]
+fn a_declared_layout_contributes_exactly_its_digest() {
+    use super::profile::declared_layout_digest;
+    use siralos_adapters::lockfile::DeclaredLayout;
+    let digest = "a".repeat(64);
+    let declared = DeclaredLayout {
+        path: std::path::PathBuf::from("host-default.width"),
+        digest: digest.clone(),
+    };
+    assert_eq!(declared_layout_digest(Some(&declared)), Some(digest));
+    assert_eq!(
+        declared_layout_digest(None),
+        None,
+        "an absent declaration binds no digest",
+    );
+}
+
+#[test]
+fn the_lock_binds_the_host_composition() {
+    use super::profile::{current_lock_and_declaration, current_session_lock};
+    use super::{
+        DeclaredProfile, PermissionRule, PolicyRule, compose_effective_policy,
+    };
+    use siralos_core::composition::lock::LockRenderer;
+    let root = temporary_directory("lock-host-composition");
+    let host_rules = vec![PolicyRule {
+        capability: siralos_core::tool::CapabilityId::parse("workspace.read")
+            .expect("capability id"),
+        rule: PermissionRule::Allow,
+    }];
+    let effective =
+        compose_effective_policy(&host_rules, &DeclaredProfile::Absent);
+    let lock = current_session_lock(&root, &effective, &[]).expect("lock");
+    assert_eq!(lock.schema_version, 3);
+    let declared = lock.host.clone().expect("host composition");
+    assert_eq!(declared.host_version, env!("CARGO_PKG_VERSION"));
+    // No production entry point in this test binary opens the desktop window,
+    // so the composition this process presents through is the terminal one.
+    assert_eq!(super::model::composition_renderer(), LockRenderer::Tui);
+    assert_eq!(declared.renderer, Some(LockRenderer::Tui));
+    assert_eq!(
+        declared.guidance_digest,
+        Some(siralos_core::identity::sha256_hex(
+            super::model::SIRALOS_SYSTEM_INSTRUCTIONS.as_bytes(),
+        )),
+        "the lock binds exactly the built-in guidance bytes this binary ships",
+    );
+    // The layout declaration is machine-local and optional: the lock carries
+    // exactly the digest of the file this Profile declared, and none when the
+    // trusted user state holds no token for it.
+    let (paired, layout) =
+        current_lock_and_declaration(&root, &effective, &[]).expect("pair");
+    assert_eq!(paired.lock_digest, lock.lock_digest);
+    match &layout {
+        Some(declared_layout) => assert_eq!(
+            declared.layout_digest,
+            Some(declared_layout.digest.clone()),
+        ),
+        None => assert_eq!(declared.layout_digest, None),
+    }
+    let _ = remove_dir_all(root);
+}
+
+#[test]
+fn the_desktop_composition_is_a_distinct_lock() {
+    use super::profile::{
+        current_lock_and_declaration, current_session_lock_with,
+    };
+    use super::{
+        DeclaredProfile, PermissionRule, PolicyRule, compose_effective_policy,
+    };
+    use siralos_core::composition::lock::LockRenderer;
+    let root = temporary_directory("lock-desktop-composition");
+    let host_rules = vec![PolicyRule {
+        capability: siralos_core::tool::CapabilityId::parse("workspace.read")
+            .expect("capability id"),
+        rule: PermissionRule::Allow,
+    }];
+    let effective =
+        compose_effective_policy(&host_rules, &DeclaredProfile::Absent);
+    let (terminal, _) =
+        current_lock_and_declaration(&root, &effective, &[]).expect("pair");
+    let mut host = terminal.host.clone().expect("host composition");
+    host.renderer = Some(LockRenderer::Desktop);
+    let desktop = current_session_lock_with(&root, &effective, &[], &host)
+        .expect("lock");
+    assert_ne!(
+        terminal.lock_digest, desktop.lock_digest,
+        "the renderer is bound inside the one digest the user holds",
+    );
+    assert_eq!(
+        desktop.host.expect("host composition").renderer,
+        Some(LockRenderer::Desktop),
+    );
     let _ = remove_dir_all(root);
 }
 
 #[test]
 fn a_drifted_input_refuses_the_write_and_leaves_no_lock() {
-    use super::profile::current_session_lock;
     use super::{
         DeclaredProfile, PermissionRule, PolicyRule, compose_effective_policy,
     };
@@ -12465,12 +12619,15 @@ fn a_drifted_input_refuses_the_write_and_leaves_no_lock() {
     }];
     let effective =
         compose_effective_policy(&host_rules, &DeclaredProfile::Absent);
-    let lock =
-        current_session_lock(&root, &effective, std::slice::from_ref(&record))
-            .expect("lock");
+    let (lock, layout) = super::profile::current_lock_and_declaration(
+        &root,
+        &effective,
+        std::slice::from_ref(&record),
+    )
+    .expect("lock");
     // Real drift: the declared input bytes change on disk.
     write(root.join("Cargo.toml"), b"manifest-bytes-changed").expect("drift");
-    let error = write_lock(&root, &lock)
+    let error = write_lock(&root, &lock, layout.as_ref())
         .expect_err("a drifted input must refuse the write");
     assert_eq!(
         error, "build drift: BUILD_INPUT_DRIFT Cargo.toml",
@@ -12485,7 +12642,6 @@ fn a_drifted_input_refuses_the_write_and_leaves_no_lock() {
 
 #[test]
 fn a_drifted_output_refuses_the_write_and_preserves_an_existing_lock() {
-    use super::profile::current_session_lock;
     use super::{
         DeclaredProfile, PermissionRule, PolicyRule, compose_effective_policy,
     };
@@ -12497,13 +12653,16 @@ fn a_drifted_output_refuses_the_write_and_preserves_an_existing_lock() {
     }];
     let effective =
         compose_effective_policy(&host_rules, &DeclaredProfile::Absent);
-    let lock =
-        current_session_lock(&root, &effective, std::slice::from_ref(&record))
-            .expect("lock");
-    write_lock(&root, &lock).expect("verified write");
+    let (lock, layout) = super::profile::current_lock_and_declaration(
+        &root,
+        &effective,
+        std::slice::from_ref(&record),
+    )
+    .expect("lock");
+    write_lock(&root, &lock, layout.as_ref()).expect("verified write");
     let before = std::fs::read(root.join("siralos.lock")).expect("lock bytes");
     write(root.join("outline.wasm"), b"rebuilt-differently").expect("drift");
-    let error = write_lock(&root, &lock)
+    let error = write_lock(&root, &lock, layout.as_ref())
         .expect_err("a drifted output must refuse the write");
     assert_eq!(error, "build drift: BUILD_OUTPUT_DRIFT outline.wasm");
     let after = std::fs::read(root.join("siralos.lock")).expect("lock bytes");
@@ -12513,7 +12672,6 @@ fn a_drifted_output_refuses_the_write_and_preserves_an_existing_lock() {
 
 #[test]
 fn startup_and_the_writer_derive_the_same_build_set() {
-    use super::profile::current_session_lock;
     use super::{
         DeclaredProfile, PermissionRule, PolicyRule, compose_effective_policy,
         scoped_lock_and_build, verify_session_lock,
@@ -12526,10 +12684,13 @@ fn startup_and_the_writer_derive_the_same_build_set() {
     }];
     let effective =
         compose_effective_policy(&host_rules, &DeclaredProfile::Absent);
-    let written =
-        current_session_lock(&root, &effective, std::slice::from_ref(&record))
-            .expect("lock");
-    write_lock(&root, &written).expect("verified write");
+    let (written, layout) = super::profile::current_lock_and_declaration(
+        &root,
+        &effective,
+        std::slice::from_ref(&record),
+    )
+    .expect("lock");
+    write_lock(&root, &written, layout.as_ref()).expect("verified write");
     // The startup verifier recomputes from the same declarations, so the lock
     // it derives is the one that was written: no phantom staleness.
     let decision =

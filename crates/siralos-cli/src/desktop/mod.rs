@@ -28,7 +28,8 @@ use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 use std::time::Duration;
 
-use layout::{FailuresWidth, LayoutStore, WINDOW_WIDTH, geometry};
+pub(crate) use layout::LayoutStore;
+use layout::{FailuresWidth, WINDOW_WIDTH, geometry};
 use native_windows_gui as nwg;
 use siralos_core::tool::{
     ApprovalVerdict, FailureRecord, MAX_FAILURE_DETAIL_BYTES, ToolLoopEvent,
@@ -988,6 +989,10 @@ impl Drop for DesktopApp {
 /// prepared, the native window cannot be created, or the worker does not shut
 /// down cleanly. The window itself adds no authority.
 pub fn run() -> Result<(), String> {
+    // The advisory lock records the renderer of the composition that produced
+    // it. This entry point is the one that presents through the window, and
+    // the declaration happens before the worker exists.
+    crate::interactive::declare_desktop_composition();
     let current = std::env::current_dir().map_err(|error| {
         format!("cannot determine workspace root: {error}")
     })?;

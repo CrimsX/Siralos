@@ -40,10 +40,7 @@ use siralos_adapters::workspace::fs::{
 use siralos_adapters::workspace::root::{
     WorkspaceRootError, resolve_workspace_root,
 };
-use siralos_core::composition::lock::{
-    LockBuildIdentity, LockModuleIdentity, create_workspace_lock,
-    create_workspace_lock_v2,
-};
+use siralos_core::composition::lock::{LockBuildIdentity, LockModuleIdentity};
 
 use siralos_core::composition::{
     DeclaredProfile, EffectiveRunPolicy, LockVerificationDecision,
@@ -172,6 +169,8 @@ use model::SCOPED_SYSTEM_INSTRUCTIONS;
 use model::SIRALOS_SYSTEM_INSTRUCTIONS;
 use model::SessionProvider;
 pub use model::SessionReadScope;
+#[cfg(windows)]
+pub(crate) use model::declare_desktop_composition;
 use modules::apply_declared_modules;
 use modules::module_ui_state;
 use modules::modules_report;
