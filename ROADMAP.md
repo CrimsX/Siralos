@@ -1404,6 +1404,16 @@ codes. The Rust test step reports 615 passed, 2 failed, 3 ignored — the same t
 `workspace::handle_mutation` rows, reproduced at the previous gate and untouched
 by this work. The harness suite reports 95 passed and 1 ignored.
 
+**2026-11-28, second gate (the typed failure view and lock schema v3).** The
+gate ran again at the same corpus v97: prettier, lint, documentation links,
+documentation truth, project context, identity, public hygiene, secret hygiene,
+Rust architecture, reachability, clippy and format all pass, and the differential
+re-ran to **parity held: 309/309 applicable required scenarios, 4 explicit
+platform skips, 1 accepted informational deviation**. The Rust test step reports
+**629 passed, 2 failed, 3 ignored** — the same two `workspace::handle_mutation`
+rows. Its first attempt stopped at prettier on the newly added ADR 0044, which is
+why the formatter step is named here rather than assumed.
+
 Direct replay corroborates the runner: the harness binary was invoked once per
 scenario with the runner's own arguments (`run --corpus … --root … --out …
 --scenario <id>`) and every record compared canonically against its pinned
