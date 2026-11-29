@@ -30,7 +30,8 @@
     "siralos": "cargo run --locked --bin siralos --",
     "evaluate": "cargo run --locked --manifest-path harness/Cargo.toml --target-dir target --bin siralos-harness -- evaluate",
     "siralos:release": "cargo run --release --locked --bin siralos --",
-    "build:domain-conformance": "node scripts/domain/build-conformance-guests.mjs"
+    "build:domain-conformance": "node scripts/domain/build-conformance-guests.mjs",
+    "proof:outline-build": "node scripts/build/outline-two-root.mjs"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
