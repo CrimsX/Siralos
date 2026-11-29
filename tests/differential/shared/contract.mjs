@@ -10,7 +10,7 @@ import { basename, dirname, isAbsolute, resolve } from "node:path";
 import { canonicalizeJson, sha256Hex } from "./canonical.mjs";
 
 export const CORPUS_SCHEMA_VERSION = 3;
-export const CORPUS_VERSION = 97;
+export const CORPUS_VERSION = 98;
 export const ALLOWED_SUBJECTS = new Set([
   "state-dir",
   "version-identity",
@@ -586,9 +586,8 @@ function validateUserConfigInput(input, label) {
   const modes = new Set([
     "full",
     "unknown-top",
+    "unknown-sandbox",
     "unknown-nested",
-    "invalid-profile",
-    "invalid-backend",
     "invalid-edition",
     "installations-bound",
     "references-bound",

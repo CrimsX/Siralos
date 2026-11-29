@@ -94,7 +94,7 @@ The Stage 3R R7.4 `user-config` scenarios execute the bounded user-level
 configuration boundary through the TypeScript reference loader/diagnostics
 and the Rust adapter plus CLI composition path. The matrix covers missing
 defaults, a full configuration, strict top-level and nested unknown-key
-rejection (the retired `sandbox.backend` key included), sandbox-profile and
+rejection, the deleted `sandbox` section refused as an unknown section,
 edition validation, installation and reference count bounds, absolute
 installation paths, registered review-provider
 validation, invalid JSON, the exact one-MiB boundary and one-byte overflow,
@@ -102,7 +102,7 @@ non-regular files, and nonfatal semantic reference failures. Symlink
 rejection is represented by a POSIX-only required scenario because the
 current Windows host cannot expose that filesystem case portably. The
 candidate never creates the default configuration path, reads environment
-credentials, selects an engine, launches Godot, or widens sandbox authority.
+credentials, selects an engine, launches Godot, or widens execution authority.
 
 The Stage 3R R8 `godot-*` subjects execute Godot Stage-2 parity through
 the real TypeScript reference services and the real Rust adapters and

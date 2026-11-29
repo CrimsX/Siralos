@@ -62,7 +62,7 @@ Historical checkpoint data may be inspected, but unverifiable or unexpected cont
 - Behavioral configuration (`AGENTS.md` at any depth and `.siralos/**`) is protected and cannot be changed through ordinary workspace mutation capability.
 - Capability policy, one-time digest-bound approval, checkpointing, and stale-state checks are independent gates. Success at one gate never implies another. Approval is the only authority for command execution: no isolation gate stands behind it, so there is no second gate to pass or to rely on.
 - Keep external references outside the workspace namespace. `@reference/<alias>` is not a filesystem path.
-- Research is disabled by built-in profiles unless explicitly authorized. `ask` is refused where no approval protocol exists.
+- Research is denied by the fixed execution posture (ADR 0045): `research.fetch` is `Deny` because no approval protocol exists for it, and `ask` is refused for the same reason.
 - Architecture checks are developer guardrails, not an OS security boundary.
 - Never expose absolute workspace, cache, mirror, executable, or credential paths to providers or report-safe output.
 - The terminal sanitizer is the single output boundary and the input queue is the single interactive-read owner. The interactive frontend owns the command vocabulary it dispatches (`crates/siralos-cli/src/interactive.rs`); `harness/src/replay_commands.rs` is a frozen replay vocabulary the differential harness reads to reproduce two pinned subjects, never the product's dispatch source (Phase 1 moved it out of `siralos-core`, which no longer exports a `commands` module).

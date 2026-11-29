@@ -1,7 +1,7 @@
 {
   "schemaVersion": 3,
-  "corpusVersion": 97,
-  "corpusSha256": "7f78179f2fab2b3ca62ec4a0ce1f25f1474643e23b4361d1e5b5cd0fd8cacfdb",
+  "corpusVersion": 98,
+  "corpusSha256": "53a17e31a74282e589393ac3834763fbfda950f65e4e1a78587ed53307006972",
   "scenarios": [
     {
       "file": "capability-doctor-injected.json",
@@ -868,8 +868,8 @@
       "sha256": "25f8ffab48fb080a0bcf661fed4d6a91f909f38849511e8757587c92e3865d6e"
     },
     {
-      "file": "security-permissions-matrix.json",
-      "sha256": "3deda5f722770841094b5f777a8bdcead7eaac08bb70691bc0502d9dee38a05f"
+      "file": "security-permissions-matrix.fixed-posture.json",
+      "sha256": "192574b1908b94033c240b6d2dee553222a6c9d4514e03cd6e24ee1798644a0e"
     },
     {
       "file": "session-replay.json",
@@ -1172,8 +1172,8 @@
       "sha256": "2ea1a98a35eeb4fa3c19fa24bad4f745b3083814d6eee525e62acedf8a9d9497"
     },
     {
-      "file": "user-config-matrix.permission-only.json",
-      "sha256": "afa0bbe863e54acf8412fae9c51be8073340d2c11916f0e5feceb7451a3db4cf"
+      "file": "user-config-matrix.fixed-posture.json",
+      "sha256": "130e626ab7757f79bcc408940945e9ec172f53c081d8c021b673641e5842819f"
     },
     {
       "file": "user-config-symlink.posix.json",

@@ -47,35 +47,6 @@ pub const MAX_COMMIT_LENGTH: usize = 64;
 /// Maximum tag and branch pin length.
 pub const MAX_TAG_OR_BRANCH_LENGTH: usize = 128;
 
-/// Built-in sandbox profile identifiers accepted by user configuration.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum UserSandboxProfileId {
-    /// Read-only inspection profile.
-    Inspect,
-    /// Read-only development profile with the built-in offline posture.
-    DevelopOffline,
-}
-
-impl UserSandboxProfileId {
-    /// Return the external configuration spelling.
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Inspect => "inspect",
-            Self::DevelopOffline => "develop-offline",
-        }
-    }
-}
-
-/// User-supplied sandbox selection. It selects only built-in host profiles;
-/// it cannot grant capabilities or choose an execution backend: ADR 0043
-/// slice (c) deleted the enforcing backend, so the permission-only backend
-/// is the only executing path and per-backend selection no longer exists.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct UserSandboxConfig {
-    /// Built-in profile selection.
-    pub profile: UserSandboxProfileId,
-}
-
 /// User-supplied Godot edition hint. It is only a hint and is not engine
 /// discovery or semantic edition selection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -260,8 +231,6 @@ pub struct ModuleApproval {
 /// deterministic defaults.
 #[derive(Clone, PartialEq, Eq)]
 pub struct UserConfig {
-    /// Sandbox selection.
-    pub sandbox: UserSandboxConfig,
     /// Generic Godot envelope.
     pub godot: UserGodotConfig,
     /// Quality provider selection.
@@ -279,7 +248,6 @@ impl fmt::Debug for UserConfig {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
             .debug_struct("UserConfig")
-            .field("sandbox", &self.sandbox)
             .field("godot", &self.godot)
             .field("quality", &self.quality)
             .field("reference_count", &self.references.len())
@@ -298,9 +266,6 @@ impl fmt::Debug for UserConfig {
 impl Default for UserConfig {
     fn default() -> Self {
         Self {
-            sandbox: UserSandboxConfig {
-                profile: UserSandboxProfileId::Inspect,
-            },
             godot: UserGodotConfig {
                 active_installation: None,
                 installations: BTreeMap::new(),
@@ -566,12 +531,13 @@ pub fn read_configuration_diagnostics(
         Err(_) => ConfigurationFileState::Unreadable,
     };
     // The diagnostics projection is a FROZEN differential contract: the pinned
-    // oracle records exactly these four sections (corpus `user-config-matrix`,
-    // parity required), so a section added to the product after the freeze is
-    // parsed and honored but must not appear here. Surfacing it would be a
-    // reviewed oracle amendment, not a code change.
+    // oracle records the sections that existed at the freeze (parity required),
+    // so a section added to the product after the freeze is parsed and honored
+    // but must not appear here — and a section the product DELETED must stop
+    // appearing, because a presence list naming a section no configuration can
+    // carry would report a surface that does not exist. Both moves are reviewed
+    // oracle amendments (`user-config-matrix.fixed-posture`), not code changes.
     let mut sections = [
-        ConfigurationSectionPresence { name: "sandbox", present: false },
         ConfigurationSectionPresence { name: "godot", present: false },
         ConfigurationSectionPresence { name: "quality", present: false },
         ConfigurationSectionPresence { name: "references", present: false },
@@ -609,7 +575,6 @@ pub fn parse_user_config(value: &Value) -> Result<UserConfig, ConfigError> {
     if first_unknown(
         root,
         &[
-            "sandbox",
             "godot",
             "quality",
             "references",
@@ -625,10 +590,6 @@ pub fn parse_user_config(value: &Value) -> Result<UserConfig, ConfigError> {
         ));
     }
     Ok(UserConfig {
-        sandbox: match root.get("sandbox") {
-            Some(value) => parse_sandbox(value)?,
-            None => UserConfig::default().sandbox,
-        },
         godot: match root.get("godot") {
             Some(value) => parse_godot(value)?,
             None => UserConfig::default().godot,
@@ -698,26 +659,6 @@ fn string_value<'a>(
             format!("{subject} must be a string."),
         )
     })
-}
-
-fn parse_sandbox(value: &Value) -> Result<UserSandboxConfig, ConfigError> {
-    let object = object(value, "Siralos configuration section \"sandbox\"")?;
-    reject_unknown(object, &["profile"], "Siralos sandbox configuration")?;
-    let profile = match object.get("profile") {
-        None => UserSandboxProfileId::Inspect,
-        Some(value) => match string_value(value, "sandbox.profile")? {
-            "inspect" => UserSandboxProfileId::Inspect,
-            "develop-offline" => UserSandboxProfileId::DevelopOffline,
-            _other => {
-                return Err(ConfigError::new(
-                    ConfigErrorCategory::InvalidValue,
-                    "Unknown sandbox profile; expected inspect or develop-offline."
-                        .to_owned(),
-                ));
-            }
-        },
-    };
-    Ok(UserSandboxConfig { profile })
 }
 
 fn parse_quality(value: &Value) -> Result<UserQualityConfig, ConfigError> {
@@ -1326,9 +1267,9 @@ fn normalize_repository_origin(input: &str) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        MAX_CONFIG_FILE_BYTES, UserRepositoryRef, UserSandboxProfileId,
-        default_user_config_path, is_absolute_path, load_user_config,
-        parse_user_config, reference_configuration_error,
+        MAX_CONFIG_FILE_BYTES, UserRepositoryRef, default_user_config_path,
+        is_absolute_path, load_user_config, parse_user_config,
+        reference_configuration_error,
     };
     use serde_json::json;
     use std::fs::{create_dir, remove_dir_all, remove_file, write};
@@ -1347,7 +1288,8 @@ mod tests {
     fn absent_configuration_is_default_and_does_not_create_a_file() {
         let path = temp_path("missing").join("config.json");
         let config = load_user_config(&path).expect("missing config defaults");
-        assert_eq!(config.sandbox.profile, UserSandboxProfileId::Inspect);
+        assert!(config.references.is_empty());
+        assert!(config.quality.review_provider.is_none());
         assert!(!path.exists());
         let _ = remove_dir_all(path.parent().expect("parent"));
     }
@@ -1361,7 +1303,6 @@ mod tests {
     #[test]
     fn parses_full_config_and_keeps_deterministic_maps() {
         let config = parse_user_config(&json!({
-            "sandbox": { "profile": "develop-offline" },
             "godot": {
                 "activeInstallation": "stable",
                 "discoverOnPath": false,
@@ -1380,10 +1321,6 @@ mod tests {
             }
         }))
         .expect("valid config");
-        assert_eq!(
-            config.sandbox.profile,
-            UserSandboxProfileId::DevelopOffline
-        );
         assert_eq!(config.godot.installations.len(), 1);
         assert_eq!(
             config.quality.review_provider.as_deref(),
@@ -1448,10 +1385,15 @@ mod tests {
     #[test]
     fn rejects_unknown_keys_at_each_structural_level() {
         assert!(parse_user_config(&json!({ "unknown": true })).is_err());
-        assert!(
-            parse_user_config(&json!({ "sandbox": { "secret": "x" } }))
-                .is_err()
-        );
+        // ADR 0045 deleted the sandbox selection: the whole section is now an
+        // unknown section, whether it names a profile, a backend, or a secret.
+        for retired in [
+            json!({ "sandbox": { "profile": "inspect" } }),
+            json!({ "sandbox": { "backend": "auto" } }),
+            json!({ "sandbox": { "secret": "x" } }),
+        ] {
+            assert!(parse_user_config(&retired).is_err());
+        }
         assert!(
             parse_user_config(&json!({ "godot": { "secret": true } }))
                 .is_err()
@@ -1469,20 +1411,7 @@ mod tests {
     }
 
     #[test]
-    fn rejects_invalid_enums_and_relative_installation_paths() {
-        assert!(
-            parse_user_config(
-                &json!({ "sandbox": { "profile": "full-access" } })
-            )
-            .is_err()
-        );
-        // Slice (c) deleted per-backend selection: the key is no longer part
-        // of the schema, so an old configuration naming a backend is refused
-        // as an unknown field rather than silently honoured.
-        assert!(
-            parse_user_config(&json!({ "sandbox": { "backend": "auto" } }))
-                .is_err()
-        );
+    fn rejects_invalid_installation_values_and_relative_paths() {
         assert!(parse_user_config(&json!({
             "godot": { "installations": { "stable": { "path": "godot.exe" } } }
         })).is_err());

@@ -136,6 +136,11 @@ never cleaned up).
 
 ## 5. `bash` profile mapping
 
+> **Status note (ADR 0045, 2026-11-28).** There is no profile to map `bash`
+> to: `process.execute` is Ask in the one compiled-in posture, approval is the
+> authority, and no backend confinement exists (ADR 0043 slice (c)). This
+> section is the record of the retired mapping, not today's contract.
+
 `bash` runs through the pinned SandboxBackend (core-owned port,
 adapter-only imports, normalization into `SandboxError` codes) under
 the `develop-offline` / `validation-offline` profiles: minimal

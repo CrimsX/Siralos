@@ -677,25 +677,19 @@ pub fn tool_abi_revision(tools: &[Value]) -> String {
 }
 
 /// The built-in configuration-surface section names, in order.
-pub const CONFIG_SCHEMA_SECTION_NAMES: [&str; 4] =
-    ["sandbox", "godot", "quality", "references"];
+///
+/// The sandbox section is absent because the execution posture is compiled in
+/// and no configuration can express it (ADR 0045): advertising a selectable
+/// profile section here would publish a key the parser refuses.
+pub const CONFIG_SCHEMA_SECTION_NAMES: [&str; 3] =
+    ["godot", "quality", "references"];
 
 /// The built-in configuration-surface summary document, mirroring the
-/// reference structure verbatim so the revision digest binds the same
-/// bytes.
+/// reference structure for the sections the product still accepts (ADR 0045
+/// removed the sandbox section), so the revision digest binds exactly the
+/// surface the parser exposes.
 pub fn config_schema_summary() -> Value {
     json!([
-        {
-            "name": "sandbox",
-            // ADR 0043 slice (c) deleted the enforcing backend, so there is
-            // no per-backend selection to advertise: the key list is the
-            // profile alone, and a configuration that names a backend is
-            // refused as an unknown field (see the adapters' config parser).
-            "description": "Session sandbox profile selection.",
-            "keys": [
-                { "name": "profile", "description": "Session sandbox profile.", "allowed": ["inspect", "develop-offline"], "shape": "string" }
-            ]
-        },
         {
             "name": "godot",
             "description": "Trusted user-level Godot installation configuration. Project files cannot select or broaden executables.",
@@ -856,7 +850,7 @@ mod tests {
     fn config_schema_summary_binds_its_sections() {
         assert_eq!(
             CONFIG_SCHEMA_SECTION_NAMES,
-            ["sandbox", "godot", "quality", "references"]
+            ["godot", "quality", "references"]
         );
         assert_eq!(config_schema_revision(), config_schema_revision());
     }

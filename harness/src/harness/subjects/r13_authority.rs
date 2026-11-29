@@ -53,40 +53,37 @@ pub(in crate::harness) fn validate_r13_authority_input(
     Ok(())
 }
 
-fn permission_decision_value(
-    decision: &siralos_core::security::PermissionDecision,
-) -> Value {
-    match decision {
-        siralos_core::security::PermissionDecision::Allow => {
-            json!({ "decision": "allow" })
-        }
-        siralos_core::security::PermissionDecision::Ask { reason } => {
-            json!({ "decision": "ask", "reason": reason })
-        }
-        siralos_core::security::PermissionDecision::Deny { reason } => {
-            json!({ "decision": "deny", "reason": reason })
-        }
-    }
-}
-
-fn r13_policy(profile_id: &str) -> siralos_core::security::CapabilityPolicy {
-    siralos_core::security::create_default_policy(profile_id)
-        .expect("fixture profiles are built-in")
-}
-
-fn r13_profile(profile_id: &str) -> siralos_core::security::SandboxProfile {
-    siralos_core::security::get_built_in_profile(profile_id)
-        .expect("fixture profiles are built-in")
-}
-
-/// The exact reference canonical command-digest serialization (source
-/// key order, JSON string escaping, plain numbers).
+/// One canonical command-descriptor serialization for the approval-binding
+/// case: source key order, JSON string escaping, plain numbers.
+///
+/// The descriptor carries no execution-profile field: ADR 0045 deleted the
+/// built-in presets, and the property this case pins is byte-bound digest
+/// identity — the same descriptor binds twice, a changed limit does not.
 fn command_digest_json(timeout_ms: u64) -> String {
     format!(
-        "{{\"runnerId\":\"node-script\",\"executable\":\"node@24.17.0 pinned\",\"executableVersion\":null,\"script\":\"tools/x.mjs\",\"fileHash\":\"{}\",\"repositoryScript\":null,\"arguments\":[\"--flag\"],\"workingDirectory\":\"src/tools\",\"profile\":\"validation-offline\",\"environmentPolicy\":\"minimal\",\"timeoutMs\":{timeout_ms},\"stdoutLimitBytes\":1000000,\"stderrLimitBytes\":1000000,\"stdinPolicy\":\"closed\",\"networkPolicy\":\"deny\"}}",
+        "{{\"runnerId\":\"node-script\",\"executable\":\"node@24.17.0 pinned\",\"executableVersion\":null,\"script\":\"tools/x.mjs\",\"fileHash\":\"{}\",\"repositoryScript\":null,\"arguments\":[\"--flag\"],\"workingDirectory\":\"src/tools\",\"environmentPolicy\":\"minimal\",\"timeoutMs\":{timeout_ms},\"stdoutLimitBytes\":1000000,\"stderrLimitBytes\":1000000,\"stdinPolicy\":\"closed\",\"networkPolicy\":\"deny\"}}",
         "a".repeat(64)
     )
 }
+
+/// The capability rows the fixed posture is pinned over.
+///
+/// `godot.inspect` stands for the denied `godot.*` family; every other row is
+/// named exactly. Deny-by-absence is therefore observed for each denied family
+/// rather than assumed.
+const POSTURE_CAPABILITIES: [&str; 11] = [
+    "workspace.read",
+    "workspace.write",
+    "process.execute",
+    "outside.request",
+    "outside.read",
+    "network.outbound",
+    "research.fetch",
+    "git.inspect",
+    "godot.inspect",
+    "reference.inspect",
+    "self.inspect",
+];
 
 pub(in crate::harness) fn security_permissions_record(
     input: &Value,
@@ -95,88 +92,61 @@ pub(in crate::harness) fn security_permissions_record(
     let mut records = Vec::new();
     for case in cases {
         let name = scenario_string(case, "name")?;
-        let develop = r13_policy("develop-offline");
-        let develop_profile = r13_profile("develop-offline");
-        let inspect = r13_policy("inspect");
-        let inspect_profile = r13_profile("inspect");
         let record = match name.as_str() {
-            "allow-no-constraint" => permission_decision_value(
-                &siralos_core::security::evaluate_permission(
-                    "workspace.read",
-                    &develop,
-                    &develop_profile,
-                ),
-            ),
-            "missing-rule-fails-closed" => {
-                let rebuilt: Vec<(&'static str, _)> =
-                    siralos_core::security::create_default_policy("inspect")
-                        .expect("built-in")
-                        .ordered_rules()
-                        .into_iter()
-                        .filter(|(capability, _)| {
-                            *capability != "self.inspect"
-                        })
-                        .collect();
-                let policy_without_self =
-                    siralos_core::security::CapabilityPolicy::from_entries(
-                        rebuilt,
+            "fixed-posture" => {
+                use siralos_core::tool::CapabilityId;
+                use siralos_core::tool::permission::{
+                    PermissionDecision, PermissionPolicy, PolicyRule,
+                    evaluate_permission,
+                };
+                // The product's own compiled-in table, read twice: base and
+                // scoped composition. The harness invents no rule, and each
+                // rule list is evaluated under its OWN policy so a scoped row
+                // is never reported as deny-by-absence.
+                let base =
+                    siralos_cli::interactive::execution_posture_rules(false);
+                let scoped =
+                    siralos_cli::interactive::execution_posture_rules(true);
+                let decisions = |rules: &[(String, &'static str)]| {
+                    let policy = PermissionPolicy::from_rules(
+                        rules.iter().map(|(capability, rule)| PolicyRule {
+                            capability: CapabilityId::parse(capability)
+                                .expect("compiled-in posture ids are valid"),
+                            rule: PermissionRule::parse(rule).expect(
+                                "compiled-in posture rules are canonical",
+                            ),
+                        }),
                     );
-                permission_decision_value(
-                    &siralos_core::security::evaluate_permission(
-                        "self.inspect",
-                        &policy_without_self,
-                        &inspect_profile,
-                    ),
-                )
-            }
-            "explicit-deny-research" => permission_decision_value(
-                &siralos_core::security::evaluate_permission(
-                    "research.fetch",
-                    &inspect,
-                    &inspect_profile,
-                ),
-            ),
-            "ask-rule-godot-diagnose" => permission_decision_value(
-                &siralos_core::security::evaluate_permission(
-                    "godot.diagnose",
-                    &develop,
-                    &develop_profile,
-                ),
-            ),
-            "process-profile-constraint" => permission_decision_value(
-                &siralos_core::security::evaluate_permission(
-                    "process.execute",
-                    &develop,
-                    &inspect_profile,
-                ),
-            ),
-            "workspace-write-constraint" => permission_decision_value(
-                &siralos_core::security::evaluate_permission(
-                    "workspace.write",
-                    &develop,
-                    &inspect_profile,
-                ),
-            ),
-            "network-universal-deny" => permission_decision_value(
-                &siralos_core::security::evaluate_permission(
-                    "network.outbound",
-                    &develop,
-                    &develop_profile,
-                ),
-            ),
-            "policy-table-snapshot" => {
-                let mut profiles = Vec::new();
-                for id in siralos_core::security::SANDBOX_PROFILE_IDS {
-                    let rules: Vec<Value> = r13_policy(id)
-                        .ordered_rules()
-                        .into_iter()
-                        .map(|(capability, rule)| {
-                            json!([capability, rule.as_str()])
+                    POSTURE_CAPABILITIES
+                        .iter()
+                        .map(|capability| {
+                            let parsed = CapabilityId::parse(capability)
+                                .expect("posture fixture ids are valid");
+                            match evaluate_permission(&parsed, &policy) {
+                                PermissionDecision::Allow => {
+                                    json!({ "capability": capability, "decision": "allow" })
+                                }
+                                PermissionDecision::Ask { reason } => json!({
+                                    "capability": capability,
+                                    "decision": "ask",
+                                    "reason": reason,
+                                }),
+                                PermissionDecision::Deny { reason } => json!({
+                                    "capability": capability,
+                                    "decision": "deny",
+                                    "reason": reason,
+                                }),
+                            }
                         })
-                        .collect();
-                    profiles.push(json!({ "id": id, "rules": rules }));
-                }
-                json!({ "profiles": profiles })
+                        .collect::<Vec<Value>>()
+                };
+                json!({
+                    "name": name,
+                    "baseRules": base,
+                    "scopedRules": scoped,
+                    "baseDecisions": decisions(&base),
+                    "scopedDecisions": decisions(&scoped),
+                })
             }
             "approval-digest-binding" => {
                 let base = siralos_core::identity::sha256_hex_str(

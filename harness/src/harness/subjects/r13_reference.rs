@@ -1,5 +1,9 @@
 //! R13 reference-identity and research-policy subject record builders.
 use crate::harness::*;
+use siralos_core::tool::CapabilityId;
+use siralos_core::tool::permission::{
+    PermissionDecision, PermissionPolicy, PolicyRule, evaluate_permission,
+};
 
 pub(in crate::harness) fn validate_r13_external_knowledge_input(
     subject: &str,
@@ -1188,36 +1192,25 @@ impl ResearchSourcePort for ClosureSource {
     }
 }
 
-fn r13_allow_policy() -> CapabilityPolicy {
+fn r13_allow_policy() -> PermissionPolicy {
     r13_policy_with_research(PermissionRule::Allow)
 }
 
-fn r13_ask_policy() -> CapabilityPolicy {
+fn r13_ask_policy() -> PermissionPolicy {
     r13_policy_with_research(PermissionRule::Ask)
 }
 
-fn r13_policy_with_research(rule: PermissionRule) -> CapabilityPolicy {
-    use PermissionRule::{Allow, Ask, Deny};
-    CapabilityPolicy::from_entries(vec![
-        ("workspace.read", Allow),
-        ("git.inspect", Allow),
-        ("godot.inspect", Allow),
-        ("godot.probe_project", Ask),
-        ("godot.api", Allow),
-        ("godot.diagnose", Ask),
-        ("godot.lsp", Ask),
-        ("godot.development", Allow),
-        ("reference.inspect", Allow),
-        ("research.fetch", rule),
-        ("self.inspect", Allow),
-        ("workspace.write", Deny),
-        ("process.execute", Deny),
-        ("network.outbound", Deny),
-    ])
-}
-
-fn r13_inspect_profile() -> SandboxProfile {
-    get_built_in_profile("inspect").expect("built-in inspect profile")
+/// One Host policy in which only research.fetch is decided.
+///
+/// The research gate reads exactly that capability, so a one-rule policy is a
+/// complete input for the subject; the wider vocabulary is exercised by the
+/// tool-loop and composition subjects, not here.
+fn r13_policy_with_research(rule: PermissionRule) -> PermissionPolicy {
+    PermissionPolicy::from_rules([PolicyRule {
+        capability: CapabilityId::parse("research.fetch")
+            .expect("research.fetch is a valid capability id"),
+        rule,
+    }])
 }
 
 fn r13_godot_fixture() -> GodotDocsFixture {
@@ -1313,7 +1306,7 @@ fn r13_request_with(
 }
 
 fn r13_service(
-    policy: CapabilityPolicy,
+    policy: PermissionPolicy,
     sources: Vec<std::sync::Arc<dyn ResearchSourcePort>>,
     current_task: std::sync::Arc<
         dyn Fn() -> Option<ResearchTaskBinding> + Send + Sync,
@@ -1323,11 +1316,24 @@ fn r13_service(
 ) -> ResearchService {
     ResearchService::new(ResearchServiceOptions {
         policy,
-        profile: r13_inspect_profile(),
         sources,
         current_task,
         bounds: bounds.unwrap_or_else(default_research_bounds),
         max_evidence_bytes,
+    })
+}
+
+fn r13_gate_spy(
+    calls: std::sync::Arc<AtomicUsize>,
+) -> std::sync::Arc<dyn ResearchSourcePort> {
+    std::sync::Arc::new(ClosureSource {
+        kind: ResearchSourceKind::GodotDocs,
+        id: "godot-docs-fake",
+        label: "Fake Godot docs",
+        calls,
+        fetch_impl: Box::new(|_, _, _| ResearchOutcome::Failed {
+            reason: "unreachable".to_owned(),
+        }),
     })
 }
 
@@ -1412,52 +1418,27 @@ pub(in crate::harness) fn research_policy_record(
             .expect("validated while loading the corpus");
         match name {
             "denied-by-default-gate-first" => {
-                let mut profiles: Vec<Value> = Vec::new();
-                for profile_id in siralos_core::security::SANDBOX_PROFILE_IDS {
-                    let calls = std::sync::Arc::new(AtomicUsize::new(0));
-                    let spy = std::sync::Arc::new(ClosureSource {
-                        kind: ResearchSourceKind::GodotDocs,
-                        id: "godot-docs-fake",
-                        label: "Fake Godot docs",
-                        calls: calls.clone(),
-                        fetch_impl: Box::new(|_, _, _| {
-                            ResearchOutcome::Failed {
-                                reason: "unreachable".to_owned(),
-                            }
-                        }),
-                    });
-                    let service = r13_service(
-                        create_default_policy(profile_id)
-                            .expect("built-in profile"),
-                        vec![spy],
-                        r13_fixed_task(),
-                        None,
-                        None,
-                    );
-                    let result = service.fetch(
-                        &r13_base_request(),
-                        &siralos_core::research::CancellationSignal::default(),
-                    );
-                    let (status, reason, _, _) = fetch_parts(&result);
-                    profiles.push(json!({
-                        "profileId": profile_id,
-                        "status": status,
-                        "reason": reason,
-                    }));
-                }
+                // The fixed execution posture denies research.fetch, and the
+                // gate refuses BEFORE any source port is invoked; ask is
+                // refused too because no research approval protocol exists.
+                let deny_calls = std::sync::Arc::new(AtomicUsize::new(0));
+                let deny_service = r13_service(
+                    r13_policy_with_research(PermissionRule::Deny),
+                    vec![r13_gate_spy(deny_calls.clone())],
+                    r13_fixed_task(),
+                    None,
+                    None,
+                );
+                let deny_result = deny_service.fetch(
+                    &r13_base_request(),
+                    &siralos_core::research::CancellationSignal::default(),
+                );
+                let (deny_status, deny_reason, _, _) =
+                    fetch_parts(&deny_result);
                 let ask_calls = std::sync::Arc::new(AtomicUsize::new(0));
-                let ask_source = std::sync::Arc::new(ClosureSource {
-                    kind: ResearchSourceKind::GodotDocs,
-                    id: "godot-docs-fake",
-                    label: "Fake Godot docs",
-                    calls: ask_calls.clone(),
-                    fetch_impl: Box::new(|_, _, _| ResearchOutcome::Failed {
-                        reason: "unreachable".to_owned(),
-                    }),
-                });
                 let ask_service = r13_service(
                     r13_ask_policy(),
-                    vec![ask_source],
+                    vec![r13_gate_spy(ask_calls.clone())],
                     r13_fixed_task(),
                     None,
                     None,
@@ -1468,30 +1449,28 @@ pub(in crate::harness) fn research_policy_record(
                 );
                 let (ask_status, ask_reason, _, _) = fetch_parts(&ask_result);
                 let evaluation = evaluate_permission(
-                    "research.fetch",
-                    &create_default_policy("inspect")
-                        .expect("built-in profile"),
-                    &r13_inspect_profile(),
+                    &CapabilityId::parse("research.fetch")
+                        .expect("research.fetch is a valid capability id"),
+                    &r13_policy_with_research(PermissionRule::Deny),
                 );
                 let evaluator_decision = match evaluation {
                     PermissionDecision::Allow => "allow",
                     PermissionDecision::Ask { .. } => "ask",
                     PermissionDecision::Deny { .. } => "deny",
                 };
-                let deny = &profiles[0];
                 cases.push(json!({
                     "name": name,
-                    "profiles": profiles,
                     "denyBranch": {
-                        "status": deny["status"],
-                        "reason": deny["reason"],
+                        "status": deny_status,
+                        "reason": deny_reason,
                     },
                     "askBranch": {
                         "status": ask_status,
                         "reason": ask_reason,
                     },
-                    "evaluatorDecisionForInspect": evaluator_decision,
-                    "gateSpyCalls": ask_calls.load(Ordering::SeqCst),
+                    "evaluatorDecisionForDenyPolicy": evaluator_decision,
+                    "denyGateSpyCalls": deny_calls.load(Ordering::SeqCst),
+                    "askGateSpyCalls": ask_calls.load(Ordering::SeqCst),
                 }));
             }
             "request-validation-bounds" => {

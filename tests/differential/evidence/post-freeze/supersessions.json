@@ -1,6 +1,6 @@
 {
-  "corpusVersion": 97,
-  "entriesSha256": "bb4c26e1b0ee0a4264cec08844fa59c6da68a460f97aa4b471a0bbaa425eb5df",
+  "corpusVersion": 98,
+  "entriesSha256": "aa71fd57f9835b3e8d588c948ea30cb540fb6296b1b9061d52d692b9911cf0d9",
   "schemaVersion": 1,
   "supersessions": [
     {
@@ -165,7 +165,7 @@
         "subject": "context-projection"
       },
       "scenarioId": "context-projection.estimate",
-      "supersededIn": 97
+      "supersededIn": 98
     },
     {
       "decision": "Post-freeze amendment: apply the inclusive hard threshold when choosing earlier turns, and skip one oversized turn instead of stopping the scan.",
@@ -355,7 +355,7 @@
         "subject": "context-projection"
       },
       "scenarioId": "context-projection.trim",
-      "supersededIn": 97
+      "supersededIn": 98
     },
     {
       "decision": "Post-freeze amendment: the corrected estimator exposes an oversized tool result and blocks the provider call under a tight working maximum.",
@@ -530,7 +530,392 @@
         "subject": "context-projection"
       },
       "scenarioId": "context-projection.pipeline",
-      "supersededIn": 97
+      "supersededIn": 98
+    },
+    {
+      "decision": "Post-freeze amendment: the doctor's published configuration surface loses the sandbox section ADR 0045 deleted, so the record's section list changes. The configSchemaRevision moves with it; the record pins the section names, not the digest. No frozen record is edited.",
+      "oracleRecordSha256": "90c58d3feb47254022555ebeb0d1522ee0608f4c5199fbc8dd7327f40870b04d",
+      "reason": "The capability doctor reports the configuration sections the parser accepts; the sandbox section is gone, so sectionNames shrinks to godot,quality,references and the stable summary digest changes.",
+      "record": {
+        "outcome": "COMPLETED",
+        "result": {
+          "cases": [
+            {
+              "clean": {
+                "counts": {
+                  "fail": 0,
+                  "pass": 1,
+                  "skip": 1,
+                  "total": 2,
+                  "warn": 0
+                },
+                "exit": 0
+              },
+              "failing": {
+                "counts": {
+                  "fail": 1,
+                  "pass": 1,
+                  "skip": 1,
+                  "total": 4,
+                  "warn": 1
+                },
+                "exit": 1
+              }
+            },
+            {
+              "all": [
+                "runtime",
+                "configuration",
+                "providers",
+                "sandbox",
+                "workspace",
+                "godot",
+                "project",
+                "references",
+                "research",
+                "capabilities",
+                "determinism",
+                "readiness"
+              ],
+              "emptyMeansAll": true,
+              "reordered": [
+                "runtime",
+                "godot"
+              ],
+              "unknownArea": "doctor_invocation"
+            },
+            {
+              "checks": [
+                {
+                  "id": "paths",
+                  "summary": "cannot read <path> under <path> and <path>"
+                },
+                {
+                  "id": "secrets",
+                  "summary": "found <secret> and <secret> and <secret>"
+                },
+                {
+                  "id": "clean-relative",
+                  "summary": "relative src<path>.ts stays intact; /doctor stays intact"
+                }
+              ],
+              "detailsDropped": true,
+              "errorCategories": [
+                {
+                  "area": "workspace",
+                  "count": 1,
+                  "status": "fail"
+                },
+                {
+                  "area": "workspace",
+                  "count": 1,
+                  "status": "warn"
+                }
+              ],
+              "secretsOnlyRelativeKept": true
+            },
+            {
+              "name": "@siralos",
+              "revision": "ff9bab0f2371a4cd0c461170a9f4d12a4fb70760df3e1bc0fc75619fcb0d785b",
+              "sensitiveToVersion": true,
+              "stableRepeat": true,
+              "toolAbi": "ced8cd985533e13d3f3312e5dc218d803e680989c6a0e88358ecb65e753a016e"
+            },
+            {
+              "sectionNames": [
+                "godot",
+                "quality",
+                "references"
+              ],
+              "stable": true
+            }
+          ]
+        },
+        "scenarioId": "capability-doctor-injected",
+        "subject": "capability-doctor"
+      },
+      "scenarioId": "capability-doctor-injected",
+      "supersededIn": 98
+    },
+    {
+      "decision": "Post-freeze amendment: the frozen profile sweep is replaced by the fixed-posture gate record — the deny policy's decision, both refusal branches, and zero source-port calls in either branch.",
+      "oracleRecordSha256": "9e31adc3e4c5bb4a767af4b6e9770c38272759f282e4f2f525c6da0329592b4d",
+      "reason": "ADR 0045 deleted the seven built-in sandbox profiles and the profile-constrained evaluator, so the gate-first case records the one compiled-in posture instead of a per-preset sweep.",
+      "record": {
+        "outcome": "COMPLETED",
+        "result": {
+          "cases": [
+            {
+              "askBranch": {
+                "reason": "research requires explicit network permission",
+                "status": "refused"
+              },
+              "askGateSpyCalls": 0,
+              "denyBranch": {
+                "reason": "network policy denies research",
+                "status": "refused"
+              },
+              "denyGateSpyCalls": 0,
+              "evaluatorDecisionForDenyPolicy": "deny",
+              "name": "denied-by-default-gate-first"
+            },
+            {
+              "name": "request-validation-bounds",
+              "normalizedMaxBytes": 10,
+              "results": [
+                {
+                  "reason": "invalid research request: A research request requires a non-empty query.",
+                  "status": "failed",
+                  "tag": "empty-query"
+                },
+                {
+                  "reason": "invalid research request: The research query exceeds the limit of 512 bytes.",
+                  "status": "failed",
+                  "tag": "oversized-query"
+                },
+                {
+                  "reason": "invalid research request: The research path must be relative with forward slashes.",
+                  "status": "failed",
+                  "tag": "absolute-path"
+                },
+                {
+                  "reason": "invalid research request: The research path must be relative with forward slashes.",
+                  "status": "failed",
+                  "tag": "backslash-path"
+                },
+                {
+                  "reason": "invalid research request: The research path must be relative with forward slashes.",
+                  "status": "failed",
+                  "tag": "nul-path"
+                },
+                {
+                  "reason": "invalid research request: The research path must not contain \"..\" or \".\" segments.",
+                  "status": "failed",
+                  "tag": "dot-path"
+                },
+                {
+                  "reason": "invalid research request: The research path must not contain \"..\" or \".\" segments.",
+                  "status": "failed",
+                  "tag": "dotdot-path"
+                },
+                {
+                  "reason": "invalid research request: The research path must not contain \"..\" or \".\" segments.",
+                  "status": "failed",
+                  "tag": "dotdot-segment"
+                },
+                {
+                  "reason": "invalid research request: The research path exceeds the limit of 1024 characters.",
+                  "status": "failed",
+                  "tag": "oversized-path"
+                },
+                {
+                  "reason": "invalid research request: The research ref exceeds the limit of 256 characters.",
+                  "status": "failed",
+                  "tag": "oversized-ref"
+                },
+                {
+                  "reason": "invalid research request: The research version \"four\" is malformed; versions look like 4.3 or 4.3-stable.",
+                  "status": "failed",
+                  "tag": "malformed-version"
+                },
+                {
+                  "reason": "invalid research request: The research maxBytes must be a positive number or null.",
+                  "status": "failed",
+                  "tag": "zero-max-bytes"
+                },
+                {
+                  "reason": "invalid research request: The research maxBytes must be a positive number or null.",
+                  "status": "failed",
+                  "tag": "negative-max-bytes"
+                },
+                {
+                  "reason": "invalid research request: The research maxBytes must be a positive number or null.",
+                  "status": "failed",
+                  "tag": "string-max-bytes"
+                }
+              ],
+              "validationSpyCalls": 0
+            },
+            {
+              "byIdDocumentSourceId": "godot-docs-fake",
+              "byIdStatus": "document",
+              "byLabelDocumentSourceId": "godot-docs-fake",
+              "byLabelStatus": "document",
+              "name": "source-matching-and-refusal",
+              "unconfiguredReason": "Unknown research source repository:nope; it is not configured.",
+              "unconfiguredStatus": "refused"
+            },
+            {
+              "blankTaskIdStatus": "refused",
+              "evidenceRevision": 1,
+              "evidenceTaskId": "task-1",
+              "name": "task-binding-required-fail-closed",
+              "noneTaskReason": "Research requires an active task with a valid TaskContract revision; no task-bound request was started.",
+              "noneTaskStatus": "refused",
+              "zeroRevisionStatus": "refused"
+            },
+            {
+              "name": "stale-result-discarded",
+              "reason": "The active task or TaskContract revision changed while research was in flight; the result was discarded before evidence retention.",
+              "retainedEvidenceCount": 0,
+              "status": "stale"
+            },
+            {
+              "abortedPreFetchReason": "Research request cancelled.",
+              "abortedPreFetchStatus": "cancelled",
+              "abortedSpyCalls": 0,
+              "activeRequestsAfter": 0,
+              "cancelledReason": "Research request cancelled.",
+              "cancelledStatus": "cancelled",
+              "name": "timeout-cancelled-precedence",
+              "timeoutReason": "Research request timed out after 1234ms.",
+              "timeoutStatus": "timeout"
+            },
+            {
+              "classification": [
+                {
+                  "contentType": "text/markdown",
+                  "tag": "text/markdown"
+                },
+                {
+                  "contentType": "text/html",
+                  "tag": "text/html; charset=utf-8"
+                },
+                {
+                  "contentType": "text/plain",
+                  "tag": "TEXT/PLAIN"
+                },
+                {
+                  "contentType": null,
+                  "tag": "application/pdf"
+                },
+                {
+                  "contentType": null,
+                  "tag": "null"
+                }
+              ],
+              "digestCheck": {
+                "contentDigestMatchesFinalContent": true,
+                "sectionCount": 1,
+                "truncated": true,
+                "truncationReason": "the document exceeds the byte limit; the section text was truncated"
+              },
+              "headingBound": {
+                "headingByteLength": 12,
+                "reason": "heading exceeds the byte limit; the heading is truncated",
+                "truncated": true
+              },
+              "idDeterministic": true,
+              "idFormatOk": true,
+              "idSample": "rd_0d270c3f3fe3fd4fd37236b2",
+              "jsonCases": [
+                {
+                  "tag": "body",
+                  "text": "hello world"
+                },
+                {
+                  "tag": "description",
+                  "text": "desc-text"
+                },
+                {
+                  "byteLength": 26,
+                  "multiline": true,
+                  "tag": "object-no-body"
+                },
+                {
+                  "tag": "invalid",
+                  "text": "<not-json>"
+                }
+              ],
+              "name": "normalization-bounds-disclosure",
+              "plainOverflow": {
+                "byteLength": 20,
+                "endsWithMarker": true,
+                "reason": "the text exceeds the byte limit; it is truncated",
+                "truncated": true
+              },
+              "sectionLimit": {
+                "count": 2,
+                "lastEndsWithMarker": true,
+                "reason": "document exceeds the section limit; the last section is truncated",
+                "truncated": true
+              }
+            },
+            {
+              "branchPin": {
+                "fallback": false,
+                "fallbackReason": null,
+                "requestedRef": "main",
+                "resolvedRevision": null,
+                "resource": "files:main:README",
+                "usedVersion": null
+              },
+              "commitPin": {
+                "fallback": false,
+                "fallbackReason": null,
+                "requestedRef": "a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0",
+                "resolvedRevision": "a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0",
+                "resource": "files:a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0:README",
+                "usedVersion": null
+              },
+              "direct": {
+                "fallback": false,
+                "fallbackReason": null,
+                "requestedRef": null,
+                "resolvedRevision": null,
+                "resource": "docs:4.3:first-person",
+                "usedVersion": "4.3"
+              },
+              "directFetchedAtMatchesClock": true,
+              "fallbackCase": {
+                "fallback": true,
+                "fallbackReason": "version 4.4 is not published; serving 4.3",
+                "requestedRef": null,
+                "resolvedRevision": null,
+                "resource": "docs:4.3:first-person",
+                "usedVersion": "4.3"
+              },
+              "name": "provenance-fallback-semantics",
+              "unknownTopicReason": "not found",
+              "unknownTopicStatus": "failed"
+            },
+            {
+              "excerptByteLengths": [
+                30,
+                30
+              ],
+              "idsSeen": [
+                "ev-research-1",
+                "ev-research-2",
+                "ev-research-3",
+                "ev-research-4"
+              ],
+              "name": "evidence-ring-retention",
+              "retainedIds": [
+                "ev-research-3",
+                "ev-research-4"
+              ],
+              "sequenceOrdering": true,
+              "snapshotDetached": true,
+              "truncatedFlags": [
+                false,
+                false
+              ]
+            },
+            {
+              "boundedTruncated": true,
+              "boundedView": "Source: Fake Godot docs\nRequest:\n… [truncated]",
+              "defaultMaxBytes": 2048,
+              "name": "evidence-view-rendering",
+              "view": "Source: Fake Godot docs\nRequest: req_f031677a3cc9b7f6a70c7b43\nFetched: 2023-11-14T22:13:20.000Z\nRevision: unknown\nVersion: 4.3\nExcerpt: Install Godot 4.3 to follow along.\n\nAppendix notes.\nEvidence: ev-research-1"
+            }
+          ]
+        },
+        "scenarioId": "research-policy-set",
+        "subject": "research-policy"
+      },
+      "scenarioId": "research-policy-set",
+      "supersededIn": 98
     }
   ]
 }

@@ -2314,7 +2314,7 @@ fn config_is_composed_before_rendering_without_granting_extra_authority() {
     let config_path = root.join("config.json");
     write(
         &config_path,
-        br#"{"sandbox":{"profile":"develop-offline"},"quality":{"reviewProvider":"deterministic-fake"}}"#,
+        br#"{"quality":{"reviewProvider":"deterministic-fake"}}"#,
     )
     .expect("config");
     let output = run("hello\n/tools\n/exit\n", &root, Some(&config_path));

@@ -163,6 +163,14 @@ concrete functionality cannot fit these meanings.
 
 ## 6. Profile
 
+> **Status note (ADR 0045, 2026-11-28).** Profiles are not a feature any more:
+> the execution posture is compiled in, and the sandbox profile selection and
+> its built-in presets are deleted. This section survives only as history. The
+> workspace profile document is a composition input until the provider-route and
+> context/skills re-homing slices name their own decisions; it is never an
+> authority selector. Read "Profile" here as the historical composition unit,
+> not as today's contract.
+
 A **Profile** is a named declarative AI working configuration.
 
 A Profile may eventually select/configure: Provider, Model, Context
@@ -190,6 +198,14 @@ mandatory merely because Profiles exist.
 
 ## 8. Portable profile configuration
 
+> **Status note (ADR 0045, 2026-11-28).** The portable shape below still
+> describes `siralos.toml` and `siralos.lock`, but "profile" no longer names a
+> posture selector: no execution authority can be granted or broadened there. A
+> declared profile may only narrow the Host's fixed rules toward deny, and a
+> widening request refuses the whole profile. The section is superseded where it
+> presumes a Profile is the composition unit; the later slices decide what
+> replaces the remaining profile fields.
+
 Freeze the intended portable configuration shape:
 
 | Artifact       | Meaning                                        |
@@ -202,6 +218,11 @@ Freeze the intended portable configuration shape:
 is deliberately exported.
 
 ## 9. Profile portability
+
+> **Status note (ADR 0045, 2026-11-28).** Portability now attaches to
+> composition inputs only — provider route, context policy, skills, modules —
+> never to authority. "Requested Permissions" is removed from the portable set;
+> no file can request, select, or broaden an execution rule.
 
 Portability is a first-class design requirement:
 
@@ -299,6 +320,10 @@ Exact naming may change. The permanent rule:
 > never claims stronger reproducibility than the provider permits.
 
 ## 14. Profile stability during a Run
+
+> **Status note (ADR 0045, 2026-11-28).** The stability rule survives for the
+> composition inputs; the execution posture itself is now a constant of the
+> binary, so nothing mid-Run can change it and no transition can select another.
 
 A Run uses one resolved/effective Profile identity. Provider, model,
 tool, and context composition must not silently change mid-Run. Changes

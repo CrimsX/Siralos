@@ -116,7 +116,6 @@ fn setup_user_config_case(
 fn user_config_content(mode: &str) -> Option<String> {
     let content = match mode {
         "full" => json!({
-            "sandbox": { "profile": "develop-offline" },
             "godot": {
                 "activeInstallation": "stable",
                 "discoverOnPath": false,
@@ -131,11 +130,13 @@ fn user_config_content(mode: &str) -> Option<String> {
             }
         }).to_string(),
         "unknown-top" => json!({ "permissions": {} }).to_string(),
-        "unknown-nested" => json!({ "sandbox": { "credential": "secret" } }).to_string(),
-        "invalid-profile" => json!({ "sandbox": { "profile": "full-access" } }).to_string(),
-        // ADR 0043 slice (c): the schema has no backend branch, so the
-        // retired selection key is refused as an unknown nested field.
-        "invalid-backend" => json!({ "sandbox": { "backend": "auto" } }).to_string(),
+        // ADR 0045 deleted the whole sandbox section, so a configuration that
+        // still carries it is refused as an unknown top-level section — the
+        // same refusal as any other section the schema does not name.
+        "unknown-sandbox" => {
+            json!({ "sandbox": { "profile": "inspect" } }).to_string()
+        }
+        "unknown-nested" => json!({ "godot": { "credential": "secret" } }).to_string(),
         "invalid-edition" => json!({
             "godot": { "installations": { "stable": { "path": "/opt/godot", "editionHint": "mono" } } }
         }).to_string(),
@@ -203,9 +204,6 @@ fn user_config_value(config: &siralos_adapters::config::UserConfig) -> Value {
         })
         .collect::<Map<String, Value>>();
     json!({
-        "sandbox": {
-            "profile": config.sandbox.profile.as_str(),
-        },
         "godot": {
             "activeInstallation": config.godot.active_installation,
             "installations": installations,
@@ -929,12 +927,11 @@ pub(in crate::harness) fn validate_user_config_input(
             "user-config cases must contain 1-64 entries",
         ));
     }
-    const MODES: [&str; 18] = [
+    const MODES: [&str; 17] = [
         "full",
         "unknown-top",
+        "unknown-sandbox",
         "unknown-nested",
-        "invalid-profile",
-        "invalid-backend",
         "invalid-edition",
         "installations-bound",
         "references-bound",

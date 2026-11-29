@@ -50,6 +50,12 @@ Four facts constrain the remaining binding:
 
 ### 1. Schema version 3 is additive to version 2
 
+> **Status note (ADR 0045, 2026-11-28).** `profileDigest` binds the approved
+> workspace profile document as a composition input. It is **not** a posture
+> selector: no lock field, and no lock writer, can express or select an
+> execution rule, and the execution posture is compiled in. Read this section
+> with that correction; the schema itself is unchanged.
+
 The v3 payload is the v2 payload (profileDigest, modules, declared builds)
 plus four Host fields, bound **inside** the one lock digest:
 

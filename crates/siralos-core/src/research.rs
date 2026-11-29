@@ -14,8 +14,9 @@
 
 use crate::identity::{CanonicalValue, compute_artifact_digest_hex};
 use crate::identity::{canonicalize_json, sha256_hex_str};
-use crate::security::{
-    CapabilityPolicy, PermissionDecision, SandboxProfile, evaluate_permission,
+use crate::tool::capability::CapabilityId;
+use crate::tool::permission::{
+    PermissionDecision, PermissionPolicy, evaluate_permission,
 };
 use serde_json::json;
 use std::cell::RefCell;
@@ -926,15 +927,22 @@ impl ResearchEvidenceStore {
 // Service.
 // ---------------------------------------------------------------------------
 
+/// The one capability id the research gate evaluates.
+///
+/// The identifier is a compile-time literal in the same grammar
+/// [`CapabilityId`] validates; a caller cannot widen it.
+fn research_capability() -> CapabilityId {
+    CapabilityId::parse("research.fetch")
+        .expect("research.fetch is a valid capability id")
+}
+
 /// DEFAULT_RESEARCH_VIEW_MAX_BYTES.
 pub const DEFAULT_RESEARCH_VIEW_MAX_BYTES: usize = 2 * 1024;
 
 /// ResearchServiceOptions.
 pub struct ResearchServiceOptions {
-    /// Capability policy input.
-    pub policy: CapabilityPolicy,
-    /// Sandbox profile input.
-    pub profile: SandboxProfile,
+    /// Host capability policy input.
+    pub policy: PermissionPolicy,
     /// Configured source ports.
     pub sources: Vec<Arc<dyn ResearchSourcePort>>,
     /// Current active task identity; `None` means research must fail closed.
@@ -949,8 +957,7 @@ pub struct ResearchServiceOptions {
 /// The application-owned research coordinator — the single gate for
 /// research fetches.
 pub struct ResearchService {
-    policy: CapabilityPolicy,
-    profile: SandboxProfile,
+    policy: PermissionPolicy,
     sources: Vec<Arc<dyn ResearchSourcePort>>,
     current_task: Arc<dyn Fn() -> Option<ResearchTaskBinding> + Send + Sync>,
     bounds: ResearchBounds,
@@ -976,7 +983,6 @@ impl ResearchService {
             .clamp(0, default_budget);
         Self {
             policy: options.policy,
-            profile: options.profile,
             sources: options.sources,
             current_task: options.current_task,
             bounds,
@@ -1019,9 +1025,11 @@ impl ResearchService {
         signal: &CancellationSignal,
     ) -> ResearchFetchResult {
         // 1. Policy gate FIRST — the source port is never invoked when the
-        //    gate does not allow (effect-test contract).
+        //    gate does not allow (effect-test contract). The fixed execution
+        //    posture denies `research.fetch` because no approval protocol for
+        //    research exists (ADR 0045); `ask` is refused for the same reason.
         let permission =
-            evaluate_permission("research.fetch", &self.policy, &self.profile);
+            evaluate_permission(&research_capability(), &self.policy);
         if permission != PermissionDecision::Allow {
             return ResearchFetchResult::Refused {
                 reason: match permission {

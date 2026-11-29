@@ -1,5 +1,5 @@
 {
-  "id": "user-config-matrix.permission-only",
+  "id": "user-config-matrix.fixed-posture",
   "subject": "user-config",
   "platforms": ["*"],
   "parity": "required",
@@ -9,9 +9,8 @@
       { "name": "missing-defaults", "mode": "missing" },
       { "name": "full-valid", "mode": "full" },
       { "name": "unknown-top-level", "mode": "unknown-top" },
+      { "name": "unknown-sandbox-section", "mode": "unknown-sandbox" },
       { "name": "unknown-nested", "mode": "unknown-nested" },
-      { "name": "invalid-profile", "mode": "invalid-profile" },
-      { "name": "removed-backend-key", "mode": "invalid-backend" },
       { "name": "invalid-edition", "mode": "invalid-edition" },
       { "name": "installation-count-bound", "mode": "installations-bound" },
       { "name": "reference-count-bound", "mode": "references-bound" },

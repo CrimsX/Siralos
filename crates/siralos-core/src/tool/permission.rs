@@ -1,8 +1,9 @@
 //! Domain-neutral Tool-loop permission evaluation.
 //!
-//! The TypeScript reference evaluates `CapabilityPolicy` rules through
-//! `evaluatePermission` and may add profile constraints for concrete
-//! capabilities. The R7.2 slice owns only the generic decision layer:
+//! The archived TypeScript reference evaluated capability rules through a
+//! profile-constrained policy object and added preset constraints for concrete
+//! capabilities. That object graph is deleted (ADR 0045). The R7.2 slice owns
+//! only the generic decision layer:
 //! a Host-supplied rule per opaque [`CapabilityId`] and the exact
 //! allow/ask/deny decision reasons. It ports no TypeScript
 //! policy/profile object graph and creates no second authority system;

@@ -148,7 +148,7 @@ const USER_CONFIG_ERROR_CATEGORIES = new Set([
   "UNKNOWN_REVIEW_PROVIDER",
 ]);
 
-function validateUserConfigDiagnostics(diagnostics, label) {
+function validateUserConfigDiagnostics(diagnostics, label, { historical = false } = {}) {
   assertExactKeys(
     diagnostics,
     [
@@ -162,10 +162,15 @@ function validateUserConfigDiagnostics(diagnostics, label) {
     ],
     label,
   );
+  // ADR 0045 deleted the sandbox section, so the live presence list names the
+  // three sections the parser still accepts; the frozen oracle recorded four.
+  const sectionNames = historical
+    ? ["sandbox", "godot", "quality", "references"]
+    : ["godot", "quality", "references"];
   if (
     typeof diagnostics.loaded !== "boolean" ||
     !Array.isArray(diagnostics.sections) ||
-    diagnostics.sections.length !== 4 ||
+    diagnostics.sections.length !== sectionNames.length ||
     !Array.isArray(diagnostics.unknownFields) ||
     !Array.isArray(diagnostics.validationErrors) ||
     !Array.isArray(diagnostics.credentialRefs) ||
@@ -174,10 +179,9 @@ function validateUserConfigDiagnostics(diagnostics, label) {
   ) {
     throw new Error(`${label} has invalid fields`);
   }
-  const names = ["sandbox", "godot", "quality", "references"];
   for (const [index, section] of diagnostics.sections.entries()) {
     assertExactKeys(section, ["name", "present"], `${label}.sections[${index}]`);
-    if (section.name !== names[index] || typeof section.present !== "boolean") {
+    if (section.name !== sectionNames[index] || typeof section.present !== "boolean") {
       throw new Error(`${label}.sections order or value is invalid`);
     }
   }
@@ -196,27 +200,30 @@ function validateUserConfigDiagnostics(diagnostics, label) {
 /**
  * Validate one resolved user configuration in its declared shape.
  *
- * ADR 0043 slice (c) deleted the execution-backend selection, so the live shape
- * carries `profile` only and the retired `backend` key is refused as an
- * unknown field (the corpus pins that refusal). The frozen TypeScript oracle is
- * immutable historical evidence and still records the retired key, so
- * oracle-side validation passes `historical: true` to admit exactly the
- * historical shape. Both shapes are asserted exactly: a candidate record that
- * reintroduced `backend` is malformed, and a frozen record that dropped it
- * could not have come from the oracle it is bound to.
+ * ADR 0045 deleted the whole sandbox selection, so the live shape carries no
+ * `sandbox` member at all and a configuration that names it is refused as an
+ * unknown section (the corpus pins that refusal). The frozen TypeScript oracle
+ * is immutable historical evidence and still records the selection — with the
+ * `backend` key ADR 0043 slice (c) had already removed — so oracle-side
+ * validation passes `historical: true` to admit exactly the historical shape.
+ * Both shapes are asserted exactly: a candidate record that reintroduced the
+ * section is malformed, and a frozen record that dropped it could not have come
+ * from the oracle it is bound to.
  */
 function validateUserConfigValue(config, label, { historical = false } = {}) {
-  assertExactKeys(config, ["sandbox", "godot", "quality", "references"], label);
   assertExactKeys(
-    config.sandbox,
-    historical ? ["backend", "profile"] : ["profile"],
-    `${label}.sandbox`,
+    config,
+    historical ? ["sandbox", "godot", "quality", "references"] : ["godot", "quality", "references"],
+    label,
   );
-  if (!["inspect", "develop-offline"].includes(config.sandbox.profile)) {
-    throw new Error(`${label}.sandbox is invalid`);
-  }
-  if (historical && !["auto", "anthropic-runtime"].includes(config.sandbox.backend)) {
-    throw new Error(`${label}.sandbox is invalid`);
+  if (historical) {
+    assertExactKeys(config.sandbox, ["backend", "profile"], `${label}.sandbox`);
+    if (!["inspect", "develop-offline"].includes(config.sandbox.profile)) {
+      throw new Error(`${label}.sandbox is invalid`);
+    }
+    if (!["auto", "anthropic-runtime"].includes(config.sandbox.backend)) {
+      throw new Error(`${label}.sandbox is invalid`);
+    }
   }
   assertExactKeys(
     config.godot,
@@ -318,7 +325,7 @@ function validateUserConfigResult(record, label, options = {}) {
     } else {
       throw new Error(`${caseLabel}.status is invalid`);
     }
-    validateUserConfigDiagnostics(entry.diagnostics, `${caseLabel}.diagnostics`);
+    validateUserConfigDiagnostics(entry.diagnostics, `${caseLabel}.diagnostics`, options);
   }
 }
 

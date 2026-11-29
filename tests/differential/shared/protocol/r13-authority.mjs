@@ -19,7 +19,10 @@ const R13_CAPABILITY_IDS = new Set([
   "research.fetch",
   "self.inspect",
 ]);
-const R13_PROFILE_IDS = new Set([
+// Historical-evidence vocabulary only: ADR 0045 deleted the built-in sandbox
+// profiles, and this set exists solely so the frozen oracle's retired
+// policy-table record still parses. Candidate output never carries it.
+const R13_HISTORICAL_PROFILE_IDS = new Set([
   "inspect",
   "develop-offline",
   "validation-offline",
@@ -48,16 +51,25 @@ function r13IsSha256(value) {
   return typeof value === "string" && LOWER_SHA256.test(value);
 }
 
-function validateSecurityPermissionsResultCase(entry, label) {
+function validateSecurityPermissionsResultCase(entry, label, { historical = false } = {}) {
   if (Object.hasOwn(entry, "profiles")) {
+    // The frozen oracle pinned the built-in preset table; ADR 0045 deleted it,
+    // so only historical evidence may carry that shape and a candidate that
+    // re-emitted it would fail here.
+    if (!historical) {
+      throw new Error(`${label}.profiles is not part of the fixed posture`);
+    }
     assertExactKeys(entry, ["profiles"], label);
-    if (!Array.isArray(entry.profiles) || entry.profiles.length !== R13_PROFILE_IDS.size) {
+    if (
+      !Array.isArray(entry.profiles) ||
+      entry.profiles.length !== R13_HISTORICAL_PROFILE_IDS.size
+    ) {
       throw new Error(`${label}.profiles must cover every built-in profile`);
     }
     for (const [index, profile] of entry.profiles.entries()) {
       const profileLabel = `${label}.profiles[${index}]`;
       assertExactKeys(profile, ["id", "rules"], profileLabel);
-      if (!R13_PROFILE_IDS.has(profile.id)) {
+      if (!R13_HISTORICAL_PROFILE_IDS.has(profile.id)) {
         throw new Error(`${profileLabel}.id is invalid`);
       }
       if (!Array.isArray(profile.rules) || profile.rules.length !== R13_CAPABILITY_IDS.size) {
@@ -71,6 +83,56 @@ function validateSecurityPermissionsResultCase(entry, label) {
           !R13_PERMISSION_RULES.has(pair[1])
         ) {
           throw new Error(`${profileLabel}.rules entries are invalid`);
+        }
+      }
+    }
+    return;
+  }
+  if (Object.hasOwn(entry, "baseRules")) {
+    // The fixed posture: the product's compiled-in table plus the evaluator's
+    // decision for every posture row, including deny-by-absence.
+    assertExactKeys(
+      entry,
+      ["baseDecisions", "baseRules", "name", "scopedDecisions", "scopedRules"],
+      label,
+    );
+    for (const rules of [entry.baseRules, entry.scopedRules]) {
+      if (!Array.isArray(rules) || rules.length === 0 || rules.length > 16) {
+        throw new Error(`${label} posture rule lists must be bounded arrays`);
+      }
+      for (const pair of rules) {
+        if (
+          !Array.isArray(pair) ||
+          pair.length !== 2 ||
+          typeof pair[0] !== "string" ||
+          pair[0].length === 0 ||
+          !R13_PERMISSION_RULES.has(pair[1])
+        ) {
+          throw new Error(`${label} posture rule entries are invalid`);
+        }
+      }
+    }
+    for (const decisions of [entry.baseDecisions, entry.scopedDecisions]) {
+      if (!Array.isArray(decisions) || decisions.length === 0 || decisions.length > 16) {
+        throw new Error(`${label} decision lists must be bounded arrays`);
+      }
+      for (const decision of decisions) {
+        if (
+          typeof decision.capability !== "string" ||
+          !R13_PERMISSION_RULES.has(decision.decision)
+        ) {
+          throw new Error(`${label} decision entries are invalid`);
+        }
+        const keys =
+          decision.decision === "allow"
+            ? ["capability", "decision"]
+            : ["capability", "decision", "reason"];
+        assertExactKeys(decision, keys, `${label} decision`);
+        if (
+          decision.decision !== "allow" &&
+          (typeof decision.reason !== "string" || decision.reason.length === 0)
+        ) {
+          throw new Error(`${label} decision reason is invalid`);
         }
       }
     }
@@ -96,6 +158,9 @@ function validateSecurityPermissionsResultCase(entry, label) {
       throw new Error(`${label}.protected must be a bounded boolean array`);
     }
     return;
+  }
+  if (!historical) {
+    throw new Error(`${label} is not a fixed-posture security-permissions case`);
   }
   const decisionKeys = entry.decision === "allow" ? ["decision"] : ["decision", "reason"];
   assertExactKeys(entry, decisionKeys, label);
@@ -163,7 +228,7 @@ function validateCommandCatalogResultCase(entry, label) {
   }
 }
 
-function validateCapabilityDoctorResultCase(entry, label) {
+function validateCapabilityDoctorResultCase(entry, label, options = {}) {
   if (Object.hasOwn(entry, "failing")) {
     assertExactKeys(entry, ["clean", "failing"], label);
     for (const side of [entry.failing, entry.clean]) {
@@ -227,9 +292,14 @@ function validateCapabilityDoctorResultCase(entry, label) {
     return;
   }
   assertExactKeys(entry, ["sectionNames", "stable"], label);
+  // ADR 0045 deleted the sandbox section from the config surface; the frozen
+  // record still names it, and only historical evidence may.
+  const expectedSections = options.historical
+    ? "sandbox,godot,quality,references"
+    : "godot,quality,references";
   if (
     !Array.isArray(entry.sectionNames) ||
-    entry.sectionNames.join(",") !== "sandbox,godot,quality,references" ||
+    entry.sectionNames.join(",") !== expectedSections ||
     typeof entry.stable !== "boolean"
   ) {
     throw new Error(`${label} config-schema record is invalid`);
@@ -596,11 +666,16 @@ function validateReferenceIdentityCase(entry, label) {
   );
 }
 
-function validateResearchPolicyCase(entry, label) {
+function validateResearchPolicyCase(entry, label, options = {}) {
   if (typeof entry.name !== "string" || entry.name.length === 0) {
     throw new Error(`${label}.name must be a non-empty string`);
   }
   if (Object.hasOwn(entry, "profiles")) {
+    // Historical evidence only: the frozen oracle swept the seven built-in
+    // preset policies, which ADR 0045 deleted.
+    if (!options.historical) {
+      throw new Error(`${label}.profiles is not part of the fixed posture`);
+    }
     assertExactKeys(
       entry,
       [
@@ -613,6 +688,36 @@ function validateResearchPolicyCase(entry, label) {
       ],
       label,
     );
+    return;
+  }
+  if (Object.hasOwn(entry, "evaluatorDecisionForDenyPolicy")) {
+    assertExactKeys(
+      entry,
+      [
+        "askBranch",
+        "askGateSpyCalls",
+        "denyBranch",
+        "denyGateSpyCalls",
+        "evaluatorDecisionForDenyPolicy",
+        "name",
+      ],
+      label,
+    );
+    if (
+      !["allow", "ask", "deny"].includes(entry.evaluatorDecisionForDenyPolicy) ||
+      !Number.isSafeInteger(entry.denyGateSpyCalls) ||
+      entry.denyGateSpyCalls < 0 ||
+      !Number.isSafeInteger(entry.askGateSpyCalls) ||
+      entry.askGateSpyCalls < 0
+    ) {
+      throw new Error(`${label} fixed-posture gate record is invalid`);
+    }
+    for (const branch of [entry.denyBranch, entry.askBranch]) {
+      assertExactKeys(branch, ["reason", "status"], `${label} branch`);
+      if (typeof branch.status !== "string" || typeof branch.reason !== "string") {
+        throw new Error(`${label} branch is invalid`);
+      }
+    }
     return;
   }
   if (Object.hasOwn(entry, "normalizedMaxBytes")) {
@@ -751,7 +856,7 @@ function validateResearchPolicyCase(entry, label) {
   );
 }
 
-function validateR13AuthorityResult(record, label) {
+function validateR13AuthorityResult(record, label, options = {}) {
   assertExactKeys(record.result, ["cases"], `${label}.result`);
   if (
     !Array.isArray(record.result.cases) ||
@@ -766,11 +871,11 @@ function validateR13AuthorityResult(record, label) {
       throw new Error(`${caseLabel} must be an object`);
     }
     if (record.subject === "security-permissions") {
-      validateSecurityPermissionsResultCase(entry, caseLabel);
+      validateSecurityPermissionsResultCase(entry, caseLabel, options);
     } else if (record.subject === "command-catalog") {
       validateCommandCatalogResultCase(entry, caseLabel);
     } else {
-      validateCapabilityDoctorResultCase(entry, caseLabel);
+      validateCapabilityDoctorResultCase(entry, caseLabel, options);
     }
   }
 }

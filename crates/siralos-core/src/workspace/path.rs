@@ -144,8 +144,8 @@ pub fn is_protected_behavioral_config_path(relative: &str) -> bool {
     basename.eq_ignore_ascii_case("AGENTS.md")
 }
 
-/// Protected write targets under the reference `develop-offline`
-/// policy: `.git`/`.siralos` components, `.env`, `.env.*`, `*.pem`,
+/// Protected write targets under the fixed execution posture
+/// (ADR 0045): `.git`/`.siralos` components, `.env`, `.env.*`, `*.pem`,
 /// `*.key`, and behavioral configuration. Component matching folds
 /// case on Windows/macOS (conservatively: macOS is treated as
 /// case-insensitive), so `.GIT`/`.Git`/`.ENV` variants cannot address

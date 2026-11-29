@@ -121,7 +121,7 @@ const HERMETIC_PROVIDER_ENDPOINT: &str = "http://127.0.0.1:1/invalid";
 const SUBJECT_EVOLVE_PACKAGING: &str = "evolve-packaging";
 const SUBJECT_CLI_SESSION: &str = "cli-session";
 const CORPUS_SCHEMA_VERSION: u64 = 3;
-const CORPUS_VERSION: u64 = 97;
+const CORPUS_VERSION: u64 = 98;
 const MAX_LANGUAGE_INPUT_BYTES: usize = 64 * 1024;
 const MAX_MODULE_INPUT_BYTES: usize = 64 * 1024;
 const MAX_PROVIDER_INPUT_BYTES: usize = 64 * 1024;
@@ -338,10 +338,6 @@ use siralos_core::research::{
     ResearchServiceOptions, ResearchSourceKind, ResearchSourcePort,
     ResearchTaskBinding, compute_research_document_content_digest,
     compute_research_document_id, default_research_bounds,
-};
-use siralos_core::security::{
-    CapabilityPolicy, PermissionDecision, SandboxProfile,
-    create_default_policy, evaluate_permission, get_built_in_profile,
 };
 use siralos_core::tool::permission::PermissionRule;
 use siralos_core::tool::permission::ReadPolicy;

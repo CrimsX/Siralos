@@ -210,7 +210,7 @@ function validateCompletedResult(record, label, options = {}) {
     record.subject === "command-catalog" ||
     record.subject === "capability-doctor"
   ) {
-    validateR13AuthorityResult(record, label);
+    validateR13AuthorityResult(record, label, options);
     return;
   }
   if (record.subject === "instructions-resolution") {
@@ -251,7 +251,7 @@ function validateCompletedResult(record, label, options = {}) {
       throw new Error(`${label}.result.cases must be a bounded array`);
     }
     for (const [index, entry] of record.result.cases.entries()) {
-      validateResearchPolicyCase(entry, `${label}.result.cases[${index}]`);
+      validateResearchPolicyCase(entry, `${label}.result.cases[${index}]`, options);
     }
     return;
   }
@@ -719,6 +719,7 @@ export function validateOutcomeRecord(record, source, expectedScenario = undefin
     "knowledge-revisions",
     "cli-session",
     "user-config",
+    "security-permissions",
   ]);
   if (
     typeof record.subject !== "string" ||
