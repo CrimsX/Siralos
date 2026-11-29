@@ -23,7 +23,7 @@ This document distinguishes three states, consistently with `README.md`, `SECURI
 - **Available**: the capability executes end to end in the shipped product.
 - **Intentionally unavailable**: the surface exists but every entry point fails closed and reports `unavailable` — nothing executes, no approval is requested, and availability is never claimed.
 
-At this stage the read-only workspace tools are available; Git inspection is unavailable (the adapter requires Siralos-owned private run directories, whose creation and cleanup fail closed — no Git process is ever spawned, and no enforcing sandbox backend remains to spawn it inside, ADR 0043 slice (c)); workspace mutations, `/undo`, and command execution are intentionally unavailable; Godot discovery and static project inspection are available, but Godot engine probing is intentionally unavailable (see below).
+At this stage the default model-facing tools are `workspace.list`, `workspace.search`, `read`, `write`, `edit`, and `bash`. The list, search, and read surfaces are read-only; `write`/`edit` mutate behind per-action approval with auto-checkpoint; `bash` runs only the exact approved invocation under the permission-only backend (ADR 0043 slice (c)), with no filesystem, network, or process-tree isolation claimed. File deletion, Git inspection, private run-directory management, `node-script`, and `npm-script` remain intentionally unavailable. Godot surfaces are absent from this repository entirely (the module lives in its standalone repository), so nothing Godot-related executes here.
 
 ## Logic and UI separation
 
@@ -63,42 +63,149 @@ Validate data that crosses genuinely untrusted boundaries. Provider-generated to
 
 ## Security properties
 
-These properties are established and tested; weakening any of them is an architecture change requiring explanation:
+These properties are established and tested to the extent the Host can enforce
+them; weakening one is an architecture change requiring explanation. The
+execution posture is compiled into the binary and is not configurable (ADR 0045):
+there are no sandbox profiles, no built-in presets, and no `[profile]` table.
+Approval is the authority for `write`/`edit` and `bash`, and no filesystem,
+network, or process-tree isolation is claimed for an approved command.
 
-- **Sandbox and permission policy are separate**: a permission decision gates whether an operation proceeds; a sandbox profile defines the technical restrictions under which it runs. Approval never means unrestricted execution.
-- **Fail closed**: when the requested policy cannot be enforced the process does not run; there is no silent host fallback, no weakened profile, no network enablement, and no unrestricted backend.
-- **Workspace containment**: no tool can read outside the canonicalized launch directory. Requested paths are resolved relative to the workspace root, canonicalized, and checked against the canonical root; symlink escapes, parent traversal, absolute paths, null bytes, and prefix-confusion paths are rejected.
-- **Read-only operation**: the workspace tools perform no intentional writes.
-- **No shell**: tools never invoke a shell or external command; development commands are bound to Siralos-owned runners with structured arguments (never provider-supplied shell strings, executables, or environments) through the sandbox backend — both runners fail closed as unavailable today, so no command executes; the architecture check rejects `shell: true`, `exec`, `execSync`, and `spawnSync` in runtime code.
-- **No network**: sandboxed child processes never get network access; all built-in profiles deny outbound traffic. Provider API networking stays in the host process.
-- **Credential isolation**: child environments come from an explicit allowlist with deny patterns (`*_API_KEY`, `*_TOKEN`, `*_SECRET`, `*_PASSWORD`, `AWS_*`, `AZURE_*`, `GOOGLE_*`, `GITHUB_TOKEN`, `GH_TOKEN`, `SSH_AUTH_SOCK`, `NPM_TOKEN`, `NODE_AUTH_TOKEN`, provider keys, `SIRALOS_CONFIG`, `NODE_OPTIONS`, Git override variables, npm user-config and script-shell variables, proxy variables), applied case-insensitively; `process.env` is never forwarded. Sandbox home and temp values are controlled; commands get per-run private home, temp, and npm cache.
-- **Explicit capability registration**: only tools constructed in the composition root are available; there is no dynamic tool loading; command runners come from an immutable explicit registry and providers can never register runners.
-- **Untrusted input validation**: all provider-generated tool arguments are validated at runtime by the selected tool.
-- **Untrusted output classification**: file contents and command output remain tool data (`tool_result` conversation items) and never become system or developer instructions; command output is never parsed as tool calls.
-- **Bounded execution**: directory listings, file reads, searches, provider tool rounds, command arguments, npm scripts, package files, sandboxed process output (1 MiB hard limit per stream, 256 KiB provider-visible window with truncation markers), and execution time (default 120 s, maximum 10 minutes) have explicit limits with truncation metadata.
-- **Cancellation**: long searches and sandboxed processes stop promptly when aborted; process trees terminate including descendants that ignore normal termination; a cancellation is never reported as completion.
-- **Safe failures**: unknown tools, invalid arguments, path escapes, binary files, oversized files, duplicate call ids, filesystem errors, sandbox denials, and backend unavailability produce typed failures rather than crashes. A nonzero command exit is a completed command result, never an infrastructure failure.
-- **Project configuration cannot broaden access**: sandbox configuration is user-level only (`~/.siralos/config.json`); an untrusted repository cannot enable network access, add writable roots, or disable environment filtering. Per-backend selection no longer exists (ADR 0043 slice (c)).
-- **Approval is the authority**: an approval means "apply this exact prepared mutation or run this exact prepared command once" — never unrestricted execution, never a session grant, never more authority than the Host already holds. No OS confinement gate stands behind an approved command on any platform (ADR 0043): the approved program runs with the launching account's filesystem and network access, and no filesystem, network, or process-tree isolation is claimed. Write tools and `process.run` are hidden from the provider when the capability policy denies the capability; under `develop-offline`, `workspace.write` and `process.execute` are `ask` in policy. At this stage neither mutations nor commands ever reach approval: every mutation entry point and both command runners fail closed as `unavailable` before any write, approval, or checkpoint, so no approval for mutations or commands is ever requested.
-- **Mutation conflict safety**: `workspace.read` returns complete-file SHA-256 hashes; edits and deletions require the exact expected hash; targets are revalidated immediately before mutation; stale or racing changes return `conflict` and never overwrite newer content. Replacement commits and rollbacks use an exclusive absence-preserving primitive (hard link, failing on `EEXIST`; a rename is never used to commit or restore), so a target appearing after the quarantine displacement is never overwritten and rollback conflicts return an explicit uncertain result preserving the quarantine. Creation verifies every parent component's identity immediately before the exclusive open and proves the created object's identity before writing any byte. **This design is not offered at this stage**: every mutation entry point fails closed as `unavailable` before any write, approval, or checkpoint. That is a deliberate frozen-oracle ported-parity decision, not a language limitation. A reviewed reopening must prove directory-relative identity binding so a same-user process cannot swap a parent or target at an instruction boundary; the machinery above is tested internal code. Commands record the script SHA-256 before approval and revalidate it (plus the trusted executable identity and the full plan digest) before execution; any change is a `conflict`. No command executes at this stage: both the `node-script` and `npm-script` runners fail closed as `unavailable` because the frozen oracle deliberately pins that outcome. This is a ported-parity choice, not a language limitation; flipping it requires a reviewed oracle amendment. The mechanical requirements for any reopening remain: bind execution to the approved script bytes, prevent interpreter-reachable internals such as `process.binding` (e.g. `spawn_sync`) from spawning an unconstrained interpreter, and protect the staged private copy from same-user substitution in the verify-to-launch window. Every command request is refused with `unavailable` before any approval.
-- **Complete previews before mutation**: every mutation produces a deterministic bounded unified diff shown before approval; truncated or oversized previews cannot be approved. The command-approval preview shows the complete npm script body (bounded at preparation, never truncated before approval), every argument boundary, and every execution boundary — no command reaches approval at this stage because both runners fail closed as unavailable, and no mutation reaches approval because every mutation entry point fails closed as `unavailable` before preparing anything.
-- **Workspace immutability verification for commands**: Git structured status is compared before and after execution; a detected workspace change marks a violation and disables further commands for the session. It is a signal, not a boundary: the approval is the boundary, and no OS sandbox remains to be the security boundary.
-- **Command serialization**: commands and approved file mutations share one in-process lock; a second command waits, and no mutation can begin while a command runs.
+### Host-side properties
 
-Tool output limits live in one discoverable module: `WORKSPACE_LIMITS` in `crates/siralos-core/src/workspace/bounds.rs` (directory entries 200, readable file size 512 KiB, returned read content 64 000 chars, search file size 512 KiB, files scanned 500, search matches 100, returned line length 400 chars, text file size 1 MiB, created content 512 KiB, replacements 32, replacement text 64 KiB, complete diff 256 KiB, diff lines 10 000). Command limits live in `COMMAND_LIMITS` in `@siralos/core` (arguments 64 / 8 KiB each / 64 KiB total, package.json 1 MiB, npm script 32 KiB, Node script 4 MiB, timeout 120 s default / 10 min max, stdout and stderr hard limits 1 MiB, provider return window 256 KiB, output event 16 KiB). Development-workflow limits live in `DEVELOPMENT_LIMITS` in `@siralos/core` (1 concurrent workflow, 16 files per change set, 512 KiB complete diff, 4 MiB resulting bytes, 32 replacements per file, 3 repair proposals, 4 iterations, 30 s parser timeout, 30 s LSP startup, 2 min validation budget per iteration, 15 min total budget). Quality limits live in `QUALITY_LIMITS` in `@siralos/core` (50 review findings, 4096 chars per evidence/impact/recommendation field, 256-char titles, 1 MiB review-context diff chunked by complete file, 3 total review rounds, 2 review-repair rounds, 120 s review timeout, 30-line warning tolerance, 160-char long-line advisory, 100 convention findings, 200 warning-delta entries). The provider tool-round limit is `DEFAULT_MAX_TOOL_ROUNDS` (8) in `@siralos/core`. The approval timeout is `DEFAULT_MAX_PENDING_APPROVAL_MS` (10 minutes) in `@siralos/core`. Command process limits come from the active plan (`timeout_ms`, stream caps); the permission-only backend is the only executing backend (ADR 0043 slice (c), which deleted the pinned Sandbox Runtime and its `@anthropic-ai/sandbox-runtime@0.0.70` pin) and every backend sits behind the `SandboxBackend` port. See `SECURITY.md` for the threat model and platform support details.
+These are enforced by Host code. They bind the product's own tools, but none of
+them is an operating-system boundary around an approved command.
+
+- **Approval binds the exact effect**: an approval means "apply this exact
+  prepared mutation or run this exact prepared command once" — never unrestricted
+  execution, never a session grant, never more authority than the Host already
+  holds. `workspace.write` and `process.execute` are `Ask` in the compiled
+  posture (`crates/siralos-cli/src/interactive/config.rs:484-497`), and every
+  invocation still passes capability policy, approval, and the tool's own
+  preconditions. Approval cannot authorize changed content: a mutation whose hash or
+  prepared state changed is a `conflict`
+  (`crates/siralos-adapters/src/tool/mutation_tools.rs:125-190`), while a
+  command whose post-grant shell or environment resolution changed is denied
+  before launch, never silently relaunched
+  (`crates/siralos-adapters/src/tool/bash_tool.rs:458-516`, `:530-533`).
+- **Workspace containment**: no tool can read outside the canonicalized launch
+  directory. Requested paths are resolved relative to the workspace root,
+  canonicalized, and checked against the canonical root; symlink escapes, parent
+  traversal, absolute paths, null bytes, and prefix-confusion paths are rejected
+  (`crates/siralos-core/src/workspace/path.rs`). This is validation-time
+  containment: it does not bind an opened object against a same-user process
+  that replaces the target or a parent between validation and open.
+- **Protected behavioral configuration**: `AGENTS.md` at any depth and
+  `.siralos/**` cannot be changed through ordinary workspace mutation; protected
+  targets are re-checked immediately before mutation
+  (`crates/siralos-core/src/workspace/path.rs:147`).
+- **Credential allowlist (where it applies)**: the approved `bash` child
+  environment is built from an explicit allowlist with deny patterns
+  (`*_API_KEY`, `*_TOKEN`, `*_SECRET`, `*_PASSWORD`, `AWS_*`,
+  `AZURE_*`, `GOOGLE_*`, `GITHUB_TOKEN`, `GH_TOKEN`, `SSH_AUTH_SOCK`,
+  `NPM_TOKEN`, `NODE_AUTH_TOKEN`, provider keys, `SIRALOS_CONFIG`,
+  `NODE_OPTIONS`, Git override variables, proxy variables, and
+  loader-injection variables), applied case-insensitively; `process.env` is
+  never forwarded wholesale, and the launch passes exactly the bound pairs
+  (`crates/siralos-adapters/src/process/permission_backend.rs:68`). No private
+  run directory exists, so `HOME`/`USERPROFILE` and `TEMP`/`TMP` pass
+  through from the parent; the `node-script` and `npm-script` runners are
+  unavailable, so no npm cache or npm-script environment is constructed.
+- **Explicit capability registration**: only tools constructed in the
+  composition root are available; there is no dynamic tool loading, and
+  providers can never register runners or tools.
+- **Untrusted input validation**: all provider-generated tool arguments are
+  validated at runtime by the selected tool.
+- **Untrusted output classification and sanitization**: file contents and
+  command output remain tool data (`tool_result` conversation items) and never
+  become system or developer instructions; command output is never parsed as
+  tool calls. All terminal output passes the one terminal sanitizer
+  (`crates/siralos-cli/src/sanitize.rs`).
+- **Bounded execution**: directory listings, file reads, searches, provider
+  tool rounds, command bytes, the bound environment, process streams, and
+  execution time have explicit limits with truncation metadata. A command plan
+  is bounded at 32 KiB and its environment at 64 variables / 64 KiB
+  (`crates/siralos-core/src/runtime/command.rs:35`); the default tool limits are
+  a 120 s timeout, a 1 MiB stdout cap, and a 256 KiB stderr cap
+  (`crates/siralos-core/src/runtime/sandbox.rs:203`); the provider tool-round
+  default is 8 (`crates/siralos-core/src/tool/budget.rs:4`).
+- **Cancellation and typed failures**: long searches stop promptly when
+  aborted; timeout and cancellation kill the direct shell child (descendants are
+  not guaranteed to follow, and no process-tree guarantee is claimed). Unknown
+  tools, invalid arguments, path escapes, binary or oversized files, duplicate
+  call ids, filesystem errors, and backend unavailability produce typed
+  failures rather than crashes. A nonzero command exit is a completed command
+  result, never an infrastructure failure.
+- **Mutation conflict safety (live on `write`/`edit`)**: reads return
+  complete-file SHA-256 hashes; mutations require the exact expected hash,
+  revalidate the target immediately before the commit point, and return
+  `conflict` on stale or racing changes instead of overwriting newer content.
+  Replacement commits and rollbacks use an absence-preserving primitive (hard
+  link, failing on `EEXIST`; a rename is never used to commit or restore), and
+  a target that appears after the quarantine displacement is never overwritten.
+  Every approved mutation records a durable checkpoint before applying, and undo
+  is a user command (`/undo`, `/undo <id>`, `/undo --last`), never a model
+  tool. File deletion is unavailable (D5): no delete tool exists, and undo of a
+  create refuses with `DeleteUnavailable`.
+- **Project configuration cannot broaden access**: the execution posture is
+  compiled in, so neither an untrusted repository nor a trusted user file can
+  enable network access, add writable roots, select full access, disable
+  environment filtering, or disable protected paths. The workspace document's
+  top-level key set is exactly `[modules]`, `[context]`, and `[skills]`; a
+  `[profile]` table is refused whole with one typed migration message
+  (`crates/siralos-adapters/src/workspace_config.rs:46`). The trusted user
+  configuration has no `sandbox` section and no profile selector; an unknown
+  section is refused (`crates/siralos-adapters/src/config.rs:571-583`).
+- **Command serialization**: commands and approved file mutations share one
+  in-process lock; a second command waits, and no mutation can begin while a
+  command runs.
+
+### No OS boundary
+
+- An approved `bash` command runs with the launching account's filesystem and
+  network access. There is no filesystem, network, or process-tree isolation,
+  no confinement gate, and no enforcing backend (ADR 0043 slice (c)); the
+  permission-only backend is the only executing path on every platform
+  (`crates/siralos-adapters/src/process/permission_backend.rs:6`). Timeout and
+  cancellation bound the direct shell child, not its descendants.
+- A backend that cannot run reports a typed `sandbox_unavailable` and spawns
+  nothing; a skipped check is never a pass.
+- Containment, protected paths, the environment allowlist, and the approval
+  gates above are Host checks. They constrain what Siralos itself permits; they
+  do not constrain what an approved command can do.
+
+### Unavailable surfaces
+
+These remain deliberately closed and perform no effect:
+
+- `node-script` and `npm-script` command execution
+  (`crates/siralos-adapters/src/process/command_runners.rs:23`).
+- Git inspection, which needs Siralos-owned private run directories this build
+  does not create (`crates/siralos-adapters/src/workspace/git.rs:20`).
+- Private run-directory creation and cleanup.
+- Workspace deletion and the legacy `workspace.create_file`/`workspace.edit_file`
+  entry points (D5 and the frozen oracle); the default `write`/`edit` tools are
+  the live mutation surface.
+- Godot engine probes, recovery probes, GDScript check-only diagnostics, and
+  the GDScript LSP: the surface is absent from this repository entirely, so
+  there is no runner to refuse. `godot.*` has no posture row and is denied by
+  absence.
+- `research.fetch`: denied because no approval protocol exists for it, so an
+  `ask` rule is refused too (ADR 0045).
+
+Tool output limits live in one discoverable module: `WORKSPACE_LIMITS` in `crates/siralos-core/src/workspace/bounds.rs` bounds directory entries, readable file size, returned read content, search scan and match counts, returned line length, text file size, created content, replacements, replacement text, complete diff size, and diff lines. Command limits live in `crates/siralos-core/src/runtime/command.rs`: `MAX_COMMAND_PLAN_BYTES` (32 KiB), `MAX_COMMAND_ENV_VARS` (64), `MAX_ENV_NAME_BYTES`, `MAX_ENV_VALUE_BYTES`, and `MAX_COMMAND_ENV_BYTES` (64 KiB). `SandboxLimits::default_tool_limits` in `crates/siralos-core/src/runtime/sandbox.rs` sets the 120 s timeout, the 1 MiB stdout cap, and the 256 KiB stderr cap; `DEFAULT_MAX_TOOL_ROUNDS` (8) lives in `crates/siralos-core/src/tool/budget.rs`. The retired TypeScript-era `@siralos/core` limit tables, and the development-workflow and quality limit families they described, do not exist in this tree. See `SECURITY.md` for the threat model and platform support details.
 
 ## Godot engine profiling pipeline
 
-> **Status note (fail-closed).** Engine probing is **intentionally unavailable at this stage**: the probe runner reports `unavailable` for every probe and never spawns the executable, because the backend re-opens the staged copy's pathname at spawn time and a same-user process can substitute bytes between final verification and launch (no exec-by-handle primitive). Discovery and validation (stages 1â€“2 below) work; the probes stage (3) never executes, so no profile can be produced, classification and selection cannot run against a real probe result, and `godot.inspect_engine` cannot return a profile. The engine-profile cache is an **explicitly unavailable no-op component** at this stage: it is never initialized, created, read, or written (`load()` is always a miss, `store()` returns a typed unavailable result, `count()` is 0, and the doctor reports it disabled) — the earlier storage implementation was removed rather than retained as an unsafe surface. Static project inspection (below) works and rescans the complete bounded project on every inspection — no profile cache is used. The pipeline below documents the design for a future mechanically identity-bound launch primitive.
+> **Status note (historical design; surface absent).** The Godot domain moved to the standalone `siralos-godot` repository and its `godot-*` differential subjects are retired (ADR 0037 option A, decisions 60–65). No Godot discovery, probe, inspection, cache, or profile surface exists in this repository, so there is no runner to refuse and no profile can be produced here. Every stage of the pipeline below belongs to the external module, not to this build. `godot.*` is denied by absence in the compiled posture.
 
-Godot discovery happens before any project execution and follows a fixed pipeline: **discovery â†’ validation â†’ probes â†’ classification â†’ selection â†’ cache**. Each stage is bounded and cancellable; a cancelled probe kills the Godot process tree, removes run directories and partial dumps, caches nothing, and returns to the prompt.
+The external module's discovery design runs before any project execution and follows a fixed pipeline: **discovery â†’ validation â†’ probes â†’ classification â†’ selection â†’ cache**. Each stage is bounded and cancellable; a cancelled probe kills the Godot process tree, removes run directories and partial dumps, caches nothing, and returns to the prompt.
 
 1. **Discovery**: configured user installations (absolute paths only, with optional edition hints `standard`/`dotnet`/`unknown`) plus a fixed-name PATH search (`godot.exe`, `godot4.exe`, `godot-mono.exe`, `godot4-mono.exe` on Windows; `godot`, `godot4`, `godot-mono`, `godot4-mono` elsewhere). No broad filesystem scanning, no registry/Spotlight/package-database searches, no `where`/`which`, no shell. Windows PATHEXT is honored safely (only `.exe` is ever appended; `.bat`/`.cmd` never considered). macOS `.app` bundles resolve to their exact `Contents/MacOS` executable (CFBundleExecutable from the XML Info.plist with a "Godot" fallback) and are never launched via `open` or Apple Events. At most 16 candidates are considered.
 2. **Validation**: exact executable fingerprints — canonical path, size, mtime, SHA-256 (512 MiB size bound). Before every probe the complete bounded SHA-256 is recomputed and the file type and canonical identity re-verified — size+mtime alone are never treated as identity. Execution binds to the verified bytes: the probe stages a verified private executable copy inside its run directory and executes only that copy, never the mutable configured path. Executables inside the project workspace are rejected by default.
-3. **Probes** (project-independent, through the sandbox backend under the internal `godot-probe-offline` profile): exactly `--version` (10 s, 64 KiB output), `--help` (15 s, 2 MiB), and `--dump-extension-api` (120 s), each constructed by the single private `fixedProbeArguments` constructor in the probe adapter. Never `--path`/`--upwards`/`--import`/`--scene`/`--script`/`--editor`; the workspace path appears nowhere in the request (executable, arguments, working directory, environment, or sandbox configuration) and the profile excludes the workspace from readable roots; the request carries an explicit empty read-roots list so only the run directory and required system runtime paths are granted. stdin closed, network denied, per-run home/temp, no provider or project credentials, process tree confined, fail-closed unless the backend reports available with host-read, write, network, and process-tree restriction. The probe working directory is a Siralos-private run directory under `~/.siralos/runs`; the API dump lands there and is deleted after parsing (exactly `extension_api.json` is expected; unexpected files ignored; symlinked output rejected; verified success requires exit code exactly zero and a raw-byte fingerprint). Only bounded metadata — header version, API hash, class/builtin-class/global-enum/utility-function counts, configuration format version, size, SHA-256 — is kept; the complete dump never enters provider context and is not persisted.
+3. **Probes** (project-independent design; no probe runner exists in this repository): exactly `--version` (10 s, 64 KiB output), `--help` (15 s, 2 MiB), and `--dump-extension-api` (120 s), each constructed by the single private `fixedProbeArguments` constructor in the probe adapter. Never `--path`/`--upwards`/`--import`/`--scene`/`--script`/`--editor`; the workspace path would appear nowhere in the request (executable, arguments, working directory, or environment); the request carries an explicit empty read-roots list so only the run directory and required system runtime paths are granted. stdin closed, network denied, per-run home/temp, no provider or project credentials, process tree confined, fail-closed unless the backend reports available with host-read, write, network, and process-tree restriction. The probe working directory is a Siralos-private run directory under `~/.siralos/runs`; the API dump lands there and is deleted after parsing (exactly `extension_api.json` is expected; unexpected files ignored; symlinked output rejected; verified success requires exit code exactly zero and a raw-byte fingerprint). Only bounded metadata — header version, API hash, class/builtin-class/global-enum/utility-function counts, configuration format version, size, SHA-256 — is kept; the complete dump never enters provider context and is not persisted.
 4. **Classification**: adversarial version parsing (release channels stable/rc/beta/alpha/dev/custom/unknown preserved; prereleases never normalized to stable; control characters sanitized; empty/non-Godot/non-numeric major-minor output fails). Edition classification is conservative: filename `mono` is never proof of .NET; explicit hint + filename + `--build-solutions` + API features + probe success combine, conflicting evidence lowers confidence and is reported, uncertain â†’ unknown, and a help probe without any editor signal is a runtime-only heuristic that is never selected. Siralos support classification is never taken from the internet: exact 4.7.1 stable standard = verified; other stable 4.7 standard = compatible-untested; 4.7/4.8 prereleases and dev builds = prerelease-untested; custom builds = custom-build-untested; Godot 3 = unsupported-major; .NET = compatible-untested; runtime-only = runtime-only.
-5. **Selection**: precedence is `--godot-path`, `--godot-installation`, `SIRALOS_GODOT`, `SIRALOS_GODOT_INSTALLATION`, `godot.activeInstallation`, preferred compatible PATH candidate, no selection. CLI/env path and id are mutually exclusive at the same level; an explicit selection that fails never falls back silently. Deterministic ranking within compatible candidates: verified baseline (4.7.1 stable standard) > compatible stable standard > compatible stable .NET > prerelease editor; stable over prerelease, standard over .NET, higher patch within a tested minor line, deterministic path tie-breaker. Godot 3.x and runtime-only binaries are never auto-selected. The rationale is recorded and shown by `/godot-installations`.
-6. **Cache (design)**: the intended engine-profile cache at `~/.siralos/godot/engine-profiles` would be keyed by executable SHA-256, bounded to 32 entries, with atomic metadata writes, symlinked cache paths rejected, user-level only, storing only bounded normalized data — never credentials, complete dumps, project files, or absolute project paths — with an executable hash change invalidating the entry, and no provider tool able to delete or modify it. At this stage the cache is an explicitly unavailable no-op (see the status note): nothing is stored, read, created, or removed. Static project inspection uses no cache at all — every inspection rescans the complete bounded project.
+5. **Selection**: precedence is `--godot-path`, `--godot-installation`, `SIRALOS_GODOT`, `SIRALOS_GODOT_INSTALLATION`, `godot.activeInstallation`, preferred compatible PATH candidate, no selection. CLI/env path and id are mutually exclusive at the same level; an explicit selection that fails never falls back silently. Deterministic ranking within compatible candidates: verified baseline (4.7.1 stable standard) > compatible stable standard > compatible stable .NET > prerelease editor; stable over prerelease, standard over .NET, higher patch within a tested minor line, deterministic path tie-breaker. Godot 3.x and runtime-only binaries are never auto-selected. The precedence above is a design record for the external module; no `/godot-installations` product command exists in this repository.
+6. **Cache (design)**: the intended engine-profile cache at `~/.siralos/godot/engine-profiles` would be keyed by executable SHA-256, bounded to 32 entries, with atomic metadata writes, symlinked cache paths rejected, user-level only, storing only bounded normalized data — never credentials, complete dumps, project files, or absolute project paths — with an executable hash change invalidating the entry, and no provider tool able to delete or modify it. No cache exists in this repository; caching belongs to the external module (see the status note).
 
 ### Milestone limits
 
@@ -130,44 +237,43 @@ Major mismatch or an engine minor older than declared = error; same minor = comp
 
 The Godot live-conformance suites (`test:godot`, `test:godot-recovery`,
 `test:godot-diagnostics`, `test:godot-quality`) and the sandbox conformance
-suite (`test:sandbox`) belonged to the in-repository Godot domain and the Node
-sandbox backend. Both left this repository when the Godot domain was
+suite (`test:sandbox`) belonged to the in-repository Godot domain and the
+former TypeScript sandbox backend. Both left this repository when the Godot domain was
 externalized (decisions 60–65) and the TypeScript tree was removed (decision
-40), so none of those npm scripts exist here. This repository's Godot coverage
-is the frozen differential corpus (`godot-*` subjects under
-`tests/differential/corpus/`), which asserts the fail-closed posture directly:
-every effectful Godot capability reports a typed `unavailable`, and no process
-is ever launched.
+40), so none of those npm scripts exist here. The `godot-*` differential
+subjects are retired too (`tests/differential/evidence/post-freeze/retirements.json`,
+ADR 0037 option A), so this repository carries no Godot execution coverage: there
+is no runner to launch a process, and absence is not a refusal result.
 
 ## Godot API knowledge and GDScript diagnostics pipeline
 
-> **Status note (fail-closed).** Exact-engine API knowledge generation and GDScript check-only diagnostics are **implemented as contracts, adapters, static preparation, and truthful reporting — with execution unavailable on every platform at this stage**. The API documentation runner (`--dump-extension-api-with-docs`) and the check-only runner (`--headless --path <disposable-mirror> --script <mirror-script> --check-only`) **never spawn the executable** and return typed `unavailable` outcomes; the knowledge cache is an explicitly unavailable no-op (never initialized, created, read, or written); no approval is requested while execution is unavailable; nothing is created or deleted (ADR 0010). The designed pipeline below becomes operational only after identity-bound execution primitives exist.
+> **Status note (historical design; surface absent).** Exact-engine API knowledge generation and GDScript check-only diagnostics belong to the external `siralos-godot` module. No API-documentation runner, check-only runner, or knowledge cache exists in this repository, so nothing spawns, no approval is requested, and nothing is created or deleted here (ADR 0010). The pipeline below is the design record for the external module.
 
 **Knowledge pipeline (design):** `--dump-extension-api-with-docs` runs in a Siralos-private probe directory (no project, no `--path`, workspace excluded from readable roots, network denied, credentials absent, stdin closed, bounded output) → exactly `extension_api.json` (symlinks rejected, size-bounded) is parsed only after successful generation → the bounded deterministic index is built (classes, methods, properties, signals, constants, enums, utility functions, built-in classes, operators; deterministic symbol identities with `#N` overload ordinals; descriptions truncated to the immutable bound) → the profile (executable SHA-256, dump SHA-256, schema version) is stored only after a complete successful generation → search/lookup serve bounded structured results. A knowledge profile must never silently survive an executable fingerprint change.
 
-**Diagnostics pipeline (design):** static preparation validates workspace-relative `.gd` paths (lexical + canonical containment, symlinks and non-regular files rejected, size-bounded) or enumerates the project deterministically (exclusions, symlink skipping, file-count and total-byte limits) and hashes every target → the risk manifest is refreshed → the prepared-check digest binds script hashes, manifest digest, fixed command digest, sandbox profile, and limits → one-time approval → one disposable mirror per run → strictly sequential `--check-only` invocations → conservative output normalization (engine-version fixtures; unmatched error-like lines preserved; line/column never fabricated; control characters sanitized; mirror paths never leak) → deterministic aggregation with explicit truncation → workspace-integrity verification → mirror cleanup. A script parse failure is a valid `checked` result, never an infrastructure failure.
+**Diagnostics pipeline (design):** static preparation validates workspace-relative `.gd` paths (lexical + canonical containment, symlinks and non-regular files rejected, size-bounded) or enumerates the project deterministically (exclusions, symlink skipping, file-count and total-byte limits) and hashes every target → the risk manifest is refreshed → the prepared-check digest binds script hashes, manifest digest, fixed command digest, execution posture, and limits → one-time approval → one disposable mirror per run → strictly sequential `--check-only` invocations → conservative output normalization (engine-version fixtures; unmatched error-like lines preserved; line/column never fabricated; control characters sanitized; mirror paths never leak) → deterministic aggregation with explicit truncation → workspace-integrity verification → mirror cleanup. A script parse failure is a valid `checked` result, never an infrastructure failure.
 
 ## Godot GDScript LSP client
 
-> **Status note (fail-closed).** The GDScript language-session surface is **implemented as contracts, transport, normalization, and truthful reporting — with session startup unavailable on every platform at this stage**. The LSP runner never spawns the editor, no mirror is created, no port is opened, and no approval is requested while execution is unavailable (ADR 0011). The designed pipeline below becomes operational only after identity-bound execution primitives exist.
+> **Status note (historical design; surface absent).** The GDScript language-session surface belongs to the external `siralos-godot` module. No LSP runner exists in this repository, so nothing spawns, no mirror is created, no port is opened, and no approval is requested here (ADR 0011). The pipeline below is the design record for the external module.
 
-**Session pipeline (design):** refresh risk manifest → one-time approval bound to the immutable plan (risk manifest, executable identity/version, mirror-copy policy, LSP capability set, sandbox profile, LSP policy version, limits) → prepare and verify the disposable mirror → allocate a loopback-only dynamic port (127.0.0.1, OS-assigned, race-safe) → start `<godot> --headless --editor --recovery-mode --path <mirror> --lsp-port <port>` → connect → `initialize` (rootUri = mirror, minimal client capabilities) → `initialized` → ready. Every stage is bounded and cancellable; startup failure terminates Godot, closes the socket, and cleans the mirror. The transport is standard LSP framing with an incremental parser (bounded headers/bodies, malformed lengths rejected deterministically) over a bounded JSON-RPC client (pending bound, timeouts, cancellation, safe late/duplicate handling, MethodNotFound for unsupported server requests, `workspace/applyEdit`/`workspace/executeCommand` never implemented). Diagnostics/hover/completion/definition are normalized conservatively into the provider-neutral models (mirror URIs to workspace-relative paths, 1-based positions, bounded fields, markup as data, insertText never applied). Sessions are single, bounded (30 s startup / 15 s requests / 10 min idle / 30 min lifetime / 5 s shutdown), staleness-revalidated before every query, and shut down gracefully with source-workspace verification and mirror cleanup.
+**Session pipeline (design):** refresh risk manifest → one-time approval bound to the immutable plan (risk manifest, executable identity/version, mirror-copy policy, LSP capability set, LSP policy version, limits) → prepare and verify the disposable mirror → allocate a loopback-only dynamic port (127.0.0.1, OS-assigned, race-safe) → start `<godot> --headless --editor --recovery-mode --path <mirror> --lsp-port <port>` → connect → `initialize` (rootUri = mirror, minimal client capabilities) → `initialized` → ready. Every stage is bounded and cancellable; startup failure terminates Godot, closes the socket, and cleans the mirror. The transport is standard LSP framing with an incremental parser (bounded headers/bodies, malformed lengths rejected deterministically) over a bounded JSON-RPC client (pending bound, timeouts, cancellation, safe late/duplicate handling, MethodNotFound for unsupported server requests, `workspace/applyEdit`/`workspace/executeCommand` never implemented). Diagnostics/hover/completion/definition are normalized conservatively into the provider-neutral models (mirror URIs to workspace-relative paths, 1-based positions, bounded fields, markup as data, insertText never applied). Sessions are single, bounded (30 s startup / 15 s requests / 10 min idle / 30 min lifetime / 5 s shutdown), staleness-revalidated before every query, and shut down gracefully with source-workspace verification and mirror cleanup.
 
 ## GDScript development workflow
 
-> **Status note (fail-closed).** The GDScript development workflow is **implemented as contracts, change-set machinery, orchestration, and truthful reporting — with the change-set applier unavailable on every platform at this stage**. The applier's platform gate fails closed before any write, lock, approval, or checkpoint by the deliberate frozen-oracle ported-parity decision; this is not a language limitation. A reviewed reopening must prove directory-relative (openat/renameat-style) identity binding, and the workflow refuses before any approval for a mutation and no checkpoint is ever created (ADR 0012). The orchestration below is tested internal code exercised through injected in-memory file primitives, scripted language/parser services, and the real filesystem checkpoint store; it becomes operational only after identity-bound commit primitives exist.
+> **Status note (historical design; surface absent).** The GDScript development workflow belongs to the external `siralos-godot` module. No change-set applier exists in this repository, so no write, lock, approval, or checkpoint occurs here (ADR 0012). The workflow below is the design record for the external module; the default `write`/`edit` tools are this repository's mutation surface.
 
 **Workflow pipeline:** `/develop <request>` prepares and one-time-approves a workflow start bound to the request text, the project authored-file fingerprint, the engine fingerprint, and the immutable limits (1 concurrent workflow, 16 files per change set, 512 KiB complete diff, 4 MiB resulting bytes, 3 repair proposals, 4 iterations, 30 s parser timeout, 30 s LSP startup, 2 min validation budget per iteration, 15 min total budget). The authorization covers only the read-only validation context — LSP recreation after approved edits, `--check-only` parsing, API lookup, workspace and Git inspection. The provider investigates with the read-only tools, then proposes an exact text change set (`workspace.apply_text_changeset`): bounded create/edit/delete on UTF-8 text files with exact current SHA-256 preconditions, complete deterministic diffs, and an immutable digest; each change set (including every repair) requires its own exact one-time approval. On apply: the language session is suspended (`closing_for_edit`; a failed suspension never applies), every precondition is revalidated, every affected file is checkpointed (with its exact pre-change bytes; an absence state for creates) before anything is written, files are applied sequentially with post-state hash verification under the mutation lock, changed `.gd` scripts run the fixed `--check-only` invocation sequentially, a fresh disposable mirror and language session are recreated (engine fingerprint unchanged, project delta exactly the approved change sets), LSP diagnostics settle deterministically (initial receipt, bounded quiet period, hard timeout), and bounded validation evidence is recorded (parser, LSP, Git status when available, workspace integrity with unexpected-change detection — unexpected external changes are reported truthfully, never reverted). A partial application failure triggers hash-gated recovery from the just-created checkpoints (`apply_failed_recovered` / `apply_failed_partial_recovery` / `apply_failed_uncertain`; never success after partial application). Validation errors enter the bounded repair loop (each repair approved separately; denial and cancellation preserve accepted changes). Validation infrastructure failures keep the approved source changes and end the workflow `validation_failed` — the source is never blamed for an infrastructure failure, and a skipped gate is never presented as success.
 
 ## Development quality gates and independent review
 
-> **Status note (fail-closed).** The quality stage (ADR 0013) lives inside the development workflow, whose change-set applier fails closed as unavailable on every platform; the stage, the reviewer plumbing, the validation executor, and the report machinery are tested internal code exercised through injected fakes, and in the shipped product no quality stage, review, or validation command runs. The Godot live-conformance suite — now part of the standalone plugin repository (decisions 60–65) — verified this truthfully and always reported the live quality-stage isolation probe as skipped, never passed.
+> **Status note (historical design; surface absent).** The quality stage (ADR 0013) belongs to the external `siralos-godot` module and its development workflow. No quality stage, reviewer plumbing, validation executor, or report machinery for it exists in this repository; no quality stage, review, or validation command runs here. The Godot live-conformance suite — now part of the standalone plugin repository (decisions 60–65) — verified this truthfully and always reported the live quality-stage isolation probe as skipped, never passed.
 
-- **Deterministic gates are authoritative; the reviewer is a separate reasoning signal.** Parser checks, LSP diagnostics, hash verification, source-integrity checks, sandbox enforcement, and test exit codes are application-computed and can never be replaced or weakened by a reviewer. Gates are hard (block clean completion), soft (advisories), or informational; the classification is fixed, not provider-configurable. A required gate that could not run is `validation_incomplete`, never `passed`.
+- **Deterministic gates are authoritative; the reviewer is a separate reasoning signal.** Parser checks, LSP diagnostics, hash verification, source-integrity checks, backend availability, and test exit codes are application-computed and can never be replaced or weakened by a reviewer. Gates are hard (block clean completion), soft (advisories), or informational; the classification is fixed, not provider-configurable. A required gate that could not run is `validation_incomplete`, never `passed`.
 - **Warning policy is conservative.** Warnings surfaced as errors by Godot or project policy are hard errors; normal new warnings are advisory; pre-existing warnings are never attributed to the change unless evidence shows the change caused them; attribution that cannot be proven is labelled uncertain. `@warning_ignore` is never inserted and project warning configuration is never modified.
 - **Conventions respect the project.** The read-only analyzer checks only new/modified lines with high-confidence rules; local file conventions take precedence over Godot fallback guidance; static typing is never forced globally; findings are advisory unless explicitly repository-mandatory.
 - **Validation commands still require one-time process approval.** Discovered `check`/`test`/`lint`/`typecheck` scripts are untrusted project content: exact command and full script body are shown, one-time approval binds the exact plan, the workspace stays read-only, network stays denied, stdin stays closed; denial or unavailability is `validation_incomplete`; a missing test runner is `not_applicable`, never an infrastructure failure.
-- **The reviewer is read-only and isolated.** Fresh provider context per review, a composition-root-owned read-only tool registry, no approval/execution/mutation surface, runtime-validated bounded structured output, and structural architecture enforcement (the quality/reviewer adapter cannot import mutation, process, checkpoint, sandbox, or environment adapters; deterministic gates cannot import reviewer implementations; reviewer construction is composition-root owned).
+- **The reviewer is read-only and isolated.** Fresh provider context per review, a composition-root-owned read-only tool registry, no approval/execution/mutation surface, runtime-validated bounded structured output, and structural architecture enforcement (reviewer construction is composition-root owned; deterministic gates cannot import reviewer implementations).
 - **Repairs are separately approved and bounded.** Confirmed blockers are repaired through exact-change-set approval, checkpoints, parser/LSP revalidation, applicable test checks, and a fresh holistic review; at most 2 review-repair rounds; remaining blockers end as `completed_with_blocking_findings`.
 - This is not the general multi-agent framework: exactly one reviewer, no voting/consensus/debate, no provider-to-provider conversations, no autonomous approval, no persistent review history.
 
@@ -279,9 +385,9 @@ A future `/evolve` workflow may not weaken engineering, architecture, validation
    intermediate helper's return value.
 6. **Task configuration is snapshotted at task start.** The immutable
    `TaskRuntimeSnapshot` captures the reproducibility-relevant identities
-   (runtime version, provider profile, sandbox profile, capability-policy
-   fingerprint, workspace identity, engine fingerprint, workflow
-   identity/digest); ordinary global config changes affect future tasks
+   (runtime version, provider route/identity, execution posture,
+   capability-policy fingerprint, workspace identity, engine fingerprint,
+   workflow identity/digest); ordinary global config changes affect future tasks
    only.
 7. **Activity logs are append-only records, not competing state.** The typed
    `TaskActivityEvent` log is for auditability, debugging, persistence, UI
@@ -289,8 +395,8 @@ A future `/evolve` workflow may not weaken engineering, architecture, validation
    a generic event bus.
 8. **Security policy cannot be broadened by task state.** TaskContract,
    TaskState, and dispositions are descriptive/control-flow state; they
-   grant no capabilities. Approvals, sandboxing, capability policy, path
-   containment, and checkpoint integrity stay authoritative elsewhere.
+   grant no capabilities. Approvals, the execution posture, capability policy,
+   path containment, and checkpoint integrity stay authoritative elsewhere.
 
 ## Planning rules (Stage 3 milestone 7, ADR 0020)
 
@@ -397,7 +503,7 @@ A future `/evolve` workflow may not weaken engineering, architecture, validation
    "permission denied": the tool does not appear in the schema at all.
 4. **Runtime enforcement remains authoritative even for projected tools.**
    A projection bug must never grant authority; every invocation still
-   passes capability policy, approvals, scope checks, and sandboxing.
+   passes capability policy, approvals, scope checks, and the execution posture.
 5. **Raw evidence is never destroyed to save model tokens.** Only
    disposable model views are bounded, redacted, or truncated; the
    authoritative record (history, task evidence, tool outputs) is
@@ -466,7 +572,7 @@ A future `/evolve` workflow may not weaken engineering, architecture, validation
    classes: knowledge is factual context, history is observation, security
    policy is host-owned, and only instructions tell the model how to work.
 2. **Project knowledge never grants capability.** A fact cannot enable a
-   tool, change permissions, override sandbox policy, approve a mutation,
+   tool, change permissions, override the execution posture, approve a mutation,
    or override a TaskContract. Policy-shaped candidates are conservatively
    rejected at the coordinator.
 3. **Lower-level project instructions cannot broaden host security
@@ -527,7 +633,7 @@ A future `/evolve` workflow may not weaken engineering, architecture, validation
    policy, or appear under instruction authority; both surface only under
    bounded evidence sections.
 7. **Research is policy-controlled.** The `research.fetch` capability is
-   the gate — denied by every built-in profile, `ask` refused (no
+   the gate — denied by the fixed execution posture, `ask` refused (no
    approval protocol exists) — and the source port is never invoked when
    the gate does not allow.
 8. **Research is bounded, cancellable, provenance-bearing, and task-bound.**
@@ -558,8 +664,8 @@ A future `/evolve` workflow may not weaken engineering, architecture, validation
 
 1. **Siralos answers questions about its own installed behavior from
    host-owned current metadata, not model memory.** The installed
-   package version, the command catalog, capability ids, profile ids,
-   and the registered tool surface are authoritative; training memory
+   package version, the command catalog, capability ids, and the
+   registered tool surface are authoritative; training memory
    never overrides them.
 2. **Capability support, configuration, availability, projection, and
    authorization are distinct.** They are never presented as synonyms
@@ -579,8 +685,8 @@ A future `/evolve` workflow may not weaken engineering, architecture, validation
    doctor queries it through the sources port; doctor/self modules never
    import projection internals or capability-resolution machinery
    (architecture-enforced).
-8. **SandboxBackend remains authoritative for enforcement capability.**
-   Required enforcement failures report `fail`, and no unrestricted
+8. **`SandboxBackend` remains authoritative for execution capability.**
+   A backend that cannot run reports `unavailable`, and no unrestricted
    fallback is ever reported or used.
 9. **The doctor does not silently repair or broaden permissions.** A
    snapshot is observation; it grants nothing.

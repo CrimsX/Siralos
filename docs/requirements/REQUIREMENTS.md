@@ -12,11 +12,14 @@ must retain the requirement ID and cite the decision.
 
 [ADR 0036](../adr/0036-lean-product-composition-and-extension-model.md) is the
 authoritative interpretation for future-facing requirements. Under that
-freeze: Profiles are the composition unit; Context is inspectable/controllable
+freeze: composition is the unit, and a workspace declares only modules, a
+context control and a skill selection - nothing that grants authority (ADR 0045);
+Context is inspectable/controllable
 state; Skills are declarative and authority-free; Modules are the only
 executable extension package (explicit install, capability-scoped; ADR 0037); Tool is
-the one callable operation abstraction; a Run uses one stable Effective
-Profile; /evolve requires measured evaluation and prefers configuration over
+the one callable operation abstraction; a Run uses one stable composition and
+the compiled execution posture (ADR 0045); /evolve requires measured evaluation
+and prefers configuration over
 Host complexity. Requirements implying now-rejected future architecture
 (general Hooks, built-in multi-agent frameworks, TaskGraph, generic workflow
 engines, agent teams/Fleet, distributed workers, module marketplaces, module
@@ -43,8 +46,8 @@ test, prompt, or document is not sufficient by implication.
 - [Architecture](../../ARCHITECTURE.md) and the
   [architecture index](../architecture/README.md) own dependency and subsystem
   placement.
-- [Security](../../SECURITY.md) owns authority, trust, capability, sandbox, and
-  fail-closed behavior.
+- [Security](../../SECURITY.md) owns authority, trust, capability, the compiled
+  execution posture, and fail-closed behavior.
 - [Roadmap](../../ROADMAP.md) and the
   [Rust migration register](../archive/RUST_MIGRATION.md) own milestone
   timing.

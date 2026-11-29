@@ -620,8 +620,8 @@ Engineering rules that exist only because an external style guide says
 "always" or "never" must be evaluated against Siralos's actual
 semantics. Absolute rules are appropriate for genuine invariants such
 as: model cannot grant authority; core must remain domain-neutral;
-approval cannot authorize changed content; required sandbox unavailable
-→ fail closed. They are usually inappropriate for stylistic choices such
+approval cannot authorize changed content; required execution backend
+unavailable → fail closed. They are usually inappropriate for stylistic choices such
 as: never use tuples; always use turbofish; always use iterators; never
 use bool; never use wildcard matches; always use `AsRef`; always derive
 `Clone`/`Debug`/`Eq`/`Serialize`; all tests must contain literal

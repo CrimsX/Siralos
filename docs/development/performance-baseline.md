@@ -291,14 +291,14 @@ to the consolidation.
 
 Stage 1–3 operations that will gain benchmarks when their subsystems
 are ported (R4+): repository discovery, file search, structural read,
-revision hashing, prepared mutation generation, TaskState transitions,
+revision hashing, TaskState transitions,
 ContextProjector/ToolProjector/EvidenceProjector, planning policy,
 knowledge selection, and scene/resource parsing.
 
 The lean vision (ADR 0036) adds a small future benchmark set sufficient
 for before/after analysis:
 
-- Profile resolution (and `siralos.lock` -> ResolvedProfile)
+- Workspace-document and `siralos.lock` resolution
 - digest/canonical identity computation
 - semantic delta calculation
 - Context compilation

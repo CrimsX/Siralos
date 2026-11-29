@@ -39,23 +39,20 @@ resolution (USERPROFILE/HOME semantics per platform), CLI exit codes,
 stdout/stderr separation, and probe subprocesses with scrubbed
 environments.
 
-Not yet testable on the current surface, and the reason is a boundary
-rather than a missing milestone (2026-09-12, ticket 131): Rust has no
-workspace mutation, no checkpoint creation and no process execution
-because those effects are deliberately `unavailable` until their
-security property is mechanically enforceable (SECURITY.md, fail-closed
-posture). The untested list is therefore atomic writes, permission
-failures, read-only files, symlink traversal, deletion/rename semantics,
-cancellation, and child-process cleanup — all of them reachable only
-through an effect the Host refuses to perform.
+Platform-sensitive effects are covered where the live surface exercises them.
+`write`/`edit` exercise atomic writers, quarantine/rename semantics, and
+containment/symlink refusal, with a checkpoint created first; platform-specific
+permission and read-only failures are covered where the CI matrix runs them.
+`bash` exercises cancellation and direct-child cleanup under the permission-only
+backend (no process-tree guarantee). File deletion remains unavailable (D5), so
+delete-by-tool semantics are still untestable.
 
-What DOES carry platform conformance today: the read surfaces
-(canonical root, containment-safe resolution, bounded exact reads,
-deterministic list/search), the differential harness, and the atomic
-writers that do exist (profile config, lock, replay store). Policy will
-represent semantic platform differences explicitly rather than
-normalizing them away; the coverage list above stays open until an effect
-boundary makes it measurable.
+What carries platform conformance today: the read surfaces (canonical root,
+containment-safe resolution, bounded exact reads, deterministic list/search), the
+differential harness, the `write`/`edit` mutation and checkpoint path, the
+approved `bash` path, and the atomic writers for the trusted provider
+configuration, lock, and replay store. Policy will represent semantic platform
+differences explicitly rather than normalizing them away.
 
 ## Path correctness (contract Part 10)
 

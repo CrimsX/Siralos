@@ -48,13 +48,13 @@ build on any violation:
 > module. `siralos-adapters` may depend only on `siralos-core`.
 > `siralos-cli` may depend only on `siralos-core` and `siralos-adapters`.
 
-| Crate                      | May depend on                                     | Authority it holds                                                                          |
-| -------------------------- | ------------------------------------------------- | ------------------------------------------------------------------------------------------- |
-| `siralos-core`             | nothing                                           | domain-neutral host semantics: contracts, state, transitions, policy, identity, determinism |
-| `siralos-adapters`         | `siralos-core`                                    | infrastructure: filesystem, config, provider transport, process, the sandbox boundary       |
-| `siralos-cli`              | `siralos-core`, `siralos-adapters`                | frontends and presentation only (TUI, stdio, headless)                                      |
-| `harness/` (excluded)      | `siralos-core`, `siralos-adapters`, `siralos-cli` | dev-only verification tooling; never shipped                                                |
-| `siralos-godot` (external) | `siralos-core`                                    | the optional Godot module (no path dependency from this repository)                         |
+| Crate                      | May depend on                                     | Authority it holds                                                                                      |
+| -------------------------- | ------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
+| `siralos-core`             | nothing                                           | domain-neutral host semantics: contracts, state, transitions, policy, identity, determinism             |
+| `siralos-adapters`         | `siralos-core`                                    | infrastructure: filesystem, config, provider transport, process, the permission-only execution boundary |
+| `siralos-cli`              | `siralos-core`, `siralos-adapters`                | frontends and presentation only (TUI, stdio, headless)                                                  |
+| `harness/` (excluded)      | `siralos-core`, `siralos-adapters`, `siralos-cli` | dev-only verification tooling; never shipped                                                            |
+| `siralos-godot` (external) | `siralos-core`                                    | the optional Godot module (no path dependency from this repository)                                     |
 
 No workspace member depends on the external module: the former
 `harness → godot` path edge left with the decoupling, and the product
@@ -82,7 +82,7 @@ and `workspace`.
 **`siralos-adapters`** — everything that touches the world: the canonical
 workspace root and containment-safe resolution, bounded reads and searches,
 configuration parsing, provider transport, process runners, and the
-sandbox-enforcement boundary.
+permission-only execution boundary.
 
 **`siralos-cli`** — the `siralos` binary and its frontends. It composes the
 coordination seams; it does not own host semantics.
@@ -120,7 +120,7 @@ isolation is claimed, and a backend that cannot run reports typed
 `sandbox_unavailable` without spawning. No enforcing backend and no
 confinement gate remain. Undo is a user
 command (`/undo`, `/undo <id>`,
-`/undo --last`), never a model tool. The retired `context_system` opt-in is
+`/undo --last`), never a model tool. The former context-subsystem opt-in is
 gone: the TUI's optional context pane is a host display panel selected in the
 UI declaration, not a workspace setting, and it registers no additional
 model-facing tools. Permission evaluation is allow / ask / deny
@@ -183,7 +183,8 @@ TypeScript-era oracle is retained only as digest-bound evidence.
 
 Several surfaces intentionally report a typed `unavailable` and perform no
 filesystem mutation or process launch: workspace delete application, private
-run-directory creation or cleanup, and Git inspection. Checkpoint creation
+run-directory creation or cleanup, Git inspection, and the `node-script`/`npm-script`
+command runners. Checkpoint creation
 happens automatically on the approved `write`/`edit` path, with
 capacity-driven pruning.
 
