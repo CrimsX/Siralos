@@ -2154,6 +2154,7 @@ fn run(
             config_path: effective_config,
             workspace_root: Some(root),
         },
+        Some(root.join(".test-approval-audit")),
     )
     .expect("interactive session");
     String::from_utf8(output.bytes()).expect("utf8 output")
@@ -8914,6 +8915,50 @@ fn production_composition_writes_the_approval_audit_to_the_resolved_root() {
         records[0]["plan_digest"].is_string(),
         "the plan digest is bound: {records:?}"
     );
+    let _ = remove_dir_all(&root);
+    let _ = remove_dir_all(&audit_root);
+}
+
+#[test]
+fn stdio_boundary_writes_the_approval_audit_to_the_injected_root() {
+    // The binary entry resolves the trusted root once and calls this same
+    // production stdio function with it. The reader below scripts the prompt
+    // and the production StdioApprovalPrompter verdict, so the whole stdio
+    // boundary runs: composition, approval, execution, audit. If the boundary
+    // stopped forwarding the parameter (or forwarded None), no record would
+    // land beneath the temporary root and this test would fail. The temporary
+    // root is the only sink source here, so the real state directory is never
+    // read or written.
+    let root = temporary_directory("audit-stdio-boundary");
+    let audit_root = temporary_directory("audit-stdio-boundary-state");
+    write(root.join("README.md"), "# Siralos\n").expect("readme");
+    let config = approval_replay_profile(&root, "echo stdio-audited");
+    let output = SharedOutput::default();
+    run_interactive_session_with_options(
+        Cursor::new(b"run it\ny\n".to_vec()),
+        output.clone(),
+        InteractiveOptions {
+            workspace_root: Some(&root),
+            config_path: Some(&config),
+        },
+        Some(audit_root.clone()),
+    )
+    .expect("the stdio boundary composes and drains the scripted turn");
+    let rendered = String::from_utf8(output.bytes()).expect("utf8 output");
+    assert!(
+        rendered.contains("Approve? (y/N)"),
+        "the production prompter asked for the injected approval: {rendered}"
+    );
+    let (path, records) = audit_records(&audit_root);
+    assert_eq!(records.len(), 1, "exactly one record: {records:?}");
+    assert_eq!(records[0]["tool"], "bash");
+    assert_eq!(records[0]["verdict"], "approved");
+    assert_eq!(records[0]["terminal_status"], "success");
+    assert!(
+        records[0]["plan_digest"].is_string(),
+        "the plan digest is bound: {records:?}"
+    );
+    assert_no_audit_secret(&path, &root);
     let _ = remove_dir_all(&root);
     let _ = remove_dir_all(&audit_root);
 }

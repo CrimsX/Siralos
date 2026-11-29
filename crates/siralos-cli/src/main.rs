@@ -12,10 +12,18 @@ use siralos_cli::{Command, parse_args};
 
 fn main() -> ExitCode {
     let args = env::args_os().skip(1);
+    // The trusted approval-audit root is resolved ONCE here, at the binary
+    // boundary, and handed to whichever session entry runs. No session entry
+    // resolves it itself, so the value a caller injects is the value
+    // composition installs.
+    let approval_audit_root =
+        siralos_cli::interactive::trusted_approval_audit_root();
     match parse_args(args) {
         Ok(Command::Stdio) => {
             // --stdio forces the stdio frontend regardless of TTY (decision 105 A2).
-            match siralos_cli::interactive::run_interactive_stdio() {
+            match siralos_cli::interactive::run_interactive_stdio(
+                approval_audit_root,
+            ) {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(error) => {
                     eprintln!(
@@ -51,7 +59,9 @@ fn main() -> ExitCode {
                     );
                     return ExitCode::from(1);
                 }
-                match siralos_cli::interactive::run_permissions_tui() {
+                match siralos_cli::interactive::run_permissions_tui(
+                    approval_audit_root,
+                ) {
                     Ok(()) => ExitCode::SUCCESS,
                     Err(error) => {
                         eprintln!(
@@ -73,7 +83,7 @@ fn main() -> ExitCode {
             }
             #[cfg(windows)]
             {
-                match desktop::run() {
+                match desktop::run(approval_audit_root) {
                     Ok(()) => ExitCode::SUCCESS,
                     Err(error) => {
                         eprintln!(
@@ -93,7 +103,9 @@ fn main() -> ExitCode {
                 false,
                 siralos_cli::tui::stdout_is_tty(),
             ) {
-                match siralos_cli::interactive::run_interactive_tui_stdio() {
+                match siralos_cli::interactive::run_interactive_tui_stdio(
+                    approval_audit_root,
+                ) {
                     Ok(()) => ExitCode::SUCCESS,
                     Err(error) => {
                         eprintln!(
@@ -107,7 +119,9 @@ fn main() -> ExitCode {
                 }
             } else {
                 // Non-TTY silent stdio — no diagnostic (the diagnostic existed only for removed --tui-without-tty mismatch).
-                match siralos_cli::interactive::run_interactive_stdio() {
+                match siralos_cli::interactive::run_interactive_stdio(
+                    approval_audit_root,
+                ) {
                     Ok(()) => ExitCode::SUCCESS,
                     Err(error) => {
                         eprintln!(
@@ -128,6 +142,7 @@ fn main() -> ExitCode {
                 args.prompt(),
                 args.json(),
                 args.workspace_root(),
+                approval_audit_root,
                 &mut stdout,
             ) {
                 Ok(()) => ExitCode::SUCCESS,

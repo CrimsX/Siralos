@@ -249,17 +249,17 @@ pub struct EvaluationReport {
 pub fn run_evaluation(
     corpus: &EvaluationCorpus,
     target: &EvaluationTarget,
+    approval_audit_root: Option<PathBuf>,
 ) -> Result<RunOutcome, EvaluationRunError> {
     let corpus_digest = task_set_digest(corpus)
         .map_err(|error| EvaluationRunError::Corpus(error.message))?;
     let started = Instant::now();
-    let audit_root = trusted_approval_audit_root();
     compose_session(
         InteractiveOptions {
             config_path: target.config_path.as_deref(),
             workspace_root: Some(target.workspace_root.as_path()),
         },
-        audit_root,
+        approval_audit_root,
         |mut session| {
     let status = session.status();
     let mut outcome = RunOutcome {
@@ -379,6 +379,28 @@ pub fn evaluate_targets(
     corpus: &EvaluationCorpus,
     targets: &[EvaluationTarget],
 ) -> Result<EvaluationReport, EvaluationRunError> {
+    // The excluded differential harness calls this fixed entry, so this is
+    // the one evaluation boundary that still resolves the trusted root. It
+    // resolves ONCE for the whole comparison and passes the value to every
+    // run; the injectable entry below is what tests drive.
+    evaluate_targets_with_audit_root(
+        corpus,
+        targets,
+        trusted_approval_audit_root(),
+    )
+}
+
+/// Run the task set against every target with an explicit trusted
+/// approval-audit root.
+///
+/// The root is handed to every run unchanged. `None` means the trusted
+/// directory could not be resolved: composition keeps its explicit
+/// resolution-failure notice and installs no sink.
+pub fn evaluate_targets_with_audit_root(
+    corpus: &EvaluationCorpus,
+    targets: &[EvaluationTarget],
+    approval_audit_root: Option<PathBuf>,
+) -> Result<EvaluationReport, EvaluationRunError> {
     if targets.len() > MAX_EVALUATION_TARGETS {
         return Err(EvaluationRunError::Comparison(format!(
             "at most {MAX_EVALUATION_TARGETS} targets are compared"
@@ -386,7 +408,11 @@ pub fn evaluate_targets(
     }
     let mut runs = Vec::with_capacity(targets.len());
     for target in targets {
-        runs.push(run_evaluation(corpus, target)?);
+        runs.push(run_evaluation(
+            corpus,
+            target,
+            approval_audit_root.clone(),
+        )?);
     }
     let table = compare_runs(&runs)
         .map_err(|error| EvaluationRunError::Comparison(error.message))?;
@@ -936,7 +962,7 @@ mod tests {
             ["2", "Lyon", "{\"ok\": true}"],
         );
 
-        let report = evaluate_targets(
+        let report = evaluate_targets_with_audit_root(
             &corpus,
             &[
                 EvaluationTarget::with_config(
@@ -952,6 +978,7 @@ mod tests {
                     weak_root.join(".test-user-config.json"),
                 ),
             ],
+            Some(fake_root.join(".test-approval-audit")),
         )
         .expect("the evaluation runs");
 
@@ -1047,6 +1074,7 @@ mod tests {
         let run = run_evaluation(
             &evaluation_corpus(),
             &EvaluationTarget::new(&root),
+            Some(root.join(".test-approval-audit")),
         )
         .expect("the run happens");
         assert_eq!(run.provider, "(unconfigured)");
@@ -1334,15 +1362,20 @@ mod tests {
         let targets: Vec<EvaluationTarget> = (0..=MAX_EVALUATION_TARGETS)
             .map(|_| EvaluationTarget::new(absolute.as_str()))
             .collect();
-        let error = evaluate_targets(&evaluation_corpus(), &targets)
-            .expect_err("an over-long target list is refused");
+        let error = evaluate_targets_with_audit_root(
+            &evaluation_corpus(),
+            &targets,
+            None,
+        )
+        .expect_err("an over-long target list is refused");
         assert!(error.to_string().contains("at most"), "{error}");
     }
 
     #[test]
     fn an_empty_target_list_is_a_typed_refusal() {
-        let error = evaluate_targets(&evaluation_corpus(), &[])
-            .expect_err("nothing to compare");
+        let error =
+            evaluate_targets_with_audit_root(&evaluation_corpus(), &[], None)
+                .expect_err("nothing to compare");
         assert!(matches!(error, EvaluationRunError::Comparison(_)), "{error}");
         assert!(error.to_string().contains("at least one"));
     }

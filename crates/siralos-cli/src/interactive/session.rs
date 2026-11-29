@@ -1146,11 +1146,12 @@ pub(crate) fn compose_session_with_scope<R>(
 
 /// Resolve the trusted user state directory for the approval audit.
 ///
-/// The CLI boundary calls this once per session and threads the result
-/// through composition. The store appends beneath this root; a resolution
-/// failure is reported as a startup notice and leaves the session without
-/// an audit sink.
-pub(crate) fn trusted_approval_audit_root() -> Option<std::path::PathBuf> {
+/// The binary entry resolves this ONCE per process and hands the value to
+/// the session entry it dispatches to; composition never resolves it. Every
+/// boundary entry takes the resolved value as a parameter, so a test can
+/// inject a temporary root and observe the record land there. Resolution
+/// failure is `None` and leaves the session without an audit sink.
+pub fn trusted_approval_audit_root() -> Option<std::path::PathBuf> {
     siralos_adapters::paths::state_dir().ok()
 }
 

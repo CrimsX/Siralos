@@ -29,7 +29,6 @@ use crate::evaluation::{
 use crate::interactive::{
     InteractiveOptions, SKILL_USAGE, SkillInvocation, compose_session,
     parse_skill_invocation, render_startup_notices, safe_alias_for_display,
-    trusted_approval_audit_root,
 };
 use crate::sanitize::sanitize_for_display;
 use crate::session_worker::{FlushError, FlushOutcome, WorkerSession};
@@ -114,7 +113,8 @@ impl std::error::Error for HeadlessError {}
 ///
 /// The answer or record is written *before* any failure is reported, so a
 /// scripted caller can still parse the record when the turn failed and the
-/// exit code is non-zero.
+/// exit code is non-zero. `approval_audit_root` is the trusted root the
+/// binary entry resolved once; composition installs exactly that value.
 ///
 /// # Errors
 ///
@@ -125,12 +125,12 @@ pub fn run_headless<W: Write>(
     prompt: &str,
     json: bool,
     workspace_root: Option<&Path>,
+    approval_audit_root: Option<std::path::PathBuf>,
     out: &mut W,
 ) -> Result<(), HeadlessError> {
-    let audit_root = trusted_approval_audit_root();
     compose_session(
         InteractiveOptions { config_path: None, workspace_root },
-        audit_root,
+        approval_audit_root,
         |mut session| {
             // Degraded-surface notices go to the owned writer through the
             // sanitizer before the turn runs (headless dispatches tools, so a
@@ -410,7 +410,13 @@ mod tests {
         json: bool,
     ) -> (Result<(), HeadlessError>, String) {
         let mut out = Vec::new();
-        let result = run_headless(prompt, json, Some(root), &mut out);
+        let result = run_headless(
+            prompt,
+            json,
+            Some(root),
+            Some(root.join(".test-approval-audit")),
+            &mut out,
+        );
         (result, String::from_utf8(out).expect("utf-8 output"))
     }
 
@@ -793,7 +799,13 @@ mod tests {
         }
         let root = workspace("write-failure");
         let mut out = BrokenWriter;
-        let result = run_headless("hello", false, Some(&root), &mut out);
+        let result = run_headless(
+            "hello",
+            false,
+            Some(&root),
+            Some(root.join(".test-approval-audit")),
+            &mut out,
+        );
         assert!(result.is_err(), "a broken output stream must be reported");
         let rendered = result.unwrap_err().to_string();
         assert!(

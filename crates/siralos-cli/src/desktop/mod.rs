@@ -988,7 +988,9 @@ impl Drop for DesktopApp {
 /// Returns a bounded diagnostic when the workspace root or picker cannot be
 /// prepared, the native window cannot be created, or the worker does not shut
 /// down cleanly. The window itself adds no authority.
-pub fn run() -> Result<(), String> {
+pub fn run(
+    approval_audit_root: Option<std::path::PathBuf>,
+) -> Result<(), String> {
     // The advisory lock records the renderer of the composition that produced
     // it. This entry point is the one that presents through the window, and
     // the declaration happens before the worker exists.
@@ -1006,7 +1008,12 @@ pub fn run() -> Result<(), String> {
     };
     let scope =
         SessionReadScope { denied_items: denied_rule_count(&policy), policy };
-    let worker = spawn_worker_with_scope(Some(root), None, Some(scope));
+    let worker = spawn_worker_with_scope(
+        Some(root),
+        None,
+        Some(scope),
+        approval_audit_root,
+    );
     let layout = LayoutStore::load_default();
     let app = Rc::new(DesktopApp::build(worker, layout)?);
     app.bind();

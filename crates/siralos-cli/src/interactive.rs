@@ -198,7 +198,7 @@ pub(crate) use session::compose_session;
 pub(crate) use session::compose_session_with_scope;
 #[cfg(test)]
 pub(crate) use session::compose_session_without_audit;
-pub(crate) use session::trusted_approval_audit_root;
+pub use session::trusted_approval_audit_root;
 pub use stdio::run_interactive_session;
 pub use stdio::run_interactive_session_with_options;
 pub use stdio::run_interactive_stdio;
@@ -233,7 +233,9 @@ pub use tui_loop::run_interactive_tui_with_options;
 /// The picker runs before the worker exists. A cancel returns without
 /// composing a session; an apply hands the single policy to the scoped TUI.
 #[cfg(windows)]
-pub fn run_permissions_tui() -> Result<(), InteractiveError> {
+pub fn run_permissions_tui(
+    approval_audit_root: Option<std::path::PathBuf>,
+) -> Result<(), InteractiveError> {
     let current =
         std::env::current_dir().map_err(InteractiveError::CurrentDirectory)?;
     let root = resolve_workspace_root(&current)?;
@@ -245,6 +247,7 @@ pub fn run_permissions_tui() -> Result<(), InteractiveError> {
     run_interactive_tui_scoped(
         InteractiveOptions { workspace_root: Some(&root), config_path: None },
         scope,
+        approval_audit_root,
     )
 }
 #[cfg(test)]

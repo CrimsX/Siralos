@@ -15,20 +15,30 @@ use super::{
     render_model_line, render_modules, render_provider_line,
     render_startup_notices, render_tools_segment, render_ui_list_text,
     render_ui_preview_text, safe_alias_for_display, sanitize_for_display,
-    slash_command_catalog, trusted_approval_audit_root, verify_session_lock,
+    slash_command_catalog, verify_session_lock,
 };
 /// Run the default interactive session over process stdin/stdout.
-pub fn run_interactive_stdio() -> Result<(), InteractiveError> {
+///
+/// `approval_audit_root` is the trusted root the binary entry resolved once;
+/// composition installs exactly this value (or no sink when it is `None`).
+pub fn run_interactive_stdio(
+    approval_audit_root: Option<std::path::PathBuf>,
+) -> Result<(), InteractiveError> {
     // Owned buffered handles (not held locks): the approval hook
     // shares these same objects, so reads and writes stay ordered on
     // the one queue in every configuration.
-    run_interactive_session(io::BufReader::new(io::stdin()), io::stdout())
+    run_interactive_session(
+        io::BufReader::new(io::stdin()),
+        io::stdout(),
+        approval_audit_root,
+    )
 }
 
 /// Run a synchronous interactive session with the default composition.
 pub fn run_interactive_session<R, W>(
     reader: R,
     writer: W,
+    approval_audit_root: Option<std::path::PathBuf>,
 ) -> Result<(), InteractiveError>
 where
     R: BufRead + 'static,
@@ -38,6 +48,7 @@ where
         reader,
         writer,
         InteractiveOptions::default(),
+        approval_audit_root,
     )
 }
 
@@ -108,6 +119,7 @@ pub fn run_interactive_session_with_options<R, W>(
     reader: R,
     writer: W,
     options: InteractiveOptions<'_>,
+    approval_audit_root: Option<std::path::PathBuf>,
 ) -> Result<(), InteractiveError>
 where
     R: BufRead + 'static,
@@ -116,7 +128,7 @@ where
     // Composition owns the provider and registry for exactly this scope: the
     // callback below IS the stdio frontend, so both owners (and the retaining
     // replay recorder clone the provider holds) drop when the loop finishes.
-    compose_session(options, trusted_approval_audit_root(), |mut session| {
+    compose_session(options, approval_audit_root, |mut session| {
         // The approval hook runs inside the turn drain while the loop is
         // blocked in it, so the loop's reader and writer are shared
         // (never doubly borrowed: every use is one brief borrow, and the

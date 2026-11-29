@@ -741,6 +741,7 @@ fn reopen_session_permissions(
     worker: &mut WorkerGuard,
     scope: &mut Option<SessionReadScope>,
     config_path: Option<&Path>,
+    approval_audit_root: Option<std::path::PathBuf>,
     workspace_root: &Path,
     state: &Rc<RefCell<TuiState>>,
     pane: &Rc<RefCell<Option<crate::tui::ContextPaneData>>>,
@@ -833,6 +834,7 @@ fn reopen_session_permissions(
         workspace_root,
         config_path,
         Some(&new_scope),
+        approval_audit_root,
     ));
     let source = match await_worker_ready(source, state, pane) {
         Ok(source) => source,
@@ -867,6 +869,7 @@ fn reopen_session_permissions(
     _worker: &mut WorkerGuard,
     _scope: &mut Option<SessionReadScope>,
     _config_path: Option<&Path>,
+    _approval_audit_root: Option<std::path::PathBuf>,
     _workspace_root: &Path,
     _state: &Rc<RefCell<TuiState>>,
     _pane: &Rc<RefCell<Option<crate::tui::ContextPaneData>>>,
@@ -910,28 +913,39 @@ fn reopen_session_permissions(
 /// The terminal state is restored via a drop guard on every exit path
 /// (panic-safe), and the worker is stopped and joined before that guard runs
 /// (decision 168 R6).
-pub fn run_interactive_tui_stdio() -> Result<(), InteractiveError> {
-    run_interactive_tui_with_options(InteractiveOptions::default())
+pub fn run_interactive_tui_stdio(
+    approval_audit_root: Option<std::path::PathBuf>,
+) -> Result<(), InteractiveError> {
+    run_interactive_tui_with_options(
+        InteractiveOptions::default(),
+        approval_audit_root,
+    )
 }
 
 /// Run the TUI shell with explicit options (workspace root / config path).
+///
+/// `approval_audit_root` is the trusted root the binary entry resolved once;
+/// the worker composes the session with exactly this value.
 pub fn run_interactive_tui_with_options(
     options: InteractiveOptions<'_>,
+    approval_audit_root: Option<std::path::PathBuf>,
 ) -> Result<(), InteractiveError> {
-    run_interactive_tui_inner(options, None)
+    run_interactive_tui_inner(options, None, approval_audit_root)
 }
 
 /// Run the TUI shell with a one-run Workspace Read scope.
 pub fn run_interactive_tui_scoped(
     options: InteractiveOptions<'_>,
     scope: SessionReadScope,
+    approval_audit_root: Option<std::path::PathBuf>,
 ) -> Result<(), InteractiveError> {
-    run_interactive_tui_inner(options, Some(scope))
+    run_interactive_tui_inner(options, Some(scope), approval_audit_root)
 }
 
 fn run_interactive_tui_inner(
     options: InteractiveOptions<'_>,
     mut scope: Option<SessionReadScope>,
+    approval_audit_root: Option<std::path::PathBuf>,
 ) -> Result<(), InteractiveError> {
     use std::cell::RefCell;
     use std::rc::Rc;
@@ -961,6 +975,7 @@ fn run_interactive_tui_inner(
             &workspace_root,
             options.config_path,
             scope.as_ref(),
+            approval_audit_root.clone(),
         )),
         &tui_state,
         &pane_cache,
@@ -1660,6 +1675,7 @@ fn run_interactive_tui_inner(
                         &mut worker,
                         &mut scope,
                         options.config_path,
+                        approval_audit_root.clone(),
                         &workspace_root,
                         &tui_state,
                         &pane_cache,

@@ -1567,15 +1567,25 @@ impl EventSource for WorkerSource {
 pub fn spawn_worker(
     workspace_root: Option<std::path::PathBuf>,
     config_path: Option<std::path::PathBuf>,
+    approval_audit_root: Option<std::path::PathBuf>,
 ) -> WorkerHandle {
-    spawn_worker_with_scope(workspace_root, config_path, None)
+    spawn_worker_with_scope(
+        workspace_root,
+        config_path,
+        None,
+        approval_audit_root,
+    )
 }
 
 /// Spawn the worker with an optional one-run read scope.
+///
+/// `approval_audit_root` is the trusted root the binary entry resolved once;
+/// composition installs exactly this value.
 pub fn spawn_worker_with_scope(
     workspace_root: Option<std::path::PathBuf>,
     config_path: Option<std::path::PathBuf>,
     scope: Option<crate::interactive::SessionReadScope>,
+    approval_audit_root: Option<std::path::PathBuf>,
 ) -> WorkerHandle {
     const COMMAND_CAPACITY: usize = 256;
     const EVENT_CAPACITY: usize = 4096;
@@ -1595,9 +1605,6 @@ pub fn spawn_worker_with_scope(
         std::sync::Arc::clone(&stop),
     );
     let thread_exchange = approval_exchange.clone();
-    // The audit root is resolved once, here at the CLI boundary, before the
-    // worker thread exists; composition only installs what it is handed.
-    let audit_root = crate::interactive::trusted_approval_audit_root();
     let join = std::thread::spawn(move || {
         let options = crate::interactive::InteractiveOptions {
             config_path: config_path.as_deref(),
@@ -1609,7 +1616,7 @@ pub fn spawn_worker_with_scope(
         let composed = crate::interactive::compose_session_with_scope(
             options,
             scope,
-            audit_root,
+            approval_audit_root,
             |mut session| {
                 session.set_external_cancel_flag(thread_cancel.flag());
                 session.enable_progress_ticks();
@@ -2263,7 +2270,11 @@ mod loop_tests {
             std::thread::current().id()
         ));
         std::fs::create_dir_all(&dir).expect("temp workspace");
-        let mut worker = super::spawn_worker(Some(dir.clone()), None);
+        let mut worker = super::spawn_worker(
+            Some(dir.clone()),
+            None,
+            Some(dir.join(".test-approval-audit")),
+        );
         assert!(
             worker.send(WorkerCommand::Shutdown),
             "the worker accepts a command"
@@ -2322,6 +2333,7 @@ mod loop_tests {
                     }],
                 ),
             }),
+            Some(dir.join(".test-approval-audit")),
         );
         let mut ready = false;
         let mut failed: Option<String> = None;
@@ -3016,7 +3028,11 @@ mod loop_tests {
 
         {
             let mut guard = super::WorkerGuard::new(super::WorkerSource::new(
-                super::spawn_worker(Some(dir.clone()), Some(config.clone())),
+                super::spawn_worker(
+                    Some(dir.clone()),
+                    Some(config.clone()),
+                    Some(dir.join(".test-approval-audit")),
+                ),
             ));
             // The worker composes before it answers, so waiting for the header
             // makes the drop below a shutdown of a COMPOSED session.
