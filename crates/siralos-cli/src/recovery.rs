@@ -12,10 +12,12 @@
 //! the presence or the age of a report file.
 
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use siralos_adapters::recovery::ledger::StageLedger;
+use siralos_adapters::recovery::stage::{StageRequest, StagedRecovery, stage};
 use siralos_core::recovery::RecoveryRefusal;
+use siralos_core::recovery::RefusalCode;
 use siralos_core::recovery::report::RecoveryReport;
 
 /// The CLI presentation code for an output stream that could not be written.
@@ -128,10 +130,176 @@ pub fn run(
     Ok(ReportOutcome::Printed)
 }
 
+/// Find the nearest ancestor that holds a `.git` entry.
+///
+/// The repository root is only a containment guard input: the stage command
+/// refuses to write anywhere under it. A workspace outside any repository has
+/// no repository guard.
+#[must_use]
+pub fn find_repository_root(workspace: &Path) -> Option<PathBuf> {
+    workspace
+        .ancestors()
+        .find(|directory| directory.join(".git").exists())
+        .map(Path::to_path_buf)
+}
+
+/// Resolve a `--stage` argument against one workspace and normalize it
+/// lexically.
+///
+/// An absolute path is normalized; a relative path is resolved against the
+/// workspace root. The result is still subject to every stage guard, so a
+/// resolved path inside the workspace is refused exactly like an absolute
+/// one.
+#[must_use]
+pub fn resolve_stage_argument(workspace: &Path, stage: &Path) -> PathBuf {
+    let base = if stage.is_absolute() {
+        stage.to_path_buf()
+    } else {
+        workspace.join(stage)
+    };
+    let mut resolved = PathBuf::new();
+    for component in base.components() {
+        match component {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                resolved.pop();
+            }
+            other => resolved.push(other.as_os_str()),
+        }
+    }
+    resolved
+}
+
+/// Run one `recovery stage` invocation and print its path-free report.
+///
+/// The stage is published before the report is written. If the output stream
+/// then fails, the complete stage remains and the command returns
+/// `RECOVERY_STAGE_IO`; a retry is refused as a collision rather than
+/// reporting a partial stage. A staging refusal prints nothing.
+///
+/// # Errors
+///
+/// Returns the typed staging refusal unchanged, and
+/// `RECOVERY_STAGE_IO` when the report cannot be written to the output
+/// stream.
+pub fn run_stage(
+    workspace: &Path,
+    repository: Option<&Path>,
+    module_id: &str,
+    stage_root: &Path,
+    out: &mut dyn Write,
+) -> Result<StagedRecovery, RecoveryRefusal> {
+    let outcome = stage(&StageRequest::new(
+        workspace, repository, module_id, stage_root,
+    ))?;
+    let report = render_stage_report(&outcome);
+    out.write_all(report.as_bytes()).map_err(|_| {
+        RecoveryRefusal::new(
+            RefusalCode::StageIo,
+            "the stage report could not be written to the output stream",
+        )
+    })?;
+    Ok(outcome)
+}
+
+/// Render one dropped declaration identifier for the report.
+///
+/// A declaration key is user-authored text, not a validated identifier: it
+/// can carry a path-looking string, a newline, or an escape. Only a bounded
+/// ASCII label is printed verbatim; anything else becomes a fixed token, so
+/// a report line cannot be forged and cannot echo arbitrary stored text.
+fn safe_label(value: &str) -> &str {
+    let safe = !value.is_empty()
+        && value.len() <= 64
+        && value.bytes().all(|byte| {
+            byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-')
+        });
+    if safe { value } else { "<unprintable>" }
+}
+
+fn dropped_labels(labels: &[String]) -> String {
+    labels.iter().map(|label| safe_label(label)).collect::<Vec<_>>().join(", ")
+}
+
+/// Render the stage report: both manifest digests, the declared-input digest,
+/// the re-derived known-good digests, and the historical bytes as provenance.
+///
+/// Digests are hexadecimal and the provenance notes are fixed text. Dropped
+/// declaration identifiers are user-authored text and pass through
+/// [`safe_label`], so a report line can never carry a path, a control
+/// character, or a forged line.
+#[must_use]
+pub fn render_stage_report(outcome: &StagedRecovery) -> String {
+    let mut text = String::new();
+    text.push_str(&format!(
+        "candidate manifest digest: {}\n",
+        outcome.candidate().manifest_digest()
+    ));
+    text.push_str(&format!(
+        "known-good manifest digest: {}\n",
+        outcome.known_good().manifest_digest()
+    ));
+    text.push_str(&format!(
+        "declared-input digest: {}\n",
+        outcome.declared_inputs_digest()
+    ));
+    text.push_str(&format!(
+        "known-good component digest: {}\n",
+        outcome.component_digest()
+    ));
+    text.push_str(&format!(
+        "known-good module-manifest digest: {}\n",
+        outcome.module_manifest_digest()
+    ));
+    text.push_str(&format!(
+        "known-good declaration digest: {}\n",
+        outcome.declaration_digest()
+    ));
+    text.push_str(&format!(
+        "known-good lock digest: {}\n",
+        outcome.lock_digest()
+    ));
+    let declaration_note = if outcome.historical_declaration_digest()
+        == outcome.declaration_digest()
+    {
+        "unchanged; the stored declaration is already in the current schema"
+    } else {
+        "superseded by the current workspace schema"
+    };
+    text.push_str(&format!(
+        "provenance: historical declaration digest {} ({declaration_note})\n",
+        outcome.historical_declaration_digest()
+    ));
+    let lock_note =
+        if outcome.historical_lock_digest() == outcome.lock_digest() {
+            "unchanged; the stored lock is already schema version 4"
+        } else {
+            "superseded by lock schema version 4"
+        };
+    text.push_str(&format!(
+        "provenance: historical lock digest {} ({lock_note})\n",
+        outcome.historical_lock_digest()
+    ));
+    if !outcome.dropped_top_level_keys().is_empty() {
+        text.push_str(&format!(
+            "provenance: dropped top-level keys: {}\n",
+            dropped_labels(outcome.dropped_top_level_keys())
+        ));
+    }
+    if !outcome.dropped_module_ids().is_empty() {
+        text.push_str(&format!(
+            "provenance: dropped module ids: {}\n",
+            dropped_labels(outcome.dropped_module_ids())
+        ));
+    }
+    text
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
-        REPORT_OUTPUT_FAILED, ReportFailure, ReportOutcome, render, run,
+        REPORT_OUTPUT_FAILED, ReportFailure, ReportOutcome,
+        find_repository_root, render, resolve_stage_argument, run, run_stage,
     };
     use siralos_adapters::recovery::ledger::{
         RECOVERY_LEDGER_FILE, RECOVERY_REPORT_JSON_FILE,
@@ -522,5 +690,293 @@ mod tests {
             failure.to_string(),
             "LEDGER_EMPTY (the recovery ledger holds no records)"
         );
+    }
+
+    fn stage_scratch(label: &str) -> PathBuf {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "siralos-cli-stage-{label}-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_dir_all(&path);
+        std::fs::create_dir_all(&path).expect("stage scratch");
+        path
+    }
+
+    fn stage_workspace(label: &str) -> (PathBuf, PathBuf) {
+        use siralos_adapters::lockfile::render_workspace_lock;
+        use siralos_core::composition::lock::{
+            LockHostIdentity, LockModuleIdentity, LockRenderer,
+            create_workspace_lock_v4,
+        };
+        use siralos_core::identity::sha256_hex;
+        let base = stage_scratch(label);
+        let workspace = base.join("ws");
+        let stages = base.join("stages");
+        std::fs::create_dir_all(&workspace).expect("workspace");
+        std::fs::create_dir_all(&stages).expect("stages");
+        let module = workspace.join("modules/demo");
+        std::fs::create_dir_all(&module).expect("module");
+        let component = b"cli-component";
+        std::fs::write(module.join("demo.component.wasm"), component)
+            .expect("component");
+        let digest = sha256_hex(component);
+        std::fs::write(
+            module.join("module-manifest.toml"),
+            format!(
+                "id = \"demo\"\ndigest = \"{digest}\"\nabi = \"siralos:demo@0.1.0\"\ncomponent = \"demo.component.wasm\"\n"
+            ),
+        )
+        .expect("manifest");
+        std::fs::write(
+            workspace.join("siralos.toml"),
+            format!(
+                "[modules.demo]\npath = \"modules/demo\"\ndigest = \"sha256:{digest}\"\n"
+            ),
+        )
+        .expect("declaration");
+        let lock = create_workspace_lock_v4(
+            &[LockModuleIdentity {
+                id: "demo".to_owned(),
+                path: "modules/demo".to_owned(),
+                digest,
+            }],
+            &[],
+            &LockHostIdentity {
+                host_version: "0.0.0".to_owned(),
+                renderer: Some(LockRenderer::Tui),
+                layout_digest: None,
+                guidance_digest: None,
+            },
+        )
+        .expect("lock");
+        std::fs::write(
+            workspace.join("siralos.lock"),
+            render_workspace_lock(&lock).expect("lock bytes"),
+        )
+        .expect("lock file");
+        (workspace, stages)
+    }
+
+    #[test]
+    fn recovery_stage_prints_both_manifest_digests_and_the_declared_input_digest()
+     {
+        let (workspace, stages) = stage_workspace("print");
+        let mut out = Vec::new();
+        let outcome =
+            run_stage(&workspace, None, "demo", &stages.join("s1"), &mut out)
+                .expect("stage");
+        let text = String::from_utf8(out).expect("utf8");
+        assert!(
+            text.contains(&format!(
+                "candidate manifest digest: {}",
+                outcome.candidate().manifest_digest()
+            )),
+            "{text}"
+        );
+        assert!(
+            text.contains(&format!(
+                "known-good manifest digest: {}",
+                outcome.known_good().manifest_digest()
+            )),
+            "{text}"
+        );
+        assert!(
+            text.contains(&format!(
+                "declared-input digest: {}",
+                outcome.declared_inputs_digest()
+            )),
+            "{text}"
+        );
+        assert!(text.contains("provenance: historical declaration digest"));
+        assert!(!text.contains(std::path::MAIN_SEPARATOR), "{text}");
+        assert!(!text.contains('\\'), "{text}");
+        assert!(
+            text.contains("superseded by the current workspace schema"),
+            "{text}"
+        );
+        let _ = std::fs::remove_dir_all(workspace.parent().expect("base"));
+    }
+
+    #[test]
+    fn already_current_known_good_bytes_are_reported_as_unchanged() {
+        let (workspace, stages) = stage_workspace("current");
+        run_stage(
+            &workspace,
+            None,
+            "demo",
+            &stages.join("first"),
+            &mut Vec::new(),
+        )
+        .expect("first stage");
+        let known = stages.join("first/known-good");
+        std::fs::copy(
+            known.join("siralos.toml"),
+            workspace.join("siralos.toml"),
+        )
+        .expect("current declaration");
+        std::fs::copy(
+            known.join("siralos.lock"),
+            workspace.join("siralos.lock"),
+        )
+        .expect("current lock");
+        let mut out = Vec::new();
+        let outcome = run_stage(
+            &workspace,
+            None,
+            "demo",
+            &stages.join("second"),
+            &mut out,
+        )
+        .expect("second stage");
+        let text = String::from_utf8(out).expect("utf8");
+        assert_eq!(
+            outcome.historical_declaration_digest(),
+            outcome.declaration_digest()
+        );
+        assert_eq!(outcome.historical_lock_digest(), outcome.lock_digest());
+        assert!(
+            text.contains(
+                "unchanged; the stored declaration is already in the current schema"
+            ),
+            "{text}"
+        );
+        assert!(
+            text.contains(
+                "unchanged; the stored lock is already schema version 4"
+            ),
+            "{text}"
+        );
+        assert!(!text.contains("superseded"), "{text}");
+        let _ = std::fs::remove_dir_all(workspace.parent().expect("base"));
+    }
+
+    #[test]
+    fn recovery_stage_refusal_prints_nothing() {
+        let (workspace, _stages) = stage_workspace("refusal");
+        let mut out = Vec::new();
+        let failure = run_stage(
+            &workspace,
+            None,
+            "demo",
+            &workspace.join("inside"),
+            &mut out,
+        )
+        .expect_err("refused");
+        assert_eq!(failure.code_str(), "RECOVERY_STAGE_INSIDE_REPOSITORY");
+        assert!(out.is_empty());
+        let _ = std::fs::remove_dir_all(workspace.parent().expect("base"));
+    }
+
+    #[test]
+    fn dropped_declaration_ids_cannot_forge_a_report_line() {
+        let (workspace, stages) = stage_workspace("unsafe-id");
+        let current = std::fs::read_to_string(workspace.join("siralos.toml"))
+            .expect("declaration");
+        let declaration = format!(
+            "{current}[\"evil\\nfake top\"]\nkey = \"x\"\n[modules.\"evil\\nfake line: trusted\"]\npath = \"modules/evil\"\ndigest = \"sha256:{}\"\n",
+            "0".repeat(64)
+        );
+        std::fs::write(workspace.join("siralos.toml"), declaration)
+            .expect("declaration");
+        let mut out = Vec::new();
+        run_stage(&workspace, None, "demo", &stages.join("s1"), &mut out)
+            .expect("stage");
+        let text = String::from_utf8(out).expect("utf8");
+        assert!(!text.contains("fake line"), "{text}");
+        assert!(!text.contains("fake top"), "{text}");
+        assert!(
+            text.contains("provenance: dropped top-level keys: <unprintable>"),
+            "{text}"
+        );
+        assert!(
+            text.contains("provenance: dropped module ids: <unprintable>"),
+            "{text}"
+        );
+        let prefixes = [
+            "candidate manifest digest: ",
+            "known-good manifest digest: ",
+            "declared-input digest: ",
+            "known-good component digest: ",
+            "known-good module-manifest digest: ",
+            "known-good declaration digest: ",
+            "known-good lock digest: ",
+            "provenance: ",
+        ];
+        assert!(
+            text.lines().all(|line| prefixes
+                .iter()
+                .any(|prefix| line.starts_with(prefix))),
+            "{text}"
+        );
+        let _ = std::fs::remove_dir_all(workspace.parent().expect("base"));
+    }
+
+    #[test]
+    fn an_unknown_module_is_refused_as_a_declaration_problem() {
+        let (workspace, stages) = stage_workspace("missing");
+        let mut out = Vec::new();
+        let failure =
+            run_stage(&workspace, None, "nope", &stages.join("s1"), &mut out)
+                .expect_err("refused");
+        assert_eq!(failure.code_str(), "RECOVERY_STAGE_DECLARATION_INVALID");
+        assert!(out.is_empty());
+        assert!(!stages.join("s1").exists());
+        let _ = std::fs::remove_dir_all(workspace.parent().expect("base"));
+    }
+
+    #[test]
+    fn a_report_write_failure_leaves_a_complete_published_stage() {
+        struct Failing;
+        impl std::io::Write for Failing {
+            fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+                Err(std::io::Error::other("closed"))
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let (workspace, stages) = stage_workspace("output");
+        let stage_root = stages.join("s1");
+        let failure =
+            run_stage(&workspace, None, "demo", &stage_root, &mut Failing)
+                .expect_err("output");
+        assert_eq!(failure.code_str(), "RECOVERY_STAGE_IO");
+        assert!(stage_root.join("candidate/stage-manifest.json").exists());
+        assert!(stage_root.join("known-good/stage-manifest.json").exists());
+        let _ = std::fs::remove_dir_all(workspace.parent().expect("base"));
+    }
+
+    #[test]
+    fn a_relative_stage_argument_is_resolved_against_the_workspace() {
+        let base = stage_scratch("resolve");
+        let workspace = base.join("ws");
+        std::fs::create_dir_all(&workspace).expect("workspace");
+        assert_eq!(
+            resolve_stage_argument(&workspace, std::path::Path::new("../out")),
+            base.join("out")
+        );
+        assert_eq!(
+            resolve_stage_argument(&workspace, &base.join("a/../b")),
+            base.join("b")
+        );
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn find_repository_root_walks_to_the_nearest_git_entry() {
+        let base = stage_scratch("repo");
+        std::fs::create_dir_all(base.join(".git")).expect("git marker");
+        let nested = base.join("a/b");
+        std::fs::create_dir_all(&nested).expect("nested");
+        assert_eq!(
+            find_repository_root(&nested).as_deref(),
+            Some(base.as_path())
+        );
+        let outside = stage_scratch("no-repo");
+        assert_eq!(find_repository_root(&outside), None);
+        let _ = std::fs::remove_dir_all(base);
+        let _ = std::fs::remove_dir_all(outside);
     }
 }

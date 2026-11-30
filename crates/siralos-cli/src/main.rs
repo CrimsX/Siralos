@@ -215,6 +215,42 @@ fn main() -> ExitCode {
                 }
             }
         }
+        Ok(Command::RecoveryStage(args)) => {
+            // The stage root is built outside the repository and published in
+            // one rename; a refusal prints only its typed code, and the
+            // success report carries digests, fixed provenance notes and
+            // sanitized labels only, never a path.
+            let workspace = env::current_dir()
+                .unwrap_or_else(|_| std::path::PathBuf::from("."));
+            let repository =
+                args.repository().map(std::path::Path::to_path_buf).or_else(
+                    || siralos_cli::recovery::find_repository_root(&workspace),
+                );
+            let stage_root = siralos_cli::recovery::resolve_stage_argument(
+                &workspace,
+                args.stage(),
+            );
+            let mut stdout = std::io::stdout();
+            match siralos_cli::recovery::run_stage(
+                &workspace,
+                repository.as_deref(),
+                args.module(),
+                &stage_root,
+                &mut stdout,
+            ) {
+                Ok(_) => ExitCode::SUCCESS,
+                Err(refusal) => {
+                    eprintln!(
+                        "siralos: recovery stage refused: {} ({})",
+                        refusal.code_str(),
+                        siralos_cli::sanitize::sanitize_for_display(
+                            refusal.detail()
+                        )
+                    );
+                    ExitCode::from(1)
+                }
+            }
+        }
         Ok(Command::Version) => print_version(),
         Ok(Command::Help) => {
             print_usage();
@@ -261,6 +297,7 @@ fn print_usage() -> ExitCode {
          \x20   siralos --print <prompt> [--json] [--cwd <dir>]\n\
          \x20   siralos lock\n\
          \x20   siralos recovery report --stage <dir> [--write | --json]\n\
+         \x20   siralos recovery stage --stage <dir> --module <id> [--repository <dir>]\n\
          \n\
          OPTIONS:\n\
          \x20   -h, --help      Print this usage information\n\
@@ -278,6 +315,8 @@ fn print_usage() -> ExitCode {
          \x20                   On Windows, write the advisory siralos.lock for the current workspace's declared modules and builds and the prebuilt rust_outline plugin\n\
          \x20   recovery report\n\
          \x20                   Validate <dir>/recovery-ledger.jsonl and render the recovery report; --write writes report.md and report.json under <dir>, --json prints the JSON rendering, and a malformed ledger is refused with its typed code without writing a report\n\
+         \x20   recovery stage\n\
+         \x20                   A relative <dir> is resolved against the workspace root; copy the module source directory named by [modules.<id>].path and restore the known-good component and module manifest under <dir>, re-render the declaration in the current schema, re-derive a schema version 4 lock, write each side's stage-manifest.json, and print both manifest digests and the declared-input digest; a refusal leaves no stage root\n\
          \n\
          With no arguments, start the interactive terminal session.\n\
          Interactive command: /skill <name> <task> loads one selected skill for the next turn (also accepted by --stdio and --print).\n\

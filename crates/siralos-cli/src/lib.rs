@@ -52,6 +52,9 @@ pub enum Command {
     /// Validate a stage ledger and print or write its recovery report
     /// (`recovery report`).
     Recovery(RecoveryArgs),
+    /// Stage one candidate module tree and its known-good restore
+    /// (`recovery stage`).
+    RecoveryStage(RecoveryStageArgs),
 }
 
 /// Arguments of the `recovery report` invocation.
@@ -63,6 +66,39 @@ pub struct RecoveryArgs {
     stage: PathBuf,
     write: bool,
     json: bool,
+}
+
+/// Arguments of the `recovery stage` invocation.
+///
+/// The command reads the workspace declaration, the module source tree, the
+/// stored known-good bytes, and the stored lock, and writes one new stage
+/// directory outside the repository and the workspace. It spawns nothing and
+/// grants no authority of its own.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecoveryStageArgs {
+    stage: PathBuf,
+    module: String,
+    repository: Option<PathBuf>,
+}
+
+impl RecoveryStageArgs {
+    /// The stage root to create.
+    #[must_use]
+    pub fn stage(&self) -> &Path {
+        &self.stage
+    }
+
+    /// The declared module id to stage.
+    #[must_use]
+    pub fn module(&self) -> &str {
+        &self.module
+    }
+
+    /// An explicit repository root for the containment guard.
+    #[must_use]
+    pub fn repository(&self) -> Option<&Path> {
+        self.repository.as_deref()
+    }
 }
 
 impl RecoveryArgs {
@@ -127,6 +163,7 @@ impl HeadlessArgs {
 /// siralos --print <prompt> [--json] [--cwd <dir>]
 /// siralos lock
 /// siralos recovery report --stage <dir> [--write | --json]
+/// siralos recovery stage --stage <dir> --module <id> [--repository <dir>]
 /// ```
 ///
 /// `lock` takes no arguments and uses the current working directory as the
@@ -253,7 +290,8 @@ where
     Ok(Command::Interactive)
 }
 
-/// Parse one `recovery` invocation (`siralos recovery report --stage DIR`).
+/// Parse one `recovery` invocation (`siralos recovery report ...` or
+/// `siralos recovery stage ...`).
 ///
 /// The subcommand is recognized before the flag grammar above, exactly like
 /// `lock`, so the two forms cannot be combined by accident.
@@ -267,13 +305,25 @@ where
         .next()
         .and_then(|raw| raw.to_str().map(str::to_owned))
         .ok_or_else(|| {
-            UsageError::new("`recovery` requires the `report` subcommand")
+            UsageError::new(
+                "`recovery` requires the `report` or `stage` subcommand",
+            )
         })?;
-    if subcommand != "report" {
-        return Err(UsageError::new(
-            "`recovery` requires the `report` subcommand",
-        ));
+    match subcommand.as_str() {
+        "report" => parse_recovery_report(args),
+        "stage" => parse_recovery_stage(args),
+        _ => Err(UsageError::new(
+            "`recovery` requires the `report` or `stage` subcommand",
+        )),
     }
+}
+
+fn parse_recovery_report<I>(
+    args: &mut std::iter::Peekable<I>,
+) -> Result<Command, UsageError>
+where
+    I: Iterator<Item = OsString>,
+{
     let mut stage: Option<PathBuf> = None;
     let mut write = false;
     let mut json = false;
@@ -318,6 +368,56 @@ where
         ));
     }
     Ok(Command::Recovery(RecoveryArgs { stage, write, json }))
+}
+
+fn parse_recovery_stage<I>(
+    args: &mut std::iter::Peekable<I>,
+) -> Result<Command, UsageError>
+where
+    I: Iterator<Item = OsString>,
+{
+    let mut stage: Option<PathBuf> = None;
+    let mut module: Option<String> = None;
+    let mut repository: Option<PathBuf> = None;
+    while let Some(raw) = args.next() {
+        let text = raw
+            .to_str()
+            .ok_or_else(|| UsageError::new("argument is not valid UTF-8"))?;
+        match text {
+            "--stage" => {
+                if stage.is_some() {
+                    return Err(UsageError::new(
+                        "`--stage` was given more than once",
+                    ));
+                }
+                stage = Some(PathBuf::from(flag_value(args, text)?));
+            }
+            "--module" => {
+                if module.is_some() {
+                    return Err(UsageError::new(
+                        "`--module` was given more than once",
+                    ));
+                }
+                module = Some(flag_value(args, text)?);
+            }
+            "--repository" => {
+                if repository.is_some() {
+                    return Err(UsageError::new(
+                        "`--repository` was given more than once",
+                    ));
+                }
+                repository = Some(PathBuf::from(flag_value(args, text)?));
+            }
+            _ => return Err(UsageError::new("unknown argument")),
+        }
+    }
+    let stage = stage.ok_or_else(|| {
+        UsageError::new("`recovery stage` requires `--stage <dir>`")
+    })?;
+    let module = module.ok_or_else(|| {
+        UsageError::new("`recovery stage` requires `--module <id>`")
+    })?;
+    Ok(Command::RecoveryStage(RecoveryStageArgs { stage, module, repository }))
 }
 
 /// Record an inspection flag, refusing a second one.
@@ -668,6 +768,83 @@ mod tests {
             vec!["recovery", "report", "--stage", "s", "--write", "--json"],
             vec!["recovery", "report", "--stage", "s", "--stage", "t"],
             vec!["recovery", "report", "--stage", "s", "--tui"],
+        ] {
+            let error = parse_args(args(&input)).expect_err("must fail");
+            assert!(!error.detail().is_empty(), "{input:?}");
+        }
+    }
+
+    #[test]
+    fn recovery_stage_parses_the_stage_module_and_repository() {
+        match parse_args(args(&[
+            "recovery",
+            "stage",
+            "--stage",
+            "stages/s2",
+            "--module",
+            "rust-outline",
+            "--repository",
+            "repo",
+        ]))
+        .expect("valid")
+        {
+            Command::RecoveryStage(stage) => {
+                assert_eq!(stage.stage(), std::path::Path::new("stages/s2"));
+                assert_eq!(stage.module(), "rust-outline");
+                assert_eq!(
+                    stage.repository(),
+                    Some(std::path::Path::new("repo"))
+                );
+            }
+            other => panic!("expected recovery stage, got {other:?}"),
+        }
+        match parse_args(args(&[
+            "recovery", "stage", "--stage", "s", "--module", "m",
+        ]))
+        .expect("valid")
+        {
+            Command::RecoveryStage(stage) => {
+                assert_eq!(stage.repository(), None);
+            }
+            other => panic!("expected recovery stage, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn recovery_stage_refuses_an_incomplete_or_ambiguous_invocation() {
+        for input in [
+            vec!["recovery", "stage"],
+            vec!["recovery", "stage", "--stage", "s"],
+            vec!["recovery", "stage", "--module", "m"],
+            vec!["recovery", "stage", "--stage"],
+            vec!["recovery", "stage", "--stage", "s", "--module"],
+            vec![
+                "recovery", "stage", "--stage", "s", "--module", "m",
+                "--module", "n",
+            ],
+            vec![
+                "recovery", "stage", "--stage", "s", "--stage", "t",
+                "--module", "m",
+            ],
+            vec![
+                "recovery",
+                "stage",
+                "--stage",
+                "s",
+                "--module",
+                "m",
+                "--repository",
+                "a",
+                "--repository",
+                "b",
+            ],
+            vec![
+                "recovery", "stage", "--stage", "s", "--module", "m",
+                "--write",
+            ],
+            vec![
+                "recovery", "stage", "--stage", "s", "--module", "m", "--json",
+            ],
         ] {
             let error = parse_args(args(&input)).expect_err("must fail");
             assert!(!error.detail().is_empty(), "{input:?}");

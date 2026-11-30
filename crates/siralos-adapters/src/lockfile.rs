@@ -644,29 +644,28 @@ fn verify_declared_layout(
     }
 }
 
-/// Write the lock atomically: a unique temporary file in the lock's
-/// directory, then a rename over the target. The target must be absent, or
-/// a regular file that is not a symlink; a symlink or special target is
-/// refused and the staged file is removed. The temporary file is cleaned up
-/// on any failure.
+/// Serialize one lock without writing anything.
 ///
-/// `layout` is the host's declared desktop layout when the composition
-/// found one, and must agree with the `layoutDigest` the lock binds: its
-/// bytes are re-read and hashed before anything is staged, and a lock that
-/// binds a layout without it (or carries none while one is declared) is
-/// refused rather than written with the declaration dropped.
+/// The identities are re-derived first, so the returned bytes always carry
+/// the `lockDigest` their payload produces. A caller that needs the exact
+/// bytes of a lock it is not allowed to write (the recovery stage) uses this
+/// renderer instead of a second, drifting serializer.
 ///
 /// # Errors
 ///
-/// Returns [`LockFailure`] when serialization or any filesystem step
-/// fails, when the identities do not reproduce their digest, when a
-/// declared build or layout drifted from its bytes, or when the layout
-/// declaration and the lock disagree.
-pub fn write_workspace_lock(
-    root: &Path,
+/// Returns [`LockFailure`] when an identity is out of bounds, the schema
+/// version is unsupported, or the stored digest does not match the
+/// recomputed one.
+pub fn render_workspace_lock(
     lock: &WorkspaceLock,
-    layout: Option<&DeclaredLayout>,
-) -> Result<(), LockFailure> {
+) -> Result<String, LockFailure> {
+    serialize_workspace_lock(&validated_workspace_lock(lock)?)
+}
+
+/// Validate one lock's identities and reproduce its lock digest.
+fn validated_workspace_lock(
+    lock: &WorkspaceLock,
+) -> Result<WorkspaceLock, LockFailure> {
     if lock.modules.len() > MAX_LOCK_MODULE_ENTRIES {
         return Err(failure(format!(
             "siralos.lock exceeds the {MAX_LOCK_MODULE_ENTRIES}-module bound."
@@ -753,26 +752,13 @@ pub fn write_workspace_lock(
             "siralos.lock identity data does not match its digest".to_owned(),
         ));
     }
-    let lock = &recomputed;
-    // The declared build is verified against the bytes in the workspace
-    // before anything is staged. This lives in the writer, not in one caller,
-    // so the invariant holds wherever the lock is written and on every
-    // platform that compiles it: a drifted input or output is refused with its
-    // typed code and path, and no file is created or replaced.
-    for identity in &lock.builds {
-        if let Err(drift) = verify_build_identity(root, identity) {
-            return Err(failure(format!(
-                "build drift: {} {}",
-                drift.code, drift.path
-            )));
-        }
-    }
-    // The declared desktop layout is verified the same way and for the same
-    // reason: the writer re-reads the exact bytes it is about to bind, so a
-    // layout that changed after composition is refused instead of being
-    // recorded under a stale digest. Its host path stays out of every
-    // diagnostic.
-    verify_declared_layout(lock, layout)?;
+    Ok(recomputed)
+}
+
+/// Build the canonical TOML document for one validated lock.
+fn serialize_workspace_lock(
+    lock: &WorkspaceLock,
+) -> Result<String, LockFailure> {
     let mut document = toml::map::Map::new();
     document.insert(
         "lockDigest".to_owned(),
@@ -889,10 +875,55 @@ pub fn write_workspace_lock(
             .collect();
         document.insert("builds".to_owned(), toml::Value::Array(entries));
     }
-    let serialized =
-        toml::to_string(&toml::Value::Table(document)).map_err(|_| {
-            failure("siralos.lock could not be serialized".to_owned())
-        })?;
+    toml::to_string(&toml::Value::Table(document)).map_err(|_| {
+        failure("siralos.lock could not be serialized".to_owned())
+    })
+}
+
+/// Write the lock atomically: a unique temporary file in the lock's
+/// directory, then a rename over the target. The target must be absent, or
+/// a regular file that is not a symlink; a symlink or special target is
+/// refused and the staged file is removed. The temporary file is cleaned up
+/// on any failure.
+///
+/// `layout` is the host's declared desktop layout when the composition
+/// found one, and must agree with the `layoutDigest` the lock binds: its
+/// bytes are re-read and hashed before anything is staged, and a lock that
+/// binds a layout without it (or carries none while one is declared) is
+/// refused rather than written with the declaration dropped.
+///
+/// # Errors
+///
+/// Returns [`LockFailure`] when serialization or any filesystem step
+/// fails, when the identities do not reproduce their digest, when a
+/// declared build or layout drifted from its bytes, or when the layout
+/// declaration and the lock disagree.
+pub fn write_workspace_lock(
+    root: &Path,
+    lock: &WorkspaceLock,
+    layout: Option<&DeclaredLayout>,
+) -> Result<(), LockFailure> {
+    let lock = &validated_workspace_lock(lock)?;
+    // The declared build is verified against the bytes in the workspace
+    // before anything is staged. This lives in the writer, not in one caller,
+    // so the invariant holds wherever the lock is written and on every
+    // platform that compiles it: a drifted input or output is refused with its
+    // typed code and path, and no file is created or replaced.
+    for identity in &lock.builds {
+        if let Err(drift) = verify_build_identity(root, identity) {
+            return Err(failure(format!(
+                "build drift: {} {}",
+                drift.code, drift.path
+            )));
+        }
+    }
+    // The declared desktop layout is verified the same way and for the same
+    // reason: the writer re-reads the exact bytes it is about to bind, so a
+    // layout that changed after composition is refused instead of being
+    // recorded under a stale digest. Its host path stays out of every
+    // diagnostic.
+    verify_declared_layout(lock, layout)?;
+    let serialized = serialize_workspace_lock(lock)?;
     let staged = crate::atomic::stage_atomic(
         root,
         lock_file_name(),

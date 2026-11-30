@@ -208,9 +208,10 @@ impl fmt::Display for RecoveryCode {
 
 /// The closed refusal vocabulary of the recovery boundary.
 ///
-/// A refusal is not a recorded failure: it names why a ledger, a record, or a
-/// report request was rejected. Two members spell the recovery-level guard
-/// codes the record vocabulary also defines; the rest are ledger-boundary
+/// A refusal is not a recorded failure: it names why a ledger, a record, a
+/// report request, or a stage request was rejected. The list spans three
+/// boundaries: ledger and report codes, the recovery-level guard tokens the
+/// record vocabulary also defines, and the slice-S2 staging and known-good
 /// codes. A refusal detail is fixed text and never carries a path, an
 /// environment value, or an operating-system error message.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -267,11 +268,44 @@ pub enum RefusalCode {
     AttemptLimit,
     /// A rendered report would exceed its byte bound.
     OutputCap,
+    /// The workspace declaration could not be read, is invalid, or names no
+    /// such module.
+    StageDeclarationInvalid,
+    /// A stage root would sit inside the repository, the workspace, or the
+    /// known-good module tree.
+    StageInsideRepository,
+    /// A stage root already exists, or the two sides of one stage collide.
+    StageCollision,
+    /// A declared module source path is missing, absolute, or escapes the
+    /// workspace.
+    StagePathInvalid,
+    /// A staged entry is a symlink, a junction, or not a regular file.
+    StageEntryInvalid,
+    /// Two staged or declared paths differ only by case.
+    StageCaseCollision,
+    /// A stage would exceed its file, path, per-file, or total byte bound.
+    StageBounds,
+    /// A stage directory could not be created, written, or published.
+    StageIo,
+    /// The known-good component, manifest, declaration, or lock could not be
+    /// restored from its stored bytes.
+    KnownGoodRestoreFailed,
+    /// The component bytes disagree with the module manifest, the
+    /// declaration, or the lock.
+    ComponentDigestMismatch,
+    /// The candidate tree carries a build-affecting file the declaration
+    /// does not name.
+    CandidateUndeclaredBuildFile,
+    /// A declared candidate input is missing from the candidate stage or
+    /// hashes to a different digest.
+    CandidateDeclaredInputMismatch,
+    /// The re-hashed candidate stage is not the copied candidate stage.
+    CandidateManifestMismatch,
 }
 
 impl RefusalCode {
     /// Every refusal code, in declaration order.
-    pub const ALL: [Self; 25] = [
+    pub const ALL: [Self; 38] = [
         Self::LedgerEmpty,
         Self::LedgerAbsent,
         Self::LedgerUnreadable,
@@ -297,6 +331,19 @@ impl RefusalCode {
         Self::NoNewEvidence,
         Self::AttemptLimit,
         Self::OutputCap,
+        Self::StageDeclarationInvalid,
+        Self::StageInsideRepository,
+        Self::StageCollision,
+        Self::StagePathInvalid,
+        Self::StageEntryInvalid,
+        Self::StageCaseCollision,
+        Self::StageBounds,
+        Self::StageIo,
+        Self::KnownGoodRestoreFailed,
+        Self::ComponentDigestMismatch,
+        Self::CandidateUndeclaredBuildFile,
+        Self::CandidateDeclaredInputMismatch,
+        Self::CandidateManifestMismatch,
     ];
 
     /// The stable machine-readable token of this refusal.
@@ -328,6 +375,25 @@ impl RefusalCode {
             Self::NoNewEvidence => "RECOVERY_NO_NEW_EVIDENCE",
             Self::AttemptLimit => "RECOVERY_ATTEMPT_LIMIT",
             Self::OutputCap => "RECOVERY_OUTPUT_CAP",
+            Self::StageDeclarationInvalid => {
+                "RECOVERY_STAGE_DECLARATION_INVALID"
+            }
+            Self::StageInsideRepository => "RECOVERY_STAGE_INSIDE_REPOSITORY",
+            Self::StageCollision => "RECOVERY_STAGE_COLLISION",
+            Self::StagePathInvalid => "RECOVERY_STAGE_PATH_INVALID",
+            Self::StageEntryInvalid => "RECOVERY_STAGE_ENTRY_INVALID",
+            Self::StageCaseCollision => "RECOVERY_STAGE_CASE_COLLISION",
+            Self::StageBounds => "RECOVERY_STAGE_BOUNDS",
+            Self::StageIo => "RECOVERY_STAGE_IO",
+            Self::KnownGoodRestoreFailed => "KNOWN_GOOD_RESTORE_FAILED",
+            Self::ComponentDigestMismatch => "COMPONENT_DIGEST_MISMATCH",
+            Self::CandidateUndeclaredBuildFile => {
+                "CANDIDATE_UNDECLARED_BUILD_FILE"
+            }
+            Self::CandidateDeclaredInputMismatch => {
+                "CANDIDATE_DECLARED_INPUT_MISMATCH"
+            }
+            Self::CandidateManifestMismatch => "CANDIDATE_MANIFEST_MISMATCH",
         }
     }
 }
@@ -427,7 +493,7 @@ mod tests {
 
     #[test]
     fn refusal_codes_are_stable_and_distinct() {
-        assert_eq!(RefusalCode::ALL.len(), 25);
+        assert_eq!(RefusalCode::ALL.len(), 38);
         let tokens: Vec<&str> =
             RefusalCode::ALL.iter().map(|code| code.as_str()).collect();
         let mut sorted = tokens.clone();
@@ -445,6 +511,18 @@ mod tests {
         assert_eq!(
             RefusalCode::AttemptLimit.as_str(),
             "RECOVERY_ATTEMPT_LIMIT"
+        );
+        assert_eq!(
+            RefusalCode::StageInsideRepository.as_str(),
+            "RECOVERY_STAGE_INSIDE_REPOSITORY"
+        );
+        assert_eq!(
+            RefusalCode::StageDeclarationInvalid.as_str(),
+            "RECOVERY_STAGE_DECLARATION_INVALID"
+        );
+        assert_eq!(
+            RefusalCode::CandidateDeclaredInputMismatch.as_str(),
+            "CANDIDATE_DECLARED_INPUT_MISMATCH"
         );
     }
 
