@@ -25,6 +25,7 @@ pub mod language;
 pub mod module;
 pub mod projection;
 pub mod provider;
+pub mod recovery;
 pub mod reference;
 pub mod research;
 pub mod runtime;

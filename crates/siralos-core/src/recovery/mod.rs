@@ -1,0 +1,455 @@
+//! Bounded recovery for the child-build acceptance workflow (item 5, slice S1).
+//!
+//! The repository keeps the invariant that recovery uses existing authority,
+//! is bounded, is observable, and is followed by verification
+//! (`SECURITY.md` § Bounded recovery). This module supplies the parts of that
+//! invariant the generated failure explorer was missing: a closed vocabulary
+//! of steps and failure codes, a validated attempt ledger, the new-evidence
+//! rule, the attempt bound, and a pure report renderer.
+//!
+//! Nothing here spawns, writes, stages, or reads the filesystem. The types are
+//! vocabulary and validation only; the file discipline lives in
+//! `siralos_adapters::recovery::ledger`, and the command lives in the CLI.
+//! The renderer accepts only [`ledger::ValidatedLedger`], so a claim cannot be
+//! rendered without a record that passed validation.
+
+pub mod ledger;
+pub mod report;
+
+use std::fmt;
+
+/// Maximum records in one recovery ledger.
+///
+/// The bound is shared with the adapter reader so the line bound and the
+/// record bound cannot drift apart.
+pub const MAX_RECOVERY_RECORDS: usize = 64;
+
+/// Maximum bytes of one encoded ledger line, excluding the newline.
+pub const MAX_RECOVERY_LINE_BYTES: usize = 1024;
+
+/// Maximum attempts in one recovery series.
+///
+/// Two repair attempts follow the first one; a fourth attempt is refused
+/// with `RECOVERY_ATTEMPT_LIMIT`.
+pub const MAX_RECOVERY_ATTEMPTS: u32 = 3;
+
+/// Maximum declared input digests in one evidence snapshot.
+pub const MAX_RECOVERY_INPUTS: usize = 64;
+
+/// Maximum declared input path bytes.
+pub const MAX_RECOVERY_PATH_BYTES: usize = 256;
+
+/// Maximum recipe identity bytes.
+pub const MAX_RECOVERY_RECIPE_BYTES: usize = 128;
+
+/// Byte length of one SHA-256 digest in lowercase hex.
+pub const RECOVERY_DIGEST_BYTES: usize = 64;
+
+/// The four child-build steps, in execution order.
+///
+/// The vocabulary is closed: the ledger parser refuses any other token, so a
+/// step cannot arrive by spelling.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum RecoveryStep {
+    /// Verify the known-good artifact and the staged candidate.
+    Verify,
+    /// Build the staged candidate.
+    Build,
+    /// Run the candidate's tests.
+    Test,
+    /// Launch the candidate.
+    Launch,
+}
+
+impl RecoveryStep {
+    /// Every step, in execution order.
+    pub const ALL: [Self; 4] =
+        [Self::Verify, Self::Build, Self::Test, Self::Launch];
+
+    /// The stable token written to the ledger and the report.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Verify => "verify",
+            Self::Build => "build",
+            Self::Test => "test",
+            Self::Launch => "launch",
+        }
+    }
+
+    /// Parse one stored token; `None` for a token the vocabulary lacks.
+    #[must_use]
+    pub fn parse(token: &str) -> Option<Self> {
+        match token {
+            "verify" => Some(Self::Verify),
+            "build" => Some(Self::Build),
+            "test" => Some(Self::Test),
+            "launch" => Some(Self::Launch),
+            _ => None,
+        }
+    }
+}
+
+impl fmt::Display for RecoveryStep {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(self.as_str())
+    }
+}
+
+/// The closed failure-code vocabulary of one recorded recovery step.
+///
+/// Codes are stable and machine-branchable. Recovery must never decide from
+/// a message substring, so every recorded failure names exactly one of these.
+///
+/// A code is not bound to one step: a guard code can be recorded at any step,
+/// and a verification code can surface at the step that observed it. The
+/// report renders the step and the code the record states and never infers one
+/// from the other.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RecoveryCode {
+    /// The known-good artifact could not be restored.
+    KnownGoodRestoreFailed,
+    /// A stored component digest does not match the artifact.
+    ComponentDigestMismatch,
+    /// The candidate stage manifest is not the verified manifest.
+    CandidateManifestMismatch,
+    /// The candidate build read a file it never declared.
+    CandidateUndeclaredBuildFile,
+    /// A declared candidate input digest does not match its bytes.
+    CandidateDeclaredInputMismatch,
+    /// The recipe or toolchain is not the declared one.
+    RecipeToolchainMismatch,
+    /// The candidate build exited non-zero.
+    BuildExitNonzero,
+    /// The candidate build output digest drifted.
+    BuildOutputDrift,
+    /// The candidate test run exited non-zero.
+    TestExitNonzero,
+    /// The candidate could not be activated.
+    CandidateActivationFailed,
+    /// A candidate tool call failed.
+    CandidateToolCallFailed,
+    /// A repair attempt carries no new evidence.
+    RecoveryNoNewEvidence,
+    /// The attempt bound of the series is reached.
+    RecoveryAttemptLimit,
+    /// Recovery would recurse into itself.
+    RecoveryNoRecursion,
+    /// Recovery exceeded its time budget.
+    RecoveryTimeout,
+    /// Recovery exceeded its output bound.
+    RecoveryOutputCap,
+    /// Recovery was cancelled.
+    RecoveryCancelled,
+}
+
+impl RecoveryCode {
+    /// Every code in the closed vocabulary, in declaration order.
+    pub const ALL: [Self; 17] = [
+        Self::KnownGoodRestoreFailed,
+        Self::ComponentDigestMismatch,
+        Self::CandidateManifestMismatch,
+        Self::CandidateUndeclaredBuildFile,
+        Self::CandidateDeclaredInputMismatch,
+        Self::RecipeToolchainMismatch,
+        Self::BuildExitNonzero,
+        Self::BuildOutputDrift,
+        Self::TestExitNonzero,
+        Self::CandidateActivationFailed,
+        Self::CandidateToolCallFailed,
+        Self::RecoveryNoNewEvidence,
+        Self::RecoveryAttemptLimit,
+        Self::RecoveryNoRecursion,
+        Self::RecoveryTimeout,
+        Self::RecoveryOutputCap,
+        Self::RecoveryCancelled,
+    ];
+
+    /// The stable token written to the ledger and the report.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::KnownGoodRestoreFailed => "KNOWN_GOOD_RESTORE_FAILED",
+            Self::ComponentDigestMismatch => "COMPONENT_DIGEST_MISMATCH",
+            Self::CandidateManifestMismatch => "CANDIDATE_MANIFEST_MISMATCH",
+            Self::CandidateUndeclaredBuildFile => {
+                "CANDIDATE_UNDECLARED_BUILD_FILE"
+            }
+            Self::CandidateDeclaredInputMismatch => {
+                "CANDIDATE_DECLARED_INPUT_MISMATCH"
+            }
+            Self::RecipeToolchainMismatch => "RECIPE_TOOLCHAIN_MISMATCH",
+            Self::BuildExitNonzero => "BUILD_EXIT_NONZERO",
+            Self::BuildOutputDrift => "BUILD_OUTPUT_DRIFT",
+            Self::TestExitNonzero => "TEST_EXIT_NONZERO",
+            Self::CandidateActivationFailed => "CANDIDATE_ACTIVATION_FAILED",
+            Self::CandidateToolCallFailed => "CANDIDATE_TOOL_CALL_FAILED",
+            Self::RecoveryNoNewEvidence => "RECOVERY_NO_NEW_EVIDENCE",
+            Self::RecoveryAttemptLimit => "RECOVERY_ATTEMPT_LIMIT",
+            Self::RecoveryNoRecursion => "RECOVERY_NO_RECURSION",
+            Self::RecoveryTimeout => "RECOVERY_TIMEOUT",
+            Self::RecoveryOutputCap => "RECOVERY_OUTPUT_CAP",
+            Self::RecoveryCancelled => "RECOVERY_CANCELLED",
+        }
+    }
+
+    /// Parse one stored token; `None` for a token the vocabulary lacks.
+    #[must_use]
+    pub fn parse(token: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|code| code.as_str() == token)
+    }
+}
+
+impl fmt::Display for RecoveryCode {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(self.as_str())
+    }
+}
+
+/// The closed refusal vocabulary of the recovery boundary.
+///
+/// A refusal is not a recorded failure: it names why a ledger, a record, or a
+/// report request was rejected. Two members spell the recovery-level guard
+/// codes the record vocabulary also defines; the rest are ledger-boundary
+/// codes. A refusal detail is fixed text and never carries a path, an
+/// environment value, or an operating-system error message.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RefusalCode {
+    /// The ledger holds no records.
+    LedgerEmpty,
+    /// No ledger file exists under the stage directory.
+    LedgerAbsent,
+    /// The ledger file could not be read.
+    LedgerUnreadable,
+    /// A recovery report file could not be written.
+    LedgerWriteFailed,
+    /// The ledger, the stage directory, or a report target is not a regular
+    /// file or directory of the required kind.
+    LedgerNotRegularFile,
+    /// The ledger file exceeds its byte bound.
+    LedgerTooLarge,
+    /// One line exceeds the 1 KiB line bound.
+    LedgerLineTooLong,
+    /// One line is not a valid record.
+    LedgerLineMalformed,
+    /// One line carries a field the record vocabulary does not declare.
+    LedgerUnknownField,
+    /// One line lacks a required field.
+    LedgerMissingField,
+    /// One field is outside its declared bound.
+    LedgerFieldBounds,
+    /// The ledger exceeds its record bound.
+    LedgerRecordLimit,
+    /// The same attempt number appears twice.
+    LedgerDuplicateAttempt,
+    /// Attempt numbers are not monotonic.
+    LedgerAttemptOutOfOrder,
+    /// Attempt numbers do not run 1, 2, 3 in order.
+    LedgerAttemptNumbering,
+    /// Observed steps do not follow the step vocabulary order.
+    LedgerStepOutOfOrder,
+    /// One step is observed twice in one attempt.
+    LedgerDuplicateStep,
+    /// A step was recorded after a failed step.
+    LedgerStepAfterFailure,
+    /// An attempt records no observed step.
+    LedgerEmptyAttempt,
+    /// A declared path is absolute, drive-prefixed, traversing, or not a
+    /// plain forward-slash stage-relative path.
+    LedgerPathNotRelative,
+    /// A field carries an environment reference.
+    LedgerEnvironmentValue,
+    /// Rendered text would carry a path or environment reference.
+    LedgerUnsafeReference,
+    /// A repair attempt carries no new evidence.
+    NoNewEvidence,
+    /// The attempt bound of the series is reached.
+    AttemptLimit,
+    /// A rendered report would exceed its byte bound.
+    OutputCap,
+}
+
+impl RefusalCode {
+    /// Every refusal code, in declaration order.
+    pub const ALL: [Self; 25] = [
+        Self::LedgerEmpty,
+        Self::LedgerAbsent,
+        Self::LedgerUnreadable,
+        Self::LedgerWriteFailed,
+        Self::LedgerNotRegularFile,
+        Self::LedgerTooLarge,
+        Self::LedgerLineTooLong,
+        Self::LedgerLineMalformed,
+        Self::LedgerUnknownField,
+        Self::LedgerMissingField,
+        Self::LedgerFieldBounds,
+        Self::LedgerRecordLimit,
+        Self::LedgerDuplicateAttempt,
+        Self::LedgerAttemptOutOfOrder,
+        Self::LedgerAttemptNumbering,
+        Self::LedgerStepOutOfOrder,
+        Self::LedgerDuplicateStep,
+        Self::LedgerStepAfterFailure,
+        Self::LedgerEmptyAttempt,
+        Self::LedgerPathNotRelative,
+        Self::LedgerEnvironmentValue,
+        Self::LedgerUnsafeReference,
+        Self::NoNewEvidence,
+        Self::AttemptLimit,
+        Self::OutputCap,
+    ];
+
+    /// The stable machine-readable token of this refusal.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::LedgerEmpty => "LEDGER_EMPTY",
+            Self::LedgerAbsent => "LEDGER_ABSENT",
+            Self::LedgerUnreadable => "LEDGER_UNREADABLE",
+            Self::LedgerWriteFailed => "LEDGER_WRITE_FAILED",
+            Self::LedgerNotRegularFile => "LEDGER_NOT_REGULAR_FILE",
+            Self::LedgerTooLarge => "LEDGER_TOO_LARGE",
+            Self::LedgerLineTooLong => "LEDGER_LINE_TOO_LONG",
+            Self::LedgerLineMalformed => "LEDGER_LINE_MALFORMED",
+            Self::LedgerUnknownField => "LEDGER_UNKNOWN_FIELD",
+            Self::LedgerMissingField => "LEDGER_MISSING_FIELD",
+            Self::LedgerFieldBounds => "LEDGER_FIELD_BOUNDS",
+            Self::LedgerRecordLimit => "LEDGER_RECORD_LIMIT",
+            Self::LedgerDuplicateAttempt => "LEDGER_DUPLICATE_ATTEMPT",
+            Self::LedgerAttemptOutOfOrder => "LEDGER_ATTEMPT_OUT_OF_ORDER",
+            Self::LedgerAttemptNumbering => "LEDGER_ATTEMPT_NUMBERING",
+            Self::LedgerStepOutOfOrder => "LEDGER_STEP_OUT_OF_ORDER",
+            Self::LedgerDuplicateStep => "LEDGER_DUPLICATE_STEP",
+            Self::LedgerStepAfterFailure => "LEDGER_STEP_AFTER_FAILURE",
+            Self::LedgerEmptyAttempt => "LEDGER_EMPTY_ATTEMPT",
+            Self::LedgerPathNotRelative => "LEDGER_PATH_NOT_RELATIVE",
+            Self::LedgerEnvironmentValue => "LEDGER_ENVIRONMENT_VALUE",
+            Self::LedgerUnsafeReference => "LEDGER_UNSAFE_REFERENCE",
+            Self::NoNewEvidence => "RECOVERY_NO_NEW_EVIDENCE",
+            Self::AttemptLimit => "RECOVERY_ATTEMPT_LIMIT",
+            Self::OutputCap => "RECOVERY_OUTPUT_CAP",
+        }
+    }
+}
+
+impl fmt::Display for RefusalCode {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(self.as_str())
+    }
+}
+
+/// A typed recovery refusal: a closed code plus fixed, path-free detail.
+///
+/// The detail is a constant phrase rather than a formatted message, so a
+/// refusal can never echo a stage path, a workspace path, an environment
+/// value, or an operating-system error string.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RecoveryRefusal {
+    code: RefusalCode,
+    detail: &'static str,
+}
+
+impl RecoveryRefusal {
+    /// Build one refusal from a code and a fixed detail phrase.
+    #[must_use]
+    pub fn new(code: RefusalCode, detail: &'static str) -> Self {
+        Self { code, detail }
+    }
+
+    /// The closed refusal code.
+    #[must_use]
+    pub fn code(&self) -> RefusalCode {
+        self.code
+    }
+
+    /// The stable token of the refusal code.
+    #[must_use]
+    pub fn code_str(&self) -> &'static str {
+        self.code.as_str()
+    }
+
+    /// The fixed, path-free detail phrase.
+    #[must_use]
+    pub fn detail(&self) -> &'static str {
+        self.detail
+    }
+}
+
+impl fmt::Display for RecoveryRefusal {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "{} ({})", self.code.as_str(), self.detail)
+    }
+}
+
+impl std::error::Error for RecoveryRefusal {}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        MAX_RECOVERY_ATTEMPTS, RecoveryCode, RecoveryStep, RefusalCode,
+    };
+
+    #[test]
+    fn step_tokens_are_stable_and_closed() {
+        assert_eq!(RecoveryStep::ALL.len(), 4);
+        for step in RecoveryStep::ALL {
+            assert_eq!(RecoveryStep::parse(step.as_str()), Some(step));
+        }
+        for token in ["", "Build", "deploy", "verify "] {
+            assert_eq!(RecoveryStep::parse(token), None, "{token:?}");
+        }
+        let tokens: Vec<&str> =
+            RecoveryStep::ALL.iter().map(|step| step.as_str()).collect();
+        assert_eq!(tokens, ["verify", "build", "test", "launch"]);
+    }
+
+    #[test]
+    fn failure_codes_are_stable_and_distinct() {
+        assert_eq!(RecoveryCode::ALL.len(), 17);
+        let tokens: Vec<&str> =
+            RecoveryCode::ALL.iter().map(|code| code.as_str()).collect();
+        let mut sorted = tokens.clone();
+        sorted.sort_unstable();
+        sorted.dedup();
+        assert_eq!(sorted.len(), tokens.len(), "every code token is distinct");
+        for token in tokens {
+            assert_eq!(
+                RecoveryCode::parse(token).map(RecoveryCode::as_str),
+                Some(token)
+            );
+        }
+        assert_eq!(RecoveryCode::parse("BUILD_FAILED"), None);
+        assert_eq!(
+            RecoveryCode::BuildExitNonzero.as_str(),
+            "BUILD_EXIT_NONZERO"
+        );
+    }
+
+    #[test]
+    fn refusal_codes_are_stable_and_distinct() {
+        assert_eq!(RefusalCode::ALL.len(), 25);
+        let tokens: Vec<&str> =
+            RefusalCode::ALL.iter().map(|code| code.as_str()).collect();
+        let mut sorted = tokens.clone();
+        sorted.sort_unstable();
+        sorted.dedup();
+        assert_eq!(
+            sorted.len(),
+            tokens.len(),
+            "every refusal token is distinct"
+        );
+        assert_eq!(
+            RefusalCode::NoNewEvidence.as_str(),
+            "RECOVERY_NO_NEW_EVIDENCE"
+        );
+        assert_eq!(
+            RefusalCode::AttemptLimit.as_str(),
+            "RECOVERY_ATTEMPT_LIMIT"
+        );
+    }
+
+    #[test]
+    fn the_attempt_bound_is_the_planned_three() {
+        assert_eq!(MAX_RECOVERY_ATTEMPTS, 3);
+    }
+}

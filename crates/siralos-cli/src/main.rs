@@ -184,6 +184,37 @@ fn main() -> ExitCode {
                 }
             }
         }
+        Ok(Command::Recovery(args)) => {
+            // A refusal is reported with its typed code; the exit status and
+            // that code are the authority, never the presence of a report file.
+            // A successful write names only the two report files, never the
+            // stage path.
+            let mut stdout = std::io::stdout();
+            match siralos_cli::recovery::run(
+                args.stage(),
+                args.write(),
+                args.json(),
+                &mut stdout,
+            ) {
+                Ok(siralos_cli::recovery::ReportOutcome::Printed) => {
+                    ExitCode::SUCCESS
+                }
+                Ok(siralos_cli::recovery::ReportOutcome::Written) => {
+                    println!("siralos: recovery report written");
+                    ExitCode::SUCCESS
+                }
+                Err(failure) => {
+                    eprintln!(
+                        "siralos: recovery report refused: {} ({})",
+                        failure.code(),
+                        siralos_cli::sanitize::sanitize_for_display(
+                            failure.detail()
+                        )
+                    );
+                    ExitCode::from(1)
+                }
+            }
+        }
         Ok(Command::Version) => print_version(),
         Ok(Command::Help) => {
             print_usage();
@@ -229,6 +260,7 @@ fn print_usage() -> ExitCode {
          \x20   siralos --desktop\n\
          \x20   siralos --print <prompt> [--json] [--cwd <dir>]\n\
          \x20   siralos lock\n\
+         \x20   siralos recovery report --stage <dir> [--write | --json]\n\
          \n\
          OPTIONS:\n\
          \x20   -h, --help      Print this usage information\n\
@@ -244,6 +276,8 @@ fn print_usage() -> ExitCode {
          \x20       --cwd <dir> With --print, use <dir> as the workspace root (default: the working directory)\n\
          \x20       lock\n\
          \x20                   On Windows, write the advisory siralos.lock for the current workspace's declared modules and builds and the prebuilt rust_outline plugin\n\
+         \x20   recovery report\n\
+         \x20                   Validate <dir>/recovery-ledger.jsonl and render the recovery report; --write writes report.md and report.json under <dir>, --json prints the JSON rendering, and a malformed ledger is refused with its typed code without writing a report\n\
          \n\
          With no arguments, start the interactive terminal session.\n\
          Interactive command: /skill <name> <task> loads one selected skill for the next turn (also accepted by --stdio and --print).\n\

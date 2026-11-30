@@ -19,12 +19,13 @@ pub mod evaluation;
 pub mod headless;
 pub mod interactive;
 pub mod output;
+pub mod recovery;
 pub mod sanitize;
 pub mod session_worker;
 pub mod tui;
 
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// Outcome of parsing the command line.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -48,6 +49,40 @@ pub enum Command {
     /// Write the advisory `siralos.lock` for the current workspace
     /// (`lock`).
     Lock,
+    /// Validate a stage ledger and print or write its recovery report
+    /// (`recovery report`).
+    Recovery(RecoveryArgs),
+}
+
+/// Arguments of the `recovery report` invocation.
+///
+/// The command reads only the named stage directory and grants no authority of
+/// its own: it validates the ledger the child wrote and renders it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecoveryArgs {
+    stage: PathBuf,
+    write: bool,
+    json: bool,
+}
+
+impl RecoveryArgs {
+    /// The stage directory that holds the ledger.
+    #[must_use]
+    pub fn stage(&self) -> &Path {
+        &self.stage
+    }
+
+    /// Write both report files under the stage directory.
+    #[must_use]
+    pub fn write(&self) -> bool {
+        self.write
+    }
+
+    /// Print the JSON rendering instead of the Markdown rendering.
+    #[must_use]
+    pub fn json(&self) -> bool {
+        self.json
+    }
 }
 
 /// Arguments of the headless (`--print`) invocation.
@@ -91,10 +126,17 @@ impl HeadlessArgs {
 /// siralos --desktop
 /// siralos --print <prompt> [--json] [--cwd <dir>]
 /// siralos lock
+/// siralos recovery report --stage <dir> [--write | --json]
 /// ```
 ///
 /// `lock` takes no arguments and uses the current working directory as the
 /// workspace root. It writes only the advisory `siralos.lock` on Windows.
+///
+/// `recovery report` validates STAGE/recovery-ledger.jsonl and renders the
+/// recovery report. `--write` writes STAGE/report.md and STAGE/report.json;
+/// without it the Markdown rendering is printed. `--json` prints the JSON
+/// rendering instead. A malformed ledger is refused with its typed code and no
+/// report file is written.
 ///
 /// `--print` takes the following argument verbatim as its prompt, so a flag
 /// written after a completed prompt is still a flag. Repeating `--print`,
@@ -127,6 +169,10 @@ where
             return Err(UsageError::new("`lock` takes no arguments"));
         }
         return Ok(Command::Lock);
+    }
+    if args.peek().and_then(|raw| raw.to_str()) == Some("recovery") {
+        let _ = args.next();
+        return parse_recovery(&mut args);
     }
 
     while let Some(raw) = args.next() {
@@ -205,6 +251,73 @@ where
         return Err(UsageError::new("`--json` and `--cwd` require `--print`"));
     }
     Ok(Command::Interactive)
+}
+
+/// Parse one `recovery` invocation (`siralos recovery report --stage DIR`).
+///
+/// The subcommand is recognized before the flag grammar above, exactly like
+/// `lock`, so the two forms cannot be combined by accident.
+fn parse_recovery<I>(
+    args: &mut std::iter::Peekable<I>,
+) -> Result<Command, UsageError>
+where
+    I: Iterator<Item = OsString>,
+{
+    let subcommand = args
+        .next()
+        .and_then(|raw| raw.to_str().map(str::to_owned))
+        .ok_or_else(|| {
+            UsageError::new("`recovery` requires the `report` subcommand")
+        })?;
+    if subcommand != "report" {
+        return Err(UsageError::new(
+            "`recovery` requires the `report` subcommand",
+        ));
+    }
+    let mut stage: Option<PathBuf> = None;
+    let mut write = false;
+    let mut json = false;
+    while let Some(raw) = args.next() {
+        let text = raw
+            .to_str()
+            .ok_or_else(|| UsageError::new("argument is not valid UTF-8"))?;
+        match text {
+            "--stage" => {
+                if stage.is_some() {
+                    return Err(UsageError::new(
+                        "`--stage` was given more than once",
+                    ));
+                }
+                stage = Some(PathBuf::from(flag_value(args, text)?));
+            }
+            "--write" => {
+                if write {
+                    return Err(UsageError::new(
+                        "`--write` was given more than once",
+                    ));
+                }
+                write = true;
+            }
+            "--json" => {
+                if json {
+                    return Err(UsageError::new(
+                        "`--json` was given more than once",
+                    ));
+                }
+                json = true;
+            }
+            _ => return Err(UsageError::new("unknown argument")),
+        }
+    }
+    let stage = stage.ok_or_else(|| {
+        UsageError::new("`recovery report` requires `--stage <dir>`")
+    })?;
+    if write && json {
+        return Err(UsageError::new(
+            "`--write` and `--json` cannot be combined",
+        ));
+    }
+    Ok(Command::Recovery(RecoveryArgs { stage, write, json }))
 }
 
 /// Record an inspection flag, refusing a second one.
@@ -503,6 +616,61 @@ mod tests {
                 "{}",
                 error.detail()
             );
+        }
+    }
+
+    #[test]
+    fn recovery_report_parses_the_stage_and_output_flags() {
+        match parse_args(args(&["recovery", "report", "--stage", "stages/s1"]))
+            .expect("valid")
+        {
+            Command::Recovery(recovery) => {
+                assert_eq!(
+                    recovery.stage(),
+                    std::path::Path::new("stages/s1")
+                );
+                assert!(!recovery.write());
+                assert!(!recovery.json());
+            }
+            other => panic!("expected recovery, got {other:?}"),
+        }
+        match parse_args(args(&[
+            "recovery", "report", "--stage", "s", "--write",
+        ]))
+        .expect("valid")
+        {
+            Command::Recovery(recovery) => {
+                assert!(recovery.write());
+                assert!(!recovery.json());
+            }
+            other => panic!("expected recovery, got {other:?}"),
+        }
+        match parse_args(args(&[
+            "recovery", "report", "--stage", "s", "--json",
+        ]))
+        .expect("valid")
+        {
+            Command::Recovery(recovery) => {
+                assert!(recovery.json());
+                assert!(!recovery.write());
+            }
+            other => panic!("expected recovery, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn recovery_refuses_an_incomplete_or_ambiguous_invocation() {
+        for input in [
+            vec!["recovery"],
+            vec!["recovery", "lock"],
+            vec!["recovery", "report"],
+            vec!["recovery", "report", "--stage"],
+            vec!["recovery", "report", "--stage", "s", "--write", "--json"],
+            vec!["recovery", "report", "--stage", "s", "--stage", "t"],
+            vec!["recovery", "report", "--stage", "s", "--tui"],
+        ] {
+            let error = parse_args(args(&input)).expect_err("must fail");
+            assert!(!error.detail().is_empty(), "{input:?}");
         }
     }
 

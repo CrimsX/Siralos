@@ -19,6 +19,7 @@ pub mod observed_write;
 pub mod paths;
 pub mod process;
 pub mod provider;
+pub mod recovery;
 pub mod reference;
 pub mod replay_store;
 pub mod research;
