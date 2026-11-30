@@ -14,6 +14,18 @@ and the number does not change any of it.
 
 ### Added
 
+- **The module recovery chain** (2026-11-30). `siralos recovery stage` copies
+  the declared crate source and restores the known-good module bytes;
+  `recovery verify` runs that artifact from its stored inputs; `recovery build`
+  runs the declared `cargo-vendored/1` recipe offline and supervised,
+  reproducing 888,410 bytes with SHA-256 `bb0e9c62…`; and `recovery attempt`
+  runs verify, build, test and launch as a supervised child that appends one
+  ledger record per completed step outside its build directory, refuses
+  identical evidence without spending its budget, and stops after three
+  attempts. `recovery report` renders the ledger as Markdown and JSON with no
+  claim that lacks a record. Still open: Keep and rollback, and a detached
+  attempt that lets the conversation continue while the child works.
+
 - **The composition reconstructs identically in two roots** (2026-11-29).
   `npm run proof:outline-composition` stages the built artifact, its measured
   declared build and a private home in two isolated roots, runs `siralos lock`

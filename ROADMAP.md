@@ -1497,20 +1497,26 @@ bb0e9c62…`. A flipped input byte refuses with `BUILD_INPUT_DRIFT` and leaves
 5. **Generated Views and module recovery** (Phases 6 and 7). Prove that the
    known-good artifact can run from its stored inputs before trying an
    update. The first manual restore criterion is proved in the 2026-11-26
-   module recovery note below. The rest of this item remains open. Stage the
-   exact candidate source separately, including any local edits. A child
-   started from the known-good version builds, tests, and launches the
-   candidate while the parent keeps the conversation. Record the first failed
-   step outside the child's build directory. Allow up to two repair attempts
-   when there is new evidence. Use the generated failure explorer as the
-   acceptance workflow. Its first two steps shipped: one bounded structured
-   record per failed call carrying the typed status (an invalid call and every
-   executed non-success result, a gate denial included), and a desktop pane that
-   renders those records verbatim, oldest first, rather than a generic class.
-   The generated report and the child-build half remain open; Profile
-   generations are dropped with the profile feature (ADR 0045). Preview it and
-   Keep the exact verified artifact. Verify direct and requested layout edits
-   use the same operation.
+   module recovery note below, and the chain now runs as product verbs.
+   `recovery stage` copies the declared crate source no-follow and restores the
+   known-good bytes - component `6b8953f6…` and manifest `868263c4…` reproduce
+   exactly, while the pre-profile declaration and pre-v4 lock are reported as
+   provenance, not expectations. `recovery verify` runs that artifact from its
+   stored inputs and reproduces output digest `434931d3…`. `recovery build`
+   runs the declared `cargo-vendored/1` recipe, offline and supervised, and
+   reproduces 888,410 bytes with sha256 `bb0e9c62…` - the same value the
+   independent Node proof produces. `recovery attempt` runs verify, build, test
+   and launch as a supervised child, appends one ledger record per completed
+   step outside the build directory, refuses identical evidence without
+   spending budget, and stops at a fourth attempt. A real attempt passes all
+   four steps; a broken candidate fails at build with
+   `CANDIDATE_DECLARED_INPUT_MISMATCH` and renders test and launch as
+   `unknown`. The generated report is the explorer's third step and the
+   acceptance artifact.
+   Still open in this item: Keep and rollback of the exact verified artifact, a
+   detached attempt that lets a conversation continue while the child works
+   (the current parent is foreground), and the interactive preview. Profile
+   generations are dropped with the profile feature (ADR 0045).
 6. **Installation recovery and final verification** (Phase 8). Once module
    recovery works, trial a shell or Host update on copied state. Activate
    it after a startup health check. Verify a failed or interrupted launch
