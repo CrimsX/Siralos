@@ -20,6 +20,7 @@ pub mod headless;
 pub mod interactive;
 pub mod output;
 pub mod recovery;
+pub mod recovery_attempt;
 pub mod sanitize;
 pub mod session_worker;
 pub mod tui;
@@ -61,6 +62,11 @@ pub enum Command {
     /// Build the staged crate source with its declared recipe
     /// (`recovery build`).
     RecoveryBuild(RecoveryBuildArgs),
+    /// Run one bounded recovery attempt from a published stage
+    /// (`recovery attempt`).
+    RecoveryAttempt(RecoveryAttemptArgs),
+    /// Run one recovery child from a plan (`--child --plan <file>`).
+    RecoveryChild(RecoveryChildArgs),
 }
 
 /// Arguments of the `recovery report` invocation.
@@ -162,6 +168,48 @@ impl RecoveryBuildArgs {
     #[must_use]
     pub fn stage(&self) -> &Path {
         &self.stage
+    }
+}
+
+/// Arguments of the `recovery attempt` invocation.
+///
+/// The command validates one published stage, writes the attempt plan, and
+/// launches the running executable as the child. It holds no conversation,
+/// provider route, credential, or configuration path, and it hands the child
+/// only the plan.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecoveryAttemptArgs {
+    stage: PathBuf,
+}
+
+impl RecoveryAttemptArgs {
+    /// One attempt request for a published stage.
+    #[must_use]
+    pub fn new(stage: PathBuf) -> Self {
+        Self { stage }
+    }
+
+    /// The stage root published by `recovery stage`.
+    #[must_use]
+    pub fn stage(&self) -> &Path {
+        &self.stage
+    }
+}
+
+/// Arguments of the hidden child entry (`--child --plan <file>`).
+///
+/// The plan is the child's whole input; the entry is started by the parent and
+/// is not a user-facing command.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecoveryChildArgs {
+    plan: PathBuf,
+}
+
+impl RecoveryChildArgs {
+    /// The plan document to execute.
+    #[must_use]
+    pub fn plan(&self) -> &Path {
+        &self.plan
     }
 }
 
@@ -288,6 +336,10 @@ where
         }
         return Ok(Command::Lock);
     }
+    if args.peek().and_then(|raw| raw.to_str()) == Some("--child") {
+        let _ = args.next();
+        return parse_recovery_child(&mut args);
+    }
     if args.peek().and_then(|raw| raw.to_str()) == Some("recovery") {
         let _ = args.next();
         return parse_recovery(&mut args);
@@ -385,7 +437,7 @@ where
 {
     let missing = || {
         UsageError::new(
-            "`recovery` requires the `build`, `report`, `stage`, or `verify` subcommand",
+            "`recovery` requires the `attempt`, `build`, `report`, `stage`, or `verify` subcommand",
         )
     };
     let subcommand = args
@@ -393,12 +445,69 @@ where
         .and_then(|raw| raw.to_str().map(str::to_owned))
         .ok_or_else(missing)?;
     match subcommand.as_str() {
+        "attempt" => parse_recovery_attempt(args),
         "build" => parse_recovery_build(args),
         "report" => parse_recovery_report(args),
         "stage" => parse_recovery_stage(args),
         "verify" => parse_recovery_verify(args),
         _ => Err(missing()),
     }
+}
+
+/// Parse the child entry (`siralos --child --plan <file>`).
+///
+/// This form exists only for the parent's spawn: it takes the one plan path and
+/// nothing else, so no conversation, provider route, credential, or
+/// configuration path can be added to a child invocation.
+fn parse_recovery_child<I>(
+    args: &mut std::iter::Peekable<I>,
+) -> Result<Command, UsageError>
+where
+    I: Iterator<Item = OsString>,
+{
+    let flag = args
+        .next()
+        .and_then(|raw| raw.to_str().map(str::to_owned))
+        .ok_or_else(|| {
+            UsageError::new("`--child` requires `--plan <file>`")
+        })?;
+    if flag != "--plan" {
+        return Err(UsageError::new("`--child` requires `--plan <file>`"));
+    }
+    let plan = PathBuf::from(flag_value(args, "--plan")?);
+    if args.next().is_some() {
+        return Err(UsageError::new("`--child` takes only `--plan <file>`"));
+    }
+    Ok(Command::RecoveryChild(RecoveryChildArgs { plan }))
+}
+
+fn parse_recovery_attempt<I>(
+    args: &mut std::iter::Peekable<I>,
+) -> Result<Command, UsageError>
+where
+    I: Iterator<Item = OsString>,
+{
+    let mut stage: Option<PathBuf> = None;
+    while let Some(raw) = args.next() {
+        let text = raw
+            .to_str()
+            .ok_or_else(|| UsageError::new("argument is not valid UTF-8"))?;
+        match text {
+            "--stage" => {
+                if stage.is_some() {
+                    return Err(UsageError::new(
+                        "`--stage` was given more than once",
+                    ));
+                }
+                stage = Some(PathBuf::from(flag_value(args, text)?));
+            }
+            _ => return Err(UsageError::new("unknown argument")),
+        }
+    }
+    let stage = stage.ok_or_else(|| {
+        UsageError::new("`recovery attempt` requires `--stage <dir>`")
+    })?;
+    Ok(Command::RecoveryAttempt(RecoveryAttemptArgs::new(stage)))
 }
 
 fn parse_recovery_build<I>(
@@ -1121,5 +1230,68 @@ mod tests {
         );
         let error = parse_args(args(&["--", "stray"])).expect_err("must fail");
         assert!(error.detail().contains("after `--`"), "{}", error.detail());
+    }
+
+    #[test]
+    fn recovery_attempt_parses_the_stage() {
+        match parse_args(args(&[
+            "recovery",
+            "attempt",
+            "--stage",
+            "stages/s5",
+        ]))
+        .expect("valid")
+        {
+            Command::RecoveryAttempt(attempt) => {
+                assert_eq!(attempt.stage(), std::path::Path::new("stages/s5"));
+            }
+            other => panic!("expected recovery attempt, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn recovery_attempt_refuses_an_incomplete_or_ambiguous_invocation() {
+        for input in [
+            vec!["recovery", "attempt"],
+            vec!["recovery", "attempt", "--stage"],
+            vec!["recovery", "attempt", "--stage", "s", "--stage", "t"],
+            vec!["recovery", "attempt", "--stage", "s", "--module", "m"],
+            vec!["recovery", "attempt", "--stage", "s", "--write"],
+            vec!["recovery", "attempt", "--stage", "s", "--json"],
+            vec!["recovery", "attempt", "--stage", "s", "--plan", "p"],
+        ] {
+            let error = parse_args(args(&input)).expect_err("must fail");
+            assert!(!error.detail().is_empty(), "{input:?}");
+        }
+    }
+
+    #[test]
+    fn the_child_entry_takes_only_the_plan() {
+        match parse_args(args(&[
+            "--child",
+            "--plan",
+            "stages/s5/attempt-plan.json",
+        ]))
+        .expect("valid")
+        {
+            Command::RecoveryChild(child) => {
+                assert_eq!(
+                    child.plan(),
+                    std::path::Path::new("stages/s5/attempt-plan.json")
+                );
+            }
+            other => panic!("expected recovery child, got {other:?}"),
+        }
+        for input in [
+            vec!["--child"],
+            vec!["--child", "--stage", "s"],
+            vec!["--child", "--plan"],
+            vec!["--child", "--plan", "p", "--plan", "q"],
+            vec!["--child", "--plan", "p", "extra"],
+            vec!["--child", "--plan", "p", "--json"],
+        ] {
+            let error = parse_args(args(&input)).expect_err("must fail");
+            assert!(!error.detail().is_empty(), "{input:?}");
+        }
     }
 }

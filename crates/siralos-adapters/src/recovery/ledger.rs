@@ -209,6 +209,45 @@ impl StageLedger {
         Ok(attempt)
     }
 
+    /// Append one step-journal snapshot of an attempt in progress.
+    ///
+    /// The existing ledger is read and decoded first, so the appended snapshot
+    /// is accepted only when the whole resulting series is valid: the first
+    /// snapshot opens the next attempt with exactly one observation, each
+    /// later snapshot extends the open attempt by exactly one step and repeats
+    /// its evidence, and the attempt bound and new-evidence rule are applied
+    /// when an attempt opens. A refused snapshot writes no byte.
+    ///
+    /// # Errors
+    ///
+    /// Returns every [StageLedger::read] refusal, `RECOVERY_ATTEMPT_LIMIT` for
+    /// a fourth attempt, `RECOVERY_NO_NEW_EVIDENCE` for an attempt whose
+    /// evidence repeats an earlier attempt, `LEDGER_ATTEMPT_NUMBERING` for an
+    /// attempt number that is not the open attempt or the next one,
+    /// `LEDGER_ATTEMPT_OUT_OF_ORDER` for an attempt below the open one, and
+    /// `LEDGER_DUPLICATE_ATTEMPT` for a snapshot that does not extend the open
+    /// attempt.
+    pub fn append_step(
+        &self,
+        attempt: u32,
+        evidence: &AttemptEvidence,
+        observations: Vec<StepObservation>,
+    ) -> Result<(), RecoveryRefusal> {
+        let mut series = match self.read() {
+            Ok(ledger) => ledger.into_series(),
+            Err(refusal) if refusal.code() == RefusalCode::LedgerAbsent => {
+                siralos_core::recovery::ledger::AttemptSeries::new()
+            }
+            Err(refusal) => return Err(refusal),
+        };
+        series.observe(attempt, evidence.clone(), observations)?;
+        let line = series
+            .records()
+            .last()
+            .expect("the snapshot just accepted is the last record")
+            .to_line();
+        self.append_line(&line)
+    }
     /// Append one already-encoded line, refusing a special file or the bound.
     ///
     /// An existing ledger must end with a newline; appending to a file whose

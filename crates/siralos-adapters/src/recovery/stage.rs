@@ -543,6 +543,28 @@ impl Drop for PendingStage {
     }
 }
 
+/// Re-walk one published stage side and return its canonical manifest digest.
+///
+/// The digest is recomputed from the bytes on disk with the same walk, entry
+/// form, and domain the stage wrote, so a side that changed after publication
+/// has a different digest. Nothing here trusts the side's own manifest file.
+///
+/// # Errors
+///
+/// Returns every [walk_regular_files] refusal, the stage's byte and entry
+/// bounds, and RECOVERY_STAGE_IO when a file cannot be read.
+pub fn published_side_digest(
+    side_root: &Path,
+) -> Result<String, RecoveryRefusal> {
+    let files = walk_regular_files(side_root, "")?;
+    let mut entries = Vec::with_capacity(files.len());
+    for (path, full_path) in files {
+        let (bytes, sha256) = hash_regular_file(&full_path)?;
+        entries.push(StageEntry { path, bytes, sha256 });
+    }
+    Ok(manifest_digest(&entries))
+}
+
 /// Walk one tree and return every regular file, sorted by manifest path.
 ///
 /// Directories are traversed without following links; a symlink, a junction,

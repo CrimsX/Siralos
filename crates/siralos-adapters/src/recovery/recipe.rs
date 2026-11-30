@@ -427,7 +427,7 @@ fn check_declared_toolchain(declared: &str) -> Result<(), RecoveryRefusal> {
 /// This runs before the stage sides are resolved, so an unsupported recipe is
 /// refused by name even through the staged entry point, and no filesystem
 /// read happens first.
-fn check_declared_identity(
+pub(crate) fn check_declared_identity(
     declaration: &BuildDeclaration,
 ) -> Result<(), RecoveryRefusal> {
     if declaration.recipe != RECIPE_ID {
@@ -968,6 +968,22 @@ pub fn build_staged(
     stage: &Path,
     repository: Option<&Path>,
 ) -> Result<BuiltRecipe, RecoveryRefusal> {
+    let (source, declaration) = staged_build_context(stage, repository)?;
+    build(&BuildRequest::new(&source, &declaration))
+}
+
+/// Resolve one published stage's crate source and its declared build.
+///
+/// The stage root, its known-good declaration, and its crate source side are
+/// resolved with the same no-follow directory primitive slice S2 used to
+/// publish them. The declaration must name exactly one module with a declared
+/// build, and the stage must carry the source side that build was staged from.
+/// The recipe identity is bound before the stage sides are resolved, so an
+/// unsupported recipe is refused by name without reading the stage.
+fn staged_build_context(
+    stage: &Path,
+    repository: Option<&Path>,
+) -> Result<(PathBuf, BuildDeclaration), RecoveryRefusal> {
     let stage = plain_path(
         &canonical_directory(stage).map_err(|_| stage_path_invalid())?,
     );
@@ -990,10 +1006,8 @@ pub fn build_staged(
     let [module] = loaded.declarations.as_slice() else {
         return Err(declaration_invalid());
     };
-    let declaration = module.build.as_ref().ok_or_else(declaration_invalid)?;
-    // The recipe identity is bound before the stage sides are resolved, so an
-    // unsupported recipe is refused by name without reading the stage.
-    check_declared_identity(declaration)?;
+    let declaration = module.build.clone().ok_or_else(declaration_invalid)?;
+    check_declared_identity(&declaration)?;
     let source = plain_path(
         &canonical_directory(&stage.join(SOURCE_SIDE))
             .map_err(|_| stage_path_invalid())?,
@@ -1001,7 +1015,123 @@ pub fn build_staged(
     if !is_within(&source, &stage) {
         return Err(stage_path_invalid());
     }
-    build(&BuildRequest::new(&source, declaration))
+    Ok((source, declaration))
+}
+
+/// Run the candidate's own tests in the staged crate source.
+///
+/// The tests run exactly as the declared build left the source: the owned
+/// Cargo home, the vendored offline tree, the source replacement, and the
+/// target directory the recipe created must all be present and are re-checked
+/// before anything is spawned. The pinned toolchain's Cargo runs
+/// --locked --offline, and the shared supervisor bounds the run exactly as it
+/// bounds the build.
+///
+/// # Errors
+///
+/// Returns RECOVERY_STAGE_PATH_INVALID for a missing stage side,
+/// RECOVERY_STAGE_INSIDE_REPOSITORY when the stage sits in the repository,
+/// RECOVERY_STAGE_DECLARATION_INVALID when the staged declaration names no
+/// single declared build, BUILD_IO when a recipe-owned directory is absent,
+/// TEST_EXIT_NONZERO when the test run exits non-zero, RECOVERY_TIMEOUT when
+/// it exceeds its wall-clock budget, and RECOVERY_OUTPUT_CAP when a stream
+/// exceeds its byte bound.
+pub fn test_staged(
+    stage: &Path,
+    repository: Option<&Path>,
+) -> Result<(), RecoveryRefusal> {
+    let (source, declaration) = staged_build_context(stage, repository)?;
+    let home = source.join(CARGO_HOME_DIR);
+    let target_directory = source.join(TARGET_DIR);
+    let config_directory = source.join(CARGO_CONFIG_DIR);
+    let vendor = source.join(VENDOR_DIR);
+    for directory in [&home, &target_directory, &config_directory, &vendor] {
+        let metadata = fs::symlink_metadata(directory).map_err(|_| {
+            build_io("the staged build directories are not present")
+        })?;
+        if !metadata.is_dir() || is_link_or_reparse(&metadata) {
+            return Err(build_io(
+                "a staged build directory is a link or not a directory",
+            ));
+        }
+    }
+    let manifest = source.join("Cargo.toml");
+    let environment =
+        build_environment(&process_environment(), Some(&home), Some(&source));
+    let args: Vec<String> = vec![
+        "run".to_owned(),
+        declaration.toolchain.clone(),
+        "cargo".to_owned(),
+        "test".to_owned(),
+        "--locked".to_owned(),
+        "--offline".to_owned(),
+        "--manifest-path".to_owned(),
+        manifest.to_string_lossy().into_owned(),
+        "--target-dir".to_owned(),
+        target_directory.to_string_lossy().into_owned(),
+    ];
+    let run = run_supervised(
+        "rustup",
+        &args,
+        &source,
+        &environment,
+        &default_limits(),
+    )?;
+    if run.status_code != Some(0) {
+        return Err(refusal(
+            RefusalCode::TestExitNonzero,
+            "the candidate test run exited non-zero",
+        ));
+    }
+    Ok(())
+}
+
+/// One built candidate component found under a published stage.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StagedComponent {
+    path: PathBuf,
+    digest: String,
+    bytes: u64,
+}
+
+impl StagedComponent {
+    /// The absolute path of the built component bytes.
+    #[must_use]
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// The observed component digest.
+    #[must_use]
+    pub fn digest(&self) -> &str {
+        &self.digest
+    }
+
+    /// The observed component byte length.
+    #[must_use]
+    pub fn bytes(&self) -> u64 {
+        self.bytes
+    }
+}
+
+/// Locate and hash the one built component under a published stage.
+///
+/// The launch step loads exactly the bytes the declared recipe produced: the
+/// declared build is resolved first, then the single release wasm artifact the
+/// build left is located and hashed. Nothing is staged or written here.
+///
+/// # Errors
+///
+/// Returns every staged_build_context refusal, BUILD_ARTIFACT_INVALID when
+/// the release directory holds no unique wasm artifact, and BUILD_IO when the
+/// artifact cannot be read.
+pub fn staged_built_component(
+    stage: &Path,
+) -> Result<StagedComponent, RecoveryRefusal> {
+    let (source, _declaration) = staged_build_context(stage, None)?;
+    let path = locate_artifact(&source, PINNED_TARGET)?;
+    let (bytes, digest) = hash_artifact(&path)?;
+    Ok(StagedComponent { path, digest, bytes })
 }
 
 #[cfg(test)]

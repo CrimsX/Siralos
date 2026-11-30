@@ -1,10 +1,19 @@
 //! The bounded recovery attempt ledger: records, validation, and the series.
 //!
-//! One record is one candidate attempt. A record carries the observed steps
-//! (a prefix of the step vocabulary, with a failure last) and the five
-//! evidence dimensions the new-evidence rule compares: the candidate stage
-//! manifest digest, the declared input digests, the recipe identity, the
-//! known-good artifact digest, and the probe digest.
+//! One record is one candidate attempt, or one step-journal snapshot of an
+//! attempt in progress. A record carries the observed steps (a prefix of the
+//! step vocabulary, with a failure last) and the five evidence dimensions the
+//! new-evidence rule compares: the candidate stage manifest digest, the
+//! declared input digests, the recipe identity, the known-good artifact
+//! digest, and the probe digest.
+//!
+//! The child attempt appends one snapshot per completed step, before the next
+//! step starts, so a killed child still has its first failure on disk. A
+//! snapshot either opens the next attempt (exactly one observation) or extends
+//! the attempt already recorded by exactly one observation with the attempt's
+//! own evidence. The ledger is decoded back to one record per attempt, so the
+//! report, the attempt count, and the new-evidence rule all see an attempt,
+//! never a snapshot.
 //!
 //! Validation is closed and typed. Unknown fields are refused, step order is
 //! enforced, attempts must run 1, 2, 3 in order without duplicates, a fourth
@@ -163,7 +172,7 @@ impl DeclaredInput {
         &self.digest
     }
 
-    fn to_value(&self) -> Value {
+    pub(crate) fn to_value(&self) -> Value {
         Value::Object(Map::from_iter([
             ("digest".to_owned(), Value::from(self.digest.clone())),
             ("path".to_owned(), Value::from(self.path.clone())),
@@ -288,7 +297,7 @@ impl AttemptEvidence {
             && self.probe_digest == other.probe_digest
     }
 
-    fn to_value(&self) -> Value {
+    pub(crate) fn to_value(&self) -> Value {
         Value::Object(Map::from_iter([
             (
                 "inputs".to_owned(),
@@ -312,7 +321,7 @@ impl AttemptEvidence {
         ]))
     }
 
-    fn from_value(value: &Value) -> Result<Self, RecoveryRefusal> {
+    pub(crate) fn from_value(value: &Value) -> Result<Self, RecoveryRefusal> {
         let object = expect_object(value)?;
         refuse_unknown_fields(
             object,
@@ -493,7 +502,11 @@ impl StepObservation {
     }
 }
 
-/// One bounded recovery record: one candidate attempt.
+/// One bounded recovery record: one candidate attempt, or one snapshot of it.
+///
+/// The file keeps the snapshots a child wrote; a decoded ledger keeps only the
+/// last snapshot of each attempt, because an attempt is what the report and the
+/// attempt rules describe.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RecoveryRecord {
     attempt: u32,
@@ -628,6 +641,34 @@ impl RecoveryRecord {
         let evidence = AttemptEvidence::from_value(evidence_value)?;
         Self::new(attempt, observations, evidence)
     }
+}
+
+/// Decode one step-journal continuation of an attempt already recorded.
+///
+/// A continuation is accepted only when it carries the attempt's own evidence
+/// and extends the recorded observations by exactly one step. The returned
+/// record replaces the previous snapshot: the ledger's decoded form is one
+/// record per attempt, so nothing downstream can observe a snapshot.
+fn continue_attempt(
+    previous: &RecoveryRecord,
+    record: RecoveryRecord,
+) -> Result<RecoveryRecord, RecoveryRefusal> {
+    if !previous.evidence().same_evidence(record.evidence()) {
+        return Err(refusal(
+            RefusalCode::LedgerDuplicateAttempt,
+            "an attempt continuation carries the attempt's recorded evidence",
+        ));
+    }
+    let extends = record.observations().len()
+        == previous.observations().len() + 1
+        && record.observations().starts_with(previous.observations());
+    if !extends {
+        return Err(refusal(
+            RefusalCode::LedgerDuplicateAttempt,
+            "a step journal record extends the attempt by exactly one step",
+        ));
+    }
+    Ok(record)
 }
 
 /// Refuse observations that are out of order, repeated, or follow a failure.
@@ -777,10 +818,17 @@ pub struct ValidatedLedger {
 impl ValidatedLedger {
     /// Parse and validate one ledger, in line order.
     ///
+    /// A line is either the first record of the next attempt or one more
+    /// step-journal snapshot of the attempt the previous line belongs to. A
+    /// snapshot repeats the attempt's evidence and extends its observations by
+    /// exactly one step; the decoded ledger keeps one record per attempt, the
+    /// last snapshot of each.
+    ///
     /// # Errors
     ///
     /// Returns LEDGER_EMPTY for an empty ledger, LEDGER_RECORD_LIMIT above the
-    /// record bound, LEDGER_DUPLICATE_ATTEMPT, LEDGER_ATTEMPT_OUT_OF_ORDER, or
+    /// record bound, LEDGER_DUPLICATE_ATTEMPT for a snapshot that does not
+    /// extend its attempt, LEDGER_ATTEMPT_OUT_OF_ORDER, or
     /// LEDGER_ATTEMPT_NUMBERING for a series that is not 1, 2, 3 in order,
     /// RECOVERY_ATTEMPT_LIMIT for a fourth attempt,
     /// RECOVERY_NO_NEW_EVIDENCE for an attempt whose evidence repeats any
@@ -802,37 +850,38 @@ impl ValidatedLedger {
         let mut records: Vec<RecoveryRecord> = Vec::with_capacity(lines.len());
         for line in lines {
             let record = RecoveryRecord::from_line(line)?;
-            if let Some(previous) = records.last() {
-                if record.attempt() == previous.attempt() {
-                    return Err(refusal(
-                        RefusalCode::LedgerDuplicateAttempt,
-                        "an attempt number appears once per series",
-                    ));
-                }
-                if record.attempt() < previous.attempt() {
-                    return Err(refusal(
-                        RefusalCode::LedgerAttemptOutOfOrder,
-                        "attempt numbers are recorded in ascending order",
-                    ));
-                }
-                if record.attempt() != previous.attempt() + 1 {
+            let Some(previous) = records.last_mut() else {
+                if record.attempt() != 1 {
                     return Err(refusal(
                         RefusalCode::LedgerAttemptNumbering,
-                        "attempt numbers run 1, 2, 3 without a gap",
+                        "the first attempt is attempt 1",
                     ));
                 }
-                if records.iter().any(|earlier| {
-                    earlier.evidence().same_evidence(record.evidence())
-                }) {
-                    return Err(refusal(
-                        RefusalCode::NoNewEvidence,
-                        "a repair attempt must present new evidence",
-                    ));
-                }
-            } else if record.attempt() != 1 {
+                records.push(record);
+                continue;
+            };
+            if record.attempt() < previous.attempt() {
+                return Err(refusal(
+                    RefusalCode::LedgerAttemptOutOfOrder,
+                    "attempt numbers are recorded in ascending order",
+                ));
+            }
+            if record.attempt() == previous.attempt() {
+                *previous = continue_attempt(previous, record)?;
+                continue;
+            }
+            if record.attempt() != previous.attempt() + 1 {
                 return Err(refusal(
                     RefusalCode::LedgerAttemptNumbering,
-                    "the first attempt is attempt 1",
+                    "attempt numbers run 1, 2, 3 without a gap",
+                ));
+            }
+            if records.iter().any(|earlier| {
+                earlier.evidence().same_evidence(record.evidence())
+            }) {
+                return Err(refusal(
+                    RefusalCode::NoNewEvidence,
+                    "a repair attempt must present new evidence",
                 ));
             }
             records.push(record);
@@ -926,6 +975,121 @@ impl AttemptSeries {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.records.is_empty()
+    }
+
+    /// Compute the number the next attempt with this evidence would take.
+    ///
+    /// This is the parent's pre-flight: it applies the attempt bound and the
+    /// new-evidence rule without writing anything, so a refused attempt spends
+    /// no budget and leaves no ledger record.
+    ///
+    /// # Errors
+    ///
+    /// Returns RECOVERY_ATTEMPT_LIMIT when the series already holds three
+    /// attempts and RECOVERY_NO_NEW_EVIDENCE when the evidence is identical to
+    /// any earlier attempt.
+    pub fn begin(
+        &self,
+        evidence: &AttemptEvidence,
+    ) -> Result<u32, RecoveryRefusal> {
+        if self.records.len() >= MAX_RECOVERY_ATTEMPTS as usize {
+            return Err(refusal(
+                RefusalCode::AttemptLimit,
+                "a recovery series holds at most three attempts",
+            ));
+        }
+        if self
+            .records
+            .iter()
+            .any(|earlier| earlier.evidence().same_evidence(evidence))
+        {
+            return Err(refusal(
+                RefusalCode::NoNewEvidence,
+                "a repair attempt must present new evidence",
+            ));
+        }
+        Ok(self.records.len() as u32 + 1)
+    }
+
+    /// Observe one more step of an attempt in progress.
+    ///
+    /// The first observation of an attempt opens it (exactly one step); each
+    /// later observation extends the recorded attempt by exactly one step and
+    /// carries the attempt's own evidence. The series keeps the last snapshot,
+    /// so a later step can never shorten an attempt.
+    ///
+    /// # Errors
+    ///
+    /// Returns RECOVERY_ATTEMPT_LIMIT when a new attempt would exceed the
+    /// bound, RECOVERY_NO_NEW_EVIDENCE when a new attempt repeats earlier
+    /// evidence, LEDGER_ATTEMPT_NUMBERING for an attempt number that is not
+    /// the open attempt or the next one, LEDGER_ATTEMPT_OUT_OF_ORDER for an
+    /// attempt below the open one, and LEDGER_DUPLICATE_ATTEMPT for a snapshot
+    /// that does not extend the open attempt.
+    pub fn observe(
+        &mut self,
+        attempt: u32,
+        evidence: AttemptEvidence,
+        observations: Vec<StepObservation>,
+    ) -> Result<(), RecoveryRefusal> {
+        let Some(previous) = self.records.last_mut() else {
+            if attempt != 1 {
+                return Err(refusal(
+                    RefusalCode::LedgerAttemptNumbering,
+                    "the first attempt is attempt 1",
+                ));
+            }
+            if observations.len() != 1 {
+                return Err(refusal(
+                    RefusalCode::LedgerDuplicateAttempt,
+                    "the first snapshot of an attempt observes exactly one step",
+                ));
+            }
+            self.records.push(RecoveryRecord::new(1, observations, evidence)?);
+            return Ok(());
+        };
+        if attempt < previous.attempt() {
+            return Err(refusal(
+                RefusalCode::LedgerAttemptOutOfOrder,
+                "attempt numbers are recorded in ascending order",
+            ));
+        }
+        if attempt == previous.attempt() {
+            if observations.len() != previous.observations().len() + 1 {
+                return Err(refusal(
+                    RefusalCode::LedgerDuplicateAttempt,
+                    "a step journal record extends the attempt by exactly one step",
+                ));
+            }
+            let next = RecoveryRecord::new(attempt, observations, evidence)?;
+            *previous = continue_attempt(previous, next)?;
+            return Ok(());
+        }
+        if attempt != previous.attempt() + 1 {
+            return Err(refusal(
+                RefusalCode::LedgerAttemptNumbering,
+                "attempt numbers run 1, 2, 3 without a gap",
+            ));
+        }
+        let next = self.begin(&evidence)?;
+        if next != attempt {
+            return Err(refusal(
+                RefusalCode::LedgerAttemptNumbering,
+                "attempt numbers run 1, 2, 3 without a gap",
+            ));
+        }
+        if observations.len() != 1 {
+            return Err(refusal(
+                RefusalCode::LedgerDuplicateAttempt,
+                "the first snapshot of an attempt observes exactly one step",
+            ));
+        }
+        self.records.push(RecoveryRecord::new(
+            attempt,
+            observations,
+            evidence,
+        )?);
+        Ok(())
     }
 
     /// Record one attempt and return its attempt number.
@@ -1504,5 +1668,129 @@ mod tests {
         assert_eq!(refusal.code_str(), "RECOVERY_NO_NEW_EVIDENCE");
         assert_eq!(refusal.detail(), "detail");
         assert_eq!(refusal.to_string(), "RECOVERY_NO_NEW_EVIDENCE (detail)");
+    }
+
+    fn journal_line(
+        attempt: u32,
+        probe: char,
+        observations: Vec<StepObservation>,
+    ) -> String {
+        RecoveryRecord::new(attempt, observations, evidence(probe))
+            .expect("valid journal record")
+            .to_line()
+    }
+
+    #[test]
+    fn a_step_journal_decodes_to_one_attempt() {
+        let observations = [
+            passed(RecoveryStep::Verify),
+            passed(RecoveryStep::Build),
+            passed(RecoveryStep::Test),
+            passed(RecoveryStep::Launch),
+        ];
+        let lines: Vec<String> = (1..=observations.len())
+            .map(|length| {
+                journal_line(1, 'd', observations[..length].to_vec())
+            })
+            .collect();
+        let borrows: Vec<&str> = lines.iter().map(String::as_str).collect();
+        let ledger = ValidatedLedger::parse(&borrows).expect("journal");
+        assert_eq!(ledger.attempts(), 1, "four snapshots are one attempt");
+        assert_eq!(ledger.records()[0].observations().len(), 4);
+        assert!(ledger.records()[0].is_complete_pass());
+        assert_eq!(ledger.report_attempt().attempt(), 1);
+    }
+
+    #[test]
+    fn a_journal_snapshot_that_repeats_a_step_is_refused() {
+        let first = journal_line(1, 'd', vec![passed(RecoveryStep::Verify)]);
+        let refusal =
+            ValidatedLedger::parse(&[first.as_str(), first.as_str()])
+                .expect_err("a repeated snapshot is not a new step");
+        assert_eq!(refusal.code(), RefusalCode::LedgerDuplicateAttempt);
+    }
+
+    #[test]
+    fn a_journal_continuation_carries_the_attempt_evidence() {
+        let first = journal_line(1, 'd', vec![passed(RecoveryStep::Verify)]);
+        let changed = journal_line(
+            1,
+            'e',
+            vec![passed(RecoveryStep::Verify), passed(RecoveryStep::Build)],
+        );
+        let refusal =
+            ValidatedLedger::parse(&[first.as_str(), changed.as_str()])
+                .expect_err("the evidence changed mid-attempt");
+        assert_eq!(refusal.code(), RefusalCode::LedgerDuplicateAttempt);
+    }
+
+    #[test]
+    fn the_series_opens_and_extends_one_attempt() {
+        let mut series = AttemptSeries::new();
+        assert_eq!(series.begin(&evidence('d')).expect("next"), 1);
+        assert!(series.is_empty(), "the pre-flight writes nothing");
+        series
+            .observe(1, evidence('d'), vec![passed(RecoveryStep::Verify)])
+            .expect("the attempt opens");
+        series
+            .observe(
+                1,
+                evidence('d'),
+                vec![
+                    passed(RecoveryStep::Verify),
+                    passed(RecoveryStep::Build),
+                ],
+            )
+            .expect("the attempt extends");
+        assert_eq!(series.len(), 1);
+        assert_eq!(series.records()[0].observations().len(), 2);
+        let refusal = series
+            .observe(1, evidence('d'), vec![passed(RecoveryStep::Verify)])
+            .expect_err("a snapshot never shortens an attempt");
+        assert_eq!(refusal.code(), RefusalCode::LedgerDuplicateAttempt);
+        assert_eq!(
+            series.begin(&evidence('d')).expect_err("same evidence").code(),
+            RefusalCode::NoNewEvidence
+        );
+        assert_eq!(series.len(), 1, "a refusal spends no budget");
+    }
+
+    #[test]
+    fn the_series_opens_the_next_attempt_with_new_evidence() {
+        let mut series = AttemptSeries::new();
+        series
+            .observe(1, evidence('d'), vec![passed(RecoveryStep::Verify)])
+            .expect("attempt 1");
+        assert_eq!(series.begin(&evidence('e')).expect("next"), 2);
+        series
+            .observe(2, evidence('e'), vec![passed(RecoveryStep::Verify)])
+            .expect("attempt 2");
+        assert_eq!(series.len(), 2);
+        assert_eq!(
+            series.begin(&evidence('d')).expect_err("replay").code(),
+            RefusalCode::NoNewEvidence
+        );
+    }
+
+    #[test]
+    fn the_series_attempt_limit_is_the_s1_bound() {
+        let mut series = AttemptSeries::new();
+        for probe in ['d', 'e', 'f'] {
+            let attempt = series.begin(&evidence(probe)).expect("within");
+            series
+                .observe(
+                    attempt,
+                    evidence(probe),
+                    vec![failed(
+                        RecoveryStep::Verify,
+                        RecoveryCode::KnownGoodRestoreFailed,
+                    )],
+                )
+                .expect("recorded");
+        }
+        let refusal =
+            series.begin(&evidence('a')).expect_err("the fourth attempt");
+        assert_eq!(refusal.code(), RefusalCode::AttemptLimit);
+        assert_eq!(refusal.code_str(), "RECOVERY_ATTEMPT_LIMIT");
     }
 }

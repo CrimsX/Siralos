@@ -13,6 +13,7 @@
 //! The renderer accepts only [`ledger::ValidatedLedger`], so a claim cannot be
 //! rendered without a record that passed validation.
 
+pub mod attempt;
 pub mod ledger;
 pub mod report;
 
@@ -209,13 +210,13 @@ impl fmt::Display for RecoveryCode {
 /// The closed refusal vocabulary of the recovery boundary.
 ///
 /// A refusal is not a recorded failure: it names why a ledger, a record, a
-/// report request, a stage request, or a staged-known-good verification was
-/// rejected. The list spans five boundaries: ledger and report codes, the
-/// recovery-level guard tokens the record vocabulary also defines, the
-/// slice-S2 staging and known-good codes, the slice-S3 verification codes,
-/// and the slice-S4 build-recipe codes. A refusal detail is fixed text and
-/// never carries a path, an environment value, or an operating-system error
-/// message.
+/// report request, a stage request, a staged-known-good verification, or an
+/// attempt plan was rejected. The list spans six boundaries: ledger and report
+/// codes, the recovery-level guard tokens the record vocabulary also defines,
+/// the slice-S2 staging and known-good codes, the slice-S3 verification codes,
+/// the slice-S4 build-recipe codes, and the slice-S5 attempt-plan and child
+/// codes. A refusal detail is fixed text and never carries a path, an
+/// environment value, or an operating-system error message.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RefusalCode {
     /// The ledger holds no records.
@@ -317,6 +318,8 @@ pub enum RefusalCode {
     BuildIo,
     /// The staged crate source build exited non-zero.
     BuildExitNonzero,
+    /// The staged candidate test run exited non-zero.
+    TestExitNonzero,
     /// The staged crate source build exceeded its wall-clock budget.
     RecoveryTimeout,
     /// The build produced no unique release artifact.
@@ -329,11 +332,21 @@ pub enum RefusalCode {
     VerifyActivationFailed,
     /// The activated known-good artifact did not return a tool result.
     VerifyToolCallFailed,
+    /// The built candidate could not be installed or activated.
+    CandidateActivationFailed,
+    /// The built candidate tool call did not return a result.
+    CandidateToolCallFailed,
+    /// The attempt plan document is absent, unreadable, or not a valid plan.
+    AttemptPlanInvalid,
+    /// The child attempt ended without recording a step of its attempt.
+    AttemptChildFailed,
+    /// Recovery would recurse into itself: a child plan spawned by a child.
+    NoRecursion,
 }
 
 impl RefusalCode {
     /// Every refusal code, in declaration order.
-    pub const ALL: [Self; 49] = [
+    pub const ALL: [Self; 55] = [
         Self::LedgerEmpty,
         Self::LedgerAbsent,
         Self::LedgerUnreadable,
@@ -377,12 +390,18 @@ impl RefusalCode {
         Self::BuildDirectoryExists,
         Self::BuildIo,
         Self::BuildExitNonzero,
+        Self::TestExitNonzero,
         Self::RecoveryTimeout,
         Self::BuildArtifact,
         Self::BuildOutputDrift,
         Self::VerifyFixtureInvalid,
         Self::VerifyActivationFailed,
         Self::VerifyToolCallFailed,
+        Self::CandidateActivationFailed,
+        Self::CandidateToolCallFailed,
+        Self::AttemptPlanInvalid,
+        Self::AttemptChildFailed,
+        Self::NoRecursion,
     ];
 
     /// The stable machine-readable token of this refusal.
@@ -438,6 +457,7 @@ impl RefusalCode {
             Self::BuildDirectoryExists => "BUILD_DIRECTORY_EXISTS",
             Self::BuildIo => "BUILD_IO",
             Self::BuildExitNonzero => "BUILD_EXIT_NONZERO",
+            Self::TestExitNonzero => "TEST_EXIT_NONZERO",
             Self::RecoveryTimeout => "RECOVERY_TIMEOUT",
             Self::BuildArtifact => "BUILD_ARTIFACT_INVALID",
             Self::BuildOutputDrift => "BUILD_OUTPUT_DRIFT",
@@ -446,6 +466,11 @@ impl RefusalCode {
                 "RECOVERY_VERIFY_ACTIVATION_FAILED"
             }
             Self::VerifyToolCallFailed => "RECOVERY_VERIFY_TOOL_CALL_FAILED",
+            Self::CandidateActivationFailed => "CANDIDATE_ACTIVATION_FAILED",
+            Self::CandidateToolCallFailed => "CANDIDATE_TOOL_CALL_FAILED",
+            Self::AttemptPlanInvalid => "RECOVERY_ATTEMPT_PLAN_INVALID",
+            Self::AttemptChildFailed => "RECOVERY_CHILD_FAILED",
+            Self::NoRecursion => "RECOVERY_NO_RECURSION",
         }
     }
 }
@@ -545,7 +570,7 @@ mod tests {
 
     #[test]
     fn refusal_codes_are_stable_and_distinct() {
-        assert_eq!(RefusalCode::ALL.len(), 49);
+        assert_eq!(RefusalCode::ALL.len(), 55);
         let tokens: Vec<&str> =
             RefusalCode::ALL.iter().map(|code| code.as_str()).collect();
         let mut sorted = tokens.clone();

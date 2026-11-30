@@ -320,6 +320,84 @@ fn main() -> ExitCode {
                 }
             }
         }
+        Ok(Command::RecoveryAttempt(args)) => {
+            // The parent validates the stage, writes the plan, spawns this
+            // executable as the child, and prints one ledger-derived summary
+            // line. A step failure is a failed attempt, not a parent refusal.
+            let workspace = env::current_dir()
+                .unwrap_or_else(|_| std::path::PathBuf::from("."));
+            let stage_root = siralos_cli::recovery::resolve_stage_argument(
+                &workspace,
+                args.stage(),
+            );
+            let repository =
+                siralos_cli::recovery::find_repository_root(&stage_root);
+            let mut launcher =
+                match siralos_cli::recovery_attempt::ProcessLauncher::current_exe()
+                {
+                    Ok(launcher) => launcher,
+                    Err(refusal) => {
+                        eprintln!(
+                            "siralos: recovery attempt refused: {} ({})",
+                            refusal.code_str(),
+                            siralos_cli::sanitize::sanitize_for_display(
+                                refusal.detail()
+                            )
+                        );
+                        return ExitCode::from(1);
+                    }
+                };
+            let mut stdout = std::io::stdout();
+            match siralos_cli::recovery_attempt::run_attempt(
+                &stage_root,
+                repository.as_deref(),
+                &mut launcher,
+                &mut stdout,
+            ) {
+                Ok(summary) => {
+                    if summary.complete() {
+                        ExitCode::SUCCESS
+                    } else {
+                        ExitCode::from(1)
+                    }
+                }
+                Err(refusal) => {
+                    eprintln!(
+                        "siralos: recovery attempt refused: {} ({})",
+                        refusal.code_str(),
+                        siralos_cli::sanitize::sanitize_for_display(
+                            refusal.detail()
+                        )
+                    );
+                    ExitCode::from(1)
+                }
+            }
+        }
+        Ok(Command::RecoveryChild(args)) => {
+            // The child's whole input is the plan. It prints nothing on
+            // success; a recorded step failure exits non-zero, and a refusal
+            // prints its typed code and fixed detail only.
+            match siralos_cli::recovery_attempt::run_attempt_child(args.plan())
+            {
+                Ok(outcome) => {
+                    if outcome.failure().is_some() {
+                        ExitCode::from(1)
+                    } else {
+                        ExitCode::SUCCESS
+                    }
+                }
+                Err(refusal) => {
+                    eprintln!(
+                        "siralos: recovery child refused: {} ({})",
+                        refusal.code_str(),
+                        siralos_cli::sanitize::sanitize_for_display(
+                            refusal.detail()
+                        )
+                    );
+                    ExitCode::from(1)
+                }
+            }
+        }
         Ok(Command::Version) => print_version(),
         Ok(Command::Help) => {
             print_usage();
@@ -369,6 +447,8 @@ fn print_usage() -> ExitCode {
          \x20   siralos recovery stage --stage <dir> --module <id> [--source <dir>] [--repository <dir>]\n\
          \x20   siralos recovery verify --stage <dir> [--fixture <path>]\n\
          \x20   siralos recovery build --stage <dir>\n\
+         \x20   siralos recovery attempt --stage <dir>\n\
+         \x20   siralos --child --plan <file>\n\
          \n\
          OPTIONS:\n\
          \x20   -h, --help      Print this usage information\n\
@@ -384,12 +464,16 @@ fn print_usage() -> ExitCode {
          \x20       --cwd <dir> With --print, use <dir> as the workspace root (default: the working directory)\n\
          \x20       lock\n\
          \x20                   On Windows, write the advisory siralos.lock for the current workspace's declared modules and builds and the prebuilt rust_outline plugin\n\
+         \x20       --child --plan <file>\n\
+         \x20                   Run one recovery attempt child from its plan (the parent's private spawn; the plan is the child's whole input)\n\
          \x20   recovery report\n\
          \x20                   Validate <dir>/recovery-ledger.jsonl and render the recovery report; --write writes report.md and report.json under <dir>, --json prints the JSON rendering, and a malformed ledger is refused with its typed code without writing a report\n\
          \x20   recovery stage\n\
          \x20                   A relative <dir> is resolved against the workspace root; copy the installed module folder named by [modules.<id>].path, copy the --source crate tree its declared build inputs are relative to (required exactly when the module declares a build), and restore the known-good component and module manifest under <dir>, re-render the declaration in the current schema, re-derive a schema version 4 lock, write each side's stage-manifest.json, and print the manifest digests and the declared-input digest; a refusal leaves no stage root\n\
          \x20   recovery build\n\
          \x20                   Read <dir>/known-good's declared build, verify every declared input against <dir>/source, vendor the locked tree offline, build in an owned empty CARGO_HOME with one /build remap, hash the single release wasm artifact, and refuse BUILD_OUTPUT_DRIFT unless it matches the declared digest; the installed module folder is not read, and a failed build leaves its own directories behind so a retry needs a fresh stage
+         \x20   recovery attempt\n\
+         \x20                   Validate <dir>, compute the next attempt from <dir>/recovery-ledger.jsonl under RECOVERY_NO_NEW_EVIDENCE and RECOVERY_ATTEMPT_LIMIT, write <dir>/attempt-plan.json, launch this executable as --child --plan under the supervisor, and print one bounded line naming each step, its code, and the output digest; a step failure is recorded by the child, never inferred by the parent
 \
          \x20   recovery verify\n\
          \x20                   Load <dir>/known-good, store the fixture source under <dir> at the fixed stage-relative path, mint an attempt-scoped module approval from the staged declaration, activate the known-good artifact through the existing loader, invoke rust_outline once on the stored fixture, and print the module identity plus the fixture and output digests; a refusal prints its typed code, registers no tool, and writes no ledger\n\

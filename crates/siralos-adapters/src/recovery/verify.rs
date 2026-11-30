@@ -256,7 +256,10 @@ fn canonical_digest(domain: &str, payload: &str) -> String {
 /// digest S5 records names the exact result the guest returned; a change to
 /// the domain or the canonical form changes the value, which is why the
 /// digest is pinned by a test with a fixed payload.
-fn result_digest(summary: &str, output: &serde_json::Value) -> String {
+pub(crate) fn result_digest(
+    summary: &str,
+    output: &serde_json::Value,
+) -> String {
     canonical_digest(
         RESULT_DIGEST_DOMAIN,
         &canonicalize_json(&json!({
