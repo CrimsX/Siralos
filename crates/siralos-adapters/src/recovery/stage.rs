@@ -409,7 +409,9 @@ fn write_new(path: &Path, bytes: &[u8]) -> Result<(), RecoveryRefusal> {
 /// intermediate reparse point is resolved by canonicalization; every caller
 /// then checks the resolved directory against the workspace root, so a link
 /// that escapes the workspace is refused there.
-fn canonical_directory(path: &Path) -> Result<PathBuf, RecoveryRefusal> {
+pub(crate) fn canonical_directory(
+    path: &Path,
+) -> Result<PathBuf, RecoveryRefusal> {
     let metadata = fs::symlink_metadata(path)
         .map_err(|_| stage_path_invalid("the named directory is missing"))?;
     if is_link_or_reparse(&metadata) || !metadata.is_dir() {
@@ -422,7 +424,7 @@ fn canonical_directory(path: &Path) -> Result<PathBuf, RecoveryRefusal> {
 }
 
 /// Whether one canonical path is the root or sits below it.
-fn is_within(path: &Path, root: &Path) -> bool {
+pub(crate) fn is_within(path: &Path, root: &Path) -> bool {
     let path_components: Vec<String> = path
         .components()
         .map(|component| component.as_os_str().to_string_lossy().into_owned())
@@ -723,18 +725,27 @@ fn normalize_digest(digest: &str) -> Result<&str, RecoveryRefusal> {
     }
 }
 /// One loaded stored known-good source.
-struct KnownGoodSource {
+pub(crate) struct KnownGoodSource {
     declaration_bytes: Vec<u8>,
     document: toml::Value,
     module_manifest_bytes: Vec<u8>,
     module_manifest_digest: String,
     component_relative: String,
     component_bytes: Vec<u8>,
-    component_digest: String,
+    /// The component SHA-256 every stored digest was checked against.
+    pub(crate) component_digest: String,
+    /// The module ABI the stored manifest declares.
+    pub(crate) abi: String,
+    /// The schema version of the stored lock.
+    pub(crate) lock_schema_version: u64,
     historical_lock_digest: String,
 }
 /// Read and cross-check the stored known-good bytes.
-fn read_known_good(
+///
+/// The same reader serves the restore in [`stage`] and the verification in
+/// [crate::recovery::verify]: a staged known-good root has exactly the layout
+/// this reads, so "the stored bytes agree" has one implementation.
+pub(crate) fn read_known_good(
     workspace: &Path,
     declaration: &ModuleDeclaration,
 ) -> Result<KnownGoodSource, RecoveryRefusal> {
@@ -849,7 +860,9 @@ fn read_known_good(
         module_manifest_digest,
         component_relative,
         component_bytes,
+        abi: manifest.package().abi().as_str().to_owned(),
         component_digest,
+        lock_schema_version: lock.schema_version,
         historical_lock_digest,
     })
 }

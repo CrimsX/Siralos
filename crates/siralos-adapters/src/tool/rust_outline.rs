@@ -288,6 +288,19 @@ impl RustOutlineTool {
         })
     }
 
+    /// Invoke the activated guest once on caller-supplied source text.
+    ///
+    /// This is the staged-known-good verification entry: the caller has
+    /// already read and hashed the exact bytes, so no workspace read and no
+    /// `ReadPolicy` decision are involved. The model-facing `execute` path is
+    /// unchanged and still reads through the handle-bound workspace reader.
+    /// The same fuel bound, store limits, result bounds, and trap
+    /// classification apply, and exactly one guest call is made.
+    #[must_use]
+    pub(crate) fn execute_source(&self, source: &str) -> ToolExecutionResult {
+        self.invoke(source)
+    }
+
     /// A test-only counter shared with the caller for guest-invocation checks.
     #[cfg(test)]
     pub(crate) fn guest_call_counter(

@@ -209,9 +209,10 @@ impl fmt::Display for RecoveryCode {
 /// The closed refusal vocabulary of the recovery boundary.
 ///
 /// A refusal is not a recorded failure: it names why a ledger, a record, a
-/// report request, or a stage request was rejected. The list spans three
-/// boundaries: ledger and report codes, the recovery-level guard tokens the
-/// record vocabulary also defines, and the slice-S2 staging and known-good
+/// report request, a stage request, or a staged-known-good verification was
+/// rejected. The list spans four boundaries: ledger and report codes, the
+/// recovery-level guard tokens the record vocabulary also defines, the
+/// slice-S2 staging and known-good codes, and the slice-S3 verification
 /// codes. A refusal detail is fixed text and never carries a path, an
 /// environment value, or an operating-system error message.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -301,11 +302,17 @@ pub enum RefusalCode {
     CandidateDeclaredInputMismatch,
     /// The re-hashed candidate stage is not the copied candidate stage.
     CandidateManifestMismatch,
+    /// The verification fixture is missing, oversized, or not UTF-8.
+    VerifyFixtureInvalid,
+    /// The staged known-good artifact could not be authorized and activated.
+    VerifyActivationFailed,
+    /// The activated known-good artifact did not return a tool result.
+    VerifyToolCallFailed,
 }
 
 impl RefusalCode {
     /// Every refusal code, in declaration order.
-    pub const ALL: [Self; 38] = [
+    pub const ALL: [Self; 41] = [
         Self::LedgerEmpty,
         Self::LedgerAbsent,
         Self::LedgerUnreadable,
@@ -344,6 +351,9 @@ impl RefusalCode {
         Self::CandidateUndeclaredBuildFile,
         Self::CandidateDeclaredInputMismatch,
         Self::CandidateManifestMismatch,
+        Self::VerifyFixtureInvalid,
+        Self::VerifyActivationFailed,
+        Self::VerifyToolCallFailed,
     ];
 
     /// The stable machine-readable token of this refusal.
@@ -394,6 +404,11 @@ impl RefusalCode {
                 "CANDIDATE_DECLARED_INPUT_MISMATCH"
             }
             Self::CandidateManifestMismatch => "CANDIDATE_MANIFEST_MISMATCH",
+            Self::VerifyFixtureInvalid => "RECOVERY_VERIFY_FIXTURE_INVALID",
+            Self::VerifyActivationFailed => {
+                "RECOVERY_VERIFY_ACTIVATION_FAILED"
+            }
+            Self::VerifyToolCallFailed => "RECOVERY_VERIFY_TOOL_CALL_FAILED",
         }
     }
 }
@@ -493,7 +508,7 @@ mod tests {
 
     #[test]
     fn refusal_codes_are_stable_and_distinct() {
-        assert_eq!(RefusalCode::ALL.len(), 38);
+        assert_eq!(RefusalCode::ALL.len(), 41);
         let tokens: Vec<&str> =
             RefusalCode::ALL.iter().map(|code| code.as_str()).collect();
         let mut sorted = tokens.clone();
@@ -523,6 +538,18 @@ mod tests {
         assert_eq!(
             RefusalCode::CandidateDeclaredInputMismatch.as_str(),
             "CANDIDATE_DECLARED_INPUT_MISMATCH"
+        );
+        assert_eq!(
+            RefusalCode::VerifyFixtureInvalid.as_str(),
+            "RECOVERY_VERIFY_FIXTURE_INVALID"
+        );
+        assert_eq!(
+            RefusalCode::VerifyActivationFailed.as_str(),
+            "RECOVERY_VERIFY_ACTIVATION_FAILED"
+        );
+        assert_eq!(
+            RefusalCode::VerifyToolCallFailed.as_str(),
+            "RECOVERY_VERIFY_TOOL_CALL_FAILED"
         );
     }
 

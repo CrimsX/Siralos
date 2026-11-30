@@ -1,21 +1,34 @@
-//! The recovery report command (item 5, slice S1).
+//! The recovery commands under one stage directory (item 5, slices S1-S3).
 //!
 //! siralos recovery report --stage DIR [--write | --json]
+//! siralos recovery stage --stage DIR --module ID [--repository DIR]
+//! siralos recovery verify --stage DIR [--fixture PATH]
 //!
-//! The command reads and validates STAGE/recovery-ledger.jsonl, renders the
-//! pure report, and then either prints it or writes STAGE/report.md and
+//! The report command reads and validates STAGE/recovery-ledger.jsonl, renders
+//! the pure report, and then either prints it or writes STAGE/report.md and
 //! STAGE/report.json. A ledger refusal and a render refusal are decided before
 //! either file is touched, so neither writes anything. The write itself is two
 //! sequential replacements, so a failure on the second can leave the first
 //! report already replaced; a report left by an earlier run is never deleted.
 //! The exit status and the typed refusal code are always the authority, never
 //! the presence or the age of a report file.
+//!
+//! The stage command publishes a candidate copy and a known-good restore. The
+//! verify command loads that restore, stores the fixture input under the
+//! stage, and runs the known-good artifact once; it writes no ledger, builds
+//! nothing, and starts no child process. Every printed recovery summary is
+//! path-free: a refusal prints only its typed code and fixed detail, and a
+//! verify summary carries the module identity plus the fixture and result
+//! digests and no path at all.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use siralos_adapters::recovery::ledger::StageLedger;
 use siralos_adapters::recovery::stage::{StageRequest, StagedRecovery, stage};
+use siralos_adapters::recovery::verify::{
+    VerifiedKnownGood, VerifyRequest, verify,
+};
 use siralos_core::recovery::RecoveryRefusal;
 use siralos_core::recovery::RefusalCode;
 use siralos_core::recovery::report::RecoveryReport;
@@ -295,11 +308,91 @@ pub fn render_stage_report(outcome: &StagedRecovery) -> String {
     text
 }
 
+/// The path-free presentation of one successful verification.
+///
+/// The summary holds identifiers and digests only: it deliberately has no path
+/// field, so a printed verification cannot carry a stage, workspace, or
+/// fixture filesystem path.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VerifySummary {
+    module_id: String,
+    module_abi: String,
+    module_digest: String,
+    fixture_digest: String,
+    output_digest: String,
+}
+
+impl VerifySummary {
+    /// Project one verification report onto its path-free presentation.
+    #[must_use]
+    pub fn from_report(report: &VerifiedKnownGood) -> Self {
+        Self {
+            module_id: report.module_id().to_owned(),
+            module_abi: report.module_abi().to_owned(),
+            module_digest: report.module_digest().to_owned(),
+            fixture_digest: report.fixture_digest().to_owned(),
+            output_digest: report.output_digest().to_owned(),
+        }
+    }
+}
+
+/// Render the stable verification summary.
+///
+/// Every line carries a validated identifier or a hexadecimal digest: the
+/// module identity, the digest of the stored fixture input, and the digest of
+/// the tool result. No line carries a filesystem path.
+#[must_use]
+pub fn render_verify_report(summary: &VerifySummary) -> String {
+    let mut text = String::new();
+    text.push_str(&format!("module id: {}\n", summary.module_id));
+    text.push_str(&format!("module abi: {}\n", summary.module_abi));
+    text.push_str(&format!("module digest: {}\n", summary.module_digest));
+    text.push_str(&format!("fixture digest: {}\n", summary.fixture_digest));
+    text.push_str(&format!("output digest: {}\n", summary.output_digest));
+    text
+}
+
+/// Write one verification summary, mapping a stream failure to its code.
+fn print_summary(
+    summary: &VerifySummary,
+    out: &mut dyn Write,
+) -> Result<(), RecoveryRefusal> {
+    out.write_all(render_verify_report(summary).as_bytes()).map_err(|_| {
+        RecoveryRefusal::new(
+            RefusalCode::StageIo,
+            "the verify report could not be written to the output stream",
+        )
+    })
+}
+
+/// Run one `recovery verify` invocation and print its stable summary.
+///
+/// The staged known-good artifact is selected, approved, activated, and
+/// invoked once exactly as the adapter does it; this function adds only the
+/// path-free presentation. Nothing here writes the recovery ledger (slice S5
+/// owns that), builds anything, or starts a child process.
+///
+/// # Errors
+///
+/// Returns the typed verification refusal unchanged, and `RECOVERY_STAGE_IO`
+/// when the summary cannot be written to the output stream.
+pub fn run_verify(
+    stage: &Path,
+    repository: Option<&Path>,
+    fixture: Option<&Path>,
+    out: &mut dyn Write,
+) -> Result<VerifiedKnownGood, RecoveryRefusal> {
+    let report = verify(&VerifyRequest::new(stage, repository, fixture))?;
+    print_summary(&VerifySummary::from_report(&report), out)?;
+    Ok(report)
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
-        REPORT_OUTPUT_FAILED, ReportFailure, ReportOutcome,
-        find_repository_root, render, resolve_stage_argument, run, run_stage,
+        REPORT_OUTPUT_FAILED, ReportFailure, ReportOutcome, VerifySummary,
+        find_repository_root, print_summary, render, render_verify_report,
+        resolve_stage_argument, run, run_stage, run_verify,
     };
     use siralos_adapters::recovery::ledger::{
         RECOVERY_LEDGER_FILE, RECOVERY_REPORT_JSON_FILE,
@@ -978,5 +1071,283 @@ mod tests {
         assert_eq!(find_repository_root(&outside), None);
         let _ = std::fs::remove_dir_all(base);
         let _ = std::fs::remove_dir_all(outside);
+    }
+
+    /// One workspace with one rust_outline module and its stage parent.
+    ///
+    /// The component bytes are deliberately not a component: the verification
+    /// rows that need no guest observe the refusals, and every row here runs
+    /// without a build.
+    fn outline_stage_workspace(label: &str) -> (PathBuf, PathBuf) {
+        use siralos_adapters::lockfile::render_workspace_lock;
+        use siralos_adapters::module::RUST_OUTLINE_ABI;
+        use siralos_core::composition::lock::{
+            LockHostIdentity, LockModuleIdentity, LockRenderer,
+            create_workspace_lock_v4,
+        };
+        use siralos_core::identity::sha256_hex;
+        let base = stage_scratch(label);
+        let workspace = base.join("ws");
+        let stages = base.join("stages");
+        std::fs::create_dir_all(&workspace).expect("workspace");
+        std::fs::create_dir_all(&stages).expect("stages");
+        let module = workspace.join("plugins/rust-outline");
+        std::fs::create_dir_all(&module).expect("module");
+        let component = b"not an outline component";
+        std::fs::write(module.join("rust-outline.component.wasm"), component)
+            .expect("component");
+        let digest = sha256_hex(component);
+        std::fs::write(
+            module.join("module-manifest.toml"),
+            format!(
+                "id = \"rust-outline\"\ndigest = \"{digest}\"\nabi = \"{RUST_OUTLINE_ABI}\"\ncomponent = \"rust-outline.component.wasm\"\n"
+            ),
+        )
+        .expect("manifest");
+        std::fs::write(
+            workspace.join("siralos.toml"),
+            format!(
+                "[modules.rust-outline]\npath = \"plugins/rust-outline\"\ndigest = \"sha256:{digest}\"\n"
+            ),
+        )
+        .expect("declaration");
+        let lock = create_workspace_lock_v4(
+            &[LockModuleIdentity {
+                id: "rust-outline".to_owned(),
+                path: "plugins/rust-outline".to_owned(),
+                digest,
+            }],
+            &[],
+            &LockHostIdentity {
+                host_version: "0.0.0".to_owned(),
+                renderer: Some(LockRenderer::Tui),
+                layout_digest: None,
+                guidance_digest: None,
+            },
+        )
+        .expect("lock");
+        std::fs::write(
+            workspace.join("siralos.lock"),
+            render_workspace_lock(&lock).expect("lock bytes"),
+        )
+        .expect("lock file");
+        (workspace, stages)
+    }
+
+    fn verify_summary() -> VerifySummary {
+        VerifySummary {
+            module_id: "rust-outline".to_owned(),
+            module_abi: "siralos:rust-source-outline@0.1.0".to_owned(),
+            module_digest: "a".repeat(64),
+            fixture_digest: "b".repeat(64),
+            output_digest: "c".repeat(64),
+        }
+    }
+
+    #[test]
+    fn recovery_verify_prints_the_identity_and_both_digests() {
+        let summary = verify_summary();
+        let text = render_verify_report(&summary);
+        assert_eq!(
+            text,
+            format!(
+                "module id: rust-outline\nmodule abi: siralos:rust-source-outline@0.1.0\nmodule digest: {}\nfixture digest: {}\noutput digest: {}\n",
+                "a".repeat(64),
+                "b".repeat(64),
+                "c".repeat(64)
+            )
+        );
+        assert!(
+            siralos_core::recovery::report::scan_unsafe_reference(&text)
+                .is_none(),
+            "{text}"
+        );
+        assert!(!text.contains('\\'), "{text}");
+        assert!(!text.contains('$'), "{text}");
+        assert!(!text.contains('%'), "{text}");
+        assert!(
+            !text.contains("fixture/"),
+            "the printed summary carries no fixture path: {text}"
+        );
+    }
+
+    #[test]
+    fn a_verify_summary_stream_failure_is_a_stage_refusal() {
+        struct Failing;
+        impl std::io::Write for Failing {
+            fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+                Err(std::io::Error::other("closed"))
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let failure = print_summary(&verify_summary(), &mut Failing)
+            .expect_err("closed");
+        assert_eq!(failure.code_str(), "RECOVERY_STAGE_IO");
+        assert_eq!(
+            failure.detail(),
+            "the verify report could not be written to the output stream"
+        );
+    }
+
+    #[test]
+    fn a_verify_refusal_prints_nothing_and_stores_no_fixture() {
+        let (workspace, stages) = outline_stage_workspace("verify-refusal");
+        let stage_root = stages.join("s1");
+        run_stage(
+            &workspace,
+            None,
+            "rust-outline",
+            &stage_root,
+            &mut Vec::new(),
+        )
+        .expect("stage");
+        let mut out = Vec::new();
+        let failure = run_verify(&stage_root, None, None, &mut out)
+            .expect_err("refused");
+        assert_eq!(failure.code_str(), "RECOVERY_VERIFY_ACTIVATION_FAILED");
+        assert!(out.is_empty(), "a refusal prints nothing");
+        assert!(
+            !stage_root.join("fixture").exists(),
+            "an activation refusal stores no fixture"
+        );
+        let _ = std::fs::remove_dir_all(workspace.parent().expect("base"));
+    }
+
+    #[test]
+    #[ignore = "requires the in-tree 889,818-byte example artifact; run with --ignored"]
+    fn recovery_verify_prints_the_summary_from_the_staged_artifact() {
+        use siralos_adapters::lockfile::render_workspace_lock;
+        use siralos_adapters::module::RUST_OUTLINE_ABI;
+        use siralos_core::composition::lock::{
+            LockHostIdentity, LockModuleIdentity, LockRenderer,
+            create_workspace_lock_v4,
+        };
+        use siralos_core::identity::sha256_hex;
+        const COMPONENT_DIGEST: &str =
+            "6b8953f666861f55ac1820b5d58b5c49677b27b8f06b4bd59716c27881def9ce";
+        let base = stage_scratch("verify-artifact");
+        let workspace = base.join("ws");
+        let stages = base.join("stages");
+        std::fs::create_dir_all(&workspace).expect("workspace");
+        std::fs::create_dir_all(&stages).expect("stages");
+        let module = workspace.join("plugins/rust-outline");
+        std::fs::create_dir_all(&module).expect("module");
+        let artifact = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(
+            "../../examples/rust-source-outline/target/wasm32-wasip2/release/siralos_rust_source_outline.wasm",
+        );
+        let component =
+            std::fs::read(&artifact).expect("the in-tree example artifact");
+        assert_eq!(sha256_hex(&component), COMPONENT_DIGEST);
+        std::fs::write(
+            module.join("rust-source-outline.component.wasm"),
+            &component,
+        )
+        .expect("component");
+        std::fs::write(
+            module.join("module-manifest.toml"),
+            format!(
+                "id = \"rust-outline\"\ndigest = \"{COMPONENT_DIGEST}\"\nabi = \"{RUST_OUTLINE_ABI}\"\ncomponent = \"rust-source-outline.component.wasm\"\n"
+            ),
+        )
+        .expect("manifest");
+        std::fs::write(
+            workspace.join("siralos.toml"),
+            format!(
+                "[modules.rust-outline]\npath = \"plugins/rust-outline\"\ndigest = \"sha256:{COMPONENT_DIGEST}\"\n"
+            ),
+        )
+        .expect("declaration");
+        let lock = create_workspace_lock_v4(
+            &[LockModuleIdentity {
+                id: "rust-outline".to_owned(),
+                path: "plugins/rust-outline".to_owned(),
+                digest: COMPONENT_DIGEST.to_owned(),
+            }],
+            &[],
+            &LockHostIdentity {
+                host_version: "0.0.0".to_owned(),
+                renderer: Some(LockRenderer::Tui),
+                layout_digest: None,
+                guidance_digest: None,
+            },
+        )
+        .expect("lock");
+        std::fs::write(
+            workspace.join("siralos.lock"),
+            render_workspace_lock(&lock).expect("lock bytes"),
+        )
+        .expect("lock file");
+        let stage_root = stages.join("s1");
+        run_stage(
+            &workspace,
+            None,
+            "rust-outline",
+            &stage_root,
+            &mut Vec::new(),
+        )
+        .expect("stage");
+        std::fs::remove_dir_all(&workspace)
+            .expect("the original workspace is deleted");
+        let mut out = Vec::new();
+        let report = run_verify(&stage_root, None, None, &mut out)
+            .expect("verify runs from the stage");
+        let text = String::from_utf8(out.clone()).expect("utf8");
+        assert_eq!(report.module_digest(), COMPONENT_DIGEST);
+        assert!(
+            text.contains(&format!("module digest: {COMPONENT_DIGEST}")),
+            "{text}"
+        );
+        assert!(
+            text.contains(&format!(
+                "fixture digest: {}",
+                report.fixture_digest()
+            )),
+            "{text}"
+        );
+        assert!(
+            text.contains(&format!(
+                "output digest: {}",
+                report.output_digest()
+            )),
+            "{text}"
+        );
+        assert!(!text.contains(&base.display().to_string()), "{text}");
+        assert!(!text.contains(std::path::MAIN_SEPARATOR), "{text}");
+        let mut again = Vec::new();
+        run_verify(&stage_root, None, None, &mut again).expect("second run");
+        assert_eq!(again, out, "the printed summary is stable");
+        assert!(
+            !stage_root.join("recovery-ledger.jsonl").exists(),
+            "verify writes no ledger"
+        );
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn a_missing_verify_fixture_is_refused_before_any_write() {
+        let (workspace, stages) = outline_stage_workspace("verify-fixture");
+        let stage_root = stages.join("s1");
+        run_stage(
+            &workspace,
+            None,
+            "rust-outline",
+            &stage_root,
+            &mut Vec::new(),
+        )
+        .expect("stage");
+        let mut out = Vec::new();
+        let failure = run_verify(
+            &stage_root,
+            None,
+            Some(&stage_root.join("missing.rs")),
+            &mut out,
+        )
+        .expect_err("missing fixture");
+        assert_eq!(failure.code_str(), "RECOVERY_VERIFY_FIXTURE_INVALID");
+        assert!(out.is_empty());
+        assert!(!stage_root.join("fixture").exists());
+        let _ = std::fs::remove_dir_all(workspace.parent().expect("base"));
     }
 }

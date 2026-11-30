@@ -55,6 +55,9 @@ pub enum Command {
     /// Stage one candidate module tree and its known-good restore
     /// (`recovery stage`).
     RecoveryStage(RecoveryStageArgs),
+    /// Verify the staged known-good artifact runs from its stored inputs
+    /// (`recovery verify`).
+    RecoveryVerify(RecoveryVerifyArgs),
 }
 
 /// Arguments of the `recovery report` invocation.
@@ -98,6 +101,32 @@ impl RecoveryStageArgs {
     #[must_use]
     pub fn repository(&self) -> Option<&Path> {
         self.repository.as_deref()
+    }
+}
+
+/// Arguments of the `recovery verify` invocation.
+///
+/// The command reads one published stage's known-good side, stores the fixture
+/// input under the stage, and runs the known-good artifact once through the
+/// existing loader. It writes no recovery ledger (slice S5 owns that), builds
+/// nothing, and starts no child process.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecoveryVerifyArgs {
+    stage: PathBuf,
+    fixture: Option<PathBuf>,
+}
+
+impl RecoveryVerifyArgs {
+    /// The stage root published by `recovery stage`.
+    #[must_use]
+    pub fn stage(&self) -> &Path {
+        &self.stage
+    }
+
+    /// The fixture source to store, or `None` for the fixed default source.
+    #[must_use]
+    pub fn fixture(&self) -> Option<&Path> {
+        self.fixture.as_deref()
     }
 }
 
@@ -164,6 +193,7 @@ impl HeadlessArgs {
 /// siralos lock
 /// siralos recovery report --stage <dir> [--write | --json]
 /// siralos recovery stage --stage <dir> --module <id> [--repository <dir>]
+/// siralos recovery verify --stage <dir> [--fixture <path>]
 /// ```
 ///
 /// `lock` takes no arguments and uses the current working directory as the
@@ -174,6 +204,13 @@ impl HeadlessArgs {
 /// without it the Markdown rendering is printed. `--json` prints the JSON
 /// rendering instead. A malformed ledger is refused with its typed code and no
 /// report file is written.
+///
+/// `recovery stage` copies one declared module source tree and restores the
+/// stored known-good component, manifest, declaration, and lock under a new
+/// stage root. `recovery verify` loads that stage's known-good root, stores
+/// the fixture input under the stage at one fixed stage-relative path, and
+/// runs the known-good artifact once through the existing loader; a relative
+/// `--stage` or `--fixture` is resolved against the working directory.
 ///
 /// `--print` takes the following argument verbatim as its prompt, so a flag
 /// written after a completed prompt is still a flag. Repeating `--print`,
@@ -306,14 +343,15 @@ where
         .and_then(|raw| raw.to_str().map(str::to_owned))
         .ok_or_else(|| {
             UsageError::new(
-                "`recovery` requires the `report` or `stage` subcommand",
+                "`recovery` requires the `report`, `stage`, or `verify` subcommand",
             )
         })?;
     match subcommand.as_str() {
         "report" => parse_recovery_report(args),
         "stage" => parse_recovery_stage(args),
+        "verify" => parse_recovery_verify(args),
         _ => Err(UsageError::new(
-            "`recovery` requires the `report` or `stage` subcommand",
+            "`recovery` requires the `report`, `stage`, or `verify` subcommand",
         )),
     }
 }
@@ -418,6 +456,44 @@ where
         UsageError::new("`recovery stage` requires `--module <id>`")
     })?;
     Ok(Command::RecoveryStage(RecoveryStageArgs { stage, module, repository }))
+}
+
+fn parse_recovery_verify<I>(
+    args: &mut std::iter::Peekable<I>,
+) -> Result<Command, UsageError>
+where
+    I: Iterator<Item = OsString>,
+{
+    let mut stage: Option<PathBuf> = None;
+    let mut fixture: Option<PathBuf> = None;
+    while let Some(raw) = args.next() {
+        let text = raw
+            .to_str()
+            .ok_or_else(|| UsageError::new("argument is not valid UTF-8"))?;
+        match text {
+            "--stage" => {
+                if stage.is_some() {
+                    return Err(UsageError::new(
+                        "`--stage` was given more than once",
+                    ));
+                }
+                stage = Some(PathBuf::from(flag_value(args, text)?));
+            }
+            "--fixture" => {
+                if fixture.is_some() {
+                    return Err(UsageError::new(
+                        "`--fixture` was given more than once",
+                    ));
+                }
+                fixture = Some(PathBuf::from(flag_value(args, text)?));
+            }
+            _ => return Err(UsageError::new("unknown argument")),
+        }
+    }
+    let stage = stage.ok_or_else(|| {
+        UsageError::new("`recovery verify` requires `--stage <dir>`")
+    })?;
+    Ok(Command::RecoveryVerify(RecoveryVerifyArgs { stage, fixture }))
 }
 
 /// Record an inspection flag, refusing a second one.
@@ -845,6 +921,63 @@ mod tests {
             vec![
                 "recovery", "stage", "--stage", "s", "--module", "m", "--json",
             ],
+        ] {
+            let error = parse_args(args(&input)).expect_err("must fail");
+            assert!(!error.detail().is_empty(), "{input:?}");
+        }
+    }
+
+    #[test]
+    fn recovery_verify_parses_the_stage_and_optional_fixture() {
+        match parse_args(args(&[
+            "recovery",
+            "verify",
+            "--stage",
+            "stages/s3",
+            "--fixture",
+            "fixtures/probe.rs",
+        ]))
+        .expect("valid")
+        {
+            Command::RecoveryVerify(verify) => {
+                assert_eq!(verify.stage(), std::path::Path::new("stages/s3"));
+                assert_eq!(
+                    verify.fixture(),
+                    Some(std::path::Path::new("fixtures/probe.rs"))
+                );
+            }
+            other => panic!("expected recovery verify, got {other:?}"),
+        }
+        match parse_args(args(&["recovery", "verify", "--stage", "s"]))
+            .expect("valid")
+        {
+            Command::RecoveryVerify(verify) => {
+                assert_eq!(verify.fixture(), None);
+            }
+            other => panic!("expected recovery verify, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn recovery_verify_refuses_an_incomplete_or_ambiguous_invocation() {
+        for input in [
+            vec!["recovery", "verify"],
+            vec!["recovery", "verify", "--fixture", "f"],
+            vec!["recovery", "verify", "--stage"],
+            vec!["recovery", "verify", "--stage", "s", "--stage", "t"],
+            vec![
+                "recovery",
+                "verify",
+                "--stage",
+                "s",
+                "--fixture",
+                "a",
+                "--fixture",
+                "b",
+            ],
+            vec!["recovery", "verify", "--stage", "s", "--module", "m"],
+            vec!["recovery", "verify", "--stage", "s", "--write"],
+            vec!["recovery", "verify", "--stage", "s", "--json"],
         ] {
             let error = parse_args(args(&input)).expect_err("must fail");
             assert!(!error.detail().is_empty(), "{input:?}");

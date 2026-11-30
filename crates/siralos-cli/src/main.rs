@@ -251,6 +251,38 @@ fn main() -> ExitCode {
                 }
             }
         }
+        Ok(Command::RecoveryVerify(args)) => {
+            // The known-good artifact is selected, approved, activated, and
+            // invoked once by the adapter; the command adds only the stable,
+            // path-free summary. No ledger is written (S5 owns that).
+            let workspace = env::current_dir()
+                .unwrap_or_else(|_| std::path::PathBuf::from("."));
+            let stage_root = siralos_cli::recovery::resolve_stage_argument(
+                &workspace,
+                args.stage(),
+            );
+            let repository =
+                siralos_cli::recovery::find_repository_root(&stage_root);
+            let mut stdout = std::io::stdout();
+            match siralos_cli::recovery::run_verify(
+                &stage_root,
+                repository.as_deref(),
+                args.fixture(),
+                &mut stdout,
+            ) {
+                Ok(_) => ExitCode::SUCCESS,
+                Err(refusal) => {
+                    eprintln!(
+                        "siralos: recovery verify refused: {} ({})",
+                        refusal.code_str(),
+                        siralos_cli::sanitize::sanitize_for_display(
+                            refusal.detail()
+                        )
+                    );
+                    ExitCode::from(1)
+                }
+            }
+        }
         Ok(Command::Version) => print_version(),
         Ok(Command::Help) => {
             print_usage();
@@ -298,6 +330,7 @@ fn print_usage() -> ExitCode {
          \x20   siralos lock\n\
          \x20   siralos recovery report --stage <dir> [--write | --json]\n\
          \x20   siralos recovery stage --stage <dir> --module <id> [--repository <dir>]\n\
+         \x20   siralos recovery verify --stage <dir> [--fixture <path>]\n\
          \n\
          OPTIONS:\n\
          \x20   -h, --help      Print this usage information\n\
@@ -317,6 +350,8 @@ fn print_usage() -> ExitCode {
          \x20                   Validate <dir>/recovery-ledger.jsonl and render the recovery report; --write writes report.md and report.json under <dir>, --json prints the JSON rendering, and a malformed ledger is refused with its typed code without writing a report\n\
          \x20   recovery stage\n\
          \x20                   A relative <dir> is resolved against the workspace root; copy the module source directory named by [modules.<id>].path and restore the known-good component and module manifest under <dir>, re-render the declaration in the current schema, re-derive a schema version 4 lock, write each side's stage-manifest.json, and print both manifest digests and the declared-input digest; a refusal leaves no stage root\n\
+         \x20   recovery verify\n\
+         \x20                   Load <dir>/known-good, store the fixture source under <dir> at the fixed stage-relative path, mint an attempt-scoped module approval from the staged declaration, activate the known-good artifact through the existing loader, invoke rust_outline once on the stored fixture, and print the module identity plus the fixture and output digests; a refusal prints its typed code, registers no tool, and writes no ledger\n\
          \n\
          With no arguments, start the interactive terminal session.\n\
          Interactive command: /skill <name> <task> loads one selected skill for the next turn (also accepted by --stdio and --print).\n\
