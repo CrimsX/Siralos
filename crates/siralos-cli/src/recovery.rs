@@ -1,8 +1,9 @@
-//! The recovery commands under one stage directory (item 5, slices S1-S3).
+//! The recovery commands under one stage directory (item 5, slices S1-S4).
 //!
 //! siralos recovery report --stage DIR [--write | --json]
-//! siralos recovery stage --stage DIR --module ID [--repository DIR]
+//! siralos recovery stage --stage DIR --module ID [--source DIR] [--repository DIR]
 //! siralos recovery verify --stage DIR [--fixture PATH]
+//! siralos recovery build --stage DIR
 //!
 //! The report command reads and validates STAGE/recovery-ledger.jsonl, renders
 //! the pure report, and then either prints it or writes STAGE/report.md and
@@ -13,18 +14,24 @@
 //! The exit status and the typed refusal code are always the authority, never
 //! the presence or the age of a report file.
 //!
-//! The stage command publishes a candidate copy and a known-good restore. The
-//! verify command loads that restore, stores the fixture input under the
-//! stage, and runs the known-good artifact once; it writes no ledger, builds
-//! nothing, and starts no child process. Every printed recovery summary is
+//! The stage command publishes the installed module folder, the crate source
+//! tree the declared build inputs are relative to (when the module declares a
+//! build), and a known-good restore. The verify command loads that restore,
+//! stores the fixture input under the stage, and runs the known-good artifact
+//! once; it writes no ledger, builds nothing, and starts no child process.
+//! Every printed recovery summary is
 //! path-free: a refusal prints only its typed code and fixed detail, and a
 //! verify summary carries the module identity plus the fixture and result
-//! digests and no path at all.
+//! digests and no path at all. The build command stages nothing itself: it
+//! reads the published stage, runs the declared cargo-vendored/1 recipe, and
+//! prints the recipe, toolchain, declared-input digest, output path, and
+//! observed output digest. A refusal prints its typed code and nothing else.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use siralos_adapters::recovery::ledger::StageLedger;
+use siralos_adapters::recovery::recipe::{BuiltRecipe, build_staged};
 use siralos_adapters::recovery::stage::{StageRequest, StagedRecovery, stage};
 use siralos_adapters::recovery::verify::{
     VerifiedKnownGood, VerifyRequest, verify,
@@ -185,8 +192,10 @@ pub fn resolve_stage_argument(workspace: &Path, stage: &Path) -> PathBuf {
 
 /// Run one `recovery stage` invocation and print its path-free report.
 ///
-/// The stage is published before the report is written. If the output stream
-/// then fails, the complete stage remains and the command returns
+/// The crate source root is required exactly when the declared module carries
+/// a build block; the staging boundary refuses the mismatch in either
+/// direction. The stage is published before the report is written. If the
+/// output stream then fails, the complete stage remains and the command returns
 /// `RECOVERY_STAGE_IO`; a retry is refused as a collision rather than
 /// reporting a partial stage. A staging refusal prints nothing.
 ///
@@ -200,11 +209,16 @@ pub fn run_stage(
     repository: Option<&Path>,
     module_id: &str,
     stage_root: &Path,
+    source: Option<&Path>,
     out: &mut dyn Write,
 ) -> Result<StagedRecovery, RecoveryRefusal> {
-    let outcome = stage(&StageRequest::new(
-        workspace, repository, module_id, stage_root,
-    ))?;
+    let request =
+        StageRequest::new(workspace, repository, module_id, stage_root);
+    let request = match source {
+        Some(source) => request.with_source(source),
+        None => request,
+    };
+    let outcome = stage(&request)?;
     let report = render_stage_report(&outcome);
     out.write_all(report.as_bytes()).map_err(|_| {
         RecoveryRefusal::new(
@@ -234,8 +248,9 @@ fn dropped_labels(labels: &[String]) -> String {
     labels.iter().map(|label| safe_label(label)).collect::<Vec<_>>().join(", ")
 }
 
-/// Render the stage report: both manifest digests, the declared-input digest,
-/// the re-derived known-good digests, and the historical bytes as provenance.
+/// Render the stage report: each staged side's manifest digest, the
+/// declared-input digest, the re-derived known-good digests, and the
+/// historical bytes as provenance.
 ///
 /// Digests are hexadecimal and the provenance notes are fixed text. Dropped
 /// declaration identifiers are user-authored text and pass through
@@ -248,6 +263,12 @@ pub fn render_stage_report(outcome: &StagedRecovery) -> String {
         "candidate manifest digest: {}\n",
         outcome.candidate().manifest_digest()
     ));
+    if let Some(source) = outcome.source() {
+        text.push_str(&format!(
+            "source manifest digest: {}\n",
+            source.manifest_digest()
+        ));
+    }
     text.push_str(&format!(
         "known-good manifest digest: {}\n",
         outcome.known_good().manifest_digest()
@@ -352,6 +373,85 @@ pub fn render_verify_report(summary: &VerifySummary) -> String {
     text
 }
 
+/// The path-free presentation of one successful declared build.
+///
+/// The summary holds the recipe, the pinned toolchain identity, the canonical
+/// declared-input digest, and the declared output path and observed digest.
+/// It has no filesystem path field, so a build report cannot carry a stage,
+/// workspace, or cargo-home path.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BuildSummary {
+    recipe: String,
+    toolchain: String,
+    declared_inputs_digest: String,
+    output_path: String,
+    output_digest: String,
+}
+
+impl BuildSummary {
+    /// Project one built recipe onto its path-free presentation.
+    #[must_use]
+    pub fn from_recipe(recipe: &BuiltRecipe) -> Self {
+        Self {
+            recipe: recipe.recipe().to_owned(),
+            toolchain: recipe.toolchain().fingerprint(),
+            declared_inputs_digest: recipe.declared_inputs_digest().to_owned(),
+            output_path: recipe.output_path().to_owned(),
+            output_digest: recipe.output_digest().to_owned(),
+        }
+    }
+}
+
+/// Render the stable build summary.
+///
+/// Every line carries a validated recipe or identifier, the pinned toolchain
+/// identity, or a hexadecimal digest. The output path is the declaration's
+/// bounded workspace-relative path. No line carries an absolute filesystem
+/// path.
+#[must_use]
+pub fn render_build_report(summary: &BuildSummary) -> String {
+    let mut text = String::new();
+    text.push_str(&format!("recipe: {}\n", summary.recipe));
+    text.push_str(&format!("toolchain: {}\n", summary.toolchain));
+    text.push_str(&format!(
+        "declared-input digest: {}\n",
+        summary.declared_inputs_digest
+    ));
+    text.push_str(&format!("output path: {}\n", summary.output_path));
+    text.push_str(&format!("output digest: {}\n", summary.output_digest));
+    text
+}
+
+/// Run one `recovery build` invocation and print its stable summary.
+///
+/// The command stages nothing itself: the stage was published by
+/// `recovery stage`, and this command only reads its known-good declaration
+/// and crate source side, runs the declared recipe, and prints the path-free
+/// summary. The build writes its recipe-owned directories under the staged
+/// crate source, never the ledger (slice S5 owns that), and never starts a
+/// child Siralos process (slice S5 owns that too). The staged module folder
+/// (the install target) is not read here.
+///
+/// # Errors
+///
+/// Returns the typed build refusal unchanged, and `RECOVERY_STAGE_IO` when the
+/// summary cannot be written to the output stream.
+pub fn run_build(
+    stage: &Path,
+    repository: Option<&Path>,
+    out: &mut dyn Write,
+) -> Result<BuiltRecipe, RecoveryRefusal> {
+    let report = build_staged(stage, repository)?;
+    let summary = BuildSummary::from_recipe(&report);
+    out.write_all(render_build_report(&summary).as_bytes()).map_err(|_| {
+        RecoveryRefusal::new(
+            RefusalCode::StageIo,
+            "the build report could not be written to the output stream",
+        )
+    })?;
+    Ok(report)
+}
+
 /// Write one verification summary, mapping a stream failure to its code.
 fn print_summary(
     summary: &VerifySummary,
@@ -392,7 +492,7 @@ mod tests {
     use super::{
         REPORT_OUTPUT_FAILED, ReportFailure, ReportOutcome, VerifySummary,
         find_repository_root, print_summary, render, render_verify_report,
-        resolve_stage_argument, run, run_stage, run_verify,
+        resolve_stage_argument, run, run_build, run_stage, run_verify,
     };
     use siralos_adapters::recovery::ledger::{
         RECOVERY_LEDGER_FILE, RECOVERY_REPORT_JSON_FILE,
@@ -405,7 +505,7 @@ mod tests {
         MAX_RECOVERY_LINE_BYTES, RecoveryCode, RecoveryRefusal, RecoveryStep,
         RefusalCode,
     };
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicU64, Ordering};
 
     const MALFORMED_LINE: &str = "{\"attempt\":1}";
@@ -857,9 +957,15 @@ mod tests {
      {
         let (workspace, stages) = stage_workspace("print");
         let mut out = Vec::new();
-        let outcome =
-            run_stage(&workspace, None, "demo", &stages.join("s1"), &mut out)
-                .expect("stage");
+        let outcome = run_stage(
+            &workspace,
+            None,
+            "demo",
+            &stages.join("s1"),
+            None,
+            &mut out,
+        )
+        .expect("stage");
         let text = String::from_utf8(out).expect("utf8");
         assert!(
             text.contains(&format!(
@@ -900,6 +1006,7 @@ mod tests {
             None,
             "demo",
             &stages.join("first"),
+            None,
             &mut Vec::new(),
         )
         .expect("first stage");
@@ -920,6 +1027,7 @@ mod tests {
             None,
             "demo",
             &stages.join("second"),
+            None,
             &mut out,
         )
         .expect("second stage");
@@ -954,6 +1062,7 @@ mod tests {
             None,
             "demo",
             &workspace.join("inside"),
+            None,
             &mut out,
         )
         .expect_err("refused");
@@ -974,8 +1083,15 @@ mod tests {
         std::fs::write(workspace.join("siralos.toml"), declaration)
             .expect("declaration");
         let mut out = Vec::new();
-        run_stage(&workspace, None, "demo", &stages.join("s1"), &mut out)
-            .expect("stage");
+        run_stage(
+            &workspace,
+            None,
+            "demo",
+            &stages.join("s1"),
+            None,
+            &mut out,
+        )
+        .expect("stage");
         let text = String::from_utf8(out).expect("utf8");
         assert!(!text.contains("fake line"), "{text}");
         assert!(!text.contains("fake top"), "{text}");
@@ -1010,9 +1126,15 @@ mod tests {
     fn an_unknown_module_is_refused_as_a_declaration_problem() {
         let (workspace, stages) = stage_workspace("missing");
         let mut out = Vec::new();
-        let failure =
-            run_stage(&workspace, None, "nope", &stages.join("s1"), &mut out)
-                .expect_err("refused");
+        let failure = run_stage(
+            &workspace,
+            None,
+            "nope",
+            &stages.join("s1"),
+            None,
+            &mut out,
+        )
+        .expect_err("refused");
         assert_eq!(failure.code_str(), "RECOVERY_STAGE_DECLARATION_INVALID");
         assert!(out.is_empty());
         assert!(!stages.join("s1").exists());
@@ -1032,9 +1154,15 @@ mod tests {
         }
         let (workspace, stages) = stage_workspace("output");
         let stage_root = stages.join("s1");
-        let failure =
-            run_stage(&workspace, None, "demo", &stage_root, &mut Failing)
-                .expect_err("output");
+        let failure = run_stage(
+            &workspace,
+            None,
+            "demo",
+            &stage_root,
+            None,
+            &mut Failing,
+        )
+        .expect_err("output");
         assert_eq!(failure.code_str(), "RECOVERY_STAGE_IO");
         assert!(stage_root.join("candidate/stage-manifest.json").exists());
         assert!(stage_root.join("known-good/stage-manifest.json").exists());
@@ -1200,6 +1328,7 @@ mod tests {
             None,
             "rust-outline",
             &stage_root,
+            None,
             &mut Vec::new(),
         )
         .expect("stage");
@@ -1285,6 +1414,7 @@ mod tests {
             None,
             "rust-outline",
             &stage_root,
+            None,
             &mut Vec::new(),
         )
         .expect("stage");
@@ -1326,6 +1456,73 @@ mod tests {
     }
 
     #[test]
+    fn the_build_report_is_stable_and_carries_no_path() {
+        let summary = super::BuildSummary {
+            recipe: "cargo-vendored/1".to_owned(),
+            toolchain:
+                "1.97.1 (8bab26f4f) host=x86_64-pc-windows-gnu target=wasm32-wasip2"
+                    .to_owned(),
+            declared_inputs_digest: "a".repeat(64),
+            output_path: "plugins/rust-outline/rust-outline.component.wasm"
+                .to_owned(),
+            output_digest: "b".repeat(64),
+        };
+        let text = super::render_build_report(&summary);
+        assert_eq!(
+            text,
+            format!(
+                "recipe: cargo-vendored/1\ntoolchain: 1.97.1 (8bab26f4f) host=x86_64-pc-windows-gnu target=wasm32-wasip2\ndeclared-input digest: {}\noutput path: plugins/rust-outline/rust-outline.component.wasm\noutput digest: {}\n",
+                "a".repeat(64),
+                "b".repeat(64)
+            )
+        );
+        assert!(!text.contains(std::path::MAIN_SEPARATOR), "{text}");
+        assert!(!text.contains(":\\"), "{text}");
+    }
+
+    /// Write a known-good declaration with one declared build, and return the
+    /// stage root. The candidate and source sides are the caller's business.
+    fn build_stage(base: &Path, name: &str, recipe: &str) -> PathBuf {
+        let stage_root = base.join(name);
+        let known_good = stage_root.join("known-good");
+        std::fs::create_dir_all(&known_good).expect("known-good");
+        std::fs::write(
+            known_good.join("siralos.toml"),
+            format!(
+                "[modules.demo]\npath = \"modules/demo\"\ndigest = \"sha256:{}\"\n\n[modules.demo.build]\nrecipe = \"{recipe}\"\ntoolchain = \"1.97.1\"\ntarget = \"wasm32-wasip2\"\ninputs = [\n  {{ path = \"Cargo.toml\", digest = \"sha256:{}\" }},\n]\noutput = {{ path = \"modules/demo/demo.wasm\", digest = \"sha256:{}\" }}\n",
+                digest('a'),
+                digest('b'),
+                digest('c')
+            ),
+        )
+        .expect("declaration");
+        stage_root
+    }
+
+    #[test]
+    fn recovery_build_refuses_by_name_before_it_prints() {
+        let base = stage_scratch("build-refusal");
+        // An unsupported recipe is refused by name. No source side exists, so
+        // the refusal proves the recipe binding wins before any stage read.
+        let unsupported =
+            build_stage(&base, "unsupported", "cargo-vendored/9");
+        assert!(!unsupported.join("source").exists());
+        // The supported recipe still needs the staged crate source side.
+        let no_source = build_stage(&base, "no-source", "cargo-vendored/1");
+        for (stage_root, code) in [
+            (unsupported, "RECIPE_UNSUPPORTED"),
+            (no_source, "RECOVERY_STAGE_PATH_INVALID"),
+        ] {
+            let mut out = Vec::new();
+            let failure = run_build(&stage_root, None, &mut out)
+                .expect_err("must be refused");
+            assert_eq!(failure.code_str(), code);
+            assert!(out.is_empty(), "a refusal prints nothing");
+        }
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
     fn a_missing_verify_fixture_is_refused_before_any_write() {
         let (workspace, stages) = outline_stage_workspace("verify-fixture");
         let stage_root = stages.join("s1");
@@ -1334,6 +1531,7 @@ mod tests {
             None,
             "rust-outline",
             &stage_root,
+            None,
             &mut Vec::new(),
         )
         .expect("stage");

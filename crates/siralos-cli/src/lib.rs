@@ -52,12 +52,15 @@ pub enum Command {
     /// Validate a stage ledger and print or write its recovery report
     /// (`recovery report`).
     Recovery(RecoveryArgs),
-    /// Stage one candidate module tree and its known-good restore
-    /// (`recovery stage`).
+    /// Stage one module folder, its crate source, and its known-good
+    /// restore (`recovery stage`).
     RecoveryStage(RecoveryStageArgs),
     /// Verify the staged known-good artifact runs from its stored inputs
     /// (`recovery verify`).
     RecoveryVerify(RecoveryVerifyArgs),
+    /// Build the staged crate source with its declared recipe
+    /// (`recovery build`).
+    RecoveryBuild(RecoveryBuildArgs),
 }
 
 /// Arguments of the `recovery report` invocation.
@@ -81,6 +84,7 @@ pub struct RecoveryArgs {
 pub struct RecoveryStageArgs {
     stage: PathBuf,
     module: String,
+    source: Option<PathBuf>,
     repository: Option<PathBuf>,
 }
 
@@ -95,6 +99,12 @@ impl RecoveryStageArgs {
     #[must_use]
     pub fn module(&self) -> &str {
         &self.module
+    }
+
+    /// The crate source root the declared build inputs are relative to.
+    #[must_use]
+    pub fn source(&self) -> Option<&Path> {
+        self.source.as_deref()
     }
 
     /// An explicit repository root for the containment guard.
@@ -127,6 +137,31 @@ impl RecoveryVerifyArgs {
     #[must_use]
     pub fn fixture(&self) -> Option<&Path> {
         self.fixture.as_deref()
+    }
+}
+
+/// Arguments of the `recovery build` invocation.
+///
+/// The command reads one published stage, runs the declared recipe against its
+/// crate source side, and prints a path-free summary. It stages nothing itself,
+/// writes no recovery ledger (slice S5 owns that), and starts no child Siralos
+/// process (slice S5 owns that too).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecoveryBuildArgs {
+    stage: PathBuf,
+}
+
+impl RecoveryBuildArgs {
+    /// One build request for a published stage.
+    #[must_use]
+    pub fn new(stage: PathBuf) -> Self {
+        Self { stage }
+    }
+
+    /// The stage root published by `recovery stage`.
+    #[must_use]
+    pub fn stage(&self) -> &Path {
+        &self.stage
     }
 }
 
@@ -192,8 +227,9 @@ impl HeadlessArgs {
 /// siralos --print <prompt> [--json] [--cwd <dir>]
 /// siralos lock
 /// siralos recovery report --stage <dir> [--write | --json]
-/// siralos recovery stage --stage <dir> --module <id> [--repository <dir>]
+/// siralos recovery stage --stage <dir> --module <id> [--source <dir>] [--repository <dir>]
 /// siralos recovery verify --stage <dir> [--fixture <path>]
+/// siralos recovery build --stage <dir>
 /// ```
 ///
 /// `lock` takes no arguments and uses the current working directory as the
@@ -205,12 +241,20 @@ impl HeadlessArgs {
 /// rendering instead. A malformed ledger is refused with its typed code and no
 /// report file is written.
 ///
-/// `recovery stage` copies one declared module source tree and restores the
-/// stored known-good component, manifest, declaration, and lock under a new
-/// stage root. `recovery verify` loads that stage's known-good root, stores
-/// the fixture input under the stage at one fixed stage-relative path, and
-/// runs the known-good artifact once through the existing loader; a relative
-/// `--stage` or `--fixture` is resolved against the working directory.
+/// `recovery stage` copies the declared module's installed folder and, when
+/// the module declares a build, the crate source root its declared inputs are
+/// relative to, then restores the stored known-good component, manifest,
+/// declaration, and lock under a new stage root. `--source` is required
+/// exactly when the module declares a build. `recovery verify` loads that
+/// stage's known-good root, stores the fixture input under the stage at one
+/// fixed stage-relative path, and runs the known-good artifact once through
+/// the existing loader; a relative `--stage`, `--source`, or `--fixture` is
+/// resolved against the working directory. `recovery build` stages nothing
+/// itself: it reads the published stage's declaration and crate source side,
+/// runs the declared cargo-vendored/1 recipe, and prints the recipe,
+/// toolchain identity, declared-input digest, output path, and output digest.
+/// The crate source root must be a clean build tree; a failed build leaves its
+/// own directories under the stage, so a retry needs a fresh stage.
 ///
 /// `--print` takes the following argument verbatim as its prompt, so a flag
 /// written after a completed prompt is still a flag. Repeating `--print`,
@@ -327,8 +371,9 @@ where
     Ok(Command::Interactive)
 }
 
-/// Parse one `recovery` invocation (`siralos recovery report ...` or
-/// `siralos recovery stage ...`).
+/// Parse one `recovery` invocation (`siralos recovery report ...`,
+/// `siralos recovery stage ...`, `siralos recovery verify ...`, or
+/// `siralos recovery build ...`).
 ///
 /// The subcommand is recognized before the flag grammar above, exactly like
 /// `lock`, so the two forms cannot be combined by accident.
@@ -338,22 +383,51 @@ fn parse_recovery<I>(
 where
     I: Iterator<Item = OsString>,
 {
+    let missing = || {
+        UsageError::new(
+            "`recovery` requires the `build`, `report`, `stage`, or `verify` subcommand",
+        )
+    };
     let subcommand = args
         .next()
         .and_then(|raw| raw.to_str().map(str::to_owned))
-        .ok_or_else(|| {
-            UsageError::new(
-                "`recovery` requires the `report`, `stage`, or `verify` subcommand",
-            )
-        })?;
+        .ok_or_else(missing)?;
     match subcommand.as_str() {
+        "build" => parse_recovery_build(args),
         "report" => parse_recovery_report(args),
         "stage" => parse_recovery_stage(args),
         "verify" => parse_recovery_verify(args),
-        _ => Err(UsageError::new(
-            "`recovery` requires the `report`, `stage`, or `verify` subcommand",
-        )),
+        _ => Err(missing()),
     }
+}
+
+fn parse_recovery_build<I>(
+    args: &mut std::iter::Peekable<I>,
+) -> Result<Command, UsageError>
+where
+    I: Iterator<Item = OsString>,
+{
+    let mut stage: Option<PathBuf> = None;
+    while let Some(raw) = args.next() {
+        let text = raw
+            .to_str()
+            .ok_or_else(|| UsageError::new("argument is not valid UTF-8"))?;
+        match text {
+            "--stage" => {
+                if stage.is_some() {
+                    return Err(UsageError::new(
+                        "`--stage` was given more than once",
+                    ));
+                }
+                stage = Some(PathBuf::from(flag_value(args, text)?));
+            }
+            _ => return Err(UsageError::new("unknown argument")),
+        }
+    }
+    let stage = stage.ok_or_else(|| {
+        UsageError::new("`recovery build` requires `--stage <dir>`")
+    })?;
+    Ok(Command::RecoveryBuild(RecoveryBuildArgs::new(stage)))
 }
 
 fn parse_recovery_report<I>(
@@ -416,6 +490,7 @@ where
 {
     let mut stage: Option<PathBuf> = None;
     let mut module: Option<String> = None;
+    let mut source: Option<PathBuf> = None;
     let mut repository: Option<PathBuf> = None;
     while let Some(raw) = args.next() {
         let text = raw
@@ -429,6 +504,14 @@ where
                     ));
                 }
                 stage = Some(PathBuf::from(flag_value(args, text)?));
+            }
+            "--source" => {
+                if source.is_some() {
+                    return Err(UsageError::new(
+                        "`--source` was given more than once",
+                    ));
+                }
+                source = Some(PathBuf::from(flag_value(args, text)?));
             }
             "--module" => {
                 if module.is_some() {
@@ -455,7 +538,12 @@ where
     let module = module.ok_or_else(|| {
         UsageError::new("`recovery stage` requires `--module <id>`")
     })?;
-    Ok(Command::RecoveryStage(RecoveryStageArgs { stage, module, repository }))
+    Ok(Command::RecoveryStage(RecoveryStageArgs {
+        stage,
+        module,
+        source,
+        repository,
+    }))
 }
 
 fn parse_recovery_verify<I>(
@@ -881,8 +969,44 @@ mod tests {
         {
             Command::RecoveryStage(stage) => {
                 assert_eq!(stage.repository(), None);
+                assert_eq!(stage.source(), None);
             }
             other => panic!("expected recovery stage, got {other:?}"),
+        }
+        match parse_args(args(&[
+            "recovery", "stage", "--stage", "s", "--module", "m", "--source",
+            "crate",
+        ]))
+        .expect("valid")
+        {
+            Command::RecoveryStage(stage) => {
+                assert_eq!(
+                    stage.source(),
+                    Some(std::path::Path::new("crate"))
+                );
+            }
+            other => panic!("expected recovery stage, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn recovery_build_parses_the_stage() {
+        match parse_args(args(&["recovery", "build", "--stage", "stages/s4"]))
+            .expect("valid")
+        {
+            Command::RecoveryBuild(build) => {
+                assert_eq!(build.stage(), std::path::Path::new("stages/s4"));
+            }
+            other => panic!("expected recovery build, got {other:?}"),
+        }
+        for input in [
+            vec!["recovery", "build"],
+            vec!["recovery", "build", "--stage"],
+            vec!["recovery", "build", "--stage", "s", "--stage", "t"],
+            vec!["recovery", "build", "--stage", "s", "--module", "m"],
+        ] {
+            let error = parse_args(args(&input)).expect_err("must fail");
+            assert!(!error.detail().is_empty(), "{input:?}");
         }
     }
 
@@ -920,6 +1044,10 @@ mod tests {
             ],
             vec![
                 "recovery", "stage", "--stage", "s", "--module", "m", "--json",
+            ],
+            vec![
+                "recovery", "stage", "--stage", "s", "--module", "m",
+                "--source", "a", "--source", "b",
             ],
         ] {
             let error = parse_args(args(&input)).expect_err("must fail");

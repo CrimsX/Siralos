@@ -210,11 +210,12 @@ impl fmt::Display for RecoveryCode {
 ///
 /// A refusal is not a recorded failure: it names why a ledger, a record, a
 /// report request, a stage request, or a staged-known-good verification was
-/// rejected. The list spans four boundaries: ledger and report codes, the
+/// rejected. The list spans five boundaries: ledger and report codes, the
 /// recovery-level guard tokens the record vocabulary also defines, the
-/// slice-S2 staging and known-good codes, and the slice-S3 verification
-/// codes. A refusal detail is fixed text and never carries a path, an
-/// environment value, or an operating-system error message.
+/// slice-S2 staging and known-good codes, the slice-S3 verification codes,
+/// and the slice-S4 build-recipe codes. A refusal detail is fixed text and
+/// never carries a path, an environment value, or an operating-system error
+/// message.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RefusalCode {
     /// The ledger holds no records.
@@ -294,14 +295,34 @@ pub enum RefusalCode {
     /// The component bytes disagree with the module manifest, the
     /// declaration, or the lock.
     ComponentDigestMismatch,
-    /// The candidate tree carries a build-affecting file the declaration
-    /// does not name.
+    /// The staged crate source carries a build-affecting file the
+    /// declaration does not name.
     CandidateUndeclaredBuildFile,
-    /// A declared candidate input is missing from the candidate stage or
+    /// A declared build input is missing from the staged crate source or
     /// hashes to a different digest.
     CandidateDeclaredInputMismatch,
-    /// The re-hashed candidate stage is not the copied candidate stage.
+    /// A re-hashed staged side (the candidate or the crate source) is not the
+    /// side that was copied.
     CandidateManifestMismatch,
+    /// The declared build recipe is not the one this product implements.
+    RecipeUnsupported,
+    /// The declared or observed toolchain, target, or compiler does not
+    /// match the recipe's pinned build identity.
+    RecipeToolchainMismatch,
+    /// A recipe-owned build directory already exists under the staged crate
+    /// source.
+    BuildDirectoryExists,
+    /// A build input, build directory, or built artifact could not be read,
+    /// created, or hashed.
+    BuildIo,
+    /// The staged crate source build exited non-zero.
+    BuildExitNonzero,
+    /// The staged crate source build exceeded its wall-clock budget.
+    RecoveryTimeout,
+    /// The build produced no unique release artifact.
+    BuildArtifact,
+    /// The built output digest does not match the declared output digest.
+    BuildOutputDrift,
     /// The verification fixture is missing, oversized, or not UTF-8.
     VerifyFixtureInvalid,
     /// The staged known-good artifact could not be authorized and activated.
@@ -312,7 +333,7 @@ pub enum RefusalCode {
 
 impl RefusalCode {
     /// Every refusal code, in declaration order.
-    pub const ALL: [Self; 41] = [
+    pub const ALL: [Self; 49] = [
         Self::LedgerEmpty,
         Self::LedgerAbsent,
         Self::LedgerUnreadable,
@@ -351,6 +372,14 @@ impl RefusalCode {
         Self::CandidateUndeclaredBuildFile,
         Self::CandidateDeclaredInputMismatch,
         Self::CandidateManifestMismatch,
+        Self::RecipeUnsupported,
+        Self::RecipeToolchainMismatch,
+        Self::BuildDirectoryExists,
+        Self::BuildIo,
+        Self::BuildExitNonzero,
+        Self::RecoveryTimeout,
+        Self::BuildArtifact,
+        Self::BuildOutputDrift,
         Self::VerifyFixtureInvalid,
         Self::VerifyActivationFailed,
         Self::VerifyToolCallFailed,
@@ -404,6 +433,14 @@ impl RefusalCode {
                 "CANDIDATE_DECLARED_INPUT_MISMATCH"
             }
             Self::CandidateManifestMismatch => "CANDIDATE_MANIFEST_MISMATCH",
+            Self::RecipeUnsupported => "RECIPE_UNSUPPORTED",
+            Self::RecipeToolchainMismatch => "RECIPE_TOOLCHAIN_MISMATCH",
+            Self::BuildDirectoryExists => "BUILD_DIRECTORY_EXISTS",
+            Self::BuildIo => "BUILD_IO",
+            Self::BuildExitNonzero => "BUILD_EXIT_NONZERO",
+            Self::RecoveryTimeout => "RECOVERY_TIMEOUT",
+            Self::BuildArtifact => "BUILD_ARTIFACT_INVALID",
+            Self::BuildOutputDrift => "BUILD_OUTPUT_DRIFT",
             Self::VerifyFixtureInvalid => "RECOVERY_VERIFY_FIXTURE_INVALID",
             Self::VerifyActivationFailed => {
                 "RECOVERY_VERIFY_ACTIVATION_FAILED"
@@ -508,7 +545,7 @@ mod tests {
 
     #[test]
     fn refusal_codes_are_stable_and_distinct() {
-        assert_eq!(RefusalCode::ALL.len(), 41);
+        assert_eq!(RefusalCode::ALL.len(), 49);
         let tokens: Vec<&str> =
             RefusalCode::ALL.iter().map(|code| code.as_str()).collect();
         let mut sorted = tokens.clone();
@@ -538,6 +575,32 @@ mod tests {
         assert_eq!(
             RefusalCode::CandidateDeclaredInputMismatch.as_str(),
             "CANDIDATE_DECLARED_INPUT_MISMATCH"
+        );
+        assert_eq!(
+            RefusalCode::RecipeUnsupported.as_str(),
+            "RECIPE_UNSUPPORTED"
+        );
+        assert_eq!(
+            RefusalCode::RecipeToolchainMismatch.as_str(),
+            "RECIPE_TOOLCHAIN_MISMATCH"
+        );
+        assert_eq!(
+            RefusalCode::BuildDirectoryExists.as_str(),
+            "BUILD_DIRECTORY_EXISTS"
+        );
+        assert_eq!(RefusalCode::BuildIo.as_str(), "BUILD_IO");
+        assert_eq!(
+            RefusalCode::BuildExitNonzero.as_str(),
+            "BUILD_EXIT_NONZERO"
+        );
+        assert_eq!(RefusalCode::RecoveryTimeout.as_str(), "RECOVERY_TIMEOUT");
+        assert_eq!(
+            RefusalCode::BuildArtifact.as_str(),
+            "BUILD_ARTIFACT_INVALID"
+        );
+        assert_eq!(
+            RefusalCode::BuildOutputDrift.as_str(),
+            "BUILD_OUTPUT_DRIFT"
         );
         assert_eq!(
             RefusalCode::VerifyFixtureInvalid.as_str(),

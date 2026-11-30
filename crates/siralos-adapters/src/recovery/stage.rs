@@ -1,12 +1,19 @@
-//! Exact staging of a candidate module tree and a known-good restore
-//! (item 5, slice S2).
+//! Exact staging of a candidate module tree, its crate source, and a
+//! known-good restore (item 5, slice S2).
 //!
-//! A stage has two sides under one stage root:
+//! A stage has up to three sides under one stage root:
 //!
-//! - `candidate/` is a no-follow copy of the module source directory the
-//!   workspace declaration names. It is written at the module's
-//!   workspace-relative path, so every manifest path is the same path the
-//!   declaration's build inputs use.
+//! - `candidate/` is a no-follow copy of the installed module folder the
+//!   workspace declaration names (`[modules.<id>].path`): the component, the
+//!   module manifest, and whatever else the installed folder carries. It is
+//!   written at the module's workspace-relative path and it is the install
+//!   target, not a build input.
+//! - `source/` is a no-follow copy of the crate tree the declared build
+//!   inputs are relative to. Those inputs are crate-relative
+//!   (`Cargo.toml`, `Cargo.lock`, `src/...`, `wit/...`), so the installed
+//!   module folder cannot satisfy them; this side is what slice S4 builds.
+//!   It exists exactly when the module declares a build, and a declared build
+//!   without a source root is refused rather than staged without its inputs.
 //! - `known-good/` is restored from the stored bytes only: the component and
 //!   the module manifest are byte-exact, while the workspace declaration is
 //!   re-rendered in the current schema and the advisory lock is re-derived as
@@ -16,20 +23,22 @@
 //! Each side carries `stage-manifest.json`: a sorted list of every staged
 //! regular file with its side-relative path, byte length, and SHA-256, plus a
 //! canonical digest over that list. A candidate entry keeps the module's
-//! workspace-relative path (for example `plugins/rust-outline/Cargo.toml`),
-//! so the declaration's build inputs can be compared to it directly. The manifest describes the payload, so it
-//! never lists itself. The candidate manifest is produced by a second hash
-//! pass over the copied tree, never from the copy buffers, so it describes
-//! exactly what reached the disk.
+//! workspace-relative path (for example
+//! `plugins/rust-outline/module-manifest.toml`); a source entry is relative
+//! to the crate source root (for example `Cargo.toml`), which is exactly the
+//! form a declared build input uses. The manifest describes the payload, so it
+//! never lists itself. Every side's manifest is produced by a second hash pass
+//! over the copied tree, never from the copy buffers, so it describes exactly
+//! what reached the disk.
 //!
 //! The whole stage is built in a unique sibling directory and published with
 //! one rename. Every refusal therefore leaves no stage root behind: the
 //! temporary directory is removed on drop, and the final path either does not
 //! exist or holds a complete, manifested stage.
 //!
-//! Nothing here spawns, builds, or launches anything. The module source is
-//! read, the stored known-good bytes are read, and the stage directory is
-//! written; that is the whole surface.
+//! Nothing here spawns, builds, or launches anything. The module folder and
+//! the crate source are read, the stored known-good bytes are read, and the
+//! stage directory is written; that is the whole surface.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -64,6 +73,10 @@ pub const STAGE_MANIFEST_FILE: &str = "stage-manifest.json";
 pub const STAGE_MANIFEST_SCHEMA_VERSION: u64 = 1;
 /// The candidate side directory name under the stage root.
 pub const CANDIDATE_SIDE: &str = "candidate";
+/// The crate source side directory name under the stage root.
+///
+/// This side exists exactly when the declared module carries a build block.
+pub const SOURCE_SIDE: &str = "source";
 /// The known-good side directory name under the stage root.
 pub const KNOWN_GOOD_SIDE: &str = "known-good";
 /// The workspace declaration file name.
@@ -87,7 +100,8 @@ pub const MAX_STAGE_DEPTH: usize = 64;
 pub const MAX_DECLARATION_BYTES: usize = 1024 * 1024;
 
 const MANIFEST_DIGEST_DOMAIN: &str = "RecoveryStageManifest";
-const DECLARED_INPUTS_DIGEST_DOMAIN: &str = "RecoveryDeclaredInputs";
+pub(crate) const DECLARED_INPUTS_DIGEST_DOMAIN: &str =
+    "RecoveryDeclaredInputs";
 const NUL_FIELD: char = '\u{0}';
 const NEWLINE: char = '\u{a}';
 const BACKSLASH: char = '\u{5c}';
@@ -167,15 +181,12 @@ fn undeclared_build_file() -> RecoveryRefusal {
 fn declared_input_mismatch() -> RecoveryRefusal {
     refusal(
         RefusalCode::CandidateDeclaredInputMismatch,
-        "a declared candidate input is missing from the stage or has a different digest",
+        "a declared build input is missing from the staged crate source or has a different digest",
     )
 }
 
-fn candidate_manifest_mismatch() -> RecoveryRefusal {
-    refusal(
-        RefusalCode::CandidateManifestMismatch,
-        "the re-hashed candidate stage is not the copied candidate stage",
-    )
+fn staged_manifest_mismatch(detail: &'static str) -> RecoveryRefusal {
+    refusal(RefusalCode::CandidateManifestMismatch, detail)
 }
 /// One staged regular file: its side-relative path, byte length, SHA-256.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -189,7 +200,9 @@ impl StageEntry {
     /// The side-relative path, using `/` as its only separator.
     ///
     /// A candidate entry keeps the module's workspace-relative path; a
-    /// known-good root entry is named from the known-good side root.
+    /// source entry is relative to the crate source root, which is the form
+    /// a declared build input uses; a known-good root entry is named from the
+    /// known-good side root.
     #[must_use]
     pub fn path(&self) -> &str {
         &self.path
@@ -267,6 +280,7 @@ impl StagedSide {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StagedRecovery {
     candidate: StagedSide,
+    source: Option<StagedSide>,
     known_good: StagedSide,
     declared_inputs_digest: String,
     declaration_digest: String,
@@ -284,6 +298,15 @@ impl StagedRecovery {
     #[must_use]
     pub fn candidate(&self) -> &StagedSide {
         &self.candidate
+    }
+
+    /// The crate source side, when the module declares a build.
+    ///
+    /// Its entries are relative to the crate source root, which is the root
+    /// the declared build inputs are relative to.
+    #[must_use]
+    pub fn source(&self) -> Option<&StagedSide> {
+        self.source.as_ref()
     }
 
     /// The known-good side.
@@ -353,12 +376,17 @@ impl StagedRecovery {
 /// component, and the lock. The repository root is used only by the
 /// containment guard and may be absent when the workspace is not a repository.
 /// The stage root must be an absolute path outside both.
+///
+/// The crate source root is required exactly when the declared module carries
+/// a build block: the declared inputs are relative to that root, and the
+/// installed module folder cannot supply them.
 #[derive(Debug, Clone, Copy)]
 pub struct StageRequest<'a> {
     workspace: &'a Path,
     repository: Option<&'a Path>,
     module_id: &'a str,
     stage: &'a Path,
+    source: Option<&'a Path>,
 }
 
 impl<'a> StageRequest<'a> {
@@ -370,7 +398,14 @@ impl<'a> StageRequest<'a> {
         module_id: &'a str,
         stage: &'a Path,
     ) -> Self {
-        Self { workspace, repository, module_id, stage }
+        Self { workspace, repository, module_id, stage, source: None }
+    }
+
+    /// Name the crate tree the declared build inputs are relative to.
+    #[must_use]
+    pub fn with_source(mut self, source: &'a Path) -> Self {
+        self.source = Some(source);
+        self
     }
 }
 
@@ -514,7 +549,7 @@ impl Drop for PendingStage {
 /// or any other non-regular entry is refused. Names must be UTF-8 and the
 /// manifest path must be a bounded, canonical relative path. Two paths that
 /// differ only by case are refused.
-fn walk_regular_files(
+pub(crate) fn walk_regular_files(
     root: &Path,
     prefix: &str,
 ) -> Result<Vec<(String, PathBuf)>, RecoveryRefusal> {
@@ -686,7 +721,7 @@ fn normalize_relative(root: &Path, relative: &str) -> PathBuf {
 }
 
 /// The canonical digest over a sorted list of fields.
-fn canonical_digest(domain: &str, lines: &[String]) -> String {
+pub(crate) fn canonical_digest(domain: &str, lines: &[String]) -> String {
     let mut payload = String::new();
     payload.push_str("siralos:");
     payload.push_str(domain);
@@ -1192,11 +1227,13 @@ fn verify_current_declaration(bytes: &[u8]) -> Result<(), RecoveryRefusal> {
 /// # Errors
 ///
 /// Returns a typed [`RecoveryRefusal`] for every guard: a stage inside the
-/// repository, the workspace, or the module tree; an existing stage; an
-/// invalid or missing module source; a link or non-regular entry; a case
-/// collision; an out-of-bounds tree; a build-affecting file the declaration
-/// does not name; a declared-input mismatch; a re-hash mismatch; and every
-/// known-good restore or digest disagreement.
+/// repository, the workspace, the module tree, or the crate source; an
+/// existing stage; an invalid or missing module source; a declared build with
+/// no crate source root, or a crate source root with no declared build; a link
+/// or non-regular entry; a case collision; an out-of-bounds tree; a
+/// build-affecting file the declaration does not name; a declared-input
+/// mismatch in the staged source; a re-hash mismatch; and every known-good
+/// restore or digest disagreement.
 pub fn stage(
     request: &StageRequest<'_>,
 ) -> Result<StagedRecovery, RecoveryRefusal> {
@@ -1255,11 +1292,36 @@ pub fn stage(
         ));
     }
 
+    // The declared build inputs are relative to the crate source root, which
+    // the installed module folder cannot supply. The source root is therefore
+    // required exactly when the module declares a build, and it is refused in
+    // the other direction too: a source root with no declared build names no
+    // inputs, so staging it would imply a build the declaration does not make.
+    let source_root = match (declaration.build.is_some(), request.source) {
+        (true, Some(source)) => Some(canonical_directory(source).map_err(|_| {
+            stage_path_invalid(
+                "the crate source root is missing, a link, or not a directory",
+            )
+        })?),
+        (true, None) => {
+            return Err(stage_declaration_invalid(
+                "the module declares a build, so a crate source root is required",
+            ));
+        }
+        (false, Some(_)) => {
+            return Err(stage_declaration_invalid(
+                "the module declares no build, so it has no crate source root",
+            ));
+        }
+        (false, None) => None,
+    };
+
     let final_stage = prepare_stage_path(
         request.stage,
         &workspace,
         repository.as_deref(),
         &module_source,
+        source_root.as_deref(),
     )?;
     if fs::symlink_metadata(&final_stage).is_ok() {
         return Err(stage_collision());
@@ -1272,21 +1334,50 @@ pub fn stage(
             stage_path_invalid("the stage root has no parent directory")
         })?)?;
 
-    // Candidate: copy the declared module source tree, then re-hash it.
+    // Candidate: copy the installed module folder, then re-hash it. This side
+    // is the install target; it carries no build authority.
     let candidate_root = pending.path().join(CANDIDATE_SIDE);
     let copied = copy_regular_files(
         &module_source,
         &candidate_root,
         &candidate_prefix,
     )?;
-    refuse_undeclared_build_files(&copied, &declaration)?;
-    let declared_inputs_digest = check_declared_inputs(&copied, &declaration)?;
     let candidate_hashed = hash_regular_files(&candidate_root, "")?;
     if candidate_hashed != copied {
-        return Err(candidate_manifest_mismatch());
+        return Err(staged_manifest_mismatch(
+            "the re-hashed candidate side is not the copied candidate side",
+        ));
     }
     let candidate =
         side_from_entries(CANDIDATE_SIDE, &declaration.id, candidate_hashed);
+
+    // Source: copy the crate tree the declared build inputs are relative to,
+    // check every declared input against the copy, then re-hash the copy. The
+    // manifest is written from the second hash pass, never from the copy
+    // buffers, so it describes exactly what reached the disk.
+    let (source, declared_inputs_digest) = match &source_root {
+        Some(root) => {
+            let source_root_side = pending.path().join(SOURCE_SIDE);
+            let copied_source =
+                copy_regular_files(root, &source_root_side, "")?;
+            refuse_undeclared_build_files(&copied_source, &declaration)?;
+            let digest = check_declared_inputs(&copied_source, &declaration)?;
+            let source_hashed = hash_regular_files(&source_root_side, "")?;
+            if source_hashed != copied_source {
+                return Err(staged_manifest_mismatch(
+                    "the re-hashed source side is not the copied source side",
+                ));
+            }
+            let side =
+                side_from_entries(SOURCE_SIDE, &declaration.id, source_hashed);
+            write_new(
+                &source_root_side.join(STAGE_MANIFEST_FILE),
+                side.manifest_document().as_bytes(),
+            )?;
+            (Some(side), digest)
+        }
+        None => (None, canonical_digest(DECLARED_INPUTS_DIGEST_DOMAIN, &[])),
+    };
 
     // Known-good: render the current-schema declaration and a v4 lock, then
     // write the stored component and module manifest byte-exact.
@@ -1346,6 +1437,7 @@ pub fn stage(
     pending.commit(&final_stage)?;
     Ok(StagedRecovery {
         candidate,
+        source,
         known_good,
         declared_inputs_digest,
         declaration_digest,
@@ -1364,6 +1456,7 @@ fn prepare_stage_path(
     workspace: &Path,
     repository: Option<&Path>,
     module_source: &Path,
+    source_root: Option<&Path>,
 ) -> Result<PathBuf, RecoveryRefusal> {
     if !stage.is_absolute() {
         return Err(stage_path_invalid(
@@ -1398,14 +1491,23 @@ fn prepare_stage_path(
     if is_within(&final_stage, module_source) {
         return Err(stage_inside());
     }
+    if let Some(source_root) = source_root {
+        // The source copy must not land in itself and must not be a parent of
+        // the stage either, or the copy and the stage would contain each other.
+        if is_within(&final_stage, source_root)
+            || is_within(source_root, &final_stage)
+        {
+            return Err(stage_inside());
+        }
+    }
     Ok(final_stage)
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        CANDIDATE_SIDE, KNOWN_GOOD_SIDE, STAGE_MANIFEST_FILE, StageRequest,
-        stage,
+        CANDIDATE_SIDE, KNOWN_GOOD_SIDE, SOURCE_SIDE, STAGE_MANIFEST_FILE,
+        StageRequest, stage,
     };
     use crate::lockfile::{load_workspace_lock, render_workspace_lock};
     use crate::module::manifest::load_module_declarations;
@@ -1445,6 +1547,7 @@ mod tests {
         base: PathBuf,
         workspace: PathBuf,
         stages: PathBuf,
+        crate_source: Option<PathBuf>,
         component: Vec<u8>,
         declaration: Vec<u8>,
     }
@@ -1460,23 +1563,33 @@ mod tests {
         let workspace = base.join("ws");
         let stages = base.join("stages");
         fs::create_dir_all(&stages).expect("stage parent");
+        // The installed module folder is the candidate side and the install
+        // target: a component and its manifest, no crate source.
         let module = workspace.join("modules").join("demo");
-        write_file(&module.join("Cargo.toml"), CARGO_TOML);
-        write_file(&module.join("src").join("lib.rs"), LIB_RS);
         write_file(&module.join("demo.component.wasm"), COMPONENT);
         let component_digest = sha256_hex(COMPONENT);
         let manifest = format!(
             "id = \"demo\"\ndigest = \"{component_digest}\"\nabi = \"siralos:demo@0.1.0\"\ncomponent = \"demo.component.wasm\"\n"
         );
         write_file(&module.join("module-manifest.toml"), manifest.as_bytes());
+        // The declared build inputs are crate-relative, so they live in a
+        // separate crate source root that only a declared build has.
+        let crate_source = if with_build {
+            let source = base.join("crate");
+            write_file(&source.join("Cargo.toml"), CARGO_TOML);
+            write_file(&source.join("src").join("lib.rs"), LIB_RS);
+            Some(source)
+        } else {
+            None
+        };
         let mut declaration = format!(
             "[modules.demo]\npath = \"modules/demo\"\ndigest = \"sha256:{component_digest}\"\n"
         );
-        if with_build {
+        if crate_source.is_some() {
             let cargo_digest = sha256_hex(CARGO_TOML);
             let lib_digest = sha256_hex(LIB_RS);
             declaration.push_str(&format!(
-                "\n[modules.demo.build]\nrecipe = \"cargo-vendored/1\"\ntoolchain = \"1.97.1\"\ntarget = \"wasm32-wasip2\"\ninputs = [\n  {{ path = \"modules/demo/Cargo.toml\", digest = \"sha256:{cargo_digest}\" }},\n  {{ path = \"modules/demo/src/lib.rs\", digest = \"sha256:{lib_digest}\" }},\n]\noutput = {{ path = \"modules/demo/demo.component.wasm\", digest = \"sha256:{component_digest}\" }}\n"
+                "\n[modules.demo.build]\nrecipe = \"cargo-vendored/1\"\ntoolchain = \"1.97.1\"\ntarget = \"wasm32-wasip2\"\ninputs = [\n  {{ path = \"Cargo.toml\", digest = \"sha256:{cargo_digest}\" }},\n  {{ path = \"src/lib.rs\", digest = \"sha256:{lib_digest}\" }},\n]\noutput = {{ path = \"modules/demo/demo.component.wasm\", digest = \"sha256:{component_digest}\" }}\n"
             ));
         }
         write_file(&workspace.join("siralos.toml"), declaration.as_bytes());
@@ -1496,6 +1609,7 @@ mod tests {
             base,
             workspace,
             stages,
+            crate_source,
             component: COMPONENT.to_vec(),
             declaration: declaration.into_bytes(),
         }
@@ -1506,11 +1620,45 @@ mod tests {
         name: &str,
     ) -> Result<super::StagedRecovery, RecoveryRefusal> {
         let path = fixture.stages.join(name);
-        stage(&StageRequest::new(&fixture.workspace, None, "demo", &path))
+        let request =
+            StageRequest::new(&fixture.workspace, None, "demo", &path);
+        let request = match &fixture.crate_source {
+            Some(source) => request.with_source(source),
+            None => request,
+        };
+        stage(&request)
     }
 
     fn code(result: Result<super::StagedRecovery, RecoveryRefusal>) -> String {
         result.expect_err("must be refused").code_str().to_owned()
+    }
+
+    /// Re-declare the crate's `src/lib.rs` digest and re-derive the lock.
+    ///
+    /// An edited input is only stageable when the declaration pins the edited
+    /// bytes; that is exactly the difference between a declared-input drift
+    /// (refused) and an edit that travels with its declaration (staged).
+    fn redeclare_lib(fixture: &Fixture, bytes: &[u8]) {
+        let declaration = String::from_utf8(fixture.declaration.clone())
+            .expect("declaration text")
+            .replace(&sha256_hex(LIB_RS), &sha256_hex(bytes));
+        write_file(
+            &fixture.workspace.join("siralos.toml"),
+            declaration.as_bytes(),
+        );
+        let loaded = load_module_declarations(&fixture.workspace)
+            .expect("re-declared module");
+        let parsed = loaded
+            .declarations
+            .iter()
+            .find(|entry| entry.id == "demo")
+            .expect("re-declared module");
+        let lock = super::known_good_lock(parsed, &sha256_hex(COMPONENT))
+            .expect("re-derived lock");
+        write_file(
+            &fixture.workspace.join("siralos.lock"),
+            render_workspace_lock(&lock).expect("lock bytes").as_bytes(),
+        );
     }
 
     #[test]
@@ -1537,26 +1685,85 @@ mod tests {
         );
         assert_eq!(
             first.candidate().entries()[0].path(),
-            "modules/demo/Cargo.toml"
+            "modules/demo/demo.component.wasm"
         );
         assert_eq!(
             first.candidate().entries().len(),
-            4,
-            "Cargo.toml, src/lib.rs, component, module manifest"
+            2,
+            "the installed module folder is the component and its manifest"
+        );
+        assert!(
+            first.source().is_none(),
+            "a module without a declared build has no crate source side"
         );
     }
 
     #[test]
-    fn editing_one_source_file_changes_exactly_one_entry_and_the_digest() {
-        let fixture = fixture("edit", false);
-        let first = stage_at(&fixture, "before").expect("before");
-        write_file(
-            &fixture.workspace.join("modules/demo/src/lib.rs"),
-            b"pub fn answer() -> u32 { 43 }\n",
+    fn a_declared_build_stages_its_crate_source_side() {
+        let fixture = fixture("source-side", true);
+        let outcome = stage_at(&fixture, "s1").expect("stage");
+        let source = outcome.source().expect("a source side");
+        assert_eq!(source.side(), SOURCE_SIDE);
+        let paths: Vec<&str> =
+            source.entries().iter().map(|entry| entry.path()).collect();
+        assert_eq!(paths, ["Cargo.toml", "src/lib.rs"]);
+        let root = fixture.stages.join("s1").join(SOURCE_SIDE);
+        for entry in source.entries() {
+            let bytes = fs::read(root.join(entry.path()))
+                .expect("source entry on disk");
+            assert_eq!(sha256_hex(&bytes), entry.sha256());
+        }
+        let json = fs::read_to_string(root.join(STAGE_MANIFEST_FILE))
+            .expect("source manifest");
+        let value: serde_json::Value =
+            serde_json::from_str(&json).expect("manifest json");
+        assert_eq!(value["side"].as_str(), Some(SOURCE_SIDE));
+        assert_eq!(
+            value["manifestDigest"].as_str(),
+            Some(source.manifest_digest())
         );
+    }
+
+    #[test]
+    fn a_declared_build_without_a_source_root_is_refused() {
+        let fixture = fixture("no-source", true);
+        let path = fixture.stages.join("s1");
+        let refused =
+            stage(&StageRequest::new(&fixture.workspace, None, "demo", &path));
+        assert_eq!(
+            refused.expect_err("must be refused").code_str(),
+            "RECOVERY_STAGE_DECLARATION_INVALID"
+        );
+        assert!(!path.exists(), "a refusal leaves no stage root");
+    }
+
+    #[test]
+    fn a_source_root_without_a_declared_build_is_refused() {
+        let fixture = fixture("no-build", false);
+        let source = fixture.base.join("crate");
+        write_file(&source.join("Cargo.toml"), CARGO_TOML);
+        let path = fixture.stages.join("s1");
+        let refused = stage(
+            &StageRequest::new(&fixture.workspace, None, "demo", &path)
+                .with_source(&source),
+        );
+        assert_eq!(
+            refused.expect_err("must be refused").code_str(),
+            "RECOVERY_STAGE_DECLARATION_INVALID"
+        );
+        assert!(!path.exists(), "a refusal leaves no stage root");
+    }
+
+    #[test]
+    fn editing_one_source_file_changes_exactly_one_entry_and_the_digest() {
+        let fixture = fixture("edit", true);
+        let first = stage_at(&fixture, "before").expect("before");
+        let edited = b"pub fn answer() -> u32 { 43 }\n";
+        write_file(&fixture.base.join("crate/src/lib.rs"), edited);
+        redeclare_lib(&fixture, edited);
         let second = stage_at(&fixture, "after").expect("after");
-        let before = first.candidate().entries();
-        let after = second.candidate().entries();
+        let before = first.source().expect("source").entries().to_vec();
+        let after = second.source().expect("source").entries().to_vec();
         assert_eq!(before.len(), after.len());
         let changed: Vec<&str> = before
             .iter()
@@ -1564,15 +1771,30 @@ mod tests {
             .filter(|(left, right)| left != right)
             .map(|(left, _)| left.path())
             .collect();
-        assert_eq!(changed, ["modules/demo/src/lib.rs"]);
+        assert_eq!(changed, ["src/lib.rs"]);
         assert_ne!(
-            first.candidate().manifest_digest(),
-            second.candidate().manifest_digest()
+            first.source().expect("source").manifest_digest(),
+            second.source().expect("source").manifest_digest()
         );
         assert_eq!(
-            first.known_good().manifest_digest(),
-            second.known_good().manifest_digest(),
-            "the known-good side does not depend on candidate source edits"
+            first.component_digest(),
+            second.component_digest(),
+            "the stored known-good component does not depend on the crate source"
+        );
+        assert_eq!(
+            first.module_manifest_digest(),
+            second.module_manifest_digest(),
+            "the stored module manifest does not depend on the crate source"
+        );
+        assert_ne!(
+            first.declaration_digest(),
+            second.declaration_digest(),
+            "the re-rendered declaration carries the re-declared input digest"
+        );
+        assert_eq!(
+            first.candidate().manifest_digest(),
+            second.candidate().manifest_digest(),
+            "the installed module folder is not the crate source"
         );
     }
     fn make_link(target: &Path, link: &Path) -> bool {
@@ -1676,11 +1898,8 @@ mod tests {
     #[test]
     fn an_undeclared_build_affecting_file_is_refused() {
         for name in ["build.rs", ".cargo/config.toml", "rust-toolchain.toml"] {
-            let fixture = fixture("build-file", false);
-            write_file(
-                &fixture.workspace.join("modules/demo").join(name),
-                b"x",
-            );
+            let fixture = fixture("build-file", true);
+            write_file(&fixture.base.join("crate").join(name), b"x");
             assert_eq!(
                 code(stage_at(&fixture, "build")),
                 "CANDIDATE_UNDECLARED_BUILD_FILE",
@@ -1694,7 +1913,7 @@ mod tests {
     fn a_declared_input_mismatch_is_refused() {
         let fixture = fixture("declared", true);
         write_file(
-            &fixture.workspace.join("modules/demo/src/lib.rs"),
+            &fixture.base.join("crate/src/lib.rs"),
             b"pub fn answer() -> u32 { 43 }\n",
         );
         assert_eq!(
@@ -1709,7 +1928,7 @@ mod tests {
         let fixture = fixture("case", true);
         let declaration = String::from_utf8(fixture.declaration.clone())
             .expect("declaration text")
-            .replace("modules/demo/Cargo.toml", "MODULES/DEMO/CARGO.TOML");
+            .replace("\"Cargo.toml\"", "\"CARGO.TOML\"");
         write_file(
             &fixture.workspace.join("siralos.toml"),
             declaration.as_bytes(),

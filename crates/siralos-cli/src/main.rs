@@ -230,12 +230,18 @@ fn main() -> ExitCode {
                 &workspace,
                 args.stage(),
             );
+            let source = args.source().map(|source| {
+                siralos_cli::recovery::resolve_stage_argument(
+                    &workspace, source,
+                )
+            });
             let mut stdout = std::io::stdout();
             match siralos_cli::recovery::run_stage(
                 &workspace,
                 repository.as_deref(),
                 args.module(),
                 &stage_root,
+                source.as_deref(),
                 &mut stdout,
             ) {
                 Ok(_) => ExitCode::SUCCESS,
@@ -274,6 +280,37 @@ fn main() -> ExitCode {
                 Err(refusal) => {
                     eprintln!(
                         "siralos: recovery verify refused: {} ({})",
+                        refusal.code_str(),
+                        siralos_cli::sanitize::sanitize_for_display(
+                            refusal.detail()
+                        )
+                    );
+                    ExitCode::from(1)
+                }
+            }
+        }
+        Ok(Command::RecoveryBuild(args)) => {
+            // The declared recipe runs inside the staged crate source side;
+            // the command adds only the stable, path-free summary. No ledger
+            // is written and no child Siralos process is started.
+            let workspace = env::current_dir()
+                .unwrap_or_else(|_| std::path::PathBuf::from("."));
+            let stage_root = siralos_cli::recovery::resolve_stage_argument(
+                &workspace,
+                args.stage(),
+            );
+            let repository =
+                siralos_cli::recovery::find_repository_root(&stage_root);
+            let mut stdout = std::io::stdout();
+            match siralos_cli::recovery::run_build(
+                &stage_root,
+                repository.as_deref(),
+                &mut stdout,
+            ) {
+                Ok(_) => ExitCode::SUCCESS,
+                Err(refusal) => {
+                    eprintln!(
+                        "siralos: recovery build refused: {} ({})",
                         refusal.code_str(),
                         siralos_cli::sanitize::sanitize_for_display(
                             refusal.detail()
@@ -329,8 +366,9 @@ fn print_usage() -> ExitCode {
          \x20   siralos --print <prompt> [--json] [--cwd <dir>]\n\
          \x20   siralos lock\n\
          \x20   siralos recovery report --stage <dir> [--write | --json]\n\
-         \x20   siralos recovery stage --stage <dir> --module <id> [--repository <dir>]\n\
+         \x20   siralos recovery stage --stage <dir> --module <id> [--source <dir>] [--repository <dir>]\n\
          \x20   siralos recovery verify --stage <dir> [--fixture <path>]\n\
+         \x20   siralos recovery build --stage <dir>\n\
          \n\
          OPTIONS:\n\
          \x20   -h, --help      Print this usage information\n\
@@ -349,7 +387,10 @@ fn print_usage() -> ExitCode {
          \x20   recovery report\n\
          \x20                   Validate <dir>/recovery-ledger.jsonl and render the recovery report; --write writes report.md and report.json under <dir>, --json prints the JSON rendering, and a malformed ledger is refused with its typed code without writing a report\n\
          \x20   recovery stage\n\
-         \x20                   A relative <dir> is resolved against the workspace root; copy the module source directory named by [modules.<id>].path and restore the known-good component and module manifest under <dir>, re-render the declaration in the current schema, re-derive a schema version 4 lock, write each side's stage-manifest.json, and print both manifest digests and the declared-input digest; a refusal leaves no stage root\n\
+         \x20                   A relative <dir> is resolved against the workspace root; copy the installed module folder named by [modules.<id>].path, copy the --source crate tree its declared build inputs are relative to (required exactly when the module declares a build), and restore the known-good component and module manifest under <dir>, re-render the declaration in the current schema, re-derive a schema version 4 lock, write each side's stage-manifest.json, and print the manifest digests and the declared-input digest; a refusal leaves no stage root\n\
+         \x20   recovery build\n\
+         \x20                   Read <dir>/known-good's declared build, verify every declared input against <dir>/source, vendor the locked tree offline, build in an owned empty CARGO_HOME with one /build remap, hash the single release wasm artifact, and refuse BUILD_OUTPUT_DRIFT unless it matches the declared digest; the installed module folder is not read, and a failed build leaves its own directories behind so a retry needs a fresh stage
+\
          \x20   recovery verify\n\
          \x20                   Load <dir>/known-good, store the fixture source under <dir> at the fixed stage-relative path, mint an attempt-scoped module approval from the staged declaration, activate the known-good artifact through the existing loader, invoke rust_outline once on the stored fixture, and print the module identity plus the fixture and output digests; a refusal prints its typed code, registers no tool, and writes no ledger\n\
          \n\
