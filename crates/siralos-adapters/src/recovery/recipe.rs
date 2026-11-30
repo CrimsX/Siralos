@@ -1574,7 +1574,7 @@ LLVM version: 22.1.6\n";
         let home = root.join(CARGO_HOME_DIR);
         let parent = vec![
             ("PATH".to_owned(), "C:\\tools".to_owned()),
-            ("USERPROFILE".to_owned(), "C:\\Users\\demo".to_owned()),
+            ("USERPROFILE".to_owned(), "C:\\Users\\test".to_owned()),
             ("RUSTFLAGS".to_owned(), "-C target-cpu=native".to_owned()),
             (
                 "CARGO_ENCODED_RUSTFLAGS".to_owned(),
@@ -1592,7 +1592,7 @@ LLVM version: 22.1.6\n";
                 .map(|(_, value)| value.as_str())
         };
         assert_eq!(named("PATH"), Some("C:\\tools"));
-        assert_eq!(named("USERPROFILE"), Some("C:\\Users\\demo"));
+        assert_eq!(named("USERPROFILE"), Some("C:\\Users\\test"));
         assert_eq!(named("RUSTUP_HOME"), Some("C:\\rustup"));
         assert_eq!(named("RUSTFLAGS"), None);
         assert_eq!(named("SIRALOS_EVIL"), None);
