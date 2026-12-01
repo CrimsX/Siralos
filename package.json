@@ -33,6 +33,7 @@
     "build:domain-conformance": "node scripts/domain/build-conformance-guests.mjs",
     "proof:outline-build": "node scripts/build/outline-two-root.mjs",
     "proof:outline-composition": "node scripts/build/outline-composition-two-root.mjs",
+    "proof:installation-update": "node scripts/proof/installation-update.mjs",
     "test:outline-composition": "node scripts/build/outline-composition-two-root.test.mjs"
   },
   "devDependencies": {
