@@ -1543,6 +1543,29 @@ bb0e9c62…`. A flipped input byte refuses with `BUILD_INPUT_DRIFT` and leaves
    conversation. Run the integrated acceptance checks before retiring
    superseded paths.
 
+   **Installation update proof (2026-11-30).** `npm run
+proof:installation-update` stages a copied installation - the binary, a
+   workspace and an isolated home bound through `--cwd` and `USERPROFILE` -
+   health-checks a candidate through existing verbs only (`--version`,
+   `--help`, and one headless turn whose answer is non-null with no failure),
+   and proves the copied tree is byte-invariant across the check. Activation is
+   rename-aside then rename-in with the previous binary retained; the
+   interrupted case performs only the first rename and shows exactly one
+   complete binary before restoring the previous bytes exactly. A truncated
+   candidate fails the check and never reaches the swap. The run prints 54 PASS
+   lines and names which part is the product's protocol and which is the
+   harness's decision.
+
+   It does not claim automatic restore. No installation root, current-install
+   pointer or journal exists, so a crash-consistent restore remains out of reach
+   without new persistence, and the product still starts a fresh conversation
+   because it persists none. What the proof does establish is the part that can
+   be established: never activate before a passing check, activate by one
+   rename so the target is old-or-new, retain the previous binary, and detect
+   and report an interrupted state rather than claim a working install. Whether
+   installation becomes a product object with its own ADR is an owner decision;
+   until then the procedure is documented and proven, not productized.
+
 **Personal prompt acceptance (Windows, 2026-11-25).** `prompt.md` beside the
 trusted user configuration (default `~/.siralos/prompt.md`) is read once at
 session startup through the bounded complete-read primitive at 64 KiB. An

@@ -30,6 +30,16 @@ and the number does not change any of it.
   A detached attempt that lets the conversation continue while the child works
   remains open.
 
+- **The installation update proof** (2026-11-30).
+  `npm run proof:installation-update` copies a binary, workspace and isolated
+  home into a temp root, health-checks a candidate through the existing verbs
+  only, and proves the copied tree is byte-invariant across the check. It
+  activates by rename-aside then rename-in with the previous binary retained,
+  shows that an interrupted swap leaves exactly one complete binary, restores
+  the previous bytes exactly, and refuses a truncated candidate before the
+  first rename. The output names the product protocol and the harness decision
+  separately, and no automatic restore is claimed because no journal exists.
+
 - **The composition reconstructs identically in two roots** (2026-11-29).
   `npm run proof:outline-composition` stages the built artifact, its measured
   declared build and a private home in two isolated roots, runs `siralos lock`
