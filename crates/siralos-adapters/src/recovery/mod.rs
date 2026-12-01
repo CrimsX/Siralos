@@ -9,6 +9,7 @@
 //! child protocol, and built-candidate launch.
 
 pub mod child;
+pub mod keep;
 pub mod launch;
 pub mod ledger;
 pub mod plan;

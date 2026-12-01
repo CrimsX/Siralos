@@ -198,7 +198,13 @@ fn recovery_code(step: RecoveryStep, code: RefusalCode) -> RecoveryCode {
         | RefusalCode::RecipeUnsupported
         | RefusalCode::BuildDirectoryExists
         | RefusalCode::BuildIo
-        | RefusalCode::BuildArtifact => match step {
+        | RefusalCode::BuildArtifact
+        | RefusalCode::KeepIncomplete
+        | RefusalCode::KeepReportMissing
+        | RefusalCode::KeepModulePathInvalid
+        | RefusalCode::KeepLockInvalid
+        | RefusalCode::KeepInstallFailed
+        | RefusalCode::KeepRollbackFailed => match step {
             RecoveryStep::Verify => RecoveryCode::KnownGoodRestoreFailed,
             RecoveryStep::Build => RecoveryCode::BuildExitNonzero,
             RecoveryStep::Test => RecoveryCode::TestExitNonzero,

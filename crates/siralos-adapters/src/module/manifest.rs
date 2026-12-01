@@ -12,7 +12,8 @@
 //!
 //! Decision 114 Q4 — approved atomic-writer surfaces (documented):
 //! the five approved temp+verify+rename writers are `siralos.lock`
-//! (`crates/siralos-adapters/src/lockfile.rs` `write_workspace_lock`),
+//! (`crates/siralos-adapters/src/lockfile.rs` `write_workspace_lock` and its
+//! install-time `rewrite_workspace_lock`),
 //! checkpoint storage (`crates/siralos-adapters/src/workspace/checkpoint.rs`),
 //! replay store (`crates/siralos-adapters/src/replay_store.rs`
 //! `write_replay_store`), module manifest records
@@ -1439,6 +1440,122 @@ fn write_record_document(
     Ok(())
 }
 
+/// One prepared in-place workspace module-record update.
+///
+/// `bytes` is the complete replacement document. `expected_digest` is the
+/// SHA-256 of the exact source bytes it was derived from, so the caller's
+/// atomic commit can refuse a document that changed after it was read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PreparedModuleRecordUpdate {
+    bytes: Vec<u8>,
+    expected_digest: String,
+}
+
+impl PreparedModuleRecordUpdate {
+    /// The complete replacement bytes.
+    pub(crate) fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+
+    /// The SHA-256 of the source document these bytes replace.
+    pub(crate) fn expected_digest(&self) -> &str {
+        &self.expected_digest
+    }
+}
+
+/// Prepare an in-place digest update for one existing module record.
+///
+/// The document is read through the same bounded, no-symlink reader the add
+/// path uses, the target record must exist and carry `path` and `digest`
+/// fields, and only that one `digest` value changes: every other table, module,
+/// and build declaration is preserved structurally. An equal digest yields
+/// `Ok(None)`, so a caller can leave the file byte-identical.
+///
+/// # Errors
+///
+/// Returns RECORD_IO when `siralos.toml` is absent or unreadable,
+/// RECORD_CONFLICT when the document or the target record is not a shape this
+/// writer may edit, and MANIFEST_NOT_UTF8 when the document is not UTF-8.
+pub(crate) fn prepare_module_digest_update(
+    root: &Path,
+    id: &str,
+    digest: &str,
+) -> Result<Option<PreparedModuleRecordUpdate>, ModuleManifestFailure> {
+    let path = root.join(SIRALOS_TOML_FILE_NAME);
+    let text = read_record_text(&path)?.ok_or_else(|| {
+        ModuleManifestFailure::RecordIo(
+            "siralos.toml is required to update a module record".to_owned(),
+        )
+    })?;
+    let mut document: toml::Table = toml::from_str(&text).map_err(|_| {
+        ModuleManifestFailure::RecordConflict(
+            "siralos.toml does not parse".to_owned(),
+        )
+    })?;
+    let modules = match document.remove("modules") {
+        Some(toml::Value::Table(modules)) => modules,
+        None => {
+            return Err(ModuleManifestFailure::RecordConflict(
+                "siralos.toml names no modules".to_owned(),
+            ));
+        }
+        Some(_) => {
+            return Err(ModuleManifestFailure::RecordConflict(
+                "[modules] must be a table".to_owned(),
+            ));
+        }
+    };
+    let Some(entry) = modules.get(id).and_then(toml::Value::as_table) else {
+        return Err(ModuleManifestFailure::RecordConflict(
+            "the module record does not exist".to_owned(),
+        ));
+    };
+    let stored_path =
+        entry.get("path").and_then(toml::Value::as_str).ok_or_else(|| {
+            ModuleManifestFailure::RecordConflict(
+                "module record requires a string path".to_owned(),
+            )
+        })?;
+    let stored_digest = entry
+        .get("digest")
+        .and_then(toml::Value::as_str)
+        .ok_or_else(|| {
+            ModuleManifestFailure::RecordConflict(
+                "module record requires a string digest".to_owned(),
+            )
+        })?;
+    if stored_digest == digest {
+        return Ok(None);
+    }
+    validate_record(id, stored_path, digest)?;
+    let mut modules = modules;
+    let Some(toml::Value::Table(mut entry)) = modules.remove(id) else {
+        return Err(ModuleManifestFailure::RecordConflict(
+            "the module record is not a table".to_owned(),
+        ));
+    };
+    entry.insert("digest".to_owned(), toml::Value::String(digest.to_owned()));
+    modules.insert(id.to_owned(), toml::Value::Table(entry));
+    document.insert("modules".to_owned(), toml::Value::Table(modules));
+    let bytes = toml::to_string(&toml::Value::Table(document))
+        .map_err(|_| {
+            ModuleManifestFailure::RecordIo(
+                "siralos.toml could not be serialized".to_owned(),
+            )
+        })?
+        .into_bytes();
+    if bytes.len() > MAX_SIRALOS_TOML_BYTES {
+        return Err(ModuleManifestFailure::RecordConflict(
+            "serialized module record document exceeds the byte bound"
+                .to_owned(),
+        ));
+    }
+    Ok(Some(PreparedModuleRecordUpdate {
+        bytes,
+        expected_digest: sha256_hex(text.as_bytes()),
+    }))
+}
+
 /// Merge one module record into the workspace `siralos.toml`,
 /// preserving every other section and record (structurally; comments
 /// and original formatting are not preserved by the TOML round-trip).
@@ -2783,3 +2900,6 @@ mod build_declaration_tests {
         assert_eq!(refusal("build = \"nope\"\n"), "BUILD_DECLARATION_INVALID");
     }
 }
+
+#[cfg(test)]
+mod prepared_update_tests;

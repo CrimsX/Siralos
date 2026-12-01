@@ -4,6 +4,7 @@
 //! siralos recovery stage --stage DIR --module ID [--source DIR] [--repository DIR]
 //! siralos recovery verify --stage DIR [--fixture PATH]
 //! siralos recovery build --stage DIR
+//! siralos recovery keep --stage DIR
 //!
 //! The report command reads and validates STAGE/recovery-ledger.jsonl, renders
 //! the pure report, and then either prints it or writes STAGE/report.md and
@@ -30,6 +31,7 @@
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
+use siralos_adapters::recovery::keep::{KeptArtifact, keep};
 use siralos_adapters::recovery::ledger::StageLedger;
 use siralos_adapters::recovery::recipe::{BuiltRecipe, build_staged};
 use siralos_adapters::recovery::stage::{StageRequest, StagedRecovery, stage};
@@ -450,6 +452,147 @@ pub fn run_build(
         )
     })?;
     Ok(report)
+}
+
+/// Maximum bytes of one printed keep summary.
+pub const MAX_KEEP_SUMMARY_BYTES: usize = 512;
+
+/// The path-free presentation of one successful keep.
+///
+/// The summary holds the module identity, the verified artifact digest, and the
+/// two state facts the command reports: whether anything needed replacing and
+/// whether the lock verifies current. It has no path field, so a printed keep
+/// cannot carry a stage or workspace filesystem path.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeepSummary {
+    module_id: String,
+    artifact_digest: String,
+    already_current: bool,
+    lock_current: bool,
+}
+
+impl KeepSummary {
+    /// Project one kept artifact onto its path-free presentation.
+    #[must_use]
+    pub fn from_artifact(artifact: &KeptArtifact) -> Self {
+        Self {
+            module_id: artifact.module_id().to_owned(),
+            artifact_digest: artifact.artifact_digest().to_owned(),
+            already_current: artifact.already_current(),
+            lock_current: artifact.lock_current(),
+        }
+    }
+
+    /// The declared module id.
+    #[must_use]
+    pub fn module_id(&self) -> &str {
+        &self.module_id
+    }
+
+    /// The verified artifact digest.
+    #[must_use]
+    pub fn artifact_digest(&self) -> &str {
+        &self.artifact_digest
+    }
+
+    /// Whether every target already held the verified bytes.
+    #[must_use]
+    pub fn already_current(&self) -> bool {
+        self.already_current
+    }
+
+    /// Whether the workspace lock verifies current.
+    #[must_use]
+    pub fn lock_current(&self) -> bool {
+        self.lock_current
+    }
+}
+
+/// Render the stable keep summary.
+///
+/// Every line carries a validated identifier, a hexadecimal digest, or a fixed
+/// state token. No line carries a filesystem path. A summary that would exceed
+/// the byte bound is replaced by one fixed, path-free line, so the printed
+/// output is always bounded.
+#[must_use]
+pub fn render_keep_report(summary: &KeepSummary) -> String {
+    let mut text = String::new();
+    text.push_str(&format!("module id: {}\n", summary.module_id));
+    text.push_str(&format!("artifact digest: {}\n", summary.artifact_digest));
+    text.push_str(&format!(
+        "lock: {}\n",
+        if summary.lock_current { "current" } else { "stale" }
+    ));
+    text.push_str(&format!(
+        "status: {}\n",
+        if summary.already_current { "already current" } else { "installed" }
+    ));
+    if text.len() > MAX_KEEP_SUMMARY_BYTES {
+        return String::from(
+            "keep summary withheld: exceeds its byte bound\n",
+        );
+    }
+    text
+}
+
+/// Why one CLI keep invocation did not complete.
+///
+/// The two outcomes are deliberately distinct: a refusal installed nothing,
+/// while a summary-stream failure happened after the verified bytes were
+/// installed. A caller must not report the second as a refusal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum KeepFailure {
+    /// The install refused before replacing anything.
+    Refused(RecoveryRefusal),
+    /// Every target was installed, but the summary could not be written.
+    SummaryUnwritten(KeptArtifact),
+}
+
+impl KeepFailure {
+    /// The typed refusal, when the install itself refused.
+    #[must_use]
+    pub fn refusal(&self) -> Option<&RecoveryRefusal> {
+        match self {
+            Self::Refused(refusal) => Some(refusal),
+            Self::SummaryUnwritten(_) => None,
+        }
+    }
+
+    /// The installed artifact, when only the summary stream failed.
+    #[must_use]
+    pub fn installed(&self) -> Option<&KeptArtifact> {
+        match self {
+            Self::Refused(_) => None,
+            Self::SummaryUnwritten(artifact) => Some(artifact),
+        }
+    }
+}
+
+/// Run one `recovery keep` invocation and print its path-free summary.
+///
+/// The install itself lives in the adapter: this function adds only the stable
+/// presentation. An install refusal prints nothing and leaves every target
+/// byte-identical; a summary stream failure is returned as
+/// [`KeepFailure::SummaryUnwritten`] after a completed install and does not
+/// change the installed bytes.
+///
+/// # Errors
+///
+/// Returns [`KeepFailure::Refused`] with the typed keep refusal unchanged, and
+/// [`KeepFailure::SummaryUnwritten`] when the summary cannot be written to the
+/// output stream.
+pub fn run_keep(
+    stage: &Path,
+    workspace: &Path,
+    repository: Option<&Path>,
+    out: &mut dyn Write,
+) -> Result<KeptArtifact, KeepFailure> {
+    let artifact =
+        keep(stage, workspace, repository).map_err(KeepFailure::Refused)?;
+    let summary = KeepSummary::from_artifact(&artifact);
+    out.write_all(render_keep_report(&summary).as_bytes())
+        .map_err(|_| KeepFailure::SummaryUnwritten(artifact.clone()))?;
+    Ok(artifact)
 }
 
 /// Write one verification summary, mapping a stream failure to its code.
@@ -1549,3 +1692,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(workspace.parent().expect("base"));
     }
 }
+
+#[cfg(test)]
+mod keep_tests;

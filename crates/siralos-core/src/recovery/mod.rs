@@ -211,12 +211,13 @@ impl fmt::Display for RecoveryCode {
 ///
 /// A refusal is not a recorded failure: it names why a ledger, a record, a
 /// report request, a stage request, a staged-known-good verification, or an
-/// attempt plan was rejected. The list spans six boundaries: ledger and report
-/// codes, the recovery-level guard tokens the record vocabulary also defines,
-/// the slice-S2 staging and known-good codes, the slice-S3 verification codes,
-/// the slice-S4 build-recipe codes, and the slice-S5 attempt-plan and child
-/// codes. A refusal detail is fixed text and never carries a path, an
-/// environment value, or an operating-system error message.
+/// attempt plan was rejected. The list spans seven boundaries: ledger and
+/// report codes, the recovery-level guard tokens the record vocabulary also
+/// defines, the slice-S2 staging and known-good codes, the slice-S3 verification
+/// codes, the slice-S4 build-recipe codes, the slice-S5 attempt-plan and child
+/// codes, and the slice-S6 keep preconditions and install codes. A refusal
+/// detail is fixed text and never carries a path, an environment value, or an
+/// operating-system error message.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RefusalCode {
     /// The ledger holds no records.
@@ -342,11 +343,28 @@ pub enum RefusalCode {
     AttemptChildFailed,
     /// Recovery would recurse into itself: a child plan spawned by a child.
     NoRecursion,
+    /// The staged ledger does not end in a complete passing attempt, so there
+    /// is no verified artifact to keep.
+    KeepIncomplete,
+    /// The generated report the passing attempt wrote is missing or is not a
+    /// regular file.
+    KeepReportMissing,
+    /// The declared module path is missing, escapes the workspace, is a link or
+    /// junction, or its manifest names no usable component.
+    KeepModulePathInvalid,
+    /// The workspace lock is absent, invalid, or cannot describe a current
+    /// installed module.
+    KeepLockInvalid,
+    /// An install replacement failed and every replaced target was restored.
+    KeepInstallFailed,
+    /// An install replacement failed and restoring a replaced target failed, so
+    /// the previous bytes are not guaranteed.
+    KeepRollbackFailed,
 }
 
 impl RefusalCode {
     /// Every refusal code, in declaration order.
-    pub const ALL: [Self; 55] = [
+    pub const ALL: [Self; 61] = [
         Self::LedgerEmpty,
         Self::LedgerAbsent,
         Self::LedgerUnreadable,
@@ -402,6 +420,12 @@ impl RefusalCode {
         Self::AttemptPlanInvalid,
         Self::AttemptChildFailed,
         Self::NoRecursion,
+        Self::KeepIncomplete,
+        Self::KeepReportMissing,
+        Self::KeepModulePathInvalid,
+        Self::KeepLockInvalid,
+        Self::KeepInstallFailed,
+        Self::KeepRollbackFailed,
     ];
 
     /// The stable machine-readable token of this refusal.
@@ -471,6 +495,12 @@ impl RefusalCode {
             Self::AttemptPlanInvalid => "RECOVERY_ATTEMPT_PLAN_INVALID",
             Self::AttemptChildFailed => "RECOVERY_CHILD_FAILED",
             Self::NoRecursion => "RECOVERY_NO_RECURSION",
+            Self::KeepIncomplete => "RECOVERY_KEEP_INCOMPLETE",
+            Self::KeepReportMissing => "RECOVERY_KEEP_REPORT_MISSING",
+            Self::KeepModulePathInvalid => "RECOVERY_KEEP_MODULE_PATH_INVALID",
+            Self::KeepLockInvalid => "RECOVERY_KEEP_LOCK_INVALID",
+            Self::KeepInstallFailed => "RECOVERY_KEEP_INSTALL_FAILED",
+            Self::KeepRollbackFailed => "RECOVERY_KEEP_ROLLBACK_FAILED",
         }
     }
 }
@@ -570,7 +600,7 @@ mod tests {
 
     #[test]
     fn refusal_codes_are_stable_and_distinct() {
-        assert_eq!(RefusalCode::ALL.len(), 55);
+        assert_eq!(RefusalCode::ALL.len(), 61);
         let tokens: Vec<&str> =
             RefusalCode::ALL.iter().map(|code| code.as_str()).collect();
         let mut sorted = tokens.clone();
@@ -638,6 +668,30 @@ mod tests {
         assert_eq!(
             RefusalCode::VerifyToolCallFailed.as_str(),
             "RECOVERY_VERIFY_TOOL_CALL_FAILED"
+        );
+        assert_eq!(
+            RefusalCode::KeepIncomplete.as_str(),
+            "RECOVERY_KEEP_INCOMPLETE"
+        );
+        assert_eq!(
+            RefusalCode::KeepReportMissing.as_str(),
+            "RECOVERY_KEEP_REPORT_MISSING"
+        );
+        assert_eq!(
+            RefusalCode::KeepModulePathInvalid.as_str(),
+            "RECOVERY_KEEP_MODULE_PATH_INVALID"
+        );
+        assert_eq!(
+            RefusalCode::KeepLockInvalid.as_str(),
+            "RECOVERY_KEEP_LOCK_INVALID"
+        );
+        assert_eq!(
+            RefusalCode::KeepInstallFailed.as_str(),
+            "RECOVERY_KEEP_INSTALL_FAILED"
+        );
+        assert_eq!(
+            RefusalCode::KeepRollbackFailed.as_str(),
+            "RECOVERY_KEEP_ROLLBACK_FAILED"
         );
     }
 

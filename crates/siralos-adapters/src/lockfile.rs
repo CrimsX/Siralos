@@ -2,15 +2,17 @@
 //!
 //! Siralos verifies `siralos.lock` on the composition path and never writes
 //! one there; normal execution must not silently modify the lock (ADR 0036
-//! §12). The explicit Windows `siralos lock` command is the one writer: it
-//! recomputes the current version-4 lock from the scoped composition and the
+//! §12). The explicit Windows `siralos lock` command is the ordinary writer:
+//! it recomputes the current version-4 lock from the scoped composition and the
 //! approved prebuilt outline record, then stages its bytes with
 //! [`crate::atomic::stage_atomic`] and swaps them with
 //! [`crate::atomic::StagedWrite::commit`], which owns the exclusive temporary
 //! file, the regular-file check on the target, the symlink and special-target
-//! refusals, and the cleanup on any failure. Loading re-derives the lock digest
-//! from the parsed identities, so a hand-edited or corrupt lock is typed
-//! invalid rather than trusted.
+//! refusals, and the cleanup on any failure. The recovery keep install has the
+//! narrow second writer, [`rewrite_workspace_lock`], which preserves the Host
+//! block and commits only against the exact observed lock bytes. Loading
+//! re-derives the lock digest from the parsed identities, so a hand-edited or
+//! corrupt lock is typed invalid rather than trusted.
 
 use std::path::Path;
 
@@ -948,6 +950,91 @@ pub fn write_workspace_lock(
         _ => failure("siralos.lock could not be replaced".to_owned()),
     })?;
     Ok(())
+}
+
+/// Rewrite one existing lock after a verified module install.
+///
+/// This is the narrow second writer beside [`write_workspace_lock`]. The
+/// install changes module and build identities only, so the Host composition
+/// block must be preserved exactly (`current.host == observed.host`) and the
+/// declared desktop layout is deliberately not re-read: it is the same
+/// declaration the observed lock already bound and this rewrite does not change
+/// it. Every build identity is re-verified against the workspace bytes before
+/// anything is staged, exactly as the ordinary writer does, and the replacement
+/// is committed only while the target still carries
+/// `observed_bytes_digest`.
+///
+/// # Errors
+///
+/// Returns [`LockFailure`] when either lock does not reproduce its digest, the
+/// Host block changed, the schema is not version 4, a declared build drifted
+/// from the workspace bytes, the observed digest is malformed, the target is
+/// not a regular file, or the replacement cannot be staged or committed.
+pub fn rewrite_workspace_lock(
+    root: &Path,
+    observed: &WorkspaceLock,
+    observed_bytes_digest: &str,
+    current: &WorkspaceLock,
+) -> Result<(), LockFailure> {
+    let observed = validated_workspace_lock(observed)?;
+    let current = validated_workspace_lock(current)?;
+    if current.host != observed.host {
+        return Err(failure(
+            "siralos.lock Host composition changed during the install"
+                .to_owned(),
+        ));
+    }
+    if current.schema_version != LOCK_SCHEMA_VERSION_V4 {
+        return Err(failure(
+            "siralos.lock rewrite must write the current schema version"
+                .to_owned(),
+        ));
+    }
+    if !is_lock_hex64(observed_bytes_digest) {
+        return Err(failure(
+            "the observed lock digest is not 64 lowercase hex characters"
+                .to_owned(),
+        ));
+    }
+    for identity in &current.builds {
+        if let Err(drift) = verify_build_identity(root, identity) {
+            return Err(failure(format!(
+                "build drift: {} {}",
+                drift.code, drift.path
+            )));
+        }
+    }
+    let serialized = serialize_workspace_lock(&current)?;
+    let staged = crate::atomic::stage_atomic(
+        root,
+        lock_file_name(),
+        &format!("{MUTATION_TEMP_PREFIX}siralos-lock"),
+        serialized.as_bytes(),
+        None,
+    )
+    .map_err(|error| match error {
+        crate::atomic::AtomicWriteFailure::TargetIsNotARegularFile { .. } => {
+            failure(
+                "siralos.lock must be a regular file; refusing symlink or special file"
+                    .to_owned(),
+            )
+        }
+        _ => failure("siralos.lock could not be staged".to_owned()),
+    })?;
+    staged.commit_if_digest(observed_bytes_digest).map_err(|error| {
+        match error {
+            crate::atomic::AtomicWriteFailure::TargetIsNotARegularFile {
+                ..
+            } => failure(
+                "siralos.lock must be a regular file; refusing symlink or special file"
+                    .to_owned(),
+            ),
+            crate::atomic::AtomicWriteFailure::TargetChanged { .. } => {
+                failure("siralos.lock changed before replacement".to_owned())
+            }
+            _ => failure("siralos.lock could not be replaced".to_owned()),
+        }
+    })
 }
 
 /// Verify the on-disk lock against a recomputed one.
@@ -2162,3 +2249,6 @@ mod host_lock_tests {
         let _ = std::fs::remove_dir_all(root);
     }
 }
+
+#[cfg(test)]
+mod rewrite_tests;

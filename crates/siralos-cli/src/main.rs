@@ -320,6 +320,49 @@ fn main() -> ExitCode {
                 }
             }
         }
+        Ok(Command::RecoveryKeep(args)) => {
+            // The staged attempt is the authority: keep refuses unless it ended
+            // in a complete pass, re-hashes the built artifact, and installs it
+            // atomically into the workspace declaration's module path. A refusal
+            // prints only its typed code and leaves every target unchanged.
+            let workspace = env::current_dir()
+                .unwrap_or_else(|_| std::path::PathBuf::from("."));
+            let stage_root = siralos_cli::recovery::resolve_stage_argument(
+                &workspace,
+                args.stage(),
+            );
+            let repository =
+                siralos_cli::recovery::find_repository_root(&stage_root);
+            let mut stdout = std::io::stdout();
+            match siralos_cli::recovery::run_keep(
+                &stage_root,
+                &workspace,
+                repository.as_deref(),
+                &mut stdout,
+            ) {
+                Ok(_) => ExitCode::SUCCESS,
+                Err(siralos_cli::recovery::KeepFailure::Refused(refusal)) => {
+                    eprintln!(
+                        "siralos: recovery keep refused: {} ({})",
+                        refusal.code_str(),
+                        siralos_cli::sanitize::sanitize_for_display(
+                            refusal.detail()
+                        )
+                    );
+                    ExitCode::from(1)
+                }
+                Err(siralos_cli::recovery::KeepFailure::SummaryUnwritten(
+                    _,
+                )) => {
+                    // The bytes were installed; only the presentation failed.
+                    // Do not call this a refusal.
+                    eprintln!(
+                        "siralos: recovery keep installed, but the summary could not be written to the output stream"
+                    );
+                    ExitCode::from(1)
+                }
+            }
+        }
         Ok(Command::RecoveryAttempt(args)) => {
             // The parent validates the stage, writes the plan, spawns this
             // executable as the child, and prints one ledger-derived summary
@@ -447,6 +490,7 @@ fn print_usage() -> ExitCode {
          \x20   siralos recovery stage --stage <dir> --module <id> [--source <dir>] [--repository <dir>]\n\
          \x20   siralos recovery verify --stage <dir> [--fixture <path>]\n\
          \x20   siralos recovery build --stage <dir>\n\
+         \x20   siralos recovery keep --stage <dir>\n\
          \x20   siralos recovery attempt --stage <dir>\n\
          \x20   siralos --child --plan <file>\n\
          \n\
@@ -471,10 +515,11 @@ fn print_usage() -> ExitCode {
          \x20   recovery stage\n\
          \x20                   A relative <dir> is resolved against the workspace root; copy the installed module folder named by [modules.<id>].path, copy the --source crate tree its declared build inputs are relative to (required exactly when the module declares a build), and restore the known-good component and module manifest under <dir>, re-render the declaration in the current schema, re-derive a schema version 4 lock, write each side's stage-manifest.json, and print the manifest digests and the declared-input digest; a refusal leaves no stage root\n\
          \x20   recovery build\n\
-         \x20                   Read <dir>/known-good's declared build, verify every declared input against <dir>/source, vendor the locked tree offline, build in an owned empty CARGO_HOME with one /build remap, hash the single release wasm artifact, and refuse BUILD_OUTPUT_DRIFT unless it matches the declared digest; the installed module folder is not read, and a failed build leaves its own directories behind so a retry needs a fresh stage
+         \x20                   Read <dir>/known-good's declared build, verify every declared input against <dir>/source, vendor the locked tree offline, build in an owned empty CARGO_HOME with one /build remap, hash the single release wasm artifact, and refuse BUILD_OUTPUT_DRIFT unless it matches the declared digest; the installed module folder is not read, and a failed build leaves its own directories behind so a retry needs a fresh stage\n\
+         \x20   recovery keep\n\
+         \x20                   Read <dir>'s complete passing ledger, plan, and artifact; re-hash the built artifact, refuse BUILD_OUTPUT_DRIFT on any drift, and install the exact verified component into the module path the workspace declaration names, updating the module manifest, workspace record, and lock atomically; print the module id, artifact digest, and whether the lock now verifies current, and leave every target byte-identical on refusal\n\
          \x20   recovery attempt\n\
-         \x20                   Validate <dir>, compute the next attempt from <dir>/recovery-ledger.jsonl under RECOVERY_NO_NEW_EVIDENCE and RECOVERY_ATTEMPT_LIMIT, write <dir>/attempt-plan.json, launch this executable as --child --plan under the supervisor, and print one bounded line naming each step, its code, and the output digest; a step failure is recorded by the child, never inferred by the parent
-\
+         \x20                   Validate <dir>, compute the next attempt from <dir>/recovery-ledger.jsonl under RECOVERY_NO_NEW_EVIDENCE and RECOVERY_ATTEMPT_LIMIT, write <dir>/attempt-plan.json, launch this executable as --child --plan under the supervisor, and print one bounded line naming each step, its code, and the output digest; a step failure is recorded by the child, never inferred by the parent\n\
          \x20   recovery verify\n\
          \x20                   Load <dir>/known-good, store the fixture source under <dir> at the fixed stage-relative path, mint an attempt-scoped module approval from the staged declaration, activate the known-good artifact through the existing loader, invoke rust_outline once on the stored fixture, and print the module identity plus the fixture and output digests; a refusal prints its typed code, registers no tool, and writes no ledger\n\
          \n\

@@ -65,6 +65,9 @@ pub enum Command {
     /// Run one bounded recovery attempt from a published stage
     /// (`recovery attempt`).
     RecoveryAttempt(RecoveryAttemptArgs),
+    /// Install the exact verified artifact of a complete passing attempt
+    /// (`recovery keep`).
+    RecoveryKeep(RecoveryKeepArgs),
     /// Run one recovery child from a plan (`--child --plan <file>`).
     RecoveryChild(RecoveryChildArgs),
 }
@@ -196,6 +199,32 @@ impl RecoveryAttemptArgs {
     }
 }
 
+/// Arguments of the `recovery keep` invocation.
+///
+/// The command reads one published stage and the current workspace, refuses
+/// unless the stage holds a complete passing attempt, and installs the verified
+/// artifact into the declared module path. It grants no authority of its own
+/// and writes only the module component, its manifest, the workspace record,
+/// and the lock.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecoveryKeepArgs {
+    stage: PathBuf,
+}
+
+impl RecoveryKeepArgs {
+    /// One keep request for a published stage.
+    #[must_use]
+    pub fn new(stage: PathBuf) -> Self {
+        Self { stage }
+    }
+
+    /// The stage root published by `recovery stage`.
+    #[must_use]
+    pub fn stage(&self) -> &Path {
+        &self.stage
+    }
+}
+
 /// Arguments of the hidden child entry (`--child --plan <file>`).
 ///
 /// The plan is the child's whole input; the entry is started by the parent and
@@ -278,6 +307,7 @@ impl HeadlessArgs {
 /// siralos recovery stage --stage <dir> --module <id> [--source <dir>] [--repository <dir>]
 /// siralos recovery verify --stage <dir> [--fixture <path>]
 /// siralos recovery build --stage <dir>
+/// siralos recovery keep --stage <dir>
 /// ```
 ///
 /// `lock` takes no arguments and uses the current working directory as the
@@ -303,6 +333,13 @@ impl HeadlessArgs {
 /// toolchain identity, declared-input digest, output path, and output digest.
 /// The crate source root must be a clean build tree; a failed build leaves its
 /// own directories under the stage, so a retry needs a fresh stage.
+///
+/// `recovery keep` reads the same published stage: it refuses unless the ledger
+/// ends in a complete passing attempt and both generated reports exist, re-hashes
+/// the built artifact against the declared and recorded output digests, and then
+/// installs the exact verified component into the module path the current
+/// workspace declaration names, updating the module manifest, the workspace
+/// record, and the lock atomically. A refusal leaves every target byte-identical.
 ///
 /// `--print` takes the following argument verbatim as its prompt, so a flag
 /// written after a completed prompt is still a flag. Repeating `--print`,
@@ -437,7 +474,7 @@ where
 {
     let missing = || {
         UsageError::new(
-            "`recovery` requires the `attempt`, `build`, `report`, `stage`, or `verify` subcommand",
+            "`recovery` requires the `attempt`, `build`, `keep`, `report`, `stage`, or `verify` subcommand",
         )
     };
     let subcommand = args
@@ -447,6 +484,7 @@ where
     match subcommand.as_str() {
         "attempt" => parse_recovery_attempt(args),
         "build" => parse_recovery_build(args),
+        "keep" => parse_recovery_keep(args),
         "report" => parse_recovery_report(args),
         "stage" => parse_recovery_stage(args),
         "verify" => parse_recovery_verify(args),
@@ -508,6 +546,35 @@ where
         UsageError::new("`recovery attempt` requires `--stage <dir>`")
     })?;
     Ok(Command::RecoveryAttempt(RecoveryAttemptArgs::new(stage)))
+}
+
+fn parse_recovery_keep<I>(
+    args: &mut std::iter::Peekable<I>,
+) -> Result<Command, UsageError>
+where
+    I: Iterator<Item = OsString>,
+{
+    let mut stage: Option<PathBuf> = None;
+    while let Some(raw) = args.next() {
+        let text = raw
+            .to_str()
+            .ok_or_else(|| UsageError::new("argument is not valid UTF-8"))?;
+        match text {
+            "--stage" => {
+                if stage.is_some() {
+                    return Err(UsageError::new(
+                        "`--stage` was given more than once",
+                    ));
+                }
+                stage = Some(PathBuf::from(flag_value(args, text)?));
+            }
+            _ => return Err(UsageError::new("unknown argument")),
+        }
+    }
+    let stage = stage.ok_or_else(|| {
+        UsageError::new("`recovery keep` requires `--stage <dir>`")
+    })?;
+    Ok(Command::RecoveryKeep(RecoveryKeepArgs::new(stage)))
 }
 
 fn parse_recovery_build<I>(
@@ -1259,6 +1326,34 @@ mod tests {
             vec!["recovery", "attempt", "--stage", "s", "--write"],
             vec!["recovery", "attempt", "--stage", "s", "--json"],
             vec!["recovery", "attempt", "--stage", "s", "--plan", "p"],
+        ] {
+            let error = parse_args(args(&input)).expect_err("must fail");
+            assert!(!error.detail().is_empty(), "{input:?}");
+        }
+    }
+
+    #[test]
+    fn recovery_keep_parses_the_stage() {
+        match parse_args(args(&["recovery", "keep", "--stage", "stages/s6"]))
+            .expect("valid")
+        {
+            Command::RecoveryKeep(keep) => {
+                assert_eq!(keep.stage(), std::path::Path::new("stages/s6"));
+            }
+            other => panic!("expected recovery keep, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn recovery_keep_refuses_an_incomplete_or_ambiguous_invocation() {
+        for input in [
+            vec!["recovery", "keep"],
+            vec!["recovery", "keep", "--stage"],
+            vec!["recovery", "keep", "--stage", "s", "--stage", "t"],
+            vec!["recovery", "keep", "--stage", "s", "--module", "m"],
+            vec!["recovery", "keep", "--stage", "s", "--write"],
+            vec!["recovery", "keep", "--stage", "s", "--json"],
+            vec!["recovery", "keep", "--stage", "s", "--plan", "p"],
         ] {
             let error = parse_args(args(&input)).expect_err("must fail");
             assert!(!error.detail().is_empty(), "{input:?}");
