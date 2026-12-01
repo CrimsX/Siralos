@@ -1427,6 +1427,17 @@ new test, and the reachability ratchet refused two new modules missing from the
 report. Both are fixed, and they are named here rather than only the green
 re-run.
 
+**2026-11-30, final-HEAD note (Keep and the installation proof).** The aggregate
+gate could not be re-run after `015b193` and `8486a9d`: the escalated approval
+prompt went unanswered at 120 s, 300 s and 600 s, so `npm run check` never
+started. The suites were run individually at `569a6d3` instead - adapters 722
+passed with the two known `handle_mutation` rows, CLI 656, core 633,
+conformance 28, harness 94 - and clippy with warnings denied, formatting and the
+reachability ratchet are clean. That is not the aggregate gate, and it is
+recorded as a gap rather than a pass. The installation proof also needs a temp
+area with several gigabytes: on a constrained temp it fails mid-release-build
+with `failed to write`, which is an environment limit, not a proof failure.
+
 Direct replay corroborates the runner: the harness binary was invoked once per
 scenario with the runner's own arguments (`run --corpus … --root … --out …
 --scenario <id>`) and every record compared canonically against its pinned
