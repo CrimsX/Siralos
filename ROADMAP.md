@@ -1414,6 +1414,19 @@ platform skips, 1 accepted informational deviation**. The Rust test step reports
 rows. Its first attempt stopped at prettier on the newly added ADR 0044, which is
 why the formatter step is named here rather than assumed.
 
+**2026-11-30, third gate (profiles removed, lock v4, the recovery chain).** The
+gate ran end to end on a clean target at corpus v102: prettier, lint,
+documentation links, documentation truth, project context, identity, public
+hygiene, secret hygiene, Rust architecture, reachability and the supersession and
+retirement guards all pass, and the differential reports **parity held: 297/297
+applicable required scenarios, 4 explicit platform skips, 1 accepted
+informational deviation**. The Rust test step reports **695 passed, 2 failed, 7
+ignored** — the same two `workspace::handle_mutation` rows. Two stops on the way
+were mine, not the code's: public hygiene refused a home-directory example in a
+new test, and the reachability ratchet refused two new modules missing from the
+report. Both are fixed, and they are named here rather than only the green
+re-run.
+
 Direct replay corroborates the runner: the harness binary was invoked once per
 scenario with the runner's own arguments (`run --corpus … --root … --out …
 --scenario <id>`) and every record compared canonically against its pinned
