@@ -1526,9 +1526,15 @@ bb0e9c62…`. A flipped input byte refuses with `BUILD_INPUT_DRIFT` and leaves
    `CANDIDATE_DECLARED_INPUT_MISMATCH` and renders test and launch as
    `unknown`. The generated report is the explorer's third step and the
    acceptance artifact.
-   Still open in this item: Keep and rollback of the exact verified artifact, a
-   detached attempt that lets a conversation continue while the child works
-   (the current parent is foreground), and the interactive preview. Profile
+   `recovery keep` installs the exact verified artifact atomically: it re-hashes
+   the artifact against both the attempt plan and the workspace declaration,
+   stages every replacement before the first commit, commits component, manifest
+   and record with compare-and-swap, rewrites the lock and restores every target
+   byte-identically on any handled failure. A process killed between two commits
+   is not rolled back, because there is no cross-file journal; that limit is
+   disclosed in the code rather than implied by the test. Still open in this
+   item: a detached attempt that lets a conversation continue while the child
+   works (the current parent is foreground) and the interactive preview. Profile
    generations are dropped with the profile feature (ADR 0045).
 6. **Installation recovery and final verification** (Phase 8). Once module
    recovery works, trial a shell or Host update on copied state. Activate
@@ -3254,9 +3260,11 @@ current. No module source or build directory was needed. The driver's
 restored-screen wait timed out while captured output and the provider
 transcript showed a complete turn, a test-driver timing note rather than a
 restore failure. This proves only the first Phase 7 manual restore criterion.
-Staged update builds, repair, Keep, generation rollback, installation recovery,
-OS-enforced controlled build verification, and the Linux live proof remain
-open or deferred as planned. Phase 7 is not complete.
+**Update (2026-11-30).** Staged update builds, the staged preview path, Keep, the
+supervised child attempt and the generated report have since shipped and are
+recorded in item 5 above. Generation rollback is dropped with the profile
+feature (ADR 0045). OS-enforced controlled build verification, the Linux live
+proof and installation recovery (item 6) remain deferred.
 
 **Windows side-by-side staged module preview (2026-11-26).** The known-good
 parent process stayed live across two separate preview launches, and its

@@ -23,8 +23,12 @@ and the number does not change any of it.
   ledger record per completed step outside its build directory, refuses
   identical evidence without spending its budget, and stops after three
   attempts. `recovery report` renders the ledger as Markdown and JSON with no
-  claim that lacks a record. Still open: Keep and rollback, and a detached
-  attempt that lets the conversation continue while the child works.
+  claim that lacks a record. `recovery keep` installs the verified artifact
+  atomically across component, manifest, record and lock, restoring every target
+  byte-identically on any handled failure; a process killed between two commits
+  is not rolled back, because no cross-file journal exists, and the code says so.
+  A detached attempt that lets the conversation continue while the child works
+  remains open.
 
 - **The composition reconstructs identically in two roots** (2026-11-29).
   `npm run proof:outline-composition` stages the built artifact, its measured
