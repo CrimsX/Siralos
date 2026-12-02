@@ -22,6 +22,7 @@ pub mod output;
 pub mod recovery;
 pub mod recovery_attempt;
 pub mod sanitize;
+pub mod self_build;
 pub mod session_worker;
 pub mod tui;
 
@@ -70,6 +71,9 @@ pub enum Command {
     RecoveryKeep(RecoveryKeepArgs),
     /// Run one recovery child from a plan (`--child --plan <file>`).
     RecoveryChild(RecoveryChildArgs),
+    /// Build the host binary into one stage without activating it
+    /// (`self build`).
+    SelfBuild(SelfBuildArgs),
 }
 
 /// Arguments of the `recovery report` invocation.
@@ -242,6 +246,32 @@ impl RecoveryChildArgs {
     }
 }
 
+/// Arguments of the opt-in `self build` invocation.
+///
+/// The command builds the host binary from the current workspace into one
+/// stage, health-checks the candidate, and records what it observed. It never
+/// replaces, renames, or activates the running binary.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SelfBuildArgs {
+    stage: Option<PathBuf>,
+    json: bool,
+}
+
+impl SelfBuildArgs {
+    /// The explicit stage directory, or `None` for the default under the
+    /// trusted state directory.
+    #[must_use]
+    pub fn stage(&self) -> Option<&Path> {
+        self.stage.as_deref()
+    }
+
+    /// Print one bounded JSON record instead of the human summary line.
+    #[must_use]
+    pub fn json(&self) -> bool {
+        self.json
+    }
+}
+
 impl RecoveryArgs {
     /// The stage directory that holds the ledger.
     #[must_use]
@@ -308,6 +338,7 @@ impl HeadlessArgs {
 /// siralos recovery verify --stage <dir> [--fixture <path>]
 /// siralos recovery build --stage <dir>
 /// siralos recovery keep --stage <dir>
+/// siralos self build [--stage <dir>] [--json]
 /// ```
 ///
 /// `lock` takes no arguments and uses the current working directory as the
@@ -376,6 +407,10 @@ where
     if args.peek().and_then(|raw| raw.to_str()) == Some("--child") {
         let _ = args.next();
         return parse_recovery_child(&mut args);
+    }
+    if args.peek().and_then(|raw| raw.to_str()) == Some("self") {
+        let _ = args.next();
+        return parse_self(&mut args);
     }
     if args.peek().and_then(|raw| raw.to_str()) == Some("recovery") {
         let _ = args.next();
@@ -517,6 +552,53 @@ where
         return Err(UsageError::new("`--child` takes only `--plan <file>`"));
     }
     Ok(Command::RecoveryChild(RecoveryChildArgs { plan }))
+}
+
+/// Parse one `self` invocation (`siralos self build [--stage <dir>] [--json]`).
+///
+/// The subcommand is recognized before the flag grammar above, exactly like
+/// `lock` and `recovery`, so the forms cannot be combined by accident.
+fn parse_self<I>(
+    args: &mut std::iter::Peekable<I>,
+) -> Result<Command, UsageError>
+where
+    I: Iterator<Item = OsString>,
+{
+    let missing = || UsageError::new("`self` requires the `build` subcommand");
+    let subcommand = args
+        .next()
+        .and_then(|raw| raw.to_str().map(str::to_owned))
+        .ok_or_else(missing)?;
+    if subcommand != "build" {
+        return Err(missing());
+    }
+    let mut stage: Option<PathBuf> = None;
+    let mut json = false;
+    while let Some(raw) = args.next() {
+        let text = raw
+            .to_str()
+            .ok_or_else(|| UsageError::new("argument is not valid UTF-8"))?;
+        match text {
+            "--stage" => {
+                if stage.is_some() {
+                    return Err(UsageError::new(
+                        "`--stage` was given more than once",
+                    ));
+                }
+                stage = Some(PathBuf::from(flag_value(args, text)?));
+            }
+            "--json" => {
+                if json {
+                    return Err(UsageError::new(
+                        "`--json` was given more than once",
+                    ));
+                }
+                json = true;
+            }
+            _ => return Err(UsageError::new("unknown argument")),
+        }
+    }
+    Ok(Command::SelfBuild(SelfBuildArgs { stage, json }))
 }
 
 fn parse_recovery_attempt<I>(
@@ -905,6 +987,39 @@ mod tests {
             let error = parse_args(args(&input)).expect_err("must fail");
             assert_eq!(error.detail(), "unknown argument");
             assert!(!error.detail().contains("profile-digest"));
+        }
+    }
+
+    #[test]
+    fn self_build_parses_stage_and_json() {
+        match parse_args(args(&["self", "build", "--stage", "out", "--json"]))
+        {
+            Ok(Command::SelfBuild(build)) => {
+                assert_eq!(build.stage(), Some(std::path::Path::new("out")));
+                assert!(build.json());
+            }
+            other => panic!("expected self build, got {other:?}"),
+        }
+        match parse_args(args(&["self", "build"])) {
+            Ok(Command::SelfBuild(build)) => {
+                assert!(build.stage().is_none());
+                assert!(!build.json());
+            }
+            other => panic!("expected self build, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn self_build_refuses_unknown_or_repeated_forms() {
+        for input in [
+            vec!["self"],
+            vec!["self", "run"],
+            vec!["self", "build", "--stage"],
+            vec!["self", "build", "--json", "--json"],
+            vec!["self", "build", "--stage", "a", "--stage", "b"],
+            vec!["self", "build", "extra"],
+        ] {
+            assert!(parse_args(args(&input)).is_err(), "{input:?}");
         }
     }
 
