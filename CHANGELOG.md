@@ -30,6 +30,13 @@ and the number does not change any of it.
   A detached attempt that lets the conversation continue while the child works
   remains open.
 
+- **Scoped Edit preparation** (2026-12-02). A root-`Deny` `PathGrant` with
+  exact-file allows, and a prepared-edit action that requires both the read
+  policy and the grant, holds the target by handle with share-read only, binds
+  path, file identity and before/after digests in a length-prefixed digest, and
+  refuses to execute until the install half ships. Nothing is registered and no
+  CLI path constructs it, so no file can change.
+
 - **The installation update proof** (2026-11-30).
   `npm run proof:installation-update` copies a binary, workspace and isolated
   home into a temp root, health-checks a candidate through the existing verbs

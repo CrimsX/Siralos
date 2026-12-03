@@ -1494,6 +1494,30 @@ locate work and evidence.
    The product Host path grant, exact approval integration, real frontend,
    production cleanup owner approval, real recovery, the release gate, and
    Linux remain unfinished.
+
+   **Scoped Edit preparation (2026-12-02).** The per-path grant and the
+   prepared-edit action now exist and are verified: `PathGrant` is root-`Deny`
+   with exact-file allows sharing the read policy's evaluator, precedence and
+   folding without ever being consulted by it; preparation requires both
+   grants, refuses protected and excluded paths before any open, holds the
+   original no-follow with read and delete rights but share-read only, derives
+   the name, file identity and bounded preimage from that handle, requires the
+   old text to occur exactly once, and binds path, identity, before and after
+   digests, operation and scope in a domain-tagged length-prefixed digest.
+   `recheck` re-derives the leaf through the retained parent, and the hold dies
+   on every refusal and on drop; Windows enforces that exclusivity.
+   None of it is registered or constructible from the CLI, and `execute`
+   refuses with a typed code, so no file can change and no checkpoint is
+   created.
+
+   The install half - stage, checkpoint, quarantine, link, and either the
+   cleanup or the disclosed leftovers - is blocked on the owner decision
+   recorded above: a link adds a name rather than moving it, so without the
+   disposition operation every successful scoped edit would leave a
+   `quarantine-` copy of the preimage and a `staged-` name in the user's
+   directory forever. That is the pending production cleanup approval under
+   ADR 0041's exact two-operation rule.
+
 4. **Reproducible packages and composition** (Phases 3 and 4). Use the Rust
    outline module to prove one controlled build from pinned source, toolchain,
    and dependencies. Compare output digests and reconstruct the composition
