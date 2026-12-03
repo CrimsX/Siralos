@@ -240,39 +240,21 @@ impl ReadPolicy {
         target: &WorkspaceRelativePath,
         fold: bool,
     ) -> PermissionDecision {
-        let target_components = folded_components(&target.components(), fold);
-        let mut best: Option<(usize, PermissionRule)> = None;
-        for rule in &self.rules {
-            let rule_components =
-                folded_components(&rule.path.components(), fold);
-            let matches = match rule.scope {
-                // One exact path: same components, no more, no fewer.
-                ReadRuleScope::File => {
-                    rule_components.len() == target_components.len()
-                }
-                // The folder itself and every descendant.
-                ReadRuleScope::Folder => {
-                    rule_components.len() <= target_components.len()
-                }
-            };
-            if !matches
-                || !rule_components.iter().zip(target_components.iter()).all(
-                    |(rule_component, target_component)| {
-                        rule_component == target_component
-                    },
-                )
-            {
-                continue;
-            }
-            // Most specific wins: the longest matched component prefix. Equal
-            // lengths cannot both cover the same target with different rules
-            // unless one is a case variant of the other, and folding already
-            // made that identical; the first declaration keeps its place.
-            if best.is_none_or(|(length, _)| rule_components.len() > length) {
-                best = Some((rule_components.len(), rule.rule));
-            }
-        }
-        match best.map(|(_, rule)| rule).unwrap_or(self.root) {
+        let best = most_specific_matches(
+            target,
+            fold,
+            self.rules.iter().map(|rule| match rule.scope {
+                ReadRuleScope::File => (&rule.path, MatchScope::Exact),
+                ReadRuleScope::Folder => (&rule.path, MatchScope::Subtree),
+            }),
+        );
+        // Most specific wins: the longest matched component prefix. Equal
+        // lengths cannot both cover the same target with different rules
+        // unless one is a case variant of the other, and folding already
+        // made that identical; the first declaration keeps its place.
+        let rule =
+            best.first().map_or(self.root, |index| self.rules[*index].rule);
+        match rule {
             PermissionRule::Allow => PermissionDecision::Allow,
             PermissionRule::Deny => PermissionDecision::Deny {
                 reason: "Path is denied by the Host read policy.".to_owned(),
@@ -286,6 +268,131 @@ impl ReadPolicy {
             },
         }
     }
+}
+
+/// Host-supplied per-path edit grant.
+///
+/// The root rule is always [`PermissionRule::Deny`]: a target the grant does
+/// not name is not editable, and an empty grant allows nothing. The first
+/// slice's rules are exact-file allows, matched by the same path-component
+/// evaluator, most-specific-wins precedence, and platform case folding as
+/// [`ReadPolicy`].
+///
+/// A grant is an exact-name authorization. Folding identifies a rule that
+/// names the same file under a different spelling, but the grant does not
+/// allow that spelling: a case variant is refused rather than treated as the
+/// reviewed name. Refusing costs a re-grant; allowing would authorize a name
+/// the Host never reviewed.
+///
+/// This is a separate value. [`ReadPolicy`] never consults it, and it never
+/// widens a read decision. Capability policy, the protected-path classifiers,
+/// and containment remain their own gates. This type performs no I/O; every
+/// filesystem effect stays in the adapters.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PathGrant {
+    rules: Vec<PathGrantRule>,
+}
+
+impl PathGrant {
+    /// An empty grant: nothing is editable.
+    #[must_use]
+    pub fn none() -> Self {
+        Self::default()
+    }
+
+    /// Build a grant over exact files.
+    #[must_use]
+    pub fn from_files(
+        files: impl IntoIterator<Item = WorkspaceRelativePath>,
+    ) -> Self {
+        Self {
+            rules: files
+                .into_iter()
+                .map(|path| PathGrantRule {
+                    path,
+                    scope: PathGrantScope::File,
+                })
+                .collect(),
+        }
+    }
+
+    /// The rules in declaration order.
+    #[must_use]
+    pub fn rules(&self) -> &[PathGrantRule] {
+        &self.rules
+    }
+
+    /// Whether the grant carries no rules.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.rules.is_empty()
+    }
+
+    /// The decision for one target.
+    ///
+    /// `fold` follows the platform case policy [`ReadPolicy::decide`] uses
+    /// (Windows and macOS fold, Unix does not). A folded match whose spelling
+    /// differs from the granted rule is still refused: the grant records the
+    /// exact name.
+    #[must_use]
+    pub fn decide(
+        &self,
+        target: &WorkspaceRelativePath,
+        fold: bool,
+    ) -> PermissionDecision {
+        let matches = most_specific_matches(
+            target,
+            fold,
+            self.rules.iter().map(|rule| match rule.scope {
+                PathGrantScope::File => (&rule.path, MatchScope::Exact),
+            }),
+        );
+        if matches.is_empty() {
+            return PermissionDecision::Deny {
+                reason: "Path is not granted for editing.".to_owned(),
+            };
+        }
+        let target_components = target.components();
+        if matches.iter().any(|index| {
+            self.rules[*index].path.components() == target_components
+        }) {
+            return PermissionDecision::Allow;
+        }
+        PermissionDecision::Deny {
+            reason:
+                "Path is a case variant of a granted edit path; the grant \
+                     records the exact spelling."
+                    .to_owned(),
+        }
+    }
+}
+
+/// What one explicit edit grant targets.
+///
+/// The first scoped-edit slice grants exact files only. A folder grant would
+/// be a wider authority, and no code can construct one here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PathGrantScope {
+    /// One exact file: the rule matches only when every component matches.
+    File,
+}
+
+/// One explicit path-scoped edit grant.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PathGrantRule {
+    /// The file the grant covers, relative to the workspace root.
+    pub path: WorkspaceRelativePath,
+    /// What the rule targets (one exact file in this slice).
+    pub scope: PathGrantScope,
+}
+
+/// How far one path rule reaches.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MatchScope {
+    /// The rule's own path, component for component.
+    Exact,
+    /// The rule's own path and every descendant.
+    Subtree,
 }
 
 /// Fold path components under the platform case policy.
@@ -302,11 +409,68 @@ fn folded_components(components: &[&str], fold: bool) -> Vec<String> {
         .collect()
 }
 
+/// Whether one folded rule path covers one folded target path.
+///
+/// Comparison is by PATH COMPONENTS, never by string prefix: a rule for
+/// `notes` never covers `notes2`, and an exact rule never covers anything
+/// beneath its own path.
+fn covers(
+    folded_rule: &[String],
+    folded_target: &[String],
+    scope: MatchScope,
+) -> bool {
+    let reaches = match scope {
+        MatchScope::Exact => folded_rule.len() == folded_target.len(),
+        MatchScope::Subtree => folded_rule.len() <= folded_target.len(),
+    };
+    reaches
+        && folded_rule
+            .iter()
+            .zip(folded_target)
+            .all(|(rule, target)| rule == target)
+}
+
+/// Every rule tied at the most specific match for `target`, in declaration
+/// order.
+///
+/// Matching is by path components under the caller's case policy. The longest
+/// matched rule wins; rules tied at that length are all returned, and a
+/// single-decision caller keeps the first declaration. The grant uses the
+/// whole tie set so a file granted under two spellings still matches its
+/// exact one.
+fn most_specific_matches<'a>(
+    target: &WorkspaceRelativePath,
+    fold: bool,
+    rules: impl Iterator<Item = (&'a WorkspaceRelativePath, MatchScope)>,
+) -> Vec<usize> {
+    let target_components = folded_components(&target.components(), fold);
+    let mut best: Option<usize> = None;
+    let mut indexes = Vec::new();
+    for (index, (rule_path, scope)) in rules.enumerate() {
+        let rule_components = folded_components(&rule_path.components(), fold);
+        if !covers(&rule_components, &target_components, scope) {
+            continue;
+        }
+        match best {
+            Some(length) if rule_components.len() < length => continue,
+            Some(length) if rule_components.len() == length => {
+                indexes.push(index);
+            }
+            _ => {
+                best = Some(rule_components.len());
+                indexes.clear();
+                indexes.push(index);
+            }
+        }
+    }
+    indexes
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
-        PermissionDecision, PermissionPolicy, PermissionRule, PolicyRule,
-        ReadPolicy, ReadRule, ReadRuleScope, evaluate_permission,
+        PathGrant, PermissionDecision, PermissionPolicy, PermissionRule,
+        PolicyRule, ReadPolicy, ReadRule, ReadRuleScope, evaluate_permission,
     };
     use crate::tool::capability::CapabilityId;
     use crate::workspace::path::WorkspaceRelativePath;
@@ -495,6 +659,115 @@ mod tests {
                 reason: "Host read policy requires approval for this path."
                     .to_owned(),
             }
+        );
+    }
+
+    fn file_grant(paths: &[&str]) -> PathGrant {
+        PathGrant::from_files(paths.iter().map(|value| path(value)))
+    }
+
+    fn refuses(reason: &str) -> PermissionDecision {
+        PermissionDecision::Deny { reason: reason.to_owned() }
+    }
+
+    #[test]
+    fn edit_grant_allows_only_its_exact_file() {
+        let grant = file_grant(&["docs/note.txt"]);
+        assert_eq!(
+            grant.decide(&path("docs/note.txt"), true),
+            PermissionDecision::Allow
+        );
+        // The grant decides on its own; folding is not what allows it.
+        assert_eq!(
+            grant.decide(&path("docs/note.txt"), false),
+            PermissionDecision::Allow
+        );
+        // A sibling file, including a name that merely starts the same way.
+        for sibling in ["docs/other.txt", "docs/note.txt2", "docs2/note.txt"] {
+            assert_eq!(
+                grant.decide(&path(sibling), true),
+                refuses("Path is not granted for editing."),
+                "{sibling}"
+            );
+        }
+        // A child of the granted file path is not the granted file.
+        assert_eq!(
+            grant.decide(&path("docs/note.txt/child.txt"), true),
+            refuses("Path is not granted for editing.")
+        );
+    }
+
+    #[test]
+    fn edit_grant_refuses_a_case_variant_even_under_folding() {
+        let grant = file_grant(&["docs/note.txt"]);
+        assert_eq!(
+            grant.decide(&path("DOCS/Note.TXT"), true),
+            refuses(
+                "Path is a case variant of a granted edit path; the grant \
+                 records the exact spelling."
+            )
+        );
+        // Where the platform does not fold, the same spelling is simply not
+        // granted at all.
+        assert_eq!(
+            grant.decide(&path("DOCS/Note.TXT"), false),
+            refuses("Path is not granted for editing.")
+        );
+    }
+
+    #[test]
+    fn an_empty_edit_grant_allows_nothing() {
+        let grant = PathGrant::none();
+        assert!(grant.is_empty());
+        assert!(grant.rules().is_empty());
+        assert_eq!(grant, PathGrant::default());
+        for target in ["docs/note.txt", "note.txt", "a"] {
+            for fold in [true, false] {
+                assert_eq!(
+                    grant.decide(&path(target), fold),
+                    refuses("Path is not granted for editing."),
+                    "{target} fold={fold}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn edit_grant_and_read_policy_stay_separate() {
+        let grant = file_grant(&["docs/note.txt"]);
+        let read = ReadPolicy::new(PermissionRule::Deny, []);
+        assert_eq!(
+            read.decide(&path("docs/note.txt"), true),
+            refuses("Path is denied by the Host read policy.")
+        );
+        assert_eq!(
+            grant.decide(&path("docs/note.txt"), true),
+            PermissionDecision::Allow
+        );
+        // An allow-all read policy widens no edit, and the grant widens no
+        // read: each decision is its own value.
+        assert_eq!(
+            ReadPolicy::allow_all().decide(&path("elsewhere.txt"), true),
+            PermissionDecision::Allow
+        );
+        assert_eq!(
+            grant.decide(&path("elsewhere.txt"), true),
+            refuses("Path is not granted for editing.")
+        );
+    }
+
+    #[test]
+    fn edit_grant_keeps_every_tied_grant_of_the_same_file() {
+        // The same file granted under two spellings: the exact spelling still
+        // matches when the other declaration comes first.
+        let grant = file_grant(&["docs/Note.txt", "docs/note.txt"]);
+        assert_eq!(
+            grant.decide(&path("docs/note.txt"), true),
+            PermissionDecision::Allow
+        );
+        assert_eq!(
+            grant.decide(&path("docs/Note.txt"), true),
+            PermissionDecision::Allow
         );
     }
 }

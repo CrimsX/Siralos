@@ -18,6 +18,10 @@ pub mod workspace_tools;
 
 #[cfg(windows)]
 pub mod rust_outline;
+
+/// Preparation half of the reviewed scoped edit route (not registered).
+#[cfg(windows)]
+pub mod scoped_edit;
 #[cfg(windows)]
 pub use rust_outline::{
     PrebuiltOutline, RUST_OUTLINE_ABI, RUST_OUTLINE_TOOL_NAME,
