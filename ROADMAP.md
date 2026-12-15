@@ -1438,6 +1438,15 @@ recorded as a gap rather than a pass. The installation proof also needs a temp
 area with several gigabytes: on a constrained temp it fails mid-release-build
 with `failed to write`, which is an environment limit, not a proof failure.
 
+**2026-12-14, fourth gate (scoped Edit on Windows).** The gate ran end to end
+at `5e007ad`: documentation links and truth, project context, identity, public
+and secret hygiene, Rust architecture, reachability and both evidence guards all
+pass, and the differential holds parity at **297/297 applicable required
+scenarios, 4 platform skips, 1 accepted informational deviation**. The Rust test
+step reports **763 passed, 2 failed, 8 ignored** - the same two
+`workspace::handle_mutation` rows that fail on this host independently of the
+change, which is also why that step exits 101.
+
 Direct replay corroborates the runner: the harness binary was invoked once per
 scenario with the runner's own arguments (`run --corpus … --root … --out …
 --scenario <id>`) and every record compared canonically against its pinned
