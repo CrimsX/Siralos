@@ -1447,6 +1447,14 @@ step reports **763 passed, 2 failed, 8 ignored** - the same two
 `workspace::handle_mutation` rows that fail on this host independently of the
 change, which is also why that step exits 101.
 
+**2026-12-14, note after the self-build handoff.** At `381bd8f` the Rust
+suites and the sandboxable gates pass - formatting, lint, architecture,
+reachability, identity, project context, secret hygiene and documentation links -
+with the same two known `handle_mutation` rows failing. The aggregate gate could
+not be re-run: the escalated approval prompt timed out. Documentation truth,
+public hygiene and the differential therefore remain verified at `5e007ad`, the
+last HEAD where the full gate ran, and not at the current one.
+
 Direct replay corroborates the runner: the harness binary was invoked once per
 scenario with the runner's own arguments (`run --corpus … --root … --out …
 --scenario <id>`) and every record compared canonically against its pinned
