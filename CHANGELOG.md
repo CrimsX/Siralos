@@ -30,6 +30,13 @@ and the number does not change any of it.
   A detached attempt that lets the conversation continue while the child works
   remains open.
 
+- **Self build and failure handoff** (2026-12-14). `siralos self build`
+  builds the next binary into a staging directory, records the failing step,
+  typed code and a bounded sanitized compiler tail on failure, and leaves the
+  running binary untouched. The next session sees that failure as one bounded
+  context segment, so Siralos can fix the source and rebuild; a successful
+  build clears it and `siralos self failure --clear` dismisses it.
+
 - **Scoped Edit on Windows** (2026-12-14). A scoped session can grant exact
   files for editing; the permissions picker has an Edit column with the hard
   Edit-implies-Read invariant. Every edit is prepared as a one-time approval

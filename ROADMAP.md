@@ -1612,6 +1612,18 @@ proof:installation-update` stages a copied installation - the binary, a
    lines and names which part is the product's protocol and which is the
    harness's decision.
 
+   **Self build and failure handoff (2026-12-14).** `siralos self build` builds
+   the next binary into a stage with its own target directory, records the
+   first failing step, the typed code and a bounded sanitized tail on failure,
+   and leaves the running binary and the workspace byte-unchanged; a successful
+   candidate is hashed and health-checked but never activated. A failed build
+   leaves a durable record under the state directory, and the next session's
+   context carries one bounded segment naming the failure with the sanitized
+   tail, marked as untrusted build output, so Siralos can read the error, edit
+   the source and rebuild; a successful build clears it and
+   `siralos self failure --clear` dismisses it. Activation, rollback and a
+   journal remain open on the owner side.
+
    It does not claim automatic restore. No installation root, current-install
    pointer or journal exists, so a crash-consistent restore remains out of reach
    without new persistence, and the product still starts a fresh conversation
