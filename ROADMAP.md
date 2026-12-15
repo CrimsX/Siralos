@@ -1491,9 +1491,9 @@ locate work and evidence.
    independent package and known-good module recovery evidence forward in
    parallel. The test-only native, checkpoint, and Host proof remains recorded
    below. Product scoped Edit remains unavailable and Phase 2 remains open.
-   The product Host path grant, exact approval integration, real frontend,
-   production cleanup owner approval, real recovery, the release gate, and
-   Linux remain unfinished.
+   The Host path grant, exact approval integration and production cleanup
+   approval are complete; the real frontend, the release gate and Linux remain
+   unfinished.
 
    **Scoped Edit preparation (2026-12-02).** The per-path grant and the
    prepared-edit action now exist and are verified: `PathGrant` is root-`Deny`
@@ -1510,13 +1510,25 @@ locate work and evidence.
    refuses with a typed code, so no file can change and no checkpoint is
    created.
 
-   The install half - stage, checkpoint, quarantine, link, and either the
-   cleanup or the disclosed leftovers - is blocked on the owner decision
-   recorded above: a link adds a name rather than moving it, so without the
-   disposition operation every successful scoped edit would leave a
-   `quarantine-` copy of the preimage and a `staged-` name in the user's
-   directory forever. That is the pending production cleanup approval under
-   ADR 0041's exact two-operation rule.
+   **Install and registration (2026-12-14).** The owner approved the narrow
+   cleanup under ADR 0041, and the route now ships on Windows. `execute` stages
+   beside the target, preflights hard-link support before any checkpoint, writes
+   the checkpoint from the held preimage before displacement, quarantines the
+   original, links the staged bytes into place exclusively, verifies identity
+   and bytes, marks the checkpoint applied, and dispositions only its own two
+   temporary handles so both names vanish; a cleanup failure reports that the
+   edit landed and the names remain rather than claiming failure. The session
+   scope carries an exact-file edit grant, the permissions picker has an Edit
+   column with the hard Edit-implies-Read invariant, the scoped composition
+   registers the edit tool only for a non-empty grant with its checkpoint
+   store, and the guidance and notice say that edits are limited to the granted
+   files and always require approval. The approval path is verified end to end:
+   one resolver request, deny or cancel changes nothing and creates no
+   checkpoint, approve edits exactly the granted file with no temporary names
+   and one applied checkpoint carrying the preimage, and a legacy edit approval
+   can authorize neither the prepared action nor the reverse. Still open: the
+   Linux half, the real frontend, the release gate, and recovery beyond the
+   documented manual procedure.
 
 4. **Reproducible packages and composition** (Phases 3 and 4). Use the Rust
    outline module to prove one controlled build from pinned source, toolchain,

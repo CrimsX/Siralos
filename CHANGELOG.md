@@ -30,6 +30,16 @@ and the number does not change any of it.
   A detached attempt that lets the conversation continue while the child works
   remains open.
 
+- **Scoped Edit on Windows** (2026-12-14). A scoped session can grant exact
+  files for editing; the permissions picker has an Edit column with the hard
+  Edit-implies-Read invariant. Every edit is prepared as a one-time approval
+  binding the file identity and the before and after bytes, writes a checkpoint
+  before displacement, installs by quarantine and exclusive hard link, and
+  removes only its own two temporary names through a disposition operation
+  limited to the handles it created. A cleanup failure reports that the edit
+  landed rather than claiming failure. The route is Windows-only and the Linux
+  half remains open.
+
 - **Scoped Edit preparation** (2026-12-02). A root-`Deny` `PathGrant` with
   exact-file allows, and a prepared-edit action that requires both the read
   policy and the grant, holds the target by handle with share-read only, binds

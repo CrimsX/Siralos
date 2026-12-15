@@ -207,19 +207,26 @@ for the same guarantee: [ADR 0041](docs/adr/0041-adapter-scoped-unsafe-waiver.md
 permits exactly two Windows-only files in `siralos-adapters`.
 `workspace/handle_dir.rs` calls `GetFileInformationByHandleEx`, so a directory
 listing can be enumerated from an already-authorized handle instead of a
-reconstructed pathname. The Windows-test-gated `workspace/handle_mutation.rs`
-calls `NtSetInformationFile` with ordinary `FileRenameInformation` and
-`FileLinkInformation` (replacement disabled) for the tested held-file
-rename-to-quarantine and no-clobber link primitives. The workspace lint stays
-`forbid`, each file is at `deny`, and the architecture check enforces the
-crate, the value, the exact paths, the Windows gate, and a `SAFETY:` note per
-unsafe block. The handle-bound read, listing, and search adapters are the
-Windows production surface for the one-run scoped session started by
+reconstructed pathname. `workspace/handle_mutation.rs` calls
+`NtSetInformationFile` with ordinary `FileRenameInformation` and
+`FileLinkInformation` (replacement disabled) for the held-file
+rename-to-quarantine and no-clobber link primitives, and with ordinary
+`FileDispositionInformation` on exactly the two temporary handles the scoped
+Edit route itself created and still holds, so those names disappear when the
+handles close. No pathname is ever passed to the disposition operation, and it
+never targets a published file, a user file that merely looks temporary, or the
+only recoverable copy of a failed install. The workspace lint stays `forbid`,
+each file is at `deny`, and the architecture check enforces the crate, the
+value, the exact paths, the Windows gate, and a `SAFETY:` note per unsafe
+block. The handle-bound read, listing, and search adapters are the Windows
+production surface for the one-run scoped session started by
 `siralos --permissions` or by `/permissions` inside the interactive TUI;
 ordinary launches keep the name-based read routes and the limits described
-above. The mutation adapter has no production scoped Edit caller yet, so
-product scoped Edit remains unavailable pending Host path-grant,
-exact-approval, checkpoint, and recovery integration.
+above. Scoped Edit shipped on Windows on 2026-12-14: an exact-file grant, a
+prepared approval binding the file identity and the before and after bytes, a
+checkpoint written before displacement, and the disposition above removing only
+its own temporary names. It is reachable only inside a scoped session whose
+grant names the exact file, and not on other platforms.
 
 ## Instructions, knowledge, and security authority (ADR 0017)
 
@@ -305,7 +312,7 @@ Write tools (`workspace.create_file`, `workspace.edit_file`, `workspace.delete_f
 - Providers cannot approve their own actions, set approval defaults, hide diffs, modify policy, or retry a denied request without producing a new proposal that requires a new approval. An ordinary tool whose capability requires approval but that cannot produce a reviewable immutable plan is denied without execution (fail closed); approval is not inferred to apply to future tools.
 - A mutation does not execute when: the policy denies it, the execution posture does not permit the write (`workspace.write` is Ask, never Allow), no reviewer is available, the user rejects, the reviewer times out, the reviewer's input reaches EOF, the reviewer throws, input is invalid, the target changed after preparation, a path is protected or escapes the workspace, a target or parent is a symbolic link, the file is unsupported, the preview is oversized, preconditions cannot be revalidated, the write fails, or post-write verification fails.
 - `workspace.write` is `Ask` in the fixed execution posture (ADR 0045), and the one-time approval gate holds even under an allow rule. There is no `autoApproveEdits` setting and no workspace-write `allow` option in any configuration.
-- Exact SHA-256 hashes are the conflict precondition; the `read` tool (capability `workspace.read`) returns the complete-file hash. Timestamps and file sizes are never conflict preconditions. Preconditions are revalidated immediately before the irreversible commit point, and every commit is identity-bound with an absence-preserving primitive: the target is first displaced to a same-directory quarantine (an atomic displacement of exactly the object at the target), the displaced object is hash-verified against the approved state, and the staged content is then committed with an exclusive hard link that atomically requires the destination to remain absent (fails on `EEXIST`) — a rename is never used for the commit or the rollback, so a target that appears after the quarantine displacement is never overwritten. Rollback restores the quarantined original with the same absence-preserving primitive; if a newer object occupies the target, the operation returns an explicit uncertain/conflict result that preserves both the quarantine and the later target and never reports success. The committed target is verified (type, bytes, hash, expected post-state) before the quarantine is released, and exclusive creation verifies every parent component's identity immediately before the open and proves the created object's identity (handle vs path) before any byte is written, so a parent swapped for a link is detected before any write and cleanup removes only the identity-proven object. A target or parent swapped after approval is therefore a `conflict` or `failed`/`uncertain` recovery, never an overwrite or delete of unapproved content. Where the filesystem cannot provide the absence-preserving primitive (hard links unsupported), the operation fails closed.
+- Exact SHA-256 hashes are the conflict precondition; the `read` tool (capability `workspace.read`) returns the complete-file hash. Timestamps and file sizes are never conflict preconditions. Preconditions are revalidated immediately before the irreversible commit point, and every commit is identity-bound with an absence-preserving primitive: the target is first displaced to a same-directory quarantine (an atomic displacement of exactly the object at the target), the displaced object is hash-verified against the approved state, and the staged content is then committed with an exclusive hard link that atomically requires the destination to remain absent (fails on `EEXIST`) — a rename is never used for the commit or the rollback, so a target that appears after the quarantine displacement is never overwritten. Rollback restores the quarantined original with the same absence-preserving primitive; if a newer object occupies the target, the operation returns an explicit uncertain/conflict result that preserves both the quarantine and the later target and never reports success. The committed target is verified (type, bytes, hash, expected post-state) before the quarantine is released, and exclusive creation verifies every parent component's identity immediately before the open and proves the created object's identity (handle vs path) before any byte is written, so a parent swapped for a link is detected before any write and cleanup removes only the identity-proven object. A target or parent swapped after approval is therefore a `conflict` or `failed`/`uncertain` recovery, never an overwrite or delete of unapproved content. Where the filesystem cannot provide the absence-preserving primitive (hard links unsupported), the operation fails closed. This identity-bound quarantine-and-link discipline is the scoped Edit route; the default `write`/`edit` tools commit through the atomic pathname writer with an advisory digest check, and the pinned `default-tools` records describe that path.
 - Protected paths (`.git/`, `.siralos/`, `.env`, `.env.*`, `*.pem`, `*.key`, and anything outside the workspace) cannot be overridden by approval or provider requests, are applied again immediately before mutation, and are matched case-insensitively on Windows and macOS (treated conservatively as case-insensitive), so `.GIT`, `.Git`, `.ENV` and equivalents cannot address protected paths. Windows junctions and reparse points are rejected through canonical containment.
 - Mutations are serialized in-process; temp files use unpredictable names, stay in the target directory, are hidden from listings, and are cleaned up after success or failure. Cancellation before the commit section prevents mutation; once the irreversible commit point is reached, cancellation cannot interrupt verification and lifecycle finalization. Every replacement and every deletion first moves the target to a same-directory quarantine (an atomic displacement of exactly the object at the target), verifies the displaced object against the expected hash, and only then commits through the exclusive absence-preserving hard link — so a substituted or externally-changed target is detected and restored on every platform, never silently destroyed, and a target that appears after displacement is never overwritten. The quarantine (potentially the only remaining copy of the original) is kept until the new content is verified and the checkpoint lifecycle is durably finalized; rollback conflicts and failures report an explicit uncertain state naming the recoverable quarantine, and the only valid copy is never unlinked before replacement is committed. Undo uses the same quarantine discipline in both directions (undo-delete and undo-create included), so a later user change is never overwritten by a rollback.
 
@@ -554,14 +561,17 @@ document. Its foundation additionally enforces, mechanically:
   (`npm run check:rust`) reject `unsafe` code. `siralos-adapters` restates the
   workspace lint table with `unsafe_code = "deny"`, and exactly two Windows-only
   files may carry `#[allow(unsafe_code)]`: `workspace/handle_dir.rs` for the
-  `GetFileInformationByHandleEx` enumeration call, and the Windows-test-gated
+  `GetFileInformationByHandleEx` enumeration call, and
   `workspace/handle_mutation.rs` for the ordinary `FileRenameInformation` and
-  `FileLinkInformation` rename/link primitives with replacement disabled — see
-  [ADR 0041](docs/adr/0041-adapter-scoped-unsafe-waiver.md). The check enforces
-  the crate, the value, the exact paths, the Windows gate, a `SAFETY:` note per
-  unsafe block, and that no other crate weakens the workspace posture. The
-  product scoped Edit route remains unavailable pending Host path-grant,
-  exact-approval, checkpoint, and recovery integration. Any further exception
+  `FileLinkInformation` rename/link primitives with replacement disabled, plus
+  `FileDispositionInformation` on the two temporary handles the scoped Edit
+  route created and holds — see
+  [ADR 0041](docs/adr/0041-adapter-scoped-unsafe-waiver.md) and its 2026-12-14
+  amendment. The check enforces the crate, the value, the exact paths, the
+  Windows gate, a `SAFETY:` note per unsafe block, and that no other crate
+  weakens the workspace posture. Scoped Edit uses these primitives only inside
+  a scoped session that grants the exact file; the route is Windows-only and
+  unverified on other platforms. Any further exception
   requires an evidenced requirement and the isolation/
   documentation/testing/benchmarking protocol in
   `docs/development/RUST_STYLE.md`.
