@@ -37,6 +37,14 @@ and the number does not change any of it.
   context segment, so Siralos can fix the source and rebuild; a successful
   build clears it and `siralos self failure --clear` dismisses it.
 
+- **Self activate and rollback** (2026-12-14). `siralos self activate` swaps
+  a health-checked candidate into the installed path by rename-aside and
+  rename-in, never rename-over, keeping the previous image as the rollback
+  copy and restoring it if the installed binary fails its health check.
+  `siralos self rollback` restores that image and health-checks the result. A
+  per-installation record tracks the swap; nothing is deleted, and a crash
+  between the two renames is disclosed rather than claimed recovered.
+
 - **Scoped Edit on Windows** (2026-12-14). A scoped session can grant exact
   files for editing; the permissions picker has an Edit column with the hard
   Edit-implies-Read invariant. Every edit is prepared as a one-time approval

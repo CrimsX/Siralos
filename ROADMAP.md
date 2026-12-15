@@ -1640,8 +1640,28 @@ proof:installation-update` stages a copied installation - the binary, a
    context carries one bounded segment naming the failure with the sanitized
    tail, marked as untrusted build output, so Siralos can read the error, edit
    the source and rebuild; a successful build clears it and
-   `siralos self failure --clear` dismisses it. Activation, rollback and a
-   journal remain open on the owner side.
+   `siralos self failure --clear` dismisses it.
+
+   **Activation and rollback (2026-12-14).** With the hold lifted,
+   `siralos self activate` and `siralos self rollback` ship on Windows.
+   Measured on this host: rename-over of a running image is refused, deleting
+   the image moved aside is refused until it exits, and moving it back by
+   rename works. Activation therefore stages the candidate beside the
+   installation, moves the running image aside to a run-tied rollback name, and
+   moves the candidate into the absent path - never over. Before any rename the
+   candidate receipt, re-hash and health check run; after it the installed path
+   is health-checked even when the digest disagrees, and a failure restores the
+   previous image and verifies it before saying so. `self rollback` verifies the
+   recorded rollback image, restores it by the same move discipline and
+   health-checks the result. A per-installation record keyed by the canonical
+   installation path is written before the first rename and updated at every
+   step, and every update is checked.
+
+   No cleanup is performed, so older rollback and failed images remain under
+   run-tied names. A process killed between the two renames is not automatically
+   recovered - the record shows `pending` - and that window is disclosed in
+   `docs/development/SELF_UPDATE.md`. A journal that would recover it remains
+   the open owner decision.
 
    It does not claim automatic restore. No installation root, current-install
    pointer or journal exists, so a crash-consistent restore remains out of reach
