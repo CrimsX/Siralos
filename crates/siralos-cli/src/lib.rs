@@ -22,6 +22,7 @@ pub mod output;
 pub mod recovery;
 pub mod recovery_attempt;
 pub mod sanitize;
+pub mod self_activate;
 pub mod self_build;
 pub mod session_worker;
 pub mod tui;
@@ -77,6 +78,12 @@ pub enum Command {
     /// Show or clear the durable last self-build failure record
     /// (`self failure [--clear]`).
     SelfFailure(SelfFailureArgs),
+    /// Activate a successful self-built candidate over an installed executable
+    /// (`self activate`).
+    SelfActivate(SelfActivateArgs),
+    /// Restore the recorded rollback image over an installed executable
+    /// (`self rollback`).
+    SelfRollback(SelfRollbackArgs),
 }
 
 /// Arguments of the `recovery report` invocation.
@@ -253,7 +260,8 @@ impl RecoveryChildArgs {
 ///
 /// The command builds the host binary from the current workspace into one
 /// stage, health-checks the candidate, and records what it observed. It never
-/// replaces, renames, or activates the running binary.
+/// replaces, renames, or activates the running binary; `self activate` and
+/// `self rollback` are separate commands.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SelfBuildArgs {
     stage: Option<PathBuf>,
@@ -286,6 +294,50 @@ impl SelfFailureArgs {
     #[must_use]
     pub fn clear(&self) -> bool {
         self.clear
+    }
+}
+
+/// Arguments of the opt-in `self activate` invocation.
+///
+/// The command activates a successful self-built candidate over the running
+/// executable, or over the executable named by `--installation`. It never
+/// renames over a file: the old image is moved aside to a run-tied rollback
+/// name and the staged candidate is renamed into the absent path.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SelfActivateArgs {
+    stage: Option<PathBuf>,
+    installation: Option<PathBuf>,
+}
+
+impl SelfActivateArgs {
+    /// The explicit build stage, or `None` for the latest successful stage
+    /// under the trusted state directory.
+    #[must_use]
+    pub fn stage(&self) -> Option<&Path> {
+        self.stage.as_deref()
+    }
+
+    /// Another installed executable, or `None` for the running executable.
+    #[must_use]
+    pub fn installation(&self) -> Option<&Path> {
+        self.installation.as_deref()
+    }
+}
+
+/// Arguments of the opt-in `self rollback` invocation.
+///
+/// The command restores the recorded rollback image over the running
+/// executable, or over the executable named by `--installation`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SelfRollbackArgs {
+    installation: Option<PathBuf>,
+}
+
+impl SelfRollbackArgs {
+    /// Another installed executable, or `None` for the running executable.
+    #[must_use]
+    pub fn installation(&self) -> Option<&Path> {
+        self.installation.as_deref()
     }
 }
 
@@ -357,6 +409,8 @@ impl HeadlessArgs {
 /// siralos recovery keep --stage <dir>
 /// siralos self build [--stage <dir>] [--json]
 /// siralos self failure [--clear]
+/// siralos self activate [--stage <dir>] [--installation <path>]
+/// siralos self rollback [--installation <path>]
 /// ```
 ///
 /// `lock` takes no arguments and uses the current working directory as the
@@ -572,8 +626,10 @@ where
     Ok(Command::RecoveryChild(RecoveryChildArgs { plan }))
 }
 
-/// Parse one `self` invocation (`siralos self build [--stage <dir>] [--json]`
-/// or `siralos self failure [--clear]`).
+/// Parse one `self` invocation (`siralos self build [--stage <dir>] [--json]`,
+/// `siralos self failure [--clear]`, `siralos self activate [--stage <dir>]
+/// [--installation <path>]`, or `siralos self rollback [--installation
+/// <path>]`).
 ///
 /// The subcommand is recognized before the flag grammar above, exactly like
 /// `lock` and `recovery`, so the forms cannot be combined by accident.
@@ -584,17 +640,84 @@ where
     I: Iterator<Item = OsString>,
 {
     let missing = || {
-        UsageError::new("`self` requires the `build` or `failure` subcommand")
+        UsageError::new(
+            "`self` requires the `activate`, `build`, `failure`, or `rollback` subcommand",
+        )
     };
     let subcommand = args
         .next()
         .and_then(|raw| raw.to_str().map(str::to_owned))
         .ok_or_else(missing)?;
     match subcommand.as_str() {
+        "activate" => parse_self_activate(args),
         "build" => parse_self_build(args),
         "failure" => parse_self_failure(args),
+        "rollback" => parse_self_rollback(args),
         _ => Err(missing()),
     }
+}
+
+/// Parse `siralos self activate [--stage <dir>] [--installation <path>]`.
+fn parse_self_activate<I>(
+    args: &mut std::iter::Peekable<I>,
+) -> Result<Command, UsageError>
+where
+    I: Iterator<Item = OsString>,
+{
+    let mut stage: Option<PathBuf> = None;
+    let mut installation: Option<PathBuf> = None;
+    while let Some(raw) = args.next() {
+        let text = raw
+            .to_str()
+            .ok_or_else(|| UsageError::new("argument is not valid UTF-8"))?;
+        match text {
+            "--stage" => {
+                if stage.is_some() {
+                    return Err(UsageError::new(
+                        "`--stage` was given more than once",
+                    ));
+                }
+                stage = Some(PathBuf::from(flag_value(args, text)?));
+            }
+            "--installation" => {
+                if installation.is_some() {
+                    return Err(UsageError::new(
+                        "`--installation` was given more than once",
+                    ));
+                }
+                installation = Some(PathBuf::from(flag_value(args, text)?));
+            }
+            _ => return Err(UsageError::new("unknown argument")),
+        }
+    }
+    Ok(Command::SelfActivate(SelfActivateArgs { stage, installation }))
+}
+
+/// Parse `siralos self rollback [--installation <path>]`.
+fn parse_self_rollback<I>(
+    args: &mut std::iter::Peekable<I>,
+) -> Result<Command, UsageError>
+where
+    I: Iterator<Item = OsString>,
+{
+    let mut installation: Option<PathBuf> = None;
+    while let Some(raw) = args.next() {
+        let text = raw
+            .to_str()
+            .ok_or_else(|| UsageError::new("argument is not valid UTF-8"))?;
+        match text {
+            "--installation" => {
+                if installation.is_some() {
+                    return Err(UsageError::new(
+                        "`--installation` was given more than once",
+                    ));
+                }
+                installation = Some(PathBuf::from(flag_value(args, text)?));
+            }
+            _ => return Err(UsageError::new("unknown argument")),
+        }
+    }
+    Ok(Command::SelfRollback(SelfRollbackArgs { installation }))
 }
 
 /// Parse `siralos self build [--stage <dir>] [--json]`.
@@ -1100,6 +1223,94 @@ mod tests {
             vec!["self", "failure", "--clear", "--clear"],
             vec!["self", "failure", "--stage", "out"],
             vec!["self", "failure", "extra"],
+        ] {
+            assert!(parse_args(args(&input)).is_err(), "{input:?}");
+        }
+    }
+
+    #[test]
+    fn self_activate_parses_stage_and_installation_as_distinct_flags() {
+        match parse_args(args(&[
+            "self",
+            "activate",
+            "--stage",
+            "out",
+            "--installation",
+            "bin/siralos",
+        ])) {
+            Ok(Command::SelfActivate(activate)) => {
+                assert_eq!(
+                    activate.stage(),
+                    Some(std::path::Path::new("out"))
+                );
+                assert_eq!(
+                    activate.installation(),
+                    Some(std::path::Path::new("bin/siralos"))
+                );
+            }
+            other => panic!("expected self activate, got {other:?}"),
+        }
+        match parse_args(args(&["self", "activate"])) {
+            Ok(Command::SelfActivate(activate)) => {
+                assert!(activate.stage().is_none());
+                assert!(activate.installation().is_none());
+            }
+            other => panic!("expected self activate, got {other:?}"),
+        }
+        for input in [
+            vec!["self", "activate", "--stage"],
+            vec!["self", "activate", "--installation"],
+            vec!["self", "activate", "--json"],
+            vec!["self", "activate", "--stage", "a", "--stage", "b"],
+            vec![
+                "self",
+                "activate",
+                "--installation",
+                "a",
+                "--installation",
+                "b",
+            ],
+            vec!["self", "activate", "extra"],
+        ] {
+            assert!(parse_args(args(&input)).is_err(), "{input:?}");
+        }
+    }
+
+    #[test]
+    fn self_rollback_parses_installation_only_and_refuses_stage() {
+        match parse_args(args(&[
+            "self",
+            "rollback",
+            "--installation",
+            "bin/siralos",
+        ])) {
+            Ok(Command::SelfRollback(rollback)) => {
+                assert_eq!(
+                    rollback.installation(),
+                    Some(std::path::Path::new("bin/siralos"))
+                );
+            }
+            other => panic!("expected self rollback, got {other:?}"),
+        }
+        match parse_args(args(&["self", "rollback"])) {
+            Ok(Command::SelfRollback(rollback)) => {
+                assert!(rollback.installation().is_none());
+            }
+            other => panic!("expected self rollback, got {other:?}"),
+        }
+        for input in [
+            vec!["self", "rollback", "--stage", "out"],
+            vec!["self", "rollback", "--installation"],
+            vec!["self", "rollback", "--json"],
+            vec![
+                "self",
+                "rollback",
+                "--installation",
+                "a",
+                "--installation",
+                "b",
+            ],
+            vec!["self", "rollback", "extra"],
         ] {
             assert!(parse_args(args(&input)).is_err(), "{input:?}");
         }

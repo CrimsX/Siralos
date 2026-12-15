@@ -444,7 +444,7 @@ fn main() -> ExitCode {
         Ok(Command::SelfBuild(args)) => {
             // Builds the host binary into one stage under the trusted state
             // directory and records the candidate; it never installs, renames,
-            // or activates the running binary (activation is a later slice).
+            // or activates the running binary (activation is `self activate`).
             let workspace = env::current_dir()
                 .unwrap_or_else(|_| std::path::PathBuf::from("."));
             let repository =
@@ -482,6 +482,60 @@ fn main() -> ExitCode {
                     );
                     ExitCode::from(1)
                 }
+            }
+        }
+        Ok(Command::SelfActivate(args)) => {
+            // Activates a successful self-built candidate over the installed
+            // executable. The adapter owns the health checks, staging,
+            // rename-aside swap, restore, and bounded installation record.
+            let state_dir = siralos_adapters::paths::state_dir().ok();
+            let installation = args
+                .installation()
+                .map(std::path::Path::to_path_buf)
+                .or_else(|| env::current_exe().ok());
+            let (Some(state_dir), Some(installation)) =
+                (state_dir, installation)
+            else {
+                eprintln!(
+                    "siralos: self activate unavailable: the installation or trusted state directory could not be resolved"
+                );
+                return ExitCode::from(1);
+            };
+            let mut stdout = std::io::stdout();
+            match siralos_cli::self_activate::run_activate(
+                &args,
+                &state_dir,
+                &installation,
+                &mut stdout,
+            ) {
+                Ok(_) => ExitCode::SUCCESS,
+                Err(_) => ExitCode::from(1),
+            }
+        }
+        Ok(Command::SelfRollback(args)) => {
+            // Restores the recorded rollback image over the installed
+            // executable, or over the executable named by --installation.
+            let state_dir = siralos_adapters::paths::state_dir().ok();
+            let installation = args
+                .installation()
+                .map(std::path::Path::to_path_buf)
+                .or_else(|| env::current_exe().ok());
+            let (Some(state_dir), Some(installation)) =
+                (state_dir, installation)
+            else {
+                eprintln!(
+                    "siralos: self rollback unavailable: the installation or trusted state directory could not be resolved"
+                );
+                return ExitCode::from(1);
+            };
+            let mut stdout = std::io::stdout();
+            match siralos_cli::self_activate::run_rollback(
+                &state_dir,
+                &installation,
+                &mut stdout,
+            ) {
+                Ok(_) => ExitCode::SUCCESS,
+                Err(_) => ExitCode::from(1),
             }
         }
         Ok(Command::Version) => print_version(),
@@ -537,6 +591,8 @@ fn print_usage() -> ExitCode {
          \x20   siralos recovery attempt --stage <dir>\n\
          \x20   siralos self build [--stage <dir>] [--json]\n\
          \x20   siralos self failure [--clear]\n\
+         \x20   siralos self activate [--stage <dir>] [--installation <path>]\n\
+         \x20   siralos self rollback [--installation <path>]\n\
          \x20   siralos --child --plan <file>\n\
          \n\
          OPTIONS:\n\
@@ -569,6 +625,10 @@ fn print_usage() -> ExitCode {
          \x20                   Build the host siralos binary into a stage under the trusted state directory (default .siralos/self/<run-id>/) or under --stage, with a cleared RUSTFLAGS, no inherited CARGO_TARGET_DIR, the pinned toolchain checked, and the locked offline recipe; the workspace stays read-only, a failed build keeps the last 16 KiB of stderr in <stage>/build.log and its typed code in <stage>/self-build.json, and a successful candidate is health-checked but never installed, renamed, or activated; --json prints one bounded JSON record instead of the human line\n\
          \x20   self failure\n\
          \x20                   Print the durable last self-build failure record path-free (step, code, fixed detail, artifact version, sanitized compiler tail) or report that none exists; --clear removes it idempotently so a later session injects no failure context, and a successful self build also clears it\n\
+         \x20   self activate\n\
+         \x20                   Activate a successful self-build candidate (--stage <dir>; default: the latest successful stage under the trusted state directory) over the installed executable (--installation <path>; default: the running executable): re-hash the candidate against its receipt, health-check it (version, help, and one headless turn) before any rename, stage it beside the installation, write the bounded installation record under the state directory, rename the installed image aside to a run-tied rollback name, rename the candidate into the absent path, and health-check the installed path; a failed installed health check restores the displaced image and reports that the previous installation is back; rename-over and deletion of the running image are never used, and a process killed between the two renames is not automatically recovered\n\
+         \x20   self rollback\n\
+         \x20                   Restore the recorded rollback image over the installed executable (--installation <path>; default: the running executable): rename the current image aside to a failed name kept for inspection, restore the rollback image, and health-check it; refuse with a typed code when no rollback image exists; the running image is never deleted and a failed rollback health check restores the current installation when one existed\n\
          \x20   recovery verify\n\
          \x20                   Load <dir>/known-good, store the fixture source under <dir> at the fixed stage-relative path, mint an attempt-scoped module approval from the staged declaration, activate the known-good artifact through the existing loader, invoke rust_outline once on the stored fixture, and print the module identity plus the fixture and output digests; a refusal prints its typed code, registers no tool, and writes no ledger\n\
          \n\

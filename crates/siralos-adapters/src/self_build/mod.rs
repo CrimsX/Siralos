@@ -3,8 +3,9 @@
 //! `siralos self build [--stage DIR] [--json]` builds the host binary from
 //! the current workspace into one stage, keeps the workspace read-only,
 //! health-checks the candidate, and records what it observed. It never
-//! installs, renames, or activates the running binary: activation is a later
-//! slice, and this module deliberately has no code path for it.
+//! installs, renames, or activates the running binary: activation lives in
+//! [crate::self_activate], and this module deliberately has no code path for
+//! it.
 //!
 //! One run is strictly ordered:
 //!
@@ -795,7 +796,7 @@ fn same_component(left: &str, right: &str) -> bool {
 }
 
 /// The one release binary a stage build produces.
-fn candidate_path(stage_root: &Path) -> PathBuf {
+pub(crate) fn candidate_path(stage_root: &Path) -> PathBuf {
     stage_root
         .join(BUILD_DIR_NAME)
         .join("release")

@@ -470,6 +470,7 @@ route's. This spends the real provider budget, so it is never part of
 | [docs/adr/](docs/adr/)                                                     | the decision history                                  |
 | [docs/requirements/REQUIREMENTS.md](docs/requirements/REQUIREMENTS.md)     | normative requirement registers                       |
 | [docs/development/RUST_STYLE.md](docs/development/RUST_STYLE.md)           | the authoritative Rust style guide                    |
+| [docs/development/SELF_UPDATE.md](docs/development/SELF_UPDATE.md)         | self build activation, rollback, and swap discipline  |
 | [docs/archive/](docs/archive/)                                             | historical records, never guidance                    |
 
 For development work or a new coding-agent session, read [AGENTS.md](AGENTS.md)

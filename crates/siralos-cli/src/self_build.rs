@@ -2,8 +2,8 @@
 //!
 //! The command builds the host binary into one stage, health-checks the
 //! candidate, and prints exactly one bounded, path-free line. It never
-//! replaces, renames, or activates the running binary; activation is a later
-//! slice and no code path here touches it.
+//! replaces, renames, or activates the running binary; activation lives in
+//! `siralos self activate` and no code path here touches it.
 
 use std::io::Write;
 use std::path::Path;
