@@ -74,6 +74,9 @@ pub enum Command {
     /// Build the host binary into one stage without activating it
     /// (`self build`).
     SelfBuild(SelfBuildArgs),
+    /// Show or clear the durable last self-build failure record
+    /// (`self failure [--clear]`).
+    SelfFailure(SelfFailureArgs),
 }
 
 /// Arguments of the `recovery report` invocation.
@@ -272,6 +275,20 @@ impl SelfBuildArgs {
     }
 }
 
+/// Arguments of the `self failure` invocation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SelfFailureArgs {
+    clear: bool,
+}
+
+impl SelfFailureArgs {
+    /// Remove the last self-build failure record instead of printing it.
+    #[must_use]
+    pub fn clear(&self) -> bool {
+        self.clear
+    }
+}
+
 impl RecoveryArgs {
     /// The stage directory that holds the ledger.
     #[must_use]
@@ -339,6 +356,7 @@ impl HeadlessArgs {
 /// siralos recovery build --stage <dir>
 /// siralos recovery keep --stage <dir>
 /// siralos self build [--stage <dir>] [--json]
+/// siralos self failure [--clear]
 /// ```
 ///
 /// `lock` takes no arguments and uses the current working directory as the
@@ -554,7 +572,8 @@ where
     Ok(Command::RecoveryChild(RecoveryChildArgs { plan }))
 }
 
-/// Parse one `self` invocation (`siralos self build [--stage <dir>] [--json]`).
+/// Parse one `self` invocation (`siralos self build [--stage <dir>] [--json]`
+/// or `siralos self failure [--clear]`).
 ///
 /// The subcommand is recognized before the flag grammar above, exactly like
 /// `lock` and `recovery`, so the forms cannot be combined by accident.
@@ -564,14 +583,27 @@ fn parse_self<I>(
 where
     I: Iterator<Item = OsString>,
 {
-    let missing = || UsageError::new("`self` requires the `build` subcommand");
+    let missing = || {
+        UsageError::new("`self` requires the `build` or `failure` subcommand")
+    };
     let subcommand = args
         .next()
         .and_then(|raw| raw.to_str().map(str::to_owned))
         .ok_or_else(missing)?;
-    if subcommand != "build" {
-        return Err(missing());
+    match subcommand.as_str() {
+        "build" => parse_self_build(args),
+        "failure" => parse_self_failure(args),
+        _ => Err(missing()),
     }
+}
+
+/// Parse `siralos self build [--stage <dir>] [--json]`.
+fn parse_self_build<I>(
+    args: &mut std::iter::Peekable<I>,
+) -> Result<Command, UsageError>
+where
+    I: Iterator<Item = OsString>,
+{
     let mut stage: Option<PathBuf> = None;
     let mut json = false;
     while let Some(raw) = args.next() {
@@ -599,6 +631,33 @@ where
         }
     }
     Ok(Command::SelfBuild(SelfBuildArgs { stage, json }))
+}
+
+/// Parse `siralos self failure [--clear]`.
+fn parse_self_failure<I>(
+    args: &mut std::iter::Peekable<I>,
+) -> Result<Command, UsageError>
+where
+    I: Iterator<Item = OsString>,
+{
+    let mut clear = false;
+    for raw in args.by_ref() {
+        let text = raw
+            .to_str()
+            .ok_or_else(|| UsageError::new("argument is not valid UTF-8"))?;
+        match text {
+            "--clear" => {
+                if clear {
+                    return Err(UsageError::new(
+                        "`--clear` was given more than once",
+                    ));
+                }
+                clear = true;
+            }
+            _ => return Err(UsageError::new("unknown argument")),
+        }
+    }
+    Ok(Command::SelfFailure(SelfFailureArgs { clear }))
 }
 
 fn parse_recovery_attempt<I>(
@@ -1018,6 +1077,29 @@ mod tests {
             vec!["self", "build", "--json", "--json"],
             vec!["self", "build", "--stage", "a", "--stage", "b"],
             vec!["self", "build", "extra"],
+        ] {
+            assert!(parse_args(args(&input)).is_err(), "{input:?}");
+        }
+    }
+
+    #[test]
+    fn self_failure_parses_and_refuses_unknown_or_repeated_forms() {
+        match parse_args(args(&["self", "failure"])) {
+            Ok(Command::SelfFailure(failure)) => {
+                assert!(!failure.clear());
+            }
+            other => panic!("expected self failure, got {other:?}"),
+        }
+        match parse_args(args(&["self", "failure", "--clear"])) {
+            Ok(Command::SelfFailure(failure)) => {
+                assert!(failure.clear());
+            }
+            other => panic!("expected self failure --clear, got {other:?}"),
+        }
+        for input in [
+            vec!["self", "failure", "--clear", "--clear"],
+            vec!["self", "failure", "--stage", "out"],
+            vec!["self", "failure", "extra"],
         ] {
             assert!(parse_args(args(&input)).is_err(), "{input:?}");
         }

@@ -25,11 +25,14 @@
 //! 6. `self-build.json` and one ledger-style record are written under the
 //!    stage.
 //!
-//! Every write goes under the stage. The workspace is read only, and nothing
-//! outside the stage is replaced, renamed, or activated. A failure records the
-//! first failing step, a typed code, and a fixed path-free detail: the reason
-//! is the last 16 KiB of the failed step's stderr kept in `build.log`, while
-//! the JSON receipt and the printed line carry no host path.
+//! Every build-artifact write goes under the stage. The one durable record
+//! outside the stage is the bounded, sanitized last-failure record at
+//! `<state>/self/last-failure.json`, rewritten on a failure and cleared on a
+//! success. The workspace is read only, and nothing outside the stage and that
+//! record is replaced, renamed, or activated. A failure records the first
+//! failing step, a typed code, and a fixed path-free detail: the reason is the
+//! last 16 KiB of the failed step's stderr kept in `build.log`, while the JSON
+//! receipt and the printed line carry no host path.
 //!
 //! The external effects are behind [BuildSeam] so the failure and success
 //! paths are exercised hermetically; [HostSeam] is the production seam.
@@ -43,6 +46,7 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use serde_json::{Value, json};
 use siralos_core::identity::sha256_hex;
 
+use crate::self_failure::{self, SelfBuildFailureRecord};
 use crate::workspace::fs::{
     BoundedFileRead, is_link_or_reparse, read_complete_file_bounded,
 };
@@ -424,9 +428,11 @@ struct Candidate {
 
 /// Run one self build under one seam.
 ///
-/// The stage guard runs before any child process. A stage refusal creates
-/// nothing and starts nothing. Once a stage exists, the first failing step and
+/// The stage guard runs before any child process. A stage refusal creates no
+/// stage and starts nothing. Once a stage exists, the first failing step and
 /// its typed code are recorded under the stage before the failure is returned.
+/// Every failure with a trusted state directory also rewrites the durable
+/// last-failure record there; a success clears it.
 ///
 /// # Errors
 ///
@@ -446,14 +452,16 @@ pub fn run(
     let stage_root = match prepare_stage(request, &run_id) {
         Ok(stage_root) => stage_root,
         Err(detail) => {
-            return Err(SelfBuildFailure::new(
+            let failure = SelfBuildFailure::new(
                 &run_id,
                 STEP_STAGE,
                 SELF_BUILD_STAGE_INVALID,
                 detail,
                 Vec::new(),
                 None,
-            ));
+            );
+            persist_last_failure(request.state_dir, &failure, None, None);
+            return Err(failure);
         }
     };
     steps.push(StepRecord::passed(STEP_STAGE, elapsed_ms(stage_started)));
@@ -480,7 +488,16 @@ pub fn run(
                     &success.stage_root,
                     &receipt_failure.document(),
                 );
+                persist_last_failure(
+                    request.state_dir,
+                    &receipt_failure,
+                    Some(&success.version),
+                    None,
+                );
                 return Err(receipt_failure);
+            }
+            if let Some(state_dir) = request.state_dir {
+                let _ = self_failure::clear_last_failure(state_dir);
             }
             Ok(success)
         }
@@ -513,17 +530,30 @@ pub fn run(
                     &stage_root,
                     &receipt_failure.document(),
                 );
+                persist_last_failure(
+                    request.state_dir,
+                    &receipt_failure,
+                    None,
+                    None,
+                );
                 return Err(receipt_failure);
             }
             let log_bytes = failure.stderr_tail.as_ref().map(Vec::len);
-            Err(SelfBuildFailure::new(
+            let last_failure = SelfBuildFailure::new(
                 &run_id,
                 failure.step,
                 failure.code,
                 failure.detail,
                 final_steps,
                 log_bytes,
-            ))
+            );
+            persist_last_failure(
+                request.state_dir,
+                &last_failure,
+                None,
+                failure.stderr_tail.as_deref(),
+            );
+            Err(last_failure)
         }
     }
 }
@@ -871,6 +901,31 @@ fn record_failure(
         steps,
         log_bytes,
     )
+}
+
+/// Write or replace the durable last-failure record for one failure.
+///
+/// A missing state directory (an explicit stage in a hermetic caller) leaves
+/// no durable record. A record-write failure is best-effort: the build's own
+/// typed failure is still returned unchanged.
+fn persist_last_failure(
+    state_dir: Option<&Path>,
+    failure: &SelfBuildFailure,
+    artifact_version: Option<&str>,
+    raw_tail: Option<&[u8]>,
+) {
+    let Some(state_dir) = state_dir else {
+        return;
+    };
+    let record = SelfBuildFailureRecord::new(
+        failure.run_id(),
+        failure.step(),
+        failure.code(),
+        failure.detail(),
+        artifact_version,
+        raw_tail,
+    );
+    let _ = self_failure::write_last_failure(state_dir, &record);
 }
 
 /// Bound one printed line at a character boundary.

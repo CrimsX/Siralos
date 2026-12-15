@@ -462,6 +462,28 @@ fn main() -> ExitCode {
                 Err(_) => ExitCode::from(1),
             }
         }
+        Ok(Command::SelfFailure(args)) => {
+            // Reads or clears the durable last-failure record path-free; a
+            // clear is idempotent and grants no build or activation authority.
+            let state_dir = siralos_adapters::paths::state_dir().ok();
+            let mut stdout = std::io::stdout();
+            match siralos_cli::self_build::run_failure(
+                state_dir.as_deref(),
+                args.clear(),
+                &mut stdout,
+            ) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(error) => {
+                    eprintln!(
+                        "siralos: {}",
+                        siralos_cli::sanitize::sanitize_for_display(
+                            &error.to_string()
+                        )
+                    );
+                    ExitCode::from(1)
+                }
+            }
+        }
         Ok(Command::Version) => print_version(),
         Ok(Command::Help) => {
             print_usage();
@@ -514,6 +536,7 @@ fn print_usage() -> ExitCode {
          \x20   siralos recovery keep --stage <dir>\n\
          \x20   siralos recovery attempt --stage <dir>\n\
          \x20   siralos self build [--stage <dir>] [--json]\n\
+         \x20   siralos self failure [--clear]\n\
          \x20   siralos --child --plan <file>\n\
          \n\
          OPTIONS:\n\
@@ -544,6 +567,8 @@ fn print_usage() -> ExitCode {
          \x20                   Validate <dir>, compute the next attempt from <dir>/recovery-ledger.jsonl under RECOVERY_NO_NEW_EVIDENCE and RECOVERY_ATTEMPT_LIMIT, write <dir>/attempt-plan.json, launch this executable as --child --plan under the supervisor, and print one bounded line naming each step, its code, and the output digest; a step failure is recorded by the child, never inferred by the parent\n\
          \x20   self build\n\
          \x20                   Build the host siralos binary into a stage under the trusted state directory (default .siralos/self/<run-id>/) or under --stage, with a cleared RUSTFLAGS, no inherited CARGO_TARGET_DIR, the pinned toolchain checked, and the locked offline recipe; the workspace stays read-only, a failed build keeps the last 16 KiB of stderr in <stage>/build.log and its typed code in <stage>/self-build.json, and a successful candidate is health-checked but never installed, renamed, or activated; --json prints one bounded JSON record instead of the human line\n\
+         \x20   self failure\n\
+         \x20                   Print the durable last self-build failure record path-free (step, code, fixed detail, artifact version, sanitized compiler tail) or report that none exists; --clear removes it idempotently so a later session injects no failure context, and a successful self build also clears it\n\
          \x20   recovery verify\n\
          \x20                   Load <dir>/known-good, store the fixture source under <dir> at the fixed stage-relative path, mint an attempt-scoped module approval from the staged declaration, activate the known-good artifact through the existing loader, invoke rust_outline once on the stored fixture, and print the module identity plus the fixture and output digests; a refusal prints its typed code, registers no tool, and writes no ledger\n\
          \n\

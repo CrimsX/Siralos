@@ -24,6 +24,7 @@ pub mod reference;
 pub mod replay_store;
 pub mod research;
 pub mod self_build;
+pub mod self_failure;
 pub mod skills_loader;
 pub mod tool;
 pub mod ui_feeds;

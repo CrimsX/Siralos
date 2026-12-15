@@ -26,6 +26,10 @@ use super::{
     SELF_BUILD_STAGE_INVALID, SELF_BUILD_TOOLCHAIN_MISMATCH, SelfBuildRequest,
     candidate_path, run,
 };
+use crate::self_failure::{
+    LAST_FAILURE_FILE, MAX_SELF_FAILURE_RECORD_BYTES,
+    MAX_SELF_FAILURE_TAIL_BYTES,
+};
 
 /// A fresh scratch directory outside the repository.
 fn scratch(label: &str) -> PathBuf {
@@ -511,6 +515,128 @@ fn a_missing_state_directory_without_a_stage_is_a_stage_refusal() {
 
     assert_eq!(failure.code(), SELF_BUILD_STAGE_INVALID);
     assert_eq!(seam.toolchain_calls.get(), 0);
+}
+
+#[test]
+fn a_failed_build_writes_the_last_failure_record_under_the_state_directory() {
+    let workspace = workspace("record-failure-workspace");
+    let stage = scratch("record-failure-stage").join("stage");
+    let state = scratch("record-failure-state");
+    let stderr: &[u8] = br#"error[E0425]: cannot find value `x` in this scope
+  --> crates/demo/src/lib.rs:12:5
+note: C:\Users\test\repo\src\main.rs:1:1
+note: /home/test/project/src/lib.rs:2:2
+note: \\server\share\src\lib.rs:3:3
+"#;
+    let seam = FakeSeam::failing(101, stderr.to_vec());
+
+    let failure = run(
+        &SelfBuildRequest::new(&workspace, None, Some(&state))
+            .with_stage(&stage),
+        &seam,
+    )
+    .expect_err("the build fails");
+
+    let record_path = state.join("self").join(LAST_FAILURE_FILE);
+    let bytes = std::fs::read(&record_path).expect("last-failure record");
+    assert!(
+        bytes.len() <= MAX_SELF_FAILURE_RECORD_BYTES,
+        "record is {} bytes",
+        bytes.len()
+    );
+    let record: Value = serde_json::from_slice(&bytes).expect("record JSON");
+    assert_eq!(record["schema"], 1);
+    assert_eq!(record["run_id"], failure.run_id());
+    assert_eq!(record["step"], "build");
+    assert_eq!(record["code"], SELF_BUILD_BUILD_EXIT_NONZERO);
+    assert_eq!(
+        record["detail"],
+        "the cargo build did not complete successfully"
+    );
+    assert!(record["artifact_version"].is_null());
+    let tail = record["tail"].as_str().expect("tail string");
+    assert!(
+        tail.contains("crates/demo/src/lib.rs:12:5"),
+        "relative file:line survives: {tail}"
+    );
+    for forbidden in ["C:\\", "/home/test", "\\\\server"] {
+        assert!(!tail.contains(forbidden), "{forbidden:?} in {tail}");
+    }
+    assert!(!workspace.join("self").exists(), "the workspace stays read-only");
+    let _ = std::fs::remove_dir_all(&workspace);
+    let _ = std::fs::remove_dir_all(&state);
+    let _ = std::fs::remove_dir_all(stage.parent().expect("stage parent"));
+}
+
+#[test]
+fn a_successful_build_clears_the_last_failure_record() {
+    let workspace = workspace("record-clear-workspace");
+    let first_stage = scratch("record-clear-fail-stage").join("stage");
+    let second_stage = scratch("record-clear-ok-stage").join("stage");
+    let state = scratch("record-clear-state");
+    let failing = FakeSeam::failing(101, b"error: boom".to_vec());
+    let _ = run(
+        &SelfBuildRequest::new(&workspace, None, Some(&state))
+            .with_stage(&first_stage),
+        &failing,
+    )
+    .expect_err("the build fails");
+    let record_path = state.join("self").join(LAST_FAILURE_FILE);
+    assert!(record_path.exists(), "the failure wrote a record");
+
+    let succeeding = FakeSeam::succeeding(b"candidate bytes");
+    let _ = run(
+        &SelfBuildRequest::new(&workspace, None, Some(&state))
+            .with_stage(&second_stage),
+        &succeeding,
+    )
+    .expect("the build succeeds");
+    assert!(
+        !record_path.exists(),
+        "a successful build clears the last-failure record"
+    );
+    let _ = std::fs::remove_dir_all(&workspace);
+    let _ = std::fs::remove_dir_all(&state);
+    let _ = std::fs::remove_dir_all(first_stage.parent().expect("parent"));
+    let _ = std::fs::remove_dir_all(second_stage.parent().expect("parent"));
+}
+
+#[test]
+fn a_noisy_failed_build_keeps_the_record_within_its_byte_bound() {
+    let workspace = workspace("record-bound-workspace");
+    let stage = scratch("record-bound-stage").join("stage");
+    let state = scratch("record-bound-state");
+    let mut stderr = String::new();
+    for index in 0..2_000 {
+        stderr.push_str(&format!(
+            "error {index}: C:\\Users\\test\\repo\\src\\main.rs:1:1 \"\\\n"
+        ));
+    }
+    let seam = FakeSeam::failing(101, stderr.into_bytes());
+    let _ = run(
+        &SelfBuildRequest::new(&workspace, None, Some(&state))
+            .with_stage(&stage),
+        &seam,
+    )
+    .expect_err("the build fails");
+    let record_path = state.join("self").join(LAST_FAILURE_FILE);
+    let bytes = std::fs::read(&record_path).expect("record bytes");
+    assert!(
+        bytes.len() <= MAX_SELF_FAILURE_RECORD_BYTES,
+        "record is {} bytes",
+        bytes.len()
+    );
+    let record: Value = serde_json::from_slice(&bytes).expect("record JSON");
+    let tail = record["tail"].as_str().expect("bounded tail");
+    assert!(
+        tail.len() <= MAX_SELF_FAILURE_TAIL_BYTES,
+        "tail is {} bytes",
+        tail.len()
+    );
+    assert!(!tail.contains("C:\\"), "{tail}");
+    let _ = std::fs::remove_dir_all(&workspace);
+    let _ = std::fs::remove_dir_all(&state);
+    let _ = std::fs::remove_dir_all(stage.parent().expect("parent"));
 }
 
 #[test]

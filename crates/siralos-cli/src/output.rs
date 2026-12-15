@@ -23,6 +23,7 @@ fn guidance_source(id: &str) -> &'static str {
         "siralos-core-instructions" => "built-in",
         "siralos-personal-prompt" => "prompt.md",
         "workspace-skill-catalog" => "skills",
+        "self-build-failure" => "self build failure",
         _ => "stable",
     }
 }
@@ -44,17 +45,20 @@ fn guidance_preview(content: &str) -> String {
 
 /// Render the stable system-guidance sources carried by the projection.
 ///
-/// The section is an addition for a loaded personal prompt. Without one the
-/// inspector claim stays byte-identical to its pre-prompt form, so a saved
-/// `Pinned`/`Frozen` digest over the same session remains fresh.
+/// The section is an addition for a loaded personal prompt or an injected
+/// self-build failure segment. Without either the inspector claim stays
+/// byte-identical to its pre-prompt form, so a saved `Pinned`/`Frozen` digest
+/// over the same session remains fresh.
 fn format_context_guidance(
     context: &siralos_core::projection::segments::ContextProjection,
 ) -> String {
-    let has_personal_prompt = context
-        .stable_segments
-        .iter()
-        .any(|segment| segment.id == "siralos-personal-prompt");
-    if !has_personal_prompt {
+    let has_guidance_section = context.stable_segments.iter().any(|segment| {
+        matches!(
+            segment.id.as_str(),
+            "siralos-personal-prompt" | "self-build-failure"
+        )
+    });
+    if !has_guidance_section {
         return String::new();
     }
     let mut rendered = "  System guidance:\n".to_owned();
@@ -745,6 +749,48 @@ mod tests {
         );
         assert!(
             context.contains("prompt.md [Personal prompt] (8 B): PROMPT-B"),
+            "{context}"
+        );
+    }
+
+    #[test]
+    fn context_guidance_shows_the_injected_self_build_failure_segment() {
+        let tools = registry();
+        let policy = allow_policy();
+        let registered = tools.definitions();
+        let last = last_projection(
+            vec![
+                SegmentInput {
+                    id: "siralos-core-instructions".to_owned(),
+                    stability: Stability::Stable,
+                    title: "Siralos instructions".to_owned(),
+                    content: "built-in guidance".to_owned(),
+                },
+                SegmentInput {
+                    id: "self-build-failure".to_owned(),
+                    stability: Stability::Stable,
+                    title: "Self-build failure".to_owned(),
+                    content: concat!(
+                        "UNTRUSTED BUILD OUTPUT from a failed self build\n",
+                        "Step: build\nCode: SELF_BUILD_BUILD_EXIT_NONZERO"
+                    )
+                    .to_owned(),
+                },
+            ],
+            ContextCapacity::default(),
+            &registered,
+            &policy,
+            None,
+        );
+        let context = format_context_status(Some(&last));
+        assert!(context.contains("  System guidance:\n"), "{context}");
+        assert!(
+            context.contains("self build failure [Self-build failure]"),
+            "{context}"
+        );
+        assert!(
+            context
+                .contains("Step: build Code: SELF_BUILD_BUILD_EXIT_NONZERO"),
             "{context}"
         );
     }
