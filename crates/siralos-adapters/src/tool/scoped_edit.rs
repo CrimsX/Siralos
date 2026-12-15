@@ -1,12 +1,12 @@
-//! Scoped per-path edit preparation over retained handles.
+//! Scoped per-path edit preparation and installation over retained handles.
 //!
-//! This module is the preparation half of the reviewed scoped edit route and
-//! nothing more: it prepares one exact substring replacement in one exact
+//! This module prepares one exact substring replacement in one exact
 //! workspace file, holds the object and its parent open, and returns a
-//! PreparedAction the Host could bind into a one-time approval. Nothing here
-//! is registered, wired into the CLI, or reachable from a Tool; the install
-//! slice that would change bytes is deliberately not built, so execute
-//! refuses with one fixed typed result and touches nothing.
+//! PreparedAction the Host could bind into a one-time approval. Execute then
+//! installs the prepared replacement through the retained handles, records a
+//! checkpoint before displacement, and disposes only the two temporary names
+//! the Host itself created and held. Nothing here is registered, wired into
+//! the CLI, or reachable from a Tool; the route remains off product surface.
 //!
 //! The preparation order is the security order:
 //!
@@ -23,6 +23,26 @@
 //!    to occur exactly once, and compute the after bytes;
 //! 6. build the preview and the canonical binding.
 //!
+//! The installation order is:
+//!
+//! 1. stage the approved after bytes under a new sibling name through the
+//!    retained parent (exclusive create, no replace, sync, bounded readback);
+//! 2. prove the filesystem can publish the exclusive hard link before any
+//!    checkpoint or displacement, and refuse with a typed code if it cannot;
+//! 3. create the prepared checkpoint with the held preimage;
+//! 4. move the held original to its unique sibling quarantine name (no
+//!    replace);
+//! 5. hard-link the staged object to the original leaf (exclusive, no
+//!    replace);
+//! 6. verify the published identity and bytes against the staged object and
+//!    the approved after digest, verify the quarantined original against the
+//!    held identity and preimage, then mark the checkpoint Applied;
+//! 7. mark the held staged and quarantined handles for disposition so both
+//!    temporary names disappear when the handles close. A cleanup failure is a
+//!    typed outcome that says the edit landed and the temporary names remain;
+//!    it never rolls back the verified edit. A failure before publish never
+//!    dispositions the quarantined original and restores it when possible.
+//!
 //! The hold is the authority: while the preparation lives no other opener can
 //! obtain write or delete access to the held object, and Windows refuses a
 //! rename of the held leaf or of a parent directory that contains it, so the
@@ -35,7 +55,8 @@
 //! installing onto another file.
 
 use std::fs::File;
-use std::io;
+use std::io::{self, Seek, SeekFrom, Write};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use cap_fs_ext::{DirExt, OpenOptionsFollowExt};
 use cap_primitives::fs::FollowSymlinks;
@@ -43,6 +64,7 @@ use cap_std::fs::Dir;
 use cap_std::fs::OpenOptions as CapOpenOptions;
 use cap_std::fs::OpenOptionsExt as CapOpenOptionsExt;
 
+use serde_json::json;
 use siralos_core::identity::sha256_hex;
 use siralos_core::provider::{CancellationSignal, ToolExecutionResult};
 use siralos_core::tool::permission::{
@@ -52,46 +74,48 @@ use siralos_core::tool::{
     ApprovalPreview, MAX_APPROVAL_PREVIEW_LINE_CHARS, PreparedAction,
 };
 use siralos_core::workspace::bounds::WORKSPACE_LIMITS;
+use siralos_core::workspace::checkpoint::{
+    CheckpointFileState, CheckpointOperation, CheckpointPreview,
+    CheckpointTerminalState,
+};
 use siralos_core::workspace::path::WorkspaceRelativePath;
 use winx::file::{AccessMode, ShareMode};
 
+use crate::workspace::checkpoint::CheckpointStore;
+use crate::workspace::checkpoint_lifecycle::{
+    CheckpointCreation, create_checkpoint,
+};
 use crate::workspace::fs::{
     BoundedReadOutcome, DEFAULT_EXCLUDED_DIRECTORIES,
     is_case_insensitive_platform, is_link_or_reparse,
     is_model_protected_workspace_path, read_complete_bounded,
 };
+use crate::workspace::handle_mutation::{
+    HandleMutationError, link_exclusive, mark_for_disposition,
+    rename_to_quarantine,
+};
 use crate::workspace::handle_read::handle_relative_name;
 use crate::workspace::list::excluded_component;
 
-/// The fixed code the unbuilt install slice refuses with.
+/// The typed code carried when cleanup after a verified edit fails.
 ///
-/// It names the one truth this value can report: preparation succeeded, and
-/// installation does not exist yet.
-pub const SCOPED_EDIT_INSTALL_UNAVAILABLE: &str =
-    "scoped_edit_install_unavailable";
+/// The edit landed and its checkpoint is Applied; only the two temporary
+/// names remain. The value is reported as a successful edit with this code,
+/// never as an edit failure and never with a path.
+pub const SCOPED_EDIT_CLEANUP_FAILED: &str = "scoped_edit_cleanup_failed";
 
-/// The path-free detail carried with SCOPED_EDIT_INSTALL_UNAVAILABLE.
-///
-/// It never names the target, the workspace, or an OS error: an unavailable
-/// refusal must not carry more than the fact that nothing happened.
-pub const SCOPED_EDIT_INSTALL_DETAIL: &str = concat!(
-    "the scoped edit install step is not built; the target bytes, ",
-    "the held file identity, and the checkpoint store are unchanged"
-);
+/// The typed code carried when the target filesystem cannot publish the
+/// absence-preserving hard link.
+pub const SCOPED_EDIT_HARD_LINK_UNSUPPORTED: &str =
+    "scoped_edit_hard_link_unsupported";
 
-/// The one refusal result execute can produce today.
-///
-/// The typed class is ToolExecutionResult::Unavailable (wire status
-/// unavailable), and the message is exactly the fixed code plus the
-/// path-free detail.
-#[must_use]
-pub fn install_unavailable() -> ToolExecutionResult {
-    ToolExecutionResult::Unavailable {
-        message: format!(
-            "{SCOPED_EDIT_INSTALL_UNAVAILABLE}: {SCOPED_EDIT_INSTALL_DETAIL}"
-        ),
-    }
-}
+const SCOPED_EDIT_CHECKPOINT_FAILED: &str = "scoped_edit_checkpoint_failed";
+const SCOPED_EDIT_STAGE_FAILED: &str = "scoped_edit_stage_failed";
+const SCOPED_EDIT_QUARANTINE_FAILED: &str = "scoped_edit_quarantine_failed";
+const SCOPED_EDIT_LINK_FAILED: &str = "scoped_edit_link_failed";
+const SCOPED_EDIT_VERIFY_FAILED: &str = "scoped_edit_verify_failed";
+const SCOPED_EDIT_CHECKPOINT_FINALIZE_FAILED: &str =
+    "scoped_edit_checkpoint_finalize_failed";
 
 /// One scoped edit request: an exact substring replacement in one file.
 #[derive(Debug, Clone, Copy)]
@@ -125,8 +149,15 @@ pub struct PreparedScopedEdit {
     parent: Dir,
     original: File,
     relative: String,
+    leaf: String,
     identity: FileIdentity,
+    preimage: Vec<u8>,
     after_bytes: Vec<u8>,
+    after_sha256: String,
+    store: CheckpointStore,
+    staged_leaf: String,
+    quarantine_leaf: String,
+    checkpoint_preview: CheckpointPreview,
     read_policy: ReadPolicy,
     grant: PathGrant,
     preview: ApprovalPreview,
@@ -155,6 +186,7 @@ impl PreparedScopedEdit {
         input: ScopedEditInput<'_>,
         read_policy: &ReadPolicy,
         grant: &PathGrant,
+        store: CheckpointStore,
     ) -> Result<Self, ToolExecutionResult> {
         let fold = is_case_insensitive_platform();
         let requested =
@@ -285,6 +317,18 @@ impl PreparedScopedEdit {
         };
         let preview = build_preview(&fields);
         let binding = canonical_binding(&fields);
+        let nonce = scoped_edit_nonce();
+        let staged_leaf = format!("staged-{}-{nonce}.tmp", std::process::id());
+        let quarantine_leaf =
+            format!("quarantine-{}-{nonce}.tmp", std::process::id());
+        let checkpoint_preview = CheckpointPreview {
+            added_lines: count_lines(input.new_string),
+            removed_lines: count_lines(input.old_string),
+        };
+        let leaf = derived
+            .components()
+            .last()
+            .map_or_else(String::new, |leaf| (*leaf).to_owned());
         Ok(Self {
             workspace: workspace.try_clone().map_err(|_| {
                 ToolExecutionResult::Failed {
@@ -294,8 +338,15 @@ impl PreparedScopedEdit {
             parent,
             original,
             relative: derived.as_str().to_owned(),
+            leaf,
             identity,
+            preimage: before_text.into_bytes(),
             after_bytes,
+            after_sha256,
+            store,
+            staged_leaf,
+            quarantine_leaf,
+            checkpoint_preview,
             read_policy: read_policy.clone(),
             grant: grant.clone(),
             preview,
@@ -309,7 +360,7 @@ impl PreparedScopedEdit {
         &self.relative
     }
 
-    /// The exact after bytes the unbuilt install step would publish.
+    /// The exact after bytes the install step publishes.
     #[must_use]
     pub fn after_bytes(&self) -> &[u8] {
         &self.after_bytes
@@ -386,17 +437,373 @@ impl PreparedAction for PreparedScopedEdit {
         Ok(())
     }
 
-    /// Refuse with the fixed typed result; the install slice is not built.
+    /// Install the prepared edit through the retained handles.
     ///
-    /// Nothing opens, writes, renames, links, checkpoints, or re-reads the
-    /// target. Consuming the box drops the retained handles, which is a
-    /// release, not an effect.
+    /// Cancellation before the first effect returns Cancelled and changes
+    /// nothing. The effect order is the module's installation order: stage,
+    /// prove hard-link support before any checkpoint or displacement, create
+    /// the checkpoint, quarantine, publish, verify, mark Applied, then dispose
+    /// the two Host-held temporary handles. Every refusal carries a fixed
+    /// path-free code; a cleanup failure after a verified edit is reported as
+    /// a successful edit with `SCOPED_EDIT_CLEANUP_FAILED`, never as an edit
+    /// failure and never by rolling the verified edit back.
     fn execute(
         self: Box<Self>,
-        _cancellation: CancellationSignal<'_>,
+        cancellation: CancellationSignal<'_>,
     ) -> ToolExecutionResult {
-        install_unavailable()
+        execute_scoped_edit(
+            self,
+            cancellation,
+            probe_hard_links,
+            link_exclusive,
+            mark_for_disposition,
+        )
     }
+}
+
+/// Whether the target filesystem can publish the absence-preserving link.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HardLinkSupport {
+    Supported,
+    Unsupported,
+}
+
+/// Prove hard-link support before any checkpoint or displacement.
+///
+/// The probe links the staged object to its own existing name through the
+/// retained parent. The staged leaf exists and is held, so a filesystem that
+/// supports exclusive hard links must answer with the collision refusal; any
+/// other answer is a refusal before the checkpoint exists. The probe creates
+/// no name and touches no other file.
+fn probe_hard_links(
+    staged: &File,
+    parent_dir: &File,
+    staged_leaf: &str,
+) -> HardLinkSupport {
+    match link_exclusive(staged, parent_dir, staged_leaf) {
+        Err(HandleMutationError::Collision) => HardLinkSupport::Supported,
+        _ => HardLinkSupport::Unsupported,
+    }
+}
+
+/// The full install path, with the native probe and disposition injected so
+/// tests can exercise refusals and cleanup failures without path-shaped
+/// fixtures.
+fn execute_scoped_edit<F, L, D>(
+    prepared: Box<PreparedScopedEdit>,
+    cancellation: CancellationSignal<'_>,
+    mut probe: F,
+    mut link: L,
+    mut dispose: D,
+) -> ToolExecutionResult
+where
+    F: FnMut(&File, &File, &str) -> HardLinkSupport,
+    L: FnMut(&File, &File, &str) -> Result<(), HandleMutationError>,
+    D: FnMut(&File) -> Result<(), HandleMutationError>,
+{
+    if cancellation.is_cancelled() {
+        return ToolExecutionResult::Cancelled {
+            message: "The prepared action was cancelled before execution."
+                .to_owned(),
+        };
+    }
+    let Some(created_at) = host_timestamp() else {
+        return ToolExecutionResult::Failed {
+            message: "Host clock is unavailable; the edit is refused without a creation timestamp."
+                .to_owned(),
+        };
+    };
+    let PreparedScopedEdit {
+        parent,
+        original,
+        relative,
+        leaf,
+        identity,
+        preimage,
+        after_bytes,
+        after_sha256,
+        store,
+        staged_leaf,
+        quarantine_leaf,
+        checkpoint_preview,
+        ..
+    } = *prepared;
+    let parent_file = match parent.try_clone() {
+        Ok(clone) => clone.into_std_file(),
+        Err(_) => {
+            return ToolExecutionResult::Failed {
+                message: format!(
+                    "{SCOPED_EDIT_STAGE_FAILED}: the retained parent handle cannot be cloned; the target was not changed."
+                ),
+            };
+        }
+    };
+
+    // Stage the approved bytes to a new sibling name through the retained
+    // parent: create_new refuses any existing leaf, the bytes are synced, and
+    // the held handle is read back and compared before anything else moves.
+    let mut staged = match open_staged(&parent, &staged_leaf) {
+        Ok(file) => file,
+        Err(_) => {
+            return ToolExecutionResult::Failed {
+                message: format!(
+                    "{SCOPED_EDIT_STAGE_FAILED}: the replacement could not be staged; the target was not changed."
+                ),
+            };
+        }
+    };
+    match write_sync_verify(&mut staged, &after_bytes) {
+        Ok(true) => {}
+        Ok(false) | Err(_) => {
+            let cleanup_failed = dispose(&staged).is_err();
+            drop(staged);
+            return failed_after_cleanup(
+                SCOPED_EDIT_STAGE_FAILED,
+                "the replacement could not be staged and verified; the target was not changed",
+                cleanup_failed,
+            );
+        }
+    }
+
+    if probe(&staged, &parent_file, &staged_leaf)
+        == HardLinkSupport::Unsupported
+    {
+        let cleanup_failed = dispose(&staged).is_err();
+        drop(staged);
+        let mut message = format!(
+            "{SCOPED_EDIT_HARD_LINK_UNSUPPORTED}: the target filesystem does not support hard links; no checkpoint was created and the target was not changed"
+        );
+        if cleanup_failed {
+            message.push_str("; a temporary name remains");
+        } else {
+            message.push('.');
+        }
+        return ToolExecutionResult::Unavailable { message };
+    }
+
+    let creation = CheckpointCreation {
+        relative_path: relative.clone(),
+        operation: CheckpointOperation::Update,
+        tool_name: "edit".to_owned(),
+        created_at,
+        before: CheckpointFileState {
+            exists: true,
+            sha256: Some(sha256_hex(&preimage)),
+            byte_length: Some(preimage.len() as u64),
+        },
+        before_bytes: Some(preimage.clone()),
+        after: CheckpointFileState {
+            exists: true,
+            sha256: Some(after_sha256.clone()),
+            byte_length: Some(after_bytes.len() as u64),
+        },
+        preview: checkpoint_preview,
+    };
+    let record = match create_checkpoint(&store, &creation) {
+        Ok(record) => record,
+        Err(_) => {
+            let cleanup_failed = dispose(&staged).is_err();
+            drop(staged);
+            return failed_after_cleanup(
+                SCOPED_EDIT_CHECKPOINT_FAILED,
+                "the edit checkpoint could not be created; the target was not changed",
+                cleanup_failed,
+            );
+        }
+    };
+
+    if rename_to_quarantine(&original, &parent_file, &quarantine_leaf).is_err()
+    {
+        let _ =
+            store.mark_state(&record.id, CheckpointTerminalState::Abandoned);
+        let cleanup_failed = dispose(&staged).is_err();
+        drop(staged);
+        return failed_after_cleanup(
+            SCOPED_EDIT_QUARANTINE_FAILED,
+            "the original was not moved and remains unchanged; the checkpoint is not applied",
+            cleanup_failed,
+        );
+    }
+
+    if link(&staged, &parent_file, &leaf).is_err() {
+        let restored =
+            rename_to_quarantine(&original, &parent_file, &leaf).is_ok();
+        let _ = store.mark_state(
+            &record.id,
+            if restored {
+                CheckpointTerminalState::Abandoned
+            } else {
+                CheckpointTerminalState::Uncertain
+            },
+        );
+        let cleanup_failed = dispose(&staged).is_err();
+        drop(staged);
+        return failed_after_cleanup(
+            SCOPED_EDIT_LINK_FAILED,
+            if restored {
+                "the edit was not installed; the original was restored and the checkpoint is not applied"
+            } else {
+                "the edit was not installed; the original remains recoverable in the same directory under a quarantine name and the checkpoint is not applied"
+            },
+            cleanup_failed,
+        );
+    }
+
+    let staged_identity = identity_of(&staged);
+    let published_verified = staged_identity.is_some_and(|staged_id| {
+        observe_through_parent(&parent, &leaf, after_bytes.len()).is_some_and(
+            |(published_id, bytes)| {
+                published_id == staged_id
+                    && bytes == after_bytes
+                    && sha256_hex(&bytes) == after_sha256
+            },
+        )
+    });
+    let quarantine_verified = identity_of(&original) == Some(identity)
+        && observe_through_parent(&parent, &quarantine_leaf, preimage.len())
+            .is_some_and(|(quarantine_id, bytes)| {
+                quarantine_id == identity && bytes == preimage
+            });
+    if !published_verified || !quarantine_verified {
+        return ToolExecutionResult::Failed {
+            message: format!(
+                "{SCOPED_EDIT_VERIFY_FAILED}: the published edit could not be verified; the checkpoint is not applied and the temporary names remain."
+            ),
+        };
+    }
+
+    if store.mark_state(&record.id, CheckpointTerminalState::Applied).is_err()
+    {
+        return ToolExecutionResult::Failed {
+            message: format!(
+                "{SCOPED_EDIT_CHECKPOINT_FINALIZE_FAILED}: the edit landed and was verified, but the checkpoint could not be marked applied; the temporary names remain."
+            ),
+        };
+    }
+
+    let staged_cleanup_failed = dispose(&staged).is_err();
+    let quarantine_cleanup_failed = dispose(&original).is_err();
+    drop(staged);
+    drop(original);
+    if staged_cleanup_failed || quarantine_cleanup_failed {
+        return ToolExecutionResult::Success {
+            output: json!({
+                "code": SCOPED_EDIT_CLEANUP_FAILED,
+                "outcome": "edit_landed_with_temporary_names_remaining",
+                "cleanup": "temp_names_remain",
+                "checkpoint": record.id,
+                "sha256": after_sha256,
+                "bytes": after_bytes.len(),
+            }),
+            summary: format!(
+                "{SCOPED_EDIT_CLEANUP_FAILED}: the edit landed and was verified, but one or more temporary names remain."
+            ),
+        };
+    }
+    ToolExecutionResult::Success {
+        output: json!({
+            "path": relative,
+            "sha256": after_sha256,
+            "bytes": after_bytes.len(),
+            "checkpoint": record.id,
+            "cleanup": "complete",
+        }),
+        summary: format!(
+            "edited {relative} through the prepared approval route"
+        ),
+    }
+}
+
+/// Map one pre-publish or pre-commit failure to a path-free typed result.
+fn failed_after_cleanup(
+    code: &str,
+    detail: &str,
+    cleanup_failed: bool,
+) -> ToolExecutionResult {
+    let suffix =
+        if cleanup_failed { "; a temporary name remains" } else { "." };
+    ToolExecutionResult::Failed {
+        message: format!("{code}: {detail}{suffix}"),
+    }
+}
+
+/// Open the staged replacement exclusively through the retained parent with
+/// read, write, and delete authority shared for reading only.
+fn open_staged(parent: &Dir, leaf: &str) -> io::Result<File> {
+    let mut options = CapOpenOptions::new();
+    options.read(true);
+    options.write(true);
+    options.create_new(true);
+    options.follow(FollowSymlinks::No);
+    options.access_mode(
+        (AccessMode::GENERIC_READ
+            | AccessMode::GENERIC_WRITE
+            | AccessMode::DELETE)
+            .bits(),
+    );
+    options.share_mode(ShareMode::FILE_SHARE_READ.bits());
+    parent.open_with(leaf, &options).map(cap_std::fs::File::into_std)
+}
+
+/// Write, sync, rewind, and read back the staged handle; `Ok(false)` is a
+/// readback mismatch.
+fn write_sync_verify(file: &mut File, bytes: &[u8]) -> io::Result<bool> {
+    file.write_all(bytes)?;
+    file.sync_all()?;
+    file.seek(SeekFrom::Start(0))?;
+    match read_complete_bounded(&mut *file, bytes.len())? {
+        BoundedReadOutcome::Complete(readback) => Ok(readback == bytes),
+        BoundedReadOutcome::TooLarge => Ok(false),
+    }
+}
+
+/// Open one leaf through the retained parent without following a link, bound
+/// its read to `max_bytes`, and return its handle-derived identity and exact
+/// bytes.
+fn observe_through_parent(
+    parent: &Dir,
+    leaf: &str,
+    max_bytes: usize,
+) -> Option<(FileIdentity, Vec<u8>)> {
+    let mut options = CapOpenOptions::new();
+    options.read(true);
+    options.follow(FollowSymlinks::No);
+    let mut file = parent.open_with(leaf, &options).ok()?.into_std();
+    let metadata = file.metadata().ok()?;
+    if is_link_or_reparse(&metadata) || !metadata.is_file() {
+        return None;
+    }
+    let identity = identity_of(&file)?;
+    match read_complete_bounded(&mut file, max_bytes).ok()? {
+        BoundedReadOutcome::Complete(bytes) => Some((identity, bytes)),
+        BoundedReadOutcome::TooLarge => None,
+    }
+}
+
+/// Host creation timestamp for one checkpoint record, if the system clock
+/// can supply one. A pre-epoch clock is a broken-host condition and refuses.
+fn host_timestamp() -> Option<String> {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .map(|duration| {
+            format!("{}.{:09}", duration.as_secs(), duration.subsec_nanos())
+        })
+}
+
+/// Line count used by the checkpoint preview.
+fn count_lines(text: &str) -> u64 {
+    if text.is_empty() { 0 } else { text.lines().count() as u64 }
+}
+
+/// A process-local nonce for the two sibling temporary names.
+fn scoped_edit_nonce() -> String {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |duration| duration.as_nanos());
+    let sequence = NEXT.fetch_add(1, Ordering::Relaxed);
+    format!("{nanos:x}-{sequence:x}")
 }
 
 /// The canonical fields one prepared binding covers, in binding order.
@@ -627,14 +1034,18 @@ fn identity_of(file: &File) -> Option<FileIdentity> {
 #[cfg(test)]
 mod tests {
     use super::{
-        PreparedScopedEdit, SCOPED_EDIT_INSTALL_DETAIL,
-        SCOPED_EDIT_INSTALL_UNAVAILABLE, ScopedEditInput,
+        HardLinkSupport, PreparedScopedEdit, SCOPED_EDIT_CLEANUP_FAILED,
+        SCOPED_EDIT_HARD_LINK_UNSUPPORTED, ScopedEditInput,
+        execute_scoped_edit, probe_hard_links,
     };
     use crate::test_support::unique;
     use crate::workspace::checkpoint::{
         CheckpointStore, open_checkpoint_store,
     };
     use crate::workspace::checkpoint_lifecycle::checkpoint_capacity;
+    use crate::workspace::handle_mutation::{
+        HandleMutationError, link_exclusive, mark_for_disposition,
+    };
     use cap_std::fs::Dir;
     use siralos_core::identity::sha256_hex;
     use siralos_core::provider::{CancellationToken, ToolExecutionResult};
@@ -643,6 +1054,7 @@ mod tests {
         PathGrant, PermissionRule, ReadPolicy,
     };
     use siralos_core::workspace::bounds::WORKSPACE_LIMITS;
+    use siralos_core::workspace::checkpoint::CheckpointState;
     use siralos_core::workspace::path::WorkspaceRelativePath;
     use std::fs::{self, File, OpenOptions, create_dir_all};
     use std::os::windows::fs::OpenOptionsExt;
@@ -716,6 +1128,7 @@ mod tests {
             ScopedEditInput { path, old_string, new_string },
             read_policy,
             grant,
+            fixture.store(),
         )
     }
 
@@ -747,8 +1160,27 @@ mod tests {
 
     fn identity(path: &Path) -> (u64, u64) {
         let file = File::open(path).expect("identity handle");
-        let information = information(&file).expect("file information");
+        identity_of_file(&file)
+    }
+
+    fn identity_of_file(file: &File) -> (u64, u64) {
+        let information = information(file).expect("file information");
         (information.volume_serial_number(), information.file_index())
+    }
+
+    fn directory_names(path: &Path) -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(path)
+            .expect("directory entries")
+            .map(|entry| {
+                entry
+                    .expect("entry")
+                    .file_name()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect();
+        names.sort();
+        names
     }
 
     fn write_delete_probe(path: &Path) -> std::io::Result<File> {
@@ -1200,8 +1632,8 @@ mod tests {
 
         // Swap the leaf for another file. The share mode holds the name, so
         // only the held delete authority can displace the object: the test
-        // uses the audited test-only primitive to model the unbuilt install
-        // step moving the held original to quarantine, then puts a different
+        // uses the audited primitive to model the install step moving the
+        // held original to quarantine, then puts a different
         // file at the prepared name.
         let parent_file = prepared
             .parent
@@ -1240,40 +1672,634 @@ mod tests {
     }
 
     #[test]
-    fn execute_refuses_with_the_fixed_code_and_changes_nothing() {
+    fn execute_publishes_the_edit_and_removes_only_host_temporary_names() {
         let fixture = Fixture::new("execute");
+        let docs = fixture.path("docs");
         let target = fixture.path("docs/note.txt");
+        let other = fixture.path("docs/other.txt");
+        let user_staged = fixture.path("docs/staged-user-owned.txt");
+        let user_quarantine = fixture.path("docs/quarantine-user-owned.txt");
         fs::write(&target, NOTE).expect("fixture bytes");
+        fs::write(&other, b"OTHER-BYTES\n").expect("other bytes");
+        fs::write(&user_staged, b"USER-STAGED-PATTERN\n").expect("user");
+        fs::write(&user_quarantine, b"USER-QUARANTINE-PATTERN\n")
+            .expect("user");
         let before_identity = identity(&target);
+        let other_identity = identity(&other);
+        let user_staged_identity = identity(&user_staged);
+        let user_quarantine_identity = identity(&user_quarantine);
         let store = fixture.store();
 
         let prepared = prepare(&fixture, "docs/note.txt", "needle", "hook")
             .expect("preparation");
-        let token = CancellationToken::new();
-        let result = Box::new(prepared).execute(token.signal());
-        assert_eq!(result.status_str(), "unavailable");
-        let ToolExecutionResult::Unavailable { message } = &result else {
-            panic!("expected the typed unavailable refusal, got {result:?}");
-        };
-        assert_eq!(
-            message,
-            &format!(
-                "{SCOPED_EDIT_INSTALL_UNAVAILABLE}: {SCOPED_EDIT_INSTALL_DETAIL}"
-            )
-        );
-        let absolute = fixture.root.to_string_lossy().to_string();
-        for needle in ["note.txt", "docs", absolute.as_str()] {
-            assert!(
-                !message.contains(needle),
-                "the detail must be path-free: {message}"
-            );
-        }
-        assert_eq!(fs::read(&target).expect("bytes"), NOTE);
-        assert_eq!(identity(&target), before_identity);
         assert_eq!(
             checkpoint_capacity(&store).expect("capacity").checkpoints,
-            0
+            0,
+            "preparation creates no checkpoint"
         );
+        let token = CancellationToken::new();
+        let result = Box::new(prepared).execute(token.signal());
+        assert_eq!(result.status_str(), "success", "{result:?}");
+        let ToolExecutionResult::Success { output, summary } = &result else {
+            panic!("expected success, got {result:?}");
+        };
+        assert_eq!(output["path"], "docs/note.txt");
+        assert_eq!(output["bytes"], EDITED.len());
+        assert_eq!(output["cleanup"], "complete");
+        let checkpoint_id =
+            output["checkpoint"].as_str().expect("checkpoint id").to_owned();
+        assert!(summary.contains("edited docs/note.txt"), "{summary}");
+
+        assert_eq!(fs::read(&target).expect("edited bytes"), EDITED);
+        assert_ne!(
+            identity(&target),
+            before_identity,
+            "the published object is the staged object, not the original"
+        );
+        assert_eq!(
+            directory_names(&docs),
+            vec![
+                "note.txt".to_owned(),
+                "other.txt".to_owned(),
+                "quarantine-user-owned.txt".to_owned(),
+                "staged-user-owned.txt".to_owned(),
+            ],
+            "only the edited target and the unrelated files remain"
+        );
+        assert_eq!(fs::read(&other).expect("other"), b"OTHER-BYTES\n");
+        assert_eq!(identity(&other), other_identity);
+        assert_eq!(
+            fs::read(&user_staged).expect("user staged pattern"),
+            b"USER-STAGED-PATTERN\n"
+        );
+        assert_eq!(identity(&user_staged), user_staged_identity);
+        assert_eq!(
+            fs::read(&user_quarantine).expect("user quarantine pattern"),
+            b"USER-QUARANTINE-PATTERN\n"
+        );
+        assert_eq!(identity(&user_quarantine), user_quarantine_identity);
+
+        let reopened =
+            open_checkpoint_store(&fixture.root, &fixture.store_root)
+                .expect("fresh checkpoint store");
+        let loaded = reopened
+            .load_metadata(&checkpoint_id)
+            .expect("reopened checkpoint");
+        assert_eq!(loaded.checkpoint.state, CheckpointState::Applied);
+        assert_eq!(loaded.checkpoint.relative_path, "docs/note.txt");
+        assert_eq!(loaded.checkpoint.before.sha256, Some(sha256_hex(NOTE)));
+        assert_eq!(
+            loaded.checkpoint.before.byte_length,
+            Some(NOTE.len() as u64)
+        );
+        assert_eq!(loaded.checkpoint.after.sha256, Some(sha256_hex(EDITED)));
+        let preimage = fs::read(
+            reopened
+                .checkpoint_directory(&checkpoint_id)
+                .expect("checkpoint directory")
+                .join("preimage.bin"),
+        )
+        .expect("stored preimage");
+        assert_eq!(preimage, NOTE);
+        assert_released(&target);
+    }
+
+    #[test]
+    fn execute_observes_staged_and_quarantined_handles_before_disposition() {
+        let fixture = Fixture::new("observe");
+        let docs = fixture.path("docs");
+        let target = fixture.path("docs/note.txt");
+        let other = fixture.path("docs/other.txt");
+        fs::write(&target, NOTE).expect("fixture bytes");
+        fs::write(&other, b"OTHER-BYTES\n").expect("other bytes");
+        let original_id = identity(&target);
+        let store = fixture.store();
+        let prepared = prepare(&fixture, "docs/note.txt", "needle", "hook")
+            .expect("preparation");
+        let staged_leaf = prepared.staged_leaf.clone();
+        let quarantine_leaf = prepared.quarantine_leaf.clone();
+        let staged_path = docs.join(&staged_leaf);
+        let quarantine_path = docs.join(&quarantine_leaf);
+        let target_path = target.clone();
+        let root = fixture.root.clone();
+        let store_root = fixture.store_root.clone();
+        let mut observed = 0usize;
+        let mut published_identity = None;
+        let mut staged_identity = None;
+        let mut quarantine_identity = None;
+        let mut quarantine_bytes = None;
+        let token = CancellationToken::new();
+        let result = execute_scoped_edit(
+            Box::new(prepared),
+            token.signal(),
+            probe_hard_links,
+            link_exclusive,
+            |file| {
+                let handle_identity = identity_of_file(file);
+                match observed {
+                    0 => {
+                        assert_eq!(
+                            handle_identity,
+                            identity(&target_path),
+                            "the published name has the staged object's identity"
+                        );
+                        assert_eq!(
+                            fs::read(&target_path).expect("published bytes"),
+                            EDITED
+                        );
+                        assert_eq!(
+                            fs::read(&staged_path).expect("staged name"),
+                            EDITED
+                        );
+                        assert_eq!(identity(&staged_path), handle_identity);
+                        assert_eq!(
+                            identity(&quarantine_path),
+                            original_id,
+                            "the original is still named in quarantine"
+                        );
+                        assert_eq!(
+                            fs::read(&quarantine_path)
+                                .expect("quarantine bytes"),
+                            NOTE
+                        );
+                        let fresh = open_checkpoint_store(&root, &store_root)
+                            .expect("fresh store");
+                        let records = fresh.list(None, None);
+                        assert_eq!(records.len(), 1);
+                        assert_eq!(
+                            records[0].state,
+                            CheckpointState::Applied,
+                            "cleanup runs after the checkpoint is Applied"
+                        );
+                        published_identity = Some(identity(&target_path));
+                        staged_identity = Some(handle_identity);
+                    }
+                    1 => {
+                        assert_eq!(
+                            handle_identity, original_id,
+                            "the quarantined handle is the held original"
+                        );
+                        quarantine_identity = Some(handle_identity);
+                        quarantine_bytes = Some(
+                            fs::read(&quarantine_path)
+                                .expect("quarantine bytes"),
+                        );
+                    }
+                    _ => panic!("unexpected third disposition handle"),
+                }
+                observed += 1;
+                mark_for_disposition(file)
+            },
+        );
+        assert_eq!(result.status_str(), "success", "{result:?}");
+        assert_eq!(observed, 2, "only the two Host-held handles are marked");
+        assert_eq!(published_identity, staged_identity);
+        assert_eq!(quarantine_identity, Some(original_id));
+        assert_eq!(quarantine_bytes.as_deref(), Some(NOTE));
+        assert!(!staged_path.exists(), "staged name disappeared on close");
+        assert!(
+            !quarantine_path.exists(),
+            "quarantine name disappeared on close"
+        );
+        assert_eq!(fs::read(&target).expect("published bytes"), EDITED);
+        assert_eq!(identity(&target), published_identity.unwrap());
+        assert_eq!(
+            directory_names(&docs),
+            vec!["note.txt".to_owned(), "other.txt".to_owned()]
+        );
+        assert_eq!(store.list(None, None).len(), 1);
+    }
+
+    #[test]
+    fn a_quarantine_collision_after_checkpoint_keeps_the_original_and_not_applied()
+     {
+        let fixture = Fixture::new("quarantine-collision");
+        let docs = fixture.path("docs");
+        let target = fixture.path("docs/note.txt");
+        fs::write(&target, NOTE).expect("fixture bytes");
+        let original_id = identity(&target);
+        let store = fixture.store();
+        let prepared = prepare(&fixture, "docs/note.txt", "needle", "hook")
+            .expect("preparation");
+        let staged_leaf = prepared.staged_leaf.clone();
+        let quarantine_leaf = prepared.quarantine_leaf.clone();
+        let occupied = docs.join(&quarantine_leaf);
+        fs::write(&occupied, b"USER-OWNED-COLLISION\n")
+            .expect("user collision");
+        let occupied_id = identity(&occupied);
+
+        let token = CancellationToken::new();
+        let result = Box::new(prepared).execute(token.signal());
+        assert_eq!(result.status_str(), "failed", "{result:?}");
+        let message = result.message();
+        assert!(
+            message
+                .contains("the original was not moved and remains unchanged"),
+            "{message}"
+        );
+        assert!(message.contains("checkpoint is not applied"), "{message}");
+        let absolute = fixture.root.to_string_lossy().to_string();
+        for needle in [
+            "note.txt",
+            "docs",
+            absolute.as_str(),
+            staged_leaf.as_str(),
+            quarantine_leaf.as_str(),
+        ] {
+            assert!(
+                !message.contains(needle),
+                "the failure must be path-free: {message}"
+            );
+        }
+        assert_eq!(fs::read(&target).expect("original bytes"), NOTE);
+        assert_eq!(identity(&target), original_id);
+        assert_eq!(
+            fs::read(&occupied).expect("collision bytes"),
+            b"USER-OWNED-COLLISION\n"
+        );
+        assert_eq!(identity(&occupied), occupied_id);
+        assert!(
+            !docs.join(&staged_leaf).exists(),
+            "the staged temporary name is cleaned up"
+        );
+        assert_eq!(
+            directory_names(&docs),
+            vec!["note.txt".to_owned(), quarantine_leaf]
+        );
+        assert_eq!(
+            checkpoint_capacity(&store).expect("capacity").checkpoints,
+            1
+        );
+        let records = store.list(None, None);
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].state, CheckpointState::Abandoned);
+        assert_ne!(records[0].state, CheckpointState::Applied);
+        let preimage = fs::read(
+            store
+                .checkpoint_directory(&records[0].id)
+                .expect("checkpoint directory")
+                .join("preimage.bin"),
+        )
+        .expect("stored preimage");
+        assert_eq!(preimage, NOTE);
+        assert_released(&target);
+    }
+
+    #[test]
+    fn a_filesystem_without_hard_links_refuses_before_checkpoint_or_displacement()
+     {
+        let fixture = Fixture::new("hard-link-unsupported");
+        let docs = fixture.path("docs");
+        let target = fixture.path("docs/note.txt");
+        fs::write(&target, NOTE).expect("fixture bytes");
+        let original_id = identity(&target);
+        let store = fixture.store();
+        let prepared = prepare(&fixture, "docs/note.txt", "needle", "hook")
+            .expect("preparation");
+        let staged_leaf = prepared.staged_leaf.clone();
+        let quarantine_leaf = prepared.quarantine_leaf.clone();
+        let token = CancellationToken::new();
+        let result = execute_scoped_edit(
+            Box::new(prepared),
+            token.signal(),
+            |_, _, _| HardLinkSupport::Unsupported,
+            link_exclusive,
+            mark_for_disposition,
+        );
+        assert_eq!(result.status_str(), "unavailable", "{result:?}");
+        let message = result.message();
+        assert!(
+            message
+                .starts_with(&format!("{SCOPED_EDIT_HARD_LINK_UNSUPPORTED}:")),
+            "{message}"
+        );
+        let absolute = fixture.root.to_string_lossy().to_string();
+        for needle in [
+            "note.txt",
+            "docs",
+            absolute.as_str(),
+            staged_leaf.as_str(),
+            quarantine_leaf.as_str(),
+        ] {
+            assert!(
+                !message.contains(needle),
+                "the refusal must be path-free: {message}"
+            );
+        }
+        assert_eq!(fs::read(&target).expect("original bytes"), NOTE);
+        assert_eq!(identity(&target), original_id);
+        assert_eq!(
+            checkpoint_capacity(&store).expect("capacity").checkpoints,
+            0,
+            "no checkpoint exists after the refusal"
+        );
+        assert_eq!(
+            directory_names(&docs),
+            vec!["note.txt".to_owned()],
+            "the staged temporary name was cleaned without displacement"
+        );
+        assert_released(&target);
+    }
+
+    #[test]
+    fn a_cleanup_failure_reports_the_edit_landed_and_names_remain() {
+        let fixture = Fixture::new("cleanup-failure");
+        let docs = fixture.path("docs");
+        let target = fixture.path("docs/note.txt");
+        let other = fixture.path("docs/other.txt");
+        fs::write(&target, NOTE).expect("fixture bytes");
+        fs::write(&other, b"OTHER-BYTES\n").expect("other bytes");
+        let store = fixture.store();
+        let prepared = prepare(&fixture, "docs/note.txt", "needle", "hook")
+            .expect("preparation");
+        let staged_leaf = prepared.staged_leaf.clone();
+        let quarantine_leaf = prepared.quarantine_leaf.clone();
+        let token = CancellationToken::new();
+        let result = execute_scoped_edit(
+            Box::new(prepared),
+            token.signal(),
+            probe_hard_links,
+            link_exclusive,
+            |_file| {
+                Err(HandleMutationError::Io(std::io::Error::other(
+                    "injected disposition refusal",
+                )))
+            },
+        );
+        assert_eq!(
+            result.status_str(),
+            "success",
+            "a cleanup failure does not claim the edit failed: {result:?}"
+        );
+        let ToolExecutionResult::Success { output, summary } = &result else {
+            panic!("expected the landed edit outcome, got {result:?}");
+        };
+        assert_eq!(output["code"], SCOPED_EDIT_CLEANUP_FAILED);
+        assert_eq!(
+            output["outcome"],
+            "edit_landed_with_temporary_names_remaining"
+        );
+        assert_eq!(output["cleanup"], "temp_names_remain");
+        assert!(summary.starts_with(SCOPED_EDIT_CLEANUP_FAILED), "{summary}");
+        assert!(summary.contains("edit landed"), "{summary}");
+        assert!(summary.contains("temporary names remain"), "{summary}");
+        let absolute = fixture.root.to_string_lossy().to_string();
+        for needle in [
+            "note.txt",
+            "docs",
+            absolute.as_str(),
+            staged_leaf.as_str(),
+            quarantine_leaf.as_str(),
+        ] {
+            assert!(
+                !summary.contains(needle),
+                "the outcome must be path-free: {summary}"
+            );
+            assert!(
+                !output.to_string().contains(needle),
+                "the output must be path-free: {output}"
+            );
+        }
+        let checkpoint_id =
+            output["checkpoint"].as_str().expect("checkpoint id").to_owned();
+        assert_eq!(fs::read(&target).expect("edit bytes"), EDITED);
+        let reopened =
+            open_checkpoint_store(&fixture.root, &fixture.store_root)
+                .expect("fresh checkpoint store");
+        let loaded = reopened
+            .load_metadata(&checkpoint_id)
+            .expect("reopened checkpoint");
+        assert_eq!(loaded.checkpoint.state, CheckpointState::Applied);
+        let preimage = fs::read(
+            reopened
+                .checkpoint_directory(&checkpoint_id)
+                .expect("checkpoint directory")
+                .join("preimage.bin"),
+        )
+        .expect("stored preimage");
+        assert_eq!(preimage, NOTE);
+        assert_eq!(
+            fs::read(docs.join(&staged_leaf)).expect("staged remains"),
+            EDITED
+        );
+        assert_eq!(
+            fs::read(docs.join(&quarantine_leaf)).expect("quarantine remains"),
+            NOTE
+        );
+        assert_eq!(fs::read(&other).expect("other"), b"OTHER-BYTES\n");
+        let mut expected = vec![
+            "note.txt".to_owned(),
+            "other.txt".to_owned(),
+            quarantine_leaf,
+            staged_leaf,
+        ];
+        expected.sort();
+        assert_eq!(directory_names(&docs), expected);
+        assert_eq!(store.list(None, None).len(), 1);
+    }
+
+    #[test]
+    fn a_single_cleanup_failure_reports_one_or_more_remaining_names() {
+        let fixture = Fixture::new("cleanup-partial");
+        let docs = fixture.path("docs");
+        let target = fixture.path("docs/note.txt");
+        fs::write(&target, NOTE).expect("fixture bytes");
+        let store = fixture.store();
+        let prepared = prepare(&fixture, "docs/note.txt", "needle", "hook")
+            .expect("preparation");
+        let staged_leaf = prepared.staged_leaf.clone();
+        let quarantine_leaf = prepared.quarantine_leaf.clone();
+        let token = CancellationToken::new();
+        let mut calls = 0usize;
+        let result = execute_scoped_edit(
+            Box::new(prepared),
+            token.signal(),
+            probe_hard_links,
+            link_exclusive,
+            |file| {
+                calls += 1;
+                if calls == 1 {
+                    Err(HandleMutationError::Io(std::io::Error::other(
+                        "injected first-handle refusal",
+                    )))
+                } else {
+                    mark_for_disposition(file)
+                }
+            },
+        );
+        assert_eq!(calls, 2, "both Host-held handles are attempted");
+        assert_eq!(result.status_str(), "success", "{result:?}");
+        let ToolExecutionResult::Success { output, summary } = &result else {
+            panic!("expected the landed edit outcome, got {result:?}");
+        };
+        assert_eq!(output["code"], SCOPED_EDIT_CLEANUP_FAILED);
+        assert_eq!(output["cleanup"], "temp_names_remain");
+        assert!(
+            summary.contains("one or more temporary names remain"),
+            "{summary}"
+        );
+        let checkpoint_id =
+            output["checkpoint"].as_str().expect("checkpoint id").to_owned();
+        let reopened =
+            open_checkpoint_store(&fixture.root, &fixture.store_root)
+                .expect("fresh checkpoint store");
+        let loaded = reopened
+            .load_metadata(&checkpoint_id)
+            .expect("reopened checkpoint");
+        assert_eq!(loaded.checkpoint.state, CheckpointState::Applied);
+        assert_eq!(fs::read(&target).expect("edit bytes"), EDITED);
+        assert_eq!(
+            fs::read(docs.join(&staged_leaf)).expect("staged remains"),
+            EDITED
+        );
+        assert!(
+            !docs.join(&quarantine_leaf).exists(),
+            "the successfully marked quarantine name is gone"
+        );
+        assert_eq!(
+            directory_names(&docs),
+            vec!["note.txt".to_owned(), staged_leaf]
+        );
+        assert_eq!(store.list(None, None).len(), 1);
+    }
+
+    #[test]
+    fn a_publish_link_failure_restores_the_original_and_abandons_the_checkpoint()
+     {
+        let fixture = Fixture::new("link-failure-restore");
+        let docs = fixture.path("docs");
+        let target = fixture.path("docs/note.txt");
+        fs::write(&target, NOTE).expect("fixture bytes");
+        let original_id = identity(&target);
+        let store = fixture.store();
+        let prepared = prepare(&fixture, "docs/note.txt", "needle", "hook")
+            .expect("preparation");
+        let staged_leaf = prepared.staged_leaf.clone();
+        let quarantine_leaf = prepared.quarantine_leaf.clone();
+        let token = CancellationToken::new();
+        let result = execute_scoped_edit(
+            Box::new(prepared),
+            token.signal(),
+            probe_hard_links,
+            |_, _, _| {
+                Err(HandleMutationError::Io(std::io::Error::other(
+                    "injected publish link refusal",
+                )))
+            },
+            mark_for_disposition,
+        );
+        assert_eq!(result.status_str(), "failed", "{result:?}");
+        let message = result.message();
+        assert!(message.contains("the original was restored"), "{message}");
+        assert!(message.contains("checkpoint is not applied"), "{message}");
+        let absolute = fixture.root.to_string_lossy().to_string();
+        for needle in [
+            "note.txt",
+            "docs",
+            absolute.as_str(),
+            staged_leaf.as_str(),
+            quarantine_leaf.as_str(),
+        ] {
+            assert!(
+                !message.contains(needle),
+                "the failure must be path-free: {message}"
+            );
+        }
+        assert_eq!(fs::read(&target).expect("restored bytes"), NOTE);
+        assert_eq!(identity(&target), original_id);
+        assert_eq!(
+            directory_names(&docs),
+            vec!["note.txt".to_owned()],
+            "the staged temporary name is cleaned and the original is back"
+        );
+        let records = store.list(None, None);
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].state, CheckpointState::Abandoned);
+        assert_ne!(records[0].state, CheckpointState::Applied);
+        let preimage = fs::read(
+            store
+                .checkpoint_directory(&records[0].id)
+                .expect("checkpoint directory")
+                .join("preimage.bin"),
+        )
+        .expect("stored preimage");
+        assert_eq!(preimage, NOTE);
+        assert_released(&target);
+    }
+
+    #[test]
+    fn a_publish_link_failure_that_cannot_restore_keeps_quarantine_uncertain()
+    {
+        let fixture = Fixture::new("link-failure-quarantine");
+        let docs = fixture.path("docs");
+        let target = fixture.path("docs/note.txt");
+        fs::write(&target, NOTE).expect("fixture bytes");
+        let original_id = identity(&target);
+        let store = fixture.store();
+        let prepared = prepare(&fixture, "docs/note.txt", "needle", "hook")
+            .expect("preparation");
+        let staged_leaf = prepared.staged_leaf.clone();
+        let quarantine_leaf = prepared.quarantine_leaf.clone();
+        let target_path = target.clone();
+        let token = CancellationToken::new();
+        let result = execute_scoped_edit(
+            Box::new(prepared),
+            token.signal(),
+            probe_hard_links,
+            |_, _, _| {
+                fs::write(&target_path, b"NEWER-TARGET\n")
+                    .expect("newer target after displacement");
+                Err(HandleMutationError::Io(std::io::Error::other(
+                    "injected publish link refusal",
+                )))
+            },
+            mark_for_disposition,
+        );
+        assert_eq!(result.status_str(), "failed", "{result:?}");
+        let message = result.message();
+        assert!(message.contains("remains recoverable"), "{message}");
+        assert!(message.contains("checkpoint is not applied"), "{message}");
+        let absolute = fixture.root.to_string_lossy().to_string();
+        for needle in [
+            "note.txt",
+            "docs",
+            absolute.as_str(),
+            staged_leaf.as_str(),
+            quarantine_leaf.as_str(),
+        ] {
+            assert!(
+                !message.contains(needle),
+                "the failure must be path-free: {message}"
+            );
+        }
+        assert_eq!(
+            fs::read(&target).expect("newer target"),
+            b"NEWER-TARGET\n",
+            "the newer object at the leaf is never overwritten"
+        );
+        let quarantine_path = docs.join(&quarantine_leaf);
+        assert_eq!(
+            fs::read(&quarantine_path).expect("quarantined original"),
+            NOTE
+        );
+        assert_eq!(
+            identity(&quarantine_path),
+            original_id,
+            "the original remains recoverable under its quarantine name"
+        );
+        assert!(
+            !docs.join(&staged_leaf).exists(),
+            "the staged temporary name is cleaned"
+        );
+        let mut expected = vec!["note.txt".to_owned(), quarantine_leaf];
+        expected.sort();
+        assert_eq!(directory_names(&docs), expected);
+        let records = store.list(None, None);
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].state, CheckpointState::Uncertain);
+        assert_ne!(records[0].state, CheckpointState::Applied);
+        assert_eq!(records[0].before.sha256, Some(sha256_hex(NOTE)));
+        assert_released(&quarantine_path);
         assert_released(&target);
     }
 }

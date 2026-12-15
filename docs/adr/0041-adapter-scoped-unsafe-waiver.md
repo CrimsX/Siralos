@@ -161,3 +161,41 @@ pending real Host path-grant, exact-approval, checkpoint, and recovery
 verification. The architecture check permits exactly `handle_dir.rs` and
 `handle_mutation.rs`, both Windows-only, with the existing crate lint limit,
 exact path checks, and a `SAFETY:` note per unsafe block.
+
+## Amendment 2026-12-14: scoped edit temporary-name disposition
+
+The owner approved exactly one additional ordinary `NtSetInformationFile`
+information class for the same Windows-only audited file,
+`crates/siralos-adapters/src/workspace/handle_mutation.rs`:
+`FileDispositionInformation` (class 13). It is exposed as one private safe
+operation that takes one retained file handle and marks the object behind it
+for deletion when that handle closes. It accepts no pathname, no parent
+handle, no leaf, no other handle, and no other file.
+
+The operation is allowed for exactly the two temporary names the Host itself
+creates and holds for one scoped edit, and for no other purpose: the held
+staged replacement handle, so its temporary sibling name disappears when the
+handle closes; and the held quarantined original handle, so its temporary
+sibling name disappears when the handle closes, and only after the published
+edit has been verified against the staged object and the approved after
+digest and the checkpoint has been marked Applied.
+
+It forbids path-based deletion (no `DeleteFile`, `RemoveFile`, or pathname
+unlink is added); disposition on any handle other than those two Host-held
+temporary handles, on a user file or a name that merely matches a
+temporary-name pattern, on the published target, or on any verification
+handle; and disposition of the quarantined original while it is the only
+recoverable copy of a failed install. A failure before publish never marks
+the quarantined original and leaves it recoverable with the checkpoint not
+Applied. A cleanup failure after a verified, applied edit is reported as a
+typed, path-free outcome that says the edit landed and the temporary names
+remain; it never rolls the published edit back.
+
+The existing two operations and their behaviour are unchanged. No other
+information class, bypass-access-check class, unrelated call surface, new
+dependency version, or lint relaxation is added; the pinned `windows-sys`
+already carries these declarations in the existing `Wdk_Storage_FileSystem`
+feature. The module is now a production Windows module because the
+unregistered scoped edit install path calls it; no CLI, composition, or
+`EditTool` route is registered, so the product scoped Edit route remains
+unavailable.

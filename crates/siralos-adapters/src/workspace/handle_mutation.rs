@@ -1,23 +1,29 @@
 #![cfg(windows)]
 #![allow(unsafe_code)]
-//! Audited Windows handle-relative rename and hard-link primitives (ADR 0041).
+//! Audited Windows handle-relative rename, hard-link, and disposition
+//! primitives (ADR 0041).
 //!
 //! This is the second and final audited unsafe adapter file. It exposes a
-//! private, safe surface over `NtSetInformationFile` for exactly two ordinary
-//! information classes:
+//! private, safe surface over `NtSetInformationFile` for exactly three
+//! ordinary information classes:
 //!
 //! - [`FileRenameInformation`] moves the object behind a retained source
 //!   handle to `parent_dir` + `leaf` with replacement disabled;
 //! - [`FileLinkInformation`] publishes an exclusive hard link to the object
 //!   behind a retained source handle at `parent_dir` + `leaf`, also with
-//!   replacement disabled.
+//!   replacement disabled;
+//! - [`FileDispositionInformation`] marks the object behind one retained
+//!   temporary handle for deletion when that handle closes, so the two
+//!   temporary names the scoped edit Host creates and holds disappear. It
+//!   never accepts a pathname, another handle, or another file.
 //!
 //! Raw handles and the variable-length Win32 records stay inside this module.
 //! The caller passes handles it already authorized and one validated relative
 //! leaf; this module never reconstructs or reopens a pathname.
 //!
-//! The module is declared only for Windows tests until a scoped caller is
-//! integrated. The product Edit route remains unavailable.
+//! The module is compiled only for Windows and its only caller is the
+//! unregistered scoped edit install path; the product Edit route remains
+//! unavailable.
 
 use siralos_core::workspace::path::WorkspaceRelativePath;
 use std::fs::File;
@@ -26,7 +32,8 @@ use std::mem::{offset_of, size_of};
 use std::os::windows::io::AsRawHandle;
 use std::ptr;
 use windows_sys::Wdk::Storage::FileSystem::{
-    FILE_LINK_INFORMATION, FILE_RENAME_INFORMATION, FileLinkInformation,
+    FILE_DISPOSITION_INFORMATION, FILE_LINK_INFORMATION,
+    FILE_RENAME_INFORMATION, FileDispositionInformation, FileLinkInformation,
     FileRenameInformation, NtSetInformationFile,
 };
 use windows_sys::Win32::Foundation::{
@@ -200,6 +207,49 @@ pub(crate) fn link_exclusive(
     status_result(status)
 }
 
+/// Mark the file object behind `target` for deletion when its last handle
+/// closes, using the ordinary `FileDispositionInformation` class.
+///
+/// This is the only delete primitive in this module and it is restricted to
+/// temporary names the Host itself created and still holds: the staged
+/// replacement handle and the quarantined original handle of one scoped
+/// edit. It accepts no pathname, no parent handle, and no other file; it does
+/// not delete anything at call time (the name disappears when the retained
+/// handle closes). The caller's handle must have DELETE access. The
+/// quarantined original is marked only after the published edit is verified
+/// and its checkpoint finalized; a failure path never marks the only
+/// recoverable copy of the original.
+pub(crate) fn mark_for_disposition(
+    target: &File,
+) -> Result<(), HandleMutationError> {
+    if !target.metadata()?.is_file() {
+        return Err(HandleMutationError::SourceNotRegularFile);
+    }
+    let information = FILE_DISPOSITION_INFORMATION { DeleteFile: true };
+    let mut io_status = IO_STATUS_BLOCK::default();
+    let target_handle = target.as_raw_handle() as HANDLE;
+    let information_length =
+        u32::try_from(size_of::<FILE_DISPOSITION_INFORMATION>())
+            .map_err(|_| HandleMutationError::InvalidLeaf)?;
+
+    // SAFETY: `information` is a live, initialized stack
+    // FILE_DISPOSITION_INFORMATION with DeleteFile set, and the exact structure
+    // size is passed for the documented FileDispositionInformation class;
+    // `target` is a live File borrowed for this call and `target_handle` is its
+    // raw handle. The kernel receives that initialized buffer and writes only
+    // the synchronous status block, which is also owned by this frame.
+    let status = unsafe {
+        NtSetInformationFile(
+            target_handle,
+            &mut io_status,
+            ptr::from_ref(&information).cast(),
+            information_length,
+            FileDispositionInformation,
+        )
+    };
+    status_result(status)
+}
+
 /// Refuse anything that is not exactly one ordinary relative leaf.
 fn validated_leaf(leaf: &str) -> Result<Vec<u16>, HandleMutationError> {
     let parsed = WorkspaceRelativePath::parse(leaf)
@@ -264,8 +314,8 @@ fn status_result(status: NTSTATUS) -> Result<(), HandleMutationError> {
 #[cfg(test)]
 mod tests {
     use super::{
-        HandleMutationError, link_exclusive, rename_to_quarantine,
-        validated_leaf,
+        HandleMutationError, link_exclusive, mark_for_disposition,
+        rename_to_quarantine, validated_leaf,
     };
     use crate::workspace::checkpoint::{
         CheckpointStore, open_checkpoint_store,
@@ -504,6 +554,42 @@ mod tests {
             );
         }
         assert!(validated_leaf("note.txt").is_ok());
+    }
+
+    #[test]
+    fn disposition_removes_only_the_marked_name_when_the_handle_closes() {
+        let scratch = Scratch::new("disposition");
+        let held_path = scratch.path().join("held-name.txt");
+        let alias_path = scratch.path().join("alias-name.txt");
+        write(&held_path, b"HELD-BYTES").expect("held bytes");
+        std::fs::hard_link(&held_path, &alias_path).expect("alias link");
+        let held_id = path_file_id(&held_path);
+        assert_eq!(path_file_id(&alias_path), held_id);
+
+        let held = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .access_mode(GENERIC_READ | GENERIC_WRITE | DELETE)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+            .open(&held_path)
+            .expect("held handle");
+        mark_for_disposition(&held).expect("mark held name");
+        assert!(
+            held_path.exists(),
+            "the marked name remains until its handle closes"
+        );
+        assert_eq!(read(&alias_path).expect("alias bytes"), b"HELD-BYTES");
+        drop(held);
+        assert!(!held_path.exists(), "the marked name disappears on close");
+        assert_eq!(
+            read(&alias_path).expect("alias bytes after close"),
+            b"HELD-BYTES"
+        );
+        assert_eq!(
+            path_file_id(&alias_path),
+            held_id,
+            "the other link keeps the object identity and bytes"
+        );
     }
 
     struct HeldTarget {
