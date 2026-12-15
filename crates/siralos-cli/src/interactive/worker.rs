@@ -753,7 +753,7 @@ where
 pub(super) fn spawn_tui_worker(
     workspace_root: &Path,
     config_path: Option<&Path>,
-    scope: Option<&crate::interactive::SessionReadScope>,
+    scope: Option<&crate::interactive::SessionScope>,
     approval_audit_root: Option<std::path::PathBuf>,
 ) -> crate::session_worker::WorkerHandle {
     crate::session_worker::spawn_worker_with_scope(

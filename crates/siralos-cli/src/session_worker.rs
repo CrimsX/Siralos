@@ -98,7 +98,7 @@ pub enum WorkerCommand {
     UiPreview(String),
     /// Resolve and project the current UI panel snapshot.
     PanelsReport,
-    /// Report why this session cannot be replaced by a Read-only scoped
+    /// Report why this session cannot be replaced by a scoped
     /// worker, or an empty report when it can. The check must run before the
     /// frontend cancels queued prompts or stops the current worker.
     ScopedPermissionsCheck,
@@ -432,7 +432,7 @@ pub trait WorkerSession {
     fn failures(&self) -> &[FailureRecord] {
         &[]
     }
-    /// Why a Read-only scoped replacement is unavailable for this session.
+    /// Why a scoped replacement is unavailable for this session.
     ///
     /// `/permissions` checks this BEFORE cancelling queued prompts or
     /// stopping the current worker. `None` means a scoped replacement is
@@ -1560,7 +1560,7 @@ pub fn spawn_worker(
 pub fn spawn_worker_with_scope(
     workspace_root: Option<std::path::PathBuf>,
     config_path: Option<std::path::PathBuf>,
-    scope: Option<crate::interactive::SessionReadScope>,
+    scope: Option<crate::interactive::SessionScope>,
     approval_audit_root: Option<std::path::PathBuf>,
 ) -> WorkerHandle {
     const COMMAND_CAPACITY: usize = 256;
@@ -2284,7 +2284,7 @@ mod loop_tests {
     #[cfg(windows)]
     fn a_spawned_scoped_worker_reports_the_active_scope() {
         use siralos_core::tool::permission::{
-            PermissionRule, ReadPolicy, ReadRule, ReadRuleScope,
+            PathGrant, PermissionRule, ReadPolicy, ReadRule, ReadRuleScope,
         };
         use siralos_core::workspace::path::WorkspaceRelativePath;
         // The scope must cross the worker boundary: if the spawn path dropped
@@ -2304,8 +2304,10 @@ mod loop_tests {
         let mut worker = super::spawn_worker_with_scope(
             Some(dir.clone()),
             Some(config),
-            Some(crate::interactive::SessionReadScope {
+            Some(crate::interactive::SessionScope {
                 denied_items: 1,
+                edit_grant: PathGrant::none(),
+                edit_items: 0,
                 policy: ReadPolicy::new(
                     PermissionRule::Allow,
                     [ReadRule {

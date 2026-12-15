@@ -5,8 +5,9 @@
 //! PreparedAction the Host could bind into a one-time approval. Execute then
 //! installs the prepared replacement through the retained handles, records a
 //! checkpoint before displacement, and disposes only the two temporary names
-//! the Host itself created and held. Nothing here is registered, wired into
-//! the CLI, or reachable from a Tool; the route remains off product surface.
+//! the Host itself created and held. [`ScopedEditTool`] exposes this route as
+//! the scoped session's `edit` tool: it prepares one approval-bound action per
+//! call and never executes outside the prepared approval path.
 //!
 //! The preparation order is the security order:
 //!
@@ -56,6 +57,7 @@
 
 use std::fs::File;
 use std::io::{self, Seek, SeekFrom, Write};
+use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use cap_fs_ext::{DirExt, OpenOptionsFollowExt};
@@ -64,14 +66,16 @@ use cap_std::fs::Dir;
 use cap_std::fs::OpenOptions as CapOpenOptions;
 use cap_std::fs::OpenOptionsExt as CapOpenOptionsExt;
 
-use serde_json::json;
+use serde_json::{Value, json};
 use siralos_core::identity::sha256_hex;
+use siralos_core::provider::ToolDefinition;
 use siralos_core::provider::{CancellationSignal, ToolExecutionResult};
 use siralos_core::tool::permission::{
     PathGrant, PermissionDecision, ReadPolicy,
 };
 use siralos_core::tool::{
-    ApprovalPreview, MAX_APPROVAL_PREVIEW_LINE_CHARS, PreparedAction,
+    ApprovalPreparation, ApprovalPreview, CapabilityId,
+    MAX_APPROVAL_PREVIEW_LINE_CHARS, PreparedAction, Tool,
 };
 use siralos_core::workspace::bounds::WORKSPACE_LIMITS;
 use siralos_core::workspace::checkpoint::{
@@ -81,7 +85,7 @@ use siralos_core::workspace::checkpoint::{
 use siralos_core::workspace::path::WorkspaceRelativePath;
 use winx::file::{AccessMode, ShareMode};
 
-use crate::workspace::checkpoint::CheckpointStore;
+use crate::workspace::checkpoint::{CheckpointStore, fingerprint_of};
 use crate::workspace::checkpoint_lifecycle::{
     CheckpointCreation, create_checkpoint,
 };
@@ -96,6 +100,7 @@ use crate::workspace::handle_mutation::{
 };
 use crate::workspace::handle_read::handle_relative_name;
 use crate::workspace::list::excluded_component;
+use crate::workspace::root::{WorkspaceRootError, resolve_workspace_root};
 
 /// The typed code carried when cleanup after a verified edit fails.
 ///
@@ -364,6 +369,174 @@ impl PreparedScopedEdit {
     #[must_use]
     pub fn after_bytes(&self) -> &[u8] {
         &self.after_bytes
+    }
+}
+
+/// The scoped session's `edit` Tool.
+///
+/// Every proposal is prepared before approval: the exact held file, the
+/// requested path, both content digests, and the checkpoint store are bound
+/// into one [`PreparedScopedEdit`]. Ungranted, read-denied, excluded, and
+/// protected paths are refused during preparation, before any open or review
+/// request. The legacy direct execution route is refused; only the Host-owned
+/// prepared action can install an edit.
+pub struct ScopedEditTool {
+    definition: ToolDefinition,
+    capability: CapabilityId,
+    workspace: Dir,
+    read_policy: ReadPolicy,
+    grant: PathGrant,
+    store: CheckpointStore,
+}
+
+impl ScopedEditTool {
+    /// Construct the scoped edit tool over a canonicalized workspace root.
+    ///
+    /// The checkpoint store must be bound to the same workspace; a store from
+    /// another workspace is refused before any tool can be registered.
+    pub fn new(
+        root: &Path,
+        read_policy: ReadPolicy,
+        grant: PathGrant,
+        store: CheckpointStore,
+    ) -> Result<Self, WorkspaceRootError> {
+        let canonical = resolve_workspace_root(root)?;
+        if fingerprint_of(&canonical) != store.workspace_fingerprint() {
+            return Err(WorkspaceRootError::StoreBindingMismatch);
+        }
+        let workspace =
+            Dir::open_ambient_dir(&canonical, cap_std::ambient_authority())
+                .map_err(|_| {
+                    WorkspaceRootError::NotAccessible(
+                        "workspace handle cannot be opened".to_owned(),
+                    )
+                })?;
+        Ok(Self {
+            definition: ToolDefinition {
+                name: "edit".to_owned(),
+                description:
+                    "Replace one exact substring occurrence in one exact file granted for this scoped run. The file must be granted for Edit and allowed by the Read scope. The old string must occur exactly once; ambiguous or stale matches refuse. Requires a one-time host approval for the exact prepared change; the edit is checkpointed before it applies."
+                        .to_owned(),
+                input_schema: json!({
+                    "type": "object",
+                    "properties": {
+                        "path": {
+                            "type": "string",
+                            "description": "Granted file path relative to the workspace root."
+                        },
+                        "oldString": {
+                            "type": "string",
+                            "description": "Exact substring to replace. Must occur exactly once."
+                        },
+                        "newString": {
+                            "type": "string",
+                            "description": "Exact replacement text."
+                        }
+                    },
+                    "required": ["path", "oldString", "newString"],
+                    "additionalProperties": false
+                }),
+            },
+            capability: CapabilityId::parse("workspace.write")
+                .expect("workspace.write is a valid capability id"),
+            workspace,
+            read_policy,
+            grant,
+            store,
+        })
+    }
+}
+
+impl Tool for ScopedEditTool {
+    fn definition(&self) -> ToolDefinition {
+        self.definition.clone()
+    }
+
+    fn capability(&self) -> &CapabilityId {
+        &self.capability
+    }
+
+    fn requires_approval(&self) -> bool {
+        true
+    }
+
+    /// Prepare the exact approved action for this call.
+    ///
+    /// Invalid input, ungranted or read-denied paths, protected or excluded
+    /// paths, stale or ambiguous matches, and cancellation are all refused
+    /// before any approval request or execution. A success binds the held
+    /// file and the two content digests into the prepared value; the Host
+    /// reviews that value's own preview and executes only that value.
+    fn prepare_approval(
+        &self,
+        input: &Value,
+        cancellation: CancellationSignal<'_>,
+    ) -> ApprovalPreparation {
+        let path = match required_scoped_string(input, "path") {
+            Ok(value) => value,
+            Err(reason) => return ApprovalPreparation::Refused(reason),
+        };
+        let old_string = match required_scoped_string(input, "oldString") {
+            Ok(value) => value,
+            Err(reason) => return ApprovalPreparation::Refused(reason),
+        };
+        let new_string = match required_scoped_string(input, "newString") {
+            Ok(value) => value,
+            Err(reason) => return ApprovalPreparation::Refused(reason),
+        };
+        if cancellation.is_cancelled() {
+            return ApprovalPreparation::Refused(
+                "The scoped edit was cancelled before preparation.".to_owned(),
+            );
+        }
+        let workspace = match self.workspace.try_clone() {
+            Ok(workspace) => workspace,
+            Err(_) => {
+                return ApprovalPreparation::Refused(
+                    "The workspace handle cannot be retained.".to_owned(),
+                );
+            }
+        };
+        match PreparedScopedEdit::prepare(
+            &workspace,
+            ScopedEditInput { path, old_string, new_string },
+            &self.read_policy,
+            &self.grant,
+            self.store.clone(),
+        ) {
+            Ok(prepared) => ApprovalPreparation::Prepared(Box::new(prepared)),
+            Err(refusal) => {
+                ApprovalPreparation::Refused(refusal.message().to_owned())
+            }
+        }
+    }
+
+    /// The scoped edit is reachable only through its prepared approval route;
+    /// a direct call is refused without touching any file.
+    fn execute(
+        &self,
+        _input: &Value,
+        _cancellation: CancellationSignal<'_>,
+    ) -> ToolExecutionResult {
+        ToolExecutionResult::Denied {
+            message: "The scoped edit requires its prepared approval route."
+                .to_owned(),
+        }
+    }
+}
+
+/// One required string field from a scoped edit proposal.
+fn required_scoped_string<'a>(
+    input: &'a Value,
+    key: &str,
+) -> Result<&'a str, String> {
+    let object = input
+        .as_object()
+        .ok_or_else(|| "Input must be an object.".to_owned())?;
+    match object.get(key) {
+        Some(Value::String(value)) => Ok(value.as_str()),
+        Some(_) => Err(format!("{key} must be a string.")),
+        None => Err(format!("{key} is required.")),
     }
 }
 
@@ -1035,7 +1208,7 @@ fn identity_of(file: &File) -> Option<FileIdentity> {
 mod tests {
     use super::{
         HardLinkSupport, PreparedScopedEdit, SCOPED_EDIT_CLEANUP_FAILED,
-        SCOPED_EDIT_HARD_LINK_UNSUPPORTED, ScopedEditInput,
+        SCOPED_EDIT_HARD_LINK_UNSUPPORTED, ScopedEditInput, ScopedEditTool,
         execute_scoped_edit, probe_hard_links,
     };
     use crate::test_support::unique;
@@ -1047,18 +1220,33 @@ mod tests {
         HandleMutationError, link_exclusive, mark_for_disposition,
     };
     use cap_std::fs::Dir;
+    use serde_json::{Value, json};
     use siralos_core::identity::sha256_hex;
-    use siralos_core::provider::{CancellationToken, ToolExecutionResult};
+    use siralos_core::provider::{
+        CancellationSignal, CancellationToken, ConversationItem, ModelEvent,
+        ModelProvider, ModelRequest, ProviderEvent, ToolCallInput,
+        ToolExecutionResult,
+    };
     use siralos_core::tool::PreparedAction;
     use siralos_core::tool::permission::{
         PathGrant, PermissionRule, ReadPolicy,
     };
+    use siralos_core::tool::{
+        ActionApproval, ActionApprovals, ApprovalPreparation, ApprovalRequest,
+        ApprovalVerdict, CapabilityId, PermissionPolicy, PolicyRule,
+        SharedApprovalResolver, SiralosApplication, Tool, ToolRegistry,
+        action_digest, canonical_input_json, prepared_action_digest,
+    };
     use siralos_core::workspace::bounds::WORKSPACE_LIMITS;
     use siralos_core::workspace::checkpoint::CheckpointState;
     use siralos_core::workspace::path::WorkspaceRelativePath;
+    use std::cell::{Cell, RefCell};
     use std::fs::{self, File, OpenOptions, create_dir_all};
     use std::os::windows::fs::OpenOptionsExt;
     use std::path::{Path, PathBuf};
+    use std::rc::Rc;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
     use windows_sys::Win32::Foundation::GENERIC_WRITE;
     use windows_sys::Win32::Storage::FileSystem::{
         DELETE, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
@@ -2301,5 +2489,492 @@ mod tests {
         assert_eq!(records[0].before.sha256, Some(sha256_hex(NOTE)));
         assert_released(&quarantine_path);
         assert_released(&target);
+    }
+
+    // --- Host and ToolRegistry proofs for the scoped edit tool ---
+
+    struct ScopedHostProvider {
+        turns: Vec<Vec<ProviderEvent>>,
+        next: Cell<usize>,
+    }
+
+    impl ScopedHostProvider {
+        fn new(turns: Vec<Vec<ProviderEvent>>) -> Self {
+            Self { turns, next: Cell::new(0) }
+        }
+    }
+
+    impl ModelProvider for ScopedHostProvider {
+        type Stream<'a>
+            = std::vec::IntoIter<ProviderEvent>
+        where
+            Self: 'a;
+
+        fn id(&self) -> &str {
+            "scoped-edit-host-test"
+        }
+
+        fn stream<'a>(
+            &'a self,
+            _request: &'a ModelRequest,
+            _cancellation: CancellationSignal<'a>,
+        ) -> Self::Stream<'a> {
+            let index =
+                self.next.get().min(self.turns.len().saturating_sub(1));
+            self.next.set(index + 1);
+            self.turns[index].clone().into_iter()
+        }
+    }
+
+    fn host_completed() -> ProviderEvent {
+        ProviderEvent::Event(ModelEvent::Completed)
+    }
+
+    fn host_edit_call(call_id: &str, input: Value) -> ProviderEvent {
+        ProviderEvent::Event(ModelEvent::ToolCall {
+            call_id: call_id.to_owned(),
+            tool_name: "edit".to_owned(),
+            input: ToolCallInput::from_value(input),
+        })
+    }
+
+    fn edit_input(path: &str, old_string: &str, new_string: &str) -> Value {
+        json!({
+            "path": path,
+            "oldString": old_string,
+            "newString": new_string
+        })
+    }
+
+    fn write_ask_policy() -> PermissionPolicy {
+        PermissionPolicy::from_rules([PolicyRule {
+            capability: CapabilityId::parse("workspace.write")
+                .expect("workspace.write is valid"),
+            rule: PermissionRule::Ask,
+        }])
+    }
+
+    fn drive_host<P: ModelProvider>(
+        application: &mut SiralosApplication<'_, P>,
+    ) {
+        while application.poll_event().is_some() {}
+    }
+
+    fn host_result<'a>(
+        history: &'a [ConversationItem],
+        call_id: &str,
+    ) -> &'a ToolExecutionResult {
+        history
+            .iter()
+            .find_map(|item| match item {
+                ConversationItem::ToolResult {
+                    call_id: item_call_id,
+                    result,
+                    ..
+                } if item_call_id == call_id => Some(result),
+                _ => None,
+            })
+            .expect("tool result must be paired")
+    }
+
+    fn scoped_tool(
+        fixture: &Fixture,
+        read_policy: ReadPolicy,
+        grant: PathGrant,
+    ) -> ScopedEditTool {
+        ScopedEditTool::new(&fixture.root, read_policy, grant, fixture.store())
+            .expect("scoped edit tool")
+    }
+
+    #[test]
+    fn host_approval_prepares_reviews_and_applies_one_checkpointed_edit() {
+        let fixture = Fixture::new("host-approve");
+        let target = fixture.path("docs/note.txt");
+        let other = fixture.path("docs/other.txt");
+        fs::write(&target, NOTE).expect("target bytes");
+        fs::write(&other, b"OTHER-BYTES\n").expect("other bytes");
+        let input = edit_input("docs/note.txt", "needle", "hook");
+        let tool = scoped_tool(
+            &fixture,
+            ReadPolicy::allow_all(),
+            exact_grant(&["docs/note.txt"]),
+        );
+        let prepared_preview = match tool
+            .prepare_approval(&input, CancellationToken::new().signal())
+        {
+            ApprovalPreparation::Prepared(prepared) => {
+                let preview = prepared.preview();
+                assert!(
+                    prepared.binding().contains("siralos.edit.binding.v1")
+                );
+                drop(prepared);
+                preview
+            }
+            ApprovalPreparation::Refused(reason) => {
+                panic!("scoped edit refused to prepare: {reason}")
+            }
+            ApprovalPreparation::Unprepared => {
+                panic!("scoped edit must use the prepared approval route")
+            }
+        };
+        let registry =
+            ToolRegistry::new(vec![Box::new(tool) as Box<dyn Tool>])
+                .expect("registry");
+        let provider = ScopedHostProvider::new(vec![
+            vec![host_edit_call("c1", input), host_completed()],
+            vec![host_completed()],
+        ]);
+        let requests = Rc::new(RefCell::new(Vec::<ApprovalRequest>::new()));
+        let seen = Rc::clone(&requests);
+        let mut app = SiralosApplication::new(
+            &provider,
+            &registry,
+            write_ask_policy(),
+            None,
+            None,
+        );
+        app.set_approval_resolver(SharedApprovalResolver::new(
+            move |request| {
+                seen.borrow_mut().push(request.clone());
+                ApprovalVerdict::Approve
+            },
+        ))
+        .expect("resolver");
+        app.send_prompt("edit the granted file".to_owned()).expect("prompt");
+        drive_host(&mut app);
+
+        let captured = requests.borrow();
+        assert_eq!(captured.len(), 1, "exactly one resolver request");
+        assert_eq!(captured[0].tool_name, "edit");
+        assert_eq!(
+            captured[0].preview, prepared_preview,
+            "the reviewed preview must be byte-equal to the prepared preview"
+        );
+        drop(captured);
+        let result = host_result(app.history(), "c1");
+        let ToolExecutionResult::Success { output, .. } = result else {
+            panic!("the approved scoped edit must succeed: {result:?}");
+        };
+        assert_eq!(output["path"], "docs/note.txt");
+        assert_eq!(output["cleanup"], "complete");
+        assert_eq!(fs::read(&target).expect("edited bytes"), EDITED);
+        assert_eq!(fs::read(&other).expect("other bytes"), b"OTHER-BYTES\n");
+        assert_eq!(
+            directory_names(&fixture.path("docs")),
+            vec!["note.txt".to_owned(), "other.txt".to_owned()],
+            "no quarantine or staged name remains"
+        );
+        let store = fixture.store();
+        let records = store.list(None, None);
+        assert_eq!(records.len(), 1, "exactly one checkpoint");
+        assert_eq!(records[0].state, CheckpointState::Applied);
+        assert_eq!(records[0].relative_path, "docs/note.txt");
+        assert_eq!(
+            output["checkpoint"].as_str(),
+            Some(records[0].id.as_str())
+        );
+        let directory = store
+            .checkpoint_directory(&records[0].id)
+            .expect("checkpoint directory");
+        assert_eq!(
+            fs::read(directory.join("preimage.bin")).expect("preimage"),
+            NOTE
+        );
+    }
+
+    #[test]
+    fn host_denial_leaves_bytes_identity_and_store_untouched() {
+        let fixture = Fixture::new("host-deny");
+        let target = fixture.path("docs/note.txt");
+        fs::write(&target, NOTE).expect("target bytes");
+        let before_identity = identity(&target);
+        let input = edit_input("docs/note.txt", "needle", "hook");
+        let tool = scoped_tool(
+            &fixture,
+            ReadPolicy::allow_all(),
+            exact_grant(&["docs/note.txt"]),
+        );
+        let registry =
+            ToolRegistry::new(vec![Box::new(tool) as Box<dyn Tool>])
+                .expect("registry");
+        let provider = ScopedHostProvider::new(vec![
+            vec![host_edit_call("c1", input), host_completed()],
+            vec![host_completed()],
+        ]);
+        let requests = Rc::new(Cell::new(0usize));
+        let seen = Rc::clone(&requests);
+        let mut app = SiralosApplication::new(
+            &provider,
+            &registry,
+            write_ask_policy(),
+            None,
+            None,
+        );
+        app.set_approval_resolver(SharedApprovalResolver::new(move |_| {
+            seen.set(seen.get() + 1);
+            ApprovalVerdict::Deny
+        }))
+        .expect("resolver");
+        app.send_prompt("edit the granted file".to_owned()).expect("prompt");
+        drive_host(&mut app);
+
+        assert_eq!(requests.get(), 1, "one resolver request");
+        let result = host_result(app.history(), "c1");
+        assert!(
+            matches!(result, ToolExecutionResult::Denied { message } if message.contains("the host denied the request")),
+            "the denial must be the Host verdict: {result:?}"
+        );
+        assert_eq!(fs::read(&target).expect("unchanged bytes"), NOTE);
+        assert_eq!(identity(&target), before_identity, "identity unchanged");
+        assert_eq!(fixture.store().list(None, None).len(), 0);
+        assert_eq!(
+            checkpoint_capacity(&fixture.store())
+                .expect("capacity")
+                .checkpoints,
+            0
+        );
+        assert_eq!(
+            directory_names(&fixture.path("docs")),
+            vec!["note.txt".to_owned()]
+        );
+        assert_released(&target);
+    }
+
+    #[test]
+    fn host_cancellation_changes_nothing_and_creates_no_checkpoint() {
+        let fixture = Fixture::new("host-cancel");
+        let target = fixture.path("docs/note.txt");
+        fs::write(&target, NOTE).expect("target bytes");
+        let before_identity = identity(&target);
+        let input = edit_input("docs/note.txt", "needle", "hook");
+        let tool = scoped_tool(
+            &fixture,
+            ReadPolicy::allow_all(),
+            exact_grant(&["docs/note.txt"]),
+        );
+        let registry =
+            ToolRegistry::new(vec![Box::new(tool) as Box<dyn Tool>])
+                .expect("registry");
+        let provider = ScopedHostProvider::new(vec![
+            vec![host_edit_call("c1", input), host_completed()],
+            vec![host_completed()],
+        ]);
+        let flag = Arc::new(AtomicBool::new(false));
+        let mut app = SiralosApplication::new(
+            &provider,
+            &registry,
+            write_ask_policy(),
+            None,
+            None,
+        );
+        app.set_external_cancel_flag(Arc::clone(&flag));
+        let flag_for_resolver = Arc::clone(&flag);
+        let requests = Rc::new(Cell::new(0usize));
+        let seen = Rc::clone(&requests);
+        app.set_approval_resolver(SharedApprovalResolver::new(move |_| {
+            seen.set(seen.get() + 1);
+            flag_for_resolver.store(true, AtomicOrdering::SeqCst);
+            ApprovalVerdict::Approve
+        }))
+        .expect("resolver");
+        app.send_prompt("edit the granted file".to_owned()).expect("prompt");
+        drive_host(&mut app);
+
+        assert_eq!(requests.get(), 1, "one resolver request");
+        let result = host_result(app.history(), "c1");
+        assert!(
+            matches!(result, ToolExecutionResult::Cancelled { message } if message == "The prepared action was cancelled before execution."),
+            "the prepared action must be cancelled after the grant: {result:?}"
+        );
+        assert_eq!(fs::read(&target).expect("unchanged bytes"), NOTE);
+        assert_eq!(identity(&target), before_identity, "identity unchanged");
+        assert_eq!(fixture.store().list(None, None).len(), 0);
+        assert_eq!(
+            directory_names(&fixture.path("docs")),
+            vec!["note.txt".to_owned()]
+        );
+        assert_released(&target);
+    }
+
+    #[test]
+    fn legacy_edit_approval_cannot_authorize_the_prepared_action() {
+        let fixture = Fixture::new("legacy-not-prepared");
+        let target = fixture.path("docs/note.txt");
+        fs::write(&target, NOTE).expect("target bytes");
+        let input = edit_input("docs/note.txt", "needle", "hook");
+        let legacy_digest =
+            action_digest("edit", &canonical_input_json(&input), None);
+        let approvals = ActionApprovals::new().into_shared();
+        approvals.approve(
+            ActionApproval::new("edit", legacy_digest, None)
+                .expect("approval mints"),
+        );
+        let tool = scoped_tool(
+            &fixture,
+            ReadPolicy::allow_all(),
+            exact_grant(&["docs/note.txt"]),
+        );
+        let registry =
+            ToolRegistry::new(vec![Box::new(tool) as Box<dyn Tool>])
+                .expect("registry");
+        let provider = ScopedHostProvider::new(vec![
+            vec![host_edit_call("c1", input), host_completed()],
+            vec![host_completed()],
+        ]);
+        let mut app = SiralosApplication::new(
+            &provider,
+            &registry,
+            write_ask_policy(),
+            None,
+            None,
+        )
+        .with_action_approvals(approvals.clone());
+        app.send_prompt("edit the granted file".to_owned()).expect("prompt");
+        drive_host(&mut app);
+
+        let result = host_result(app.history(), "c1");
+        assert!(
+            matches!(result, ToolExecutionResult::Denied { message } if message.contains("no matching approval was recorded")),
+            "the legacy approval must not authorize the prepared action: {result:?}"
+        );
+        assert_eq!(fs::read(&target).expect("unchanged bytes"), NOTE);
+        assert_eq!(fixture.store().list(None, None).len(), 0);
+        assert_eq!(approvals.len(), 1, "the legacy approval stays unconsumed");
+    }
+
+    #[test]
+    fn prepared_approval_cannot_authorize_the_legacy_edit() {
+        let fixture = Fixture::new("prepared-not-legacy");
+        let target = fixture.path("docs/note.txt");
+        fs::write(&target, NOTE).expect("target bytes");
+        let input = edit_input("docs/note.txt", "needle", "hook");
+        let scoped = scoped_tool(
+            &fixture,
+            ReadPolicy::allow_all(),
+            exact_grant(&["docs/note.txt"]),
+        );
+        let binding = match scoped
+            .prepare_approval(&input, CancellationToken::new().signal())
+        {
+            ApprovalPreparation::Prepared(prepared) => prepared.binding(),
+            ApprovalPreparation::Refused(reason) => {
+                panic!("scoped edit refused to prepare: {reason}")
+            }
+            ApprovalPreparation::Unprepared => {
+                panic!("scoped edit must use the prepared approval route")
+            }
+        };
+        drop(scoped);
+        let prepared_digest = prepared_action_digest(
+            "edit",
+            &canonical_input_json(&input),
+            None,
+            &binding,
+        );
+        let approvals = ActionApprovals::new().into_shared();
+        approvals.approve(
+            ActionApproval::new("edit", prepared_digest, None)
+                .expect("approval mints"),
+        );
+        let legacy = crate::tool::mutation_tools::EditTool::new(
+            &fixture.root,
+            fixture.store(),
+        )
+        .expect("legacy edit tool");
+        let registry =
+            ToolRegistry::new(vec![Box::new(legacy) as Box<dyn Tool>])
+                .expect("registry");
+        let provider = ScopedHostProvider::new(vec![
+            vec![host_edit_call("c1", input), host_completed()],
+            vec![host_completed()],
+        ]);
+        let mut app = SiralosApplication::new(
+            &provider,
+            &registry,
+            write_ask_policy(),
+            None,
+            None,
+        )
+        .with_action_approvals(approvals.clone());
+        app.send_prompt("edit the granted file".to_owned()).expect("prompt");
+        drive_host(&mut app);
+
+        let result = host_result(app.history(), "c1");
+        assert!(
+            matches!(result, ToolExecutionResult::Denied { message } if message.contains("no matching approval was recorded")),
+            "the prepared approval must not authorize the legacy edit: {result:?}"
+        );
+        assert_eq!(fs::read(&target).expect("unchanged bytes"), NOTE);
+        assert_eq!(fixture.store().list(None, None).len(), 0);
+        assert_eq!(
+            approvals.len(),
+            1,
+            "the prepared approval stays unconsumed"
+        );
+    }
+
+    #[test]
+    fn scoped_tool_refuses_ungranted_read_denied_and_protected_paths_before_approval()
+     {
+        let fixture = Fixture::new("tool-refusals");
+        let target = fixture.path("docs/note.txt");
+        fs::write(&target, NOTE).expect("target bytes");
+
+        // A missing, ungranted target refuses by grant before any open.
+        let ungranted_tool = scoped_tool(
+            &fixture,
+            ReadPolicy::allow_all(),
+            exact_grant(&["docs/other.txt"]),
+        );
+        match ungranted_tool.prepare_approval(
+            &edit_input("docs/missing.txt", "a", "b"),
+            CancellationToken::new().signal(),
+        ) {
+            ApprovalPreparation::Refused(reason) => assert_eq!(
+                reason, "Path is not granted for editing.",
+                "the refusal must come from the grant, not an open failure"
+            ),
+            _ => panic!("an ungranted path must be refused"),
+        }
+
+        // Edit-granted but Read-denied cannot be edited.
+        let read_denied_tool = scoped_tool(
+            &fixture,
+            ReadPolicy::new(PermissionRule::Deny, []),
+            exact_grant(&["docs/note.txt"]),
+        );
+        match read_denied_tool.prepare_approval(
+            &edit_input("docs/note.txt", "needle", "hook"),
+            CancellationToken::new().signal(),
+        ) {
+            ApprovalPreparation::Refused(reason) => {
+                assert_eq!(reason, "Path is denied by the Host read policy.")
+            }
+            _ => panic!("a read-denied path must be refused"),
+        }
+
+        // A granted protected path is refused before any open or creation.
+        let protected_tool = scoped_tool(
+            &fixture,
+            ReadPolicy::allow_all(),
+            exact_grant(&["AGENTS.md"]),
+        );
+        match protected_tool.prepare_approval(
+            &edit_input("AGENTS.md", "a", "b"),
+            CancellationToken::new().signal(),
+        ) {
+            ApprovalPreparation::Refused(reason) => assert_eq!(
+                reason,
+                "Path is protected from model-facing workspace mutation."
+            ),
+            _ => panic!("a protected path must be refused"),
+        }
+        assert!(!fixture.path("AGENTS.md").exists());
+        assert_eq!(fs::read(&target).expect("unchanged bytes"), NOTE);
+        assert_eq!(fixture.store().list(None, None).len(), 0);
+        assert_eq!(
+            directory_names(&fixture.path("docs")),
+            vec!["note.txt".to_owned()]
+        );
     }
 }

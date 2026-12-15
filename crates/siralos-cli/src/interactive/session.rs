@@ -12,7 +12,7 @@ use super::{
     PermissionRule, PolicyRule, ProjectionService, Rc, ReadTool,
     RecordedReplayProvider, ReplayStoreLoadError, RetainingReplayRecorder,
     SCOPED_SYSTEM_INSTRUCTIONS, SIRALOS_SYSTEM_INSTRUCTIONS,
-    SKILL_CATALOG_SEGMENT_ID, SegmentInput, SessionProvider, SessionReadScope,
+    SKILL_CATALOG_SEGMENT_ID, SegmentInput, SessionProvider, SessionScope,
     SiralosApplication, Stability, ToolLoopEvent, ToolRegistry, UiFeedInputs,
     WorkspaceDocumentLoad, WorkspaceListTool, WorkspaceSearchTool, WriteTool,
     apply_reloaded_config, compose_skill_turn_segment, compose_skills_segment,
@@ -33,6 +33,7 @@ use super::model::ScriptedProvider;
 use std::path::PathBuf;
 
 use crate::configuration::{UserPromptLoad, load_user_prompt};
+use siralos_adapters::workspace::checkpoint::CheckpointStore;
 
 /// Flush the retaining record-replay recorder at session exit — the SINGLE
 /// function both loops call (T4 consolidation; decision 78 B2).
@@ -265,12 +266,12 @@ pub(crate) struct SessionComposition<'a> {
         Vec<siralos_core::tool::registry::RegisteredToolInfo>,
     /// Effective permission policy.
     pub(super) policy: PermissionPolicy,
-    /// Whether this is a one-run scoped read-only session.
+    /// Whether this is a one-run scoped session.
     pub(super) scoped: bool,
-    /// The accepted one-run Read scope, retained for display-path gating and
-    /// tests. The model-facing tools hold their own clone of the policy; this
-    /// copy never grants anything.
-    pub(super) read_scope: Option<SessionReadScope>,
+    /// The accepted one-run scope, retained for display-path gating and
+    /// tests. The model-facing tools hold their own copies of the Read policy
+    /// and edit grant; this copy never grants anything.
+    pub(super) scope: Option<SessionScope>,
     /// The resolved module record for an approved scoped prebuilt plugin.
     pub(super) scoped_module: Option<siralos_adapters::module::ModuleRecord>,
     /// The advisory lock decision computed from that record at startup.
@@ -474,7 +475,7 @@ impl crate::session_worker::WorkerSession for SessionComposition<'_> {
         // so `/permissions` leaves this session intact instead of stopping it.
         if matches!(self.live_provider, SessionProvider::Replay(_)) {
             return Some(
-                "permissions: not applied: this approved replay route cannot start a Read-only scoped session; the current session is unchanged and /context still answers"
+                "permissions: not applied: this approved replay route cannot start a scoped session; the current session is unchanged and /context still answers"
                     .to_owned(),
             );
         }
@@ -626,7 +627,7 @@ impl crate::session_worker::WorkerSession for SessionComposition<'_> {
         // feed content resolves here (decision 168 R4). A scoped
         // session has no module feeds to resolve.
         let state_dir = siralos_adapters::paths::state_dir().ok();
-        let modules = if self.read_scope.is_some() {
+        let modules = if self.scope.is_some() {
             Vec::new()
         } else {
             crate::interactive::ui::load_feed_module_declarations(
@@ -641,7 +642,7 @@ impl crate::session_worker::WorkerSession for SessionComposition<'_> {
             last_projection: self.application.last_projection(),
             checkpoint_state_dir: state_dir.as_deref(),
             now_utc_ms: siralos_adapters::ui_feeds::now_utc_millis(),
-            scoped: self.read_scope.is_some(),
+            scoped: self.scope.is_some(),
         };
         render_ui_preview_text(&inputs, id)
     }
@@ -683,7 +684,7 @@ impl crate::session_worker::WorkerSession for SessionComposition<'_> {
             }
         }
         let state_dir = siralos_adapters::paths::state_dir().ok();
-        let modules = if self.read_scope.is_some() {
+        let modules = if self.scope.is_some() {
             // A scoped session has no module declarations to display and must
             // not read the workspace's module block on a display path.
             Vec::new()
@@ -703,7 +704,7 @@ impl crate::session_worker::WorkerSession for SessionComposition<'_> {
             last_projection: self.application.last_projection(),
             checkpoint_state_dir: state_dir.as_deref(),
             now_utc_ms: siralos_adapters::ui_feeds::now_utc_millis(),
-            scoped: self.read_scope.is_some(),
+            scoped: self.scope.is_some(),
         };
         let projection = project_components(&registry, |spec| {
             resolve_spec_content(&inputs, spec).unwrap_or_default()
@@ -1110,12 +1111,12 @@ pub(crate) fn compose_session<R>(
 /// caller passes as `None`).
 pub(crate) fn compose_session_with_scope<R>(
     options: InteractiveOptions<'_>,
-    scope: Option<SessionReadScope>,
+    scope: Option<SessionScope>,
     audit_root: Option<std::path::PathBuf>,
     run: impl for<'s> FnOnce(SessionComposition<'s>) -> R,
 ) -> Result<R, InteractiveError> {
     compose_session_with_scope_inner(
-        options, scope, None, true, audit_root, run,
+        options, scope, None, true, audit_root, None, run,
     )
 }
 
@@ -1164,7 +1165,9 @@ pub(crate) fn compose_session_without_audit<R>(
         workspace_root: options.workspace_root,
         config_path: options.config_path.or(empty.as_deref()),
     };
-    compose_session_with_scope_inner(options, None, None, false, None, run)
+    compose_session_with_scope_inner(
+        options, None, None, false, None, None, run,
+    )
 }
 
 /// Test-only composition entry that substitutes a scripted provider.
@@ -1176,7 +1179,7 @@ pub(crate) fn compose_session_without_audit<R>(
 #[cfg(all(test, windows))]
 pub(crate) fn compose_session_with_scope_for_test<R>(
     options: InteractiveOptions<'_>,
-    scope: Option<SessionReadScope>,
+    scope: Option<SessionScope>,
     provider: ScriptedProvider,
     run: impl for<'s> FnOnce(SessionComposition<'s>) -> R,
 ) -> Result<R, InteractiveError> {
@@ -1191,6 +1194,37 @@ pub(crate) fn compose_session_with_scope_for_test<R>(
         Some(SessionProvider::Test(provider)),
         false,
         None,
+        None,
+        run,
+    )
+}
+
+/// Test-only composition entry that substitutes both a scripted provider and
+/// an isolated scoped-edit checkpoint store.
+///
+/// The production entry resolves the checkpoint store with `default_store`;
+/// tests that must observe an Applied checkpoint inject a store bound to the
+/// same temporary workspace and the same composition path.
+#[cfg(all(test, windows))]
+pub(crate) fn compose_session_with_scope_for_test_with_store<R>(
+    options: InteractiveOptions<'_>,
+    scope: Option<SessionScope>,
+    provider: ScriptedProvider,
+    store: CheckpointStore,
+    run: impl for<'s> FnOnce(SessionComposition<'s>) -> R,
+) -> Result<R, InteractiveError> {
+    let empty = options.config_path.is_none().then(test_empty_config_path);
+    let options = InteractiveOptions {
+        workspace_root: options.workspace_root,
+        config_path: options.config_path.or(empty.as_deref()),
+    };
+    compose_session_with_scope_inner(
+        options,
+        scope,
+        Some(SessionProvider::Test(provider)),
+        false,
+        None,
+        Some(store),
         run,
     )
 }
@@ -1213,6 +1247,7 @@ pub(crate) fn compose_session_with_provider_for_test<R>(
         Some(SessionProvider::Test(provider)),
         false,
         None,
+        None,
         run,
     )
 }
@@ -1233,7 +1268,7 @@ type ActivatedOutlineTool = (
 #[cfg(windows)]
 fn approved_outline_tool(
     workspace_root: &std::path::Path,
-    scope: &SessionReadScope,
+    scope: &SessionScope,
     approval: Option<&siralos_adapters::config::ModuleApproval>,
 ) -> Result<Option<ActivatedOutlineTool>, String> {
     use siralos_adapters::tool::rust_outline::activate_prebuilt_outline;
@@ -1294,10 +1329,11 @@ pub(super) fn scoped_route_refusal(
 
 fn compose_session_with_scope_inner<R>(
     options: InteractiveOptions<'_>,
-    scope: Option<SessionReadScope>,
+    scope: Option<SessionScope>,
     test_provider: Option<SessionProvider>,
     approval_audit: bool,
     approval_audit_root: Option<std::path::PathBuf>,
+    scoped_edit_store: Option<CheckpointStore>,
     run: impl for<'s> FnOnce(SessionComposition<'s>) -> R,
 ) -> Result<R, InteractiveError> {
     let scoped = scope.is_some();
@@ -1324,58 +1360,94 @@ fn compose_session_with_scope_inner<R>(
     #[cfg(not(windows))]
     let scoped_module: Option<siralos_adapters::module::ModuleRecord> = None;
     let mut startup_notices = Vec::new();
+    #[cfg(windows)]
+    let mut scoped_edit_registered = false;
+    #[cfg(not(windows))]
+    let scoped_edit_registered = false;
     let user_prompt = load_user_prompt(&composed.path);
     if let UserPromptLoad::Invalid(reason) = &user_prompt {
         startup_notices
             .push(format!("siralos: personal prompt not applied: {reason}"));
     }
-    let mut tools: Vec<Box<dyn siralos_core::tool::Tool>> =
-        if let Some(scope) = &scope {
-            #[cfg(windows)]
-            {
-                let toolset = siralos_adapters::tool::ScopedToolset::new(
-                    &workspace_root,
-                    scope.policy.clone(),
-                )?;
-                outside_host = Some(toolset.outside_host());
-                let mut tools = toolset.into_tools();
-                // One prebuilt outline component may be requested through the
-                // existing Module manifest flow. The trusted user config's
-                // exact (id, ABI, digest) approval authorizes it; any other
-                // module is not applied in a scoped session.
-                match approved_outline_tool(
-                    &workspace_root,
-                    scope,
-                    composed.config.module_approval.as_ref(),
-                ) {
-                    Ok(Some((tool, record))) => {
-                        tools.push(tool);
-                        scoped_module = Some(record);
+    let mut tools: Vec<Box<dyn siralos_core::tool::Tool>> = if let Some(
+        scope,
+    ) = &scope
+    {
+        #[cfg(windows)]
+        {
+            let toolset = siralos_adapters::tool::ScopedToolset::new(
+                &workspace_root,
+                scope.policy.clone(),
+            )?;
+            outside_host = Some(toolset.outside_host());
+            let mut tools = toolset.into_tools();
+            // Exact-file Edit is available only for a non-empty grant.
+            // The checkpoint store is opened lazily with the same
+            // default_store and degraded-notice posture the unscoped
+            // branch uses: a store failure leaves the read-only surface
+            // and reports it once at startup.
+            if !scope.edit_grant.is_empty() {
+                let store = match scoped_edit_store {
+                    Some(store) => Ok(store),
+                    None => WriteTool::default_store(&workspace_root),
+                };
+                match store {
+                    Ok(store) => {
+                        tools.push(Box::new(
+                            siralos_adapters::tool::ScopedEditTool::new(
+                                &workspace_root,
+                                scope.policy.clone(),
+                                scope.edit_grant.clone(),
+                                store,
+                            )?,
+                        ));
+                        scoped_edit_registered = true;
                     }
-                    Ok(None) => {}
-                    Err(notice) => startup_notices.push(notice),
+                    Err(_error) => {
+                        startup_notices.push(
+                                "siralos: checkpoint store unavailable: mutation tools disabled (details hidden)"
+                                    .to_owned(),
+                            );
+                    }
                 }
-                tools
             }
-            #[cfg(not(windows))]
-            {
-                let _ = scope;
-                return Err(InteractiveError::Permissions(
-                    "scoped read sessions are available only on Windows"
-                        .to_owned(),
-                ));
+            // One prebuilt outline component may be requested through the
+            // existing Module manifest flow. The trusted user config's
+            // exact (id, ABI, digest) approval authorizes it; any other
+            // module is not applied in a scoped session.
+            match approved_outline_tool(
+                &workspace_root,
+                scope,
+                composed.config.module_approval.as_ref(),
+            ) {
+                Ok(Some((tool, record))) => {
+                    tools.push(tool);
+                    scoped_module = Some(record);
+                }
+                Ok(None) => {}
+                Err(notice) => startup_notices.push(notice),
             }
-        } else {
-            vec![
-                Box::new(WorkspaceListTool::new(&workspace_root)?),
-                Box::new(WorkspaceSearchTool::new(&workspace_root)?),
-                // ONE model-facing read tool. `WorkspaceReadTool` keeps the
-                // frozen `workspace.read` definition for pinned replay
-                // subjects, but the live registry registers only `read`,
-                // which tells the truth: exact text.
-                Box::new(ReadTool::new(&workspace_root)?),
-            ]
-        };
+            tools
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = scope;
+            return Err(InteractiveError::Permissions(
+                "scoped read sessions are available only on Windows"
+                    .to_owned(),
+            ));
+        }
+    } else {
+        vec![
+            Box::new(WorkspaceListTool::new(&workspace_root)?),
+            Box::new(WorkspaceSearchTool::new(&workspace_root)?),
+            // ONE model-facing read tool. `WorkspaceReadTool` keeps the
+            // frozen `workspace.read` definition for pinned replay
+            // subjects, but the live registry registers only `read`,
+            // which tells the truth: exact text.
+            Box::new(ReadTool::new(&workspace_root)?),
+        ]
+    };
     if !scoped {
         // ADR 0038: the default mutation tools join the registry with the
         // checkpoint store bound to this workspace. A store that cannot be
@@ -1831,10 +1903,8 @@ fn compose_session_with_scope_inner<R>(
         }
     }
     if let Some(scope) = &scope {
-        startup_notices.push(format!(
-            "siralos: read scope active: {} item(s) denied; Edit off for this run",
-            scope.denied_items
-        ));
+        startup_notices
+            .push(scoped_scope_notice(scope, scoped_edit_registered));
     }
     Ok(run(SessionComposition {
         skills,
@@ -1842,7 +1912,7 @@ fn compose_session_with_scope_inner<R>(
         tool_definitions,
         policy,
         scoped,
-        read_scope: scope,
+        scope,
         scoped_module,
         scoped_lock,
         scoped_build,
@@ -1870,4 +1940,69 @@ fn compose_session_with_scope_inner<R>(
         authority_revoked: false,
         startup_notices,
     }))
+}
+
+/// The one startup notice describing the accepted scope and Edit availability.
+fn scoped_scope_notice(scope: &SessionScope, edit_registered: bool) -> String {
+    if scope.edit_grant.is_empty() {
+        format!(
+            "siralos: read scope active: {} item(s) denied; Edit off for this run",
+            scope.denied_items
+        )
+    } else if edit_registered {
+        format!(
+            "siralos: read scope active: {} item(s) denied; Edit on for {} exact file(s)",
+            scope.denied_items, scope.edit_items
+        )
+    } else {
+        format!(
+            "siralos: read scope active: {} item(s) denied; Edit unavailable (checkpoint store unavailable)",
+            scope.denied_items
+        )
+    }
+}
+
+#[cfg(test)]
+mod scope_notice_tests {
+    use super::scoped_scope_notice;
+    use crate::interactive::SessionScope;
+    use siralos_core::tool::permission::{PathGrant, ReadPolicy};
+    use siralos_core::workspace::path::WorkspaceRelativePath;
+
+    #[test]
+    fn scoped_notice_reports_edit_off_on_or_unavailable_truthfully() {
+        let empty = SessionScope {
+            policy: ReadPolicy::allow_all(),
+            edit_grant: PathGrant::none(),
+            denied_items: 2,
+            edit_items: 0,
+        };
+        assert_eq!(
+            scoped_scope_notice(&empty, false),
+            "siralos: read scope active: 2 item(s) denied; Edit off for this run"
+        );
+        assert_eq!(
+            scoped_scope_notice(&empty, true),
+            "siralos: read scope active: 2 item(s) denied; Edit off for this run"
+        );
+
+        let grant = PathGrant::from_files([WorkspaceRelativePath::parse(
+            "public.txt",
+        )
+        .expect("path")]);
+        let scoped = SessionScope {
+            policy: ReadPolicy::allow_all(),
+            edit_grant: grant,
+            denied_items: 1,
+            edit_items: 1,
+        };
+        assert_eq!(
+            scoped_scope_notice(&scoped, true),
+            "siralos: read scope active: 1 item(s) denied; Edit on for 1 exact file(s)"
+        );
+        assert_eq!(
+            scoped_scope_notice(&scoped, false),
+            "siralos: read scope active: 1 item(s) denied; Edit unavailable (checkpoint store unavailable)"
+        );
+    }
 }

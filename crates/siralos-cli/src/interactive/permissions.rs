@@ -1,10 +1,11 @@
-//! Pre-run and in-session Workspace Read permission picker (Windows;
+//! Pre-run and in-session Workspace Read/Edit permission picker (Windows;
 //! `--permissions`).
 //!
 //! The picker lists one workspace-relative directory at a time, lets the user
-//! uncheck files or folders that should be denied for this run, and returns one
-//! session-lifetime `ReadPolicy`. It never reads file contents or composes a
-//! session; cancelling starts no provider.
+//! uncheck files or folders that should be denied Read for this run, and lets
+//! the user grant exact-file Edit on rows whose Read is allowed. It returns the
+//! session-lifetime `ReadPolicy` and exact-file `PathGrant`. It never reads file
+//! contents or composes a session; cancelling starts no provider.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
@@ -26,12 +27,14 @@ use siralos_adapters::workspace::list::{
     EntryKind, ListOutcome, list_directory,
 };
 use siralos_core::tool::permission::{
-    PermissionDecision, PermissionRule, ReadPolicy, ReadRule, ReadRuleScope,
+    PathGrant, PermissionDecision, PermissionRule, ReadPolicy, ReadRule,
+    ReadRuleScope,
 };
 use siralos_core::workspace::bounds::WORKSPACE_LIMITS;
 use siralos_core::workspace::path::WorkspaceRelativePath;
 
 use super::InteractiveError;
+use super::model::PermissionSelection;
 use crate::sanitize::sanitize_for_display;
 use crate::tui::TerminalGuard;
 use crate::tui::truncate_to_width;
@@ -44,6 +47,8 @@ pub struct PermissionEntry {
     pub name: String,
     /// Whether Read is allowed for this run.
     pub read: bool,
+    /// Whether exact-file Edit is granted for this run.
+    pub edit: bool,
     /// Whether this entry is a directory (a folder-scoped rule).
     pub is_dir: bool,
     /// A folder whose effective descendants disagree with its own checkbox.
@@ -53,6 +58,8 @@ pub struct PermissionEntry {
     /// folder's decision makes the row `[-]`. Uniformly allowed and denied
     /// folders stay `[x]` and `[ ]`, even when their children were visited.
     pub mixed: bool,
+    /// A folder whose known descendants disagree with its own Edit state.
+    pub edit_mixed: bool,
 }
 
 impl PermissionEntry {
@@ -71,6 +78,10 @@ impl PermissionEntry {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct ExplicitChoice {
     read: bool,
+    /// Whether this row made an explicit Read decision. An Edit-only toggle
+    /// records the current Read value without pinning a Read rule.
+    read_explicit: bool,
+    edit: bool,
     is_dir: bool,
 }
 
@@ -85,6 +96,8 @@ pub struct PermissionsPicker {
     explicit: BTreeMap<String, ExplicitChoice>,
     /// Policy the picker opened over; untouched paths keep these rules.
     seed_policy: ReadPolicy,
+    /// Edit grant the picker opened over; untouched grants are preserved.
+    seed_grant: PathGrant,
     selected: usize,
     truncated: bool,
     /// In-session reopen: warn before a changed apply and label the controls
@@ -97,7 +110,12 @@ pub struct PermissionsPicker {
 impl PermissionsPicker {
     /// List the eligible regular files and directories directly in `root`.
     pub fn from_workspace(root: &Path) -> Result<Self, String> {
-        Self::from_workspace_seeded(root, &ReadPolicy::allow_all(), false)
+        Self::from_workspace_seeded(
+            root,
+            &ReadPolicy::allow_all(),
+            &PathGrant::none(),
+            false,
+        )
     }
 
     /// List the entries and seed each checkbox from an active ReadPolicy.
@@ -107,12 +125,27 @@ impl PermissionsPicker {
         root: &Path,
         policy: &ReadPolicy,
     ) -> Result<Self, String> {
-        Self::from_workspace_seeded(root, policy, true)
+        Self::from_workspace_for_session_with_grant(
+            root,
+            policy,
+            &PathGrant::none(),
+        )
+    }
+
+    /// List the entries and seed each Read checkbox from an active ReadPolicy
+    /// and each Edit checkbox from the active exact-file grant.
+    pub fn from_workspace_for_session_with_grant(
+        root: &Path,
+        policy: &ReadPolicy,
+        grant: &PathGrant,
+    ) -> Result<Self, String> {
+        Self::from_workspace_seeded(root, policy, grant, true)
     }
 
     fn from_workspace_seeded(
         root: &Path,
         policy: &ReadPolicy,
+        grant: &PathGrant,
         session_reopen: bool,
     ) -> Result<Self, String> {
         let mut picker = Self {
@@ -121,6 +154,7 @@ impl PermissionsPicker {
             entries: Vec::new(),
             explicit: BTreeMap::new(),
             seed_policy: policy.clone(),
+            seed_grant: grant.clone(),
             selected: 0,
             truncated: false,
             session_reopen,
@@ -155,8 +189,10 @@ impl PermissionsPicker {
             entries.push(PermissionEntry {
                 name: entry.path,
                 read: false,
+                edit: false,
                 is_dir,
                 mixed: false,
+                edit_mixed: false,
             });
         }
         entries.sort_by(|left, right| left.name.cmp(&right.name));
@@ -178,11 +214,22 @@ impl PermissionsPicker {
     /// toggle.
     fn refresh_visible(&mut self) {
         let policy = self.effective_policy();
+        let grant = self.effective_grant(&policy);
         for entry in &mut self.entries {
             entry.read = read_is_allowed(&policy, &entry.name);
             entry.mixed = entry.is_dir
                 && folder_is_mixed(&policy, &entry.name, entry.read);
+            entry.edit = !entry.is_dir && edit_is_allowed(&grant, &entry.name);
+            entry.edit_mixed =
+                entry.is_dir && folder_edit_is_mixed(&grant, &entry.name);
         }
+    }
+
+    /// The exact edit grant this picker would install for the effective Read
+    /// policy. Read-denied paths are dropped even if a seed rule named them.
+    fn effective_grant(&self, policy: &ReadPolicy) -> PathGrant {
+        self.compose_grant(&self.explicit, &self.seed_grant, policy)
+            .unwrap_or_else(|_| self.seed_grant.clone())
     }
 
     /// The exact policy Apply would install for this picker.
@@ -312,11 +359,106 @@ impl PermissionsPicker {
             return;
         };
         let name = entry.name.clone();
-        let choice =
-            ExplicitChoice { read: !entry.read, is_dir: entry.is_dir };
+        let desired_read = !entry.read;
+        // Unchecking Read clears Edit on the row; accepting Edit only ever
+        // happens while Read remains checked.
+        let choice = ExplicitChoice {
+            read: desired_read,
+            read_explicit: true,
+            edit: desired_read && entry.edit,
+            is_dir: entry.is_dir,
+        };
+        self.explicit.insert(name.clone(), choice);
+        self.prune_denied_edits();
+        self.drop_redundant(&name);
+        self.refresh_visible();
+        self.notice = None;
+    }
+
+    /// Toggle the selected exact file's Edit grant.
+    ///
+    /// Edit implies Read: a row whose effective Read is denied is refused with
+    /// a message and no state change, and folders cannot be granted (the
+    /// grant names exact files only). Any other refusal leaves the picker
+    /// state untouched.
+    pub fn toggle_edit(&mut self) {
+        let Some(entry) = self.entries.get(self.selected) else {
+            return;
+        };
+        let name = entry.name.clone();
+        if entry.is_dir {
+            self.notice = Some(
+                "Edit grants exact files only; open the folder and grant its files.",
+            );
+            return;
+        }
+        if !entry.read {
+            self.notice = Some("Edit requires Read; allow Read first.");
+            return;
+        }
+        let desired_edit = !entry.edit;
+        let mut choice =
+            self.explicit.remove(&name).unwrap_or(ExplicitChoice {
+                read: entry.read,
+                read_explicit: false,
+                edit: false,
+                is_dir: false,
+            });
+        choice.read = entry.read;
+        choice.edit = desired_edit;
         self.explicit.insert(name.clone(), choice);
         self.drop_redundant(&name);
         self.refresh_visible();
+        self.notice = None;
+    }
+
+    /// Clear Edit on every explicit row whose effective Read is now denied.
+    fn prune_denied_edits(&mut self) {
+        let Ok(policy) =
+            self.compose_policy(&self.explicit, &self.seed_policy)
+        else {
+            return;
+        };
+        let mut cleared = Vec::new();
+        for (name, choice) in &mut self.explicit {
+            if choice.edit && !read_is_allowed(&policy, name) {
+                choice.edit = false;
+                cleared.push(name.clone());
+            }
+        }
+        for name in cleared {
+            self.drop_redundant(&name);
+        }
+        // A seeded Edit grant whose Read is denied must stay cleared even if
+        // the ancestor Read is later re-checked in this picker. Record an
+        // explicit suppression for every such untouched seed rule so the
+        // restored Read policy cannot resurrect it.
+        let mut suppressed = Vec::new();
+        for rule in self.seed_grant.rules() {
+            let name = rule.path.as_str().to_owned();
+            if read_is_allowed(&policy, &name) {
+                continue;
+            }
+            let represented = self.explicit.keys().any(|existing| {
+                WorkspaceRelativePath::parse(existing)
+                    .ok()
+                    .is_some_and(|path| same_path(&path, &rule.path))
+            });
+            if !represented {
+                suppressed.push(name);
+            }
+        }
+        for name in suppressed {
+            self.explicit.insert(
+                name,
+                ExplicitChoice {
+                    read: false,
+                    read_explicit: false,
+                    edit: false,
+                    is_dir: false,
+                },
+            );
+        }
     }
 
     /// Drop an explicit row that no longer changes the effective decision.
@@ -326,17 +468,25 @@ impl PermissionsPicker {
     /// the policy WITHOUT this row, so a child exception under a changed
     /// ancestor is correctly kept.
     fn drop_redundant(&mut self, name: &str) {
-        let Some(choice) = self.explicit.get(name) else {
+        let Some(choice) = self.explicit.get(name).cloned() else {
             return;
         };
-        let desired = choice.read;
         let mut without = self.explicit.clone();
         without.remove(name);
-        let Ok(policy) = self.compose_policy(&without, &self.seed_policy)
+        let Ok(policy_without) =
+            self.compose_policy(&without, &self.seed_policy)
         else {
             return;
         };
-        if read_is_allowed(&policy, name) == desired {
+        if choice.read_explicit
+            && read_is_allowed(&policy_without, name) != choice.read
+        {
+            return;
+        }
+        let grant_without = self
+            .compose_grant(&without, &self.seed_grant, &policy_without)
+            .unwrap_or_else(|_| self.seed_grant.clone());
+        if edit_is_allowed(&grant_without, name) == choice.edit {
             self.explicit.remove(name);
         }
     }
@@ -370,6 +520,27 @@ impl PermissionsPicker {
             return Err(format!("{ambiguity}; the active policy was kept"));
         }
         self.compose_policy(&self.explicit, current).map(Some)
+    }
+
+    /// Merge only explicit Read and Edit toggles into the running scope.
+    ///
+    /// `Ok(None)` means no explicit change exists. A change confined to Edit
+    /// still returns a selection even when the Read policy is unchanged.
+    pub fn selection_from_changes(
+        &self,
+        current_policy: &ReadPolicy,
+        current_grant: &PathGrant,
+    ) -> Result<Option<PermissionSelection>, String> {
+        if !self.changed() {
+            return Ok(None);
+        }
+        if let Some(ambiguity) = self.host_policy_ambiguity(current_policy) {
+            return Err(format!("{ambiguity}; the active policy was kept"));
+        }
+        let policy = self.compose_policy(&self.explicit, current_policy)?;
+        let edit_grant =
+            self.compose_grant(&self.explicit, current_grant, &policy)?;
+        Ok(Some(PermissionSelection { policy, edit_grant }))
     }
 
     /// Detect explicit rows whose independent checkbox cannot state Host
@@ -410,6 +581,18 @@ impl PermissionsPicker {
         self.explicit.values().filter(|choice| !choice.read).count()
     }
 
+    /// The number of exact files currently granted Edit.
+    #[must_use]
+    pub fn edit_count(&self) -> usize {
+        self.edit_grant().map_or(0, |grant| grant.rules().len())
+    }
+
+    /// The one-run picker message currently shown, if any.
+    #[must_use]
+    pub fn notice(&self) -> Option<&'static str> {
+        self.notice
+    }
+
     /// Build the one-run policy: the seeded root plus one explicit rule per
     /// toggled row.
     ///
@@ -418,6 +601,21 @@ impl PermissionsPicker {
     /// decision, so no rule here is merely a visited row.
     pub fn policy(&self) -> Result<ReadPolicy, String> {
         self.compose_policy(&self.explicit, &self.seed_policy)
+    }
+
+    /// Build the exact-file Edit grant for this picker's effective Read
+    /// policy.
+    pub fn edit_grant(&self) -> Result<PathGrant, String> {
+        let policy = self.policy()?;
+        self.compose_grant(&self.explicit, &self.seed_grant, &policy)
+    }
+
+    /// Build the whole selection the ordinary picker Apply installs.
+    pub fn selection(&self) -> Result<PermissionSelection, String> {
+        let policy = self.policy()?;
+        let edit_grant =
+            self.compose_grant(&self.explicit, &self.seed_grant, &policy)?;
+        Ok(PermissionSelection { policy, edit_grant })
     }
 
     /// Compose one policy from a base and the explicit rows.
@@ -436,6 +634,9 @@ impl PermissionsPicker {
         let mut rules = base.rules().to_vec();
         let mut entries = Vec::with_capacity(explicit.len());
         for (name, choice) in explicit {
+            if !choice.read_explicit {
+                continue;
+            }
             let path = WorkspaceRelativePath::parse(name).map_err(|_| {
                 "a listed entry is not a valid workspace-relative path"
                     .to_owned()
@@ -470,6 +671,51 @@ impl PermissionsPicker {
         }
         Ok(ReadPolicy::new(base.root_rule(), rules))
     }
+
+    /// Compose one exact-file Edit grant from a base and the explicit rows.
+    ///
+    /// Every touched path loses its old exact rule first; an explicit Edit is
+    /// added only when it is effective and the effective Read policy allows
+    /// that path. Untouched seed grants survive unless the Read policy now
+    /// denies them, so Edit can never name a Read-denied path.
+    fn compose_grant(
+        &self,
+        explicit: &BTreeMap<String, ExplicitChoice>,
+        base: &PathGrant,
+        policy: &ReadPolicy,
+    ) -> Result<PathGrant, String> {
+        let mut entries = Vec::with_capacity(explicit.len());
+        for (name, choice) in explicit {
+            let path = WorkspaceRelativePath::parse(name).map_err(|_| {
+                "a listed entry is not a valid workspace-relative path"
+                    .to_owned()
+            })?;
+            entries.push((name, choice, path));
+        }
+        let mut files = Vec::new();
+        let mut applied: BTreeSet<Vec<String>> = BTreeSet::new();
+        for rule in base.rules() {
+            if entries.iter().any(|(_, _, path)| same_path(&rule.path, path)) {
+                continue;
+            }
+            if !path_is_allowed(policy, &rule.path) {
+                continue;
+            }
+            if applied.insert(folded_path_key(&rule.path)) {
+                files.push(rule.path.clone());
+            }
+        }
+        entries.sort_by(|left, right| left.0.cmp(right.0));
+        for (_, choice, path) in entries {
+            if !choice.edit || !path_is_allowed(policy, &path) {
+                continue;
+            }
+            if applied.insert(folded_path_key(&path)) {
+                files.push(path);
+            }
+        }
+        Ok(PathGrant::from_files(files))
+    }
 }
 
 /// The current directory shown as a single bounded header row, keeping the
@@ -493,6 +739,7 @@ fn directory_header(label: &str, width: usize) -> String {
 ///
 /// An explicit allow exception is not a denial; counting every rule would
 /// overstate what the one-run scope refuses.
+#[cfg(test)]
 #[must_use]
 pub fn denied_rule_count(policy: &ReadPolicy) -> usize {
     policy
@@ -513,6 +760,14 @@ fn read_is_allowed(policy: &ReadPolicy, name: &str) -> bool {
         return false;
     };
     path_is_allowed(policy, &path)
+}
+
+/// Whether the active exact-file grant allows Edit for one listed entry.
+fn edit_is_allowed(grant: &PathGrant, name: &str) -> bool {
+    let Ok(path) = WorkspaceRelativePath::parse(name) else {
+        return false;
+    };
+    matches!(grant.decide(&path, cfg!(windows)), PermissionDecision::Allow)
 }
 
 /// Path components under the same platform case policy as `ReadPolicy`.
@@ -572,6 +827,21 @@ fn folder_is_mixed(policy: &ReadPolicy, folder: &str, own_read: bool) -> bool {
     decisions.values().any(|&read| read != own_read)
 }
 
+/// Whether one displayed folder has any allowed Edit grant beneath it.
+///
+/// A folder itself is never edit-granted (the grant names exact files only),
+/// so any descendant grant makes the folder's Edit column mixed. Only the
+/// grant's explicit rules are inspected; the picker never walks the tree.
+fn folder_edit_is_mixed(grant: &PathGrant, folder: &str) -> bool {
+    let Ok(folder_path) = WorkspaceRelativePath::parse(folder) else {
+        return false;
+    };
+    grant.rules().iter().any(|rule| {
+        is_strict_descendant(&folder_path, &rule.path)
+            && edit_is_allowed(grant, rule.path.as_str())
+    })
+}
+
 /// What one key did to the picker.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PickerAction {
@@ -610,6 +880,10 @@ pub fn handle_key(
         }
         KeyCode::Char(' ') => {
             picker.toggle();
+            PickerAction::Continue
+        }
+        KeyCode::Char('e' | 'E') => {
+            picker.toggle_edit();
             PickerAction::Continue
         }
         KeyCode::Enter => PickerAction::Apply,
@@ -651,14 +925,14 @@ fn picker_layout(area: Rect, picker: &PermissionsPicker) -> PickerLayout {
     let inner_width = usize::from(inner.width);
     let mut header_rows: Vec<String> = Vec::new();
     let consequence = if picker.session_reopen() {
-        "Enter applies changes in a fresh Read-only conversation; unchanged keeps this conversation."
+        "Enter applies in a fresh scoped conversation; unchanged keeps this one."
     } else {
-        "Applying starts a fresh Read-only conversation."
+        "Applying starts a fresh scoped conversation."
     };
     for text in [
-        "Check to allow Read; unchecked denies this run.",
+        "Space Read, e Edit; unchecked Read denies this run.",
         "Folders cover their contents.",
-        "Only immediate entries; Edit and commands are off.",
+        "Edit grants exact files only; commands are off.",
         consequence,
     ] {
         header_rows.extend(wrap_line_to_width(text, inner_width));
@@ -677,9 +951,9 @@ fn picker_layout(area: Rect, picker: &PermissionsPicker) -> PickerLayout {
         warning_rows.extend(wrap_line_to_width(warning, inner_width));
     }
     let control_text = if picker.session_reopen {
-        "↑↓ select Space toggle → open ← up Enter apply Esc return"
+        "↑↓ Space Read e Edit → open ← up Enter apply Esc return"
     } else {
-        "↑↓ select Space toggle → open ← up Enter start Esc cancel"
+        "↑↓ Space Read e Edit → open ← up Enter start Esc cancel"
     };
     let control_rows = wrap_line_to_width(control_text, inner_width);
     // Keep at least one physical row for the selected file (or the empty-list
@@ -837,6 +1111,17 @@ fn handle_key_with_visibility(
     handle_key(picker, key)
 }
 
+/// One checkbox mark: mixed wins over the row's own decision.
+fn status_mark(mixed: bool, checked: bool) -> &'static str {
+    if mixed {
+        "[-]"
+    } else if checked {
+        "[x]"
+    } else {
+        "[ ]"
+    }
+}
+
 /// Draw the picker over the alternate screen and return whether the selected
 /// entry was visible in the rendered file area.
 pub fn draw_picker(frame: &mut Frame, picker: &PermissionsPicker) -> bool {
@@ -877,25 +1162,21 @@ pub fn draw_picker(frame: &mut Frame, picker: &PermissionsPicker) -> bool {
             .enumerate()
         {
             let index = layout.window_start + offset;
-            let mark = if entry.mixed {
-                "[-] "
-            } else if entry.read {
-                "[x] "
-            } else {
-                "[ ] "
-            };
+            let read_mark = status_mark(entry.mixed, entry.read);
+            let edit_mark = status_mark(entry.edit_mixed, entry.edit);
+            let prefix = format!("{read_mark} {edit_mark} ");
             let base = entry.name.rsplit('/').next().unwrap_or(&entry.name);
             let name = sanitize_for_display(base);
-            let name_width =
-                usize::from(layout.file_area.width).saturating_sub(mark.len());
+            let name_width = usize::from(layout.file_area.width)
+                .saturating_sub(prefix.len());
             let label = if entry.is_dir {
                 // Reserve the final display cell for the folder marker so a
                 // clipped folder never renders like a same-prefix file.
                 let clipped =
                     truncate_to_width(&name, name_width.saturating_sub(1));
-                format!("{mark}{clipped}/")
+                format!("{prefix}{clipped}/")
             } else {
-                format!("{mark}{}", truncate_to_width(&name, name_width))
+                format!("{prefix}{}", truncate_to_width(&name, name_width))
             };
             let line = if index == picker.selected {
                 Line::from(Span::styled(
@@ -976,20 +1257,24 @@ fn run_picker_loop(
 
 /// Reopen the picker inside a running scoped session.
 ///
-/// Returns the merged policy only when the user made an explicit change;
-/// Esc or Enter with no change returns `None` and the caller keeps the same
-/// conversation.
+/// Returns the merged policy and edit grant only when the user made an
+/// explicit change; Esc or Enter with no change returns `None` and the caller
+/// keeps the same conversation.
 pub fn pick_session_permissions(
     terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
     root: &Path,
     current: &ReadPolicy,
-) -> Result<Option<ReadPolicy>, InteractiveError> {
-    let mut picker =
-        PermissionsPicker::from_workspace_for_session(root, current)
-            .map_err(InteractiveError::Permissions)?;
+    current_grant: &PathGrant,
+) -> Result<Option<PermissionSelection>, InteractiveError> {
+    let mut picker = PermissionsPicker::from_workspace_for_session_with_grant(
+        root,
+        current,
+        current_grant,
+    )
+    .map_err(InteractiveError::Permissions)?;
     match run_picker_loop(terminal, &mut picker)? {
         PickerAction::Apply => picker
-            .policy_from_changes(current)
+            .selection_from_changes(current, current_grant)
             .map_err(InteractiveError::Permissions),
         PickerAction::Cancel => Ok(None),
         PickerAction::Continue => {
@@ -1000,18 +1285,18 @@ pub fn pick_session_permissions(
 
 /// Open the picker from an ordinary (unscoped) session.
 ///
-/// Explicit Apply always returns the policy, even when every entry stays
-/// checked: entering the fresh Read-only conversation is the user's decision.
+/// Explicit Apply always returns the selection, even when every entry stays
+/// checked: entering the fresh scoped conversation is the user's decision.
 /// Esc returns `None` and the caller keeps the current conversation.
 pub fn pick_new_scope_permissions(
     terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
     root: &Path,
-) -> Result<Option<ReadPolicy>, InteractiveError> {
+) -> Result<Option<PermissionSelection>, InteractiveError> {
     let mut picker = PermissionsPicker::from_workspace(root)
         .map_err(InteractiveError::Permissions)?;
     match run_picker_loop(terminal, &mut picker)? {
         PickerAction::Apply => {
-            picker.policy().map(Some).map_err(InteractiveError::Permissions)
+            picker.selection().map(Some).map_err(InteractiveError::Permissions)
         }
         PickerAction::Cancel => Ok(None),
         PickerAction::Continue => {
@@ -1023,7 +1308,7 @@ pub fn pick_new_scope_permissions(
 /// Run the interactive picker. `None` means the user cancelled.
 pub fn run_permissions_picker(
     root: &Path,
-) -> Result<Option<ReadPolicy>, InteractiveError> {
+) -> Result<Option<PermissionSelection>, InteractiveError> {
     let mut picker = PermissionsPicker::from_workspace(root)
         .map_err(InteractiveError::Permissions)?;
     let guard = TerminalGuard::enter().map_err(InteractiveError::Io)?;
@@ -1036,7 +1321,7 @@ pub fn run_permissions_picker(
     drop(guard);
     match action? {
         PickerAction::Apply => {
-            picker.policy().map(Some).map_err(InteractiveError::Permissions)
+            picker.selection().map(Some).map_err(InteractiveError::Permissions)
         }
         PickerAction::Cancel => Ok(None),
         PickerAction::Continue => {
@@ -1059,7 +1344,7 @@ mod tests {
     use std::path::PathBuf;
 
     use siralos_core::tool::permission::{
-        PermissionDecision, PermissionRule, ReadPolicy, ReadRule,
+        PathGrant, PermissionDecision, PermissionRule, ReadPolicy, ReadRule,
         ReadRuleScope,
     };
     use siralos_core::workspace::path::WorkspaceRelativePath;
@@ -1300,7 +1585,12 @@ mod tests {
         for name in ["Data.txt", "data.txt"] {
             explicit.insert(
                 name.to_owned(),
-                super::ExplicitChoice { read: true, is_dir: false },
+                super::ExplicitChoice {
+                    read: true,
+                    read_explicit: true,
+                    edit: false,
+                    is_dir: false,
+                },
             );
         }
         let shared = PermissionsPicker {
@@ -1310,18 +1600,23 @@ mod tests {
                 PermissionEntry {
                     name: "Data.txt".to_owned(),
                     read: true,
+                    edit: false,
                     is_dir: false,
                     mixed: false,
+                    edit_mixed: false,
                 },
                 PermissionEntry {
                     name: "data.txt".to_owned(),
                     read: true,
+                    edit: false,
                     is_dir: false,
                     mixed: false,
+                    edit_mixed: false,
                 },
             ],
             explicit,
             seed_policy: ReadPolicy::allow_all(),
+            seed_grant: PathGrant::none(),
             selected: 0,
             truncated: false,
             session_reopen: true,
@@ -1355,7 +1650,7 @@ mod tests {
         let before = normalized_content(&frame_rows(&terminal));
         assert!(
             before.contains(
-                "Enter applies changes in a fresh Read-only conversation; unchanged keeps this conversation."
+                "Enter applies in a fresh scoped conversation; unchanged keeps this one."
             ),
             "an unchanged Apply keeps this conversation: {before}"
         );
@@ -1371,7 +1666,7 @@ mod tests {
         let after = normalized_content(&frame_rows(&terminal));
         assert!(
             after.contains(
-                "Enter applies changes in a fresh Read-only conversation; unchanged keeps this conversation."
+                "Enter applies in a fresh scoped conversation; unchanged keeps this one."
             ),
             "{after}"
         );
@@ -1585,12 +1880,12 @@ mod tests {
         draw_picker_test(&mut terminal, &picker);
         let rows = frame_rows(&terminal);
         assert!(
-            rows.iter().any(|row| row.contains("[ ] file-39.txt")),
+            rows.iter().any(|row| row.contains("[ ] [ ] file-39.txt")),
             "the selected unchecked row must stay visible: {rows:?}"
         );
         assert!(
             rows.iter().any(|row| row.contains(
-                "↑↓ select Space toggle → open ← up Enter start Esc cancel"
+                "↑↓ Space Read e Edit → open ← up Enter start Esc cancel"
             )),
             "the complete controls must stay visible: {rows:?}"
         );
@@ -1606,7 +1901,7 @@ mod tests {
     fn ordinary_picker_applies_even_with_every_entry_checked() {
         // The ordinary TUI's /permissions path seeds from the allow-all
         // workspace and uses `policy()` on Apply: the explicit Apply enters a
-        // Read-only scoped conversation even when nothing was toggled, unlike
+        // Scoped conversation even when nothing was toggled, unlike
         // the reopen path's `policy_from_changes` (None = keep the worker).
         let root = fixture();
         let picker = PermissionsPicker::from_workspace(&root).expect("picker");
@@ -1633,11 +1928,14 @@ mod tests {
         draw_picker_test(&mut terminal, &picker);
         let content = normalized_content(&frame_rows(&terminal));
         assert!(
-            content
-                .contains("Applying starts a fresh Read-only conversation."),
+            content.contains("Applying starts a fresh scoped conversation."),
             "the consequence must be explained before Apply: {content}"
         );
-        assert!(content.contains("Edit and commands are off."), "{content}");
+        assert!(
+            content
+                .contains("Edit grants exact files only; commands are off."),
+            "{content}"
+        );
         assert!(content.contains("Enter start Esc cancel"), "{content}");
         let _ = fs::remove_dir_all(&root);
     }
@@ -1966,7 +2264,7 @@ mod tests {
         draw_picker_test(&mut terminal, &picker);
         let rows = frame_rows(&terminal);
         assert!(
-            rows.iter().any(|row| row.contains("[-] src/")),
+            rows.iter().any(|row| row.contains("[-] [ ] src/")),
             "the pending child Allow keeps the parent mixed: {rows:?}"
         );
         let merged = picker
@@ -2089,10 +2387,13 @@ mod tests {
         draw_picker_test(&mut terminal, &picker);
         let rows = frame_rows(&terminal);
         assert!(
-            rows.iter().any(|row| row.contains("[ ] src/")),
+            rows.iter().any(|row| row.contains("[ ] [ ] src/")),
             "the denied parent must render [ ]: {rows:?}"
         );
-        assert!(!rows.iter().any(|row| row.contains("[-] src/")), "{rows:?}");
+        assert!(
+            !rows.iter().any(|row| row.contains("[-] [ ] src/")),
+            "{rows:?}"
+        );
 
         let policy = picker.policy().expect("policy");
         for name in ["src/private.txt", "src/public.txt"] {
@@ -2165,7 +2466,7 @@ mod tests {
         draw_picker_test(&mut terminal, &picker);
         let rows = frame_rows(&terminal);
         assert!(
-            rows.iter().any(|row| row.contains("[-] src/")),
+            rows.iter().any(|row| row.contains("[-] [ ] src/")),
             "the mixed folder must render [-]: {rows:?}"
         );
 
@@ -2399,18 +2700,18 @@ mod tests {
             "the current directory must be visible: {content:?}"
         );
         assert!(
-            rows.iter().any(|row| row.contains("[ ] private.txt")),
+            rows.iter().any(|row| row.contains("[ ] [ ] private.txt")),
             "the selected nested checkbox must stay visible: {rows:?}"
         );
         assert!(
             content.contains(
-                "Enter applies changes in a fresh Read-only conversation; unchanged keeps this conversation."
+                "Enter applies in a fresh scoped conversation; unchanged keeps this one."
             ),
             "the explanation must stay visible: {content:?}"
         );
         assert!(
             content.contains(
-                "↑↓ select Space toggle → open ← up Enter apply Esc return"
+                "↑↓ Space Read e Edit → open ← up Enter apply Esc return"
             ),
             "the controls must stay visible: {content:?}"
         );
@@ -2456,7 +2757,7 @@ mod tests {
             "the deep path must keep its leaf on one row: {content:?}"
         );
         assert!(
-            rows.iter().any(|row| row.contains("[x] leaf.txt")),
+            rows.iter().any(|row| row.contains("[x] [ ] leaf.txt")),
             "the selected leaf must stay visible: {rows:?}"
         );
         let _ = fs::remove_dir_all(&root);
@@ -2509,7 +2810,7 @@ mod tests {
         let rows = frame_rows(&terminal);
         let content = normalized_content(&rows);
         assert!(
-            rows.iter().any(|row| row.contains("[x] only.txt")),
+            rows.iter().any(|row| row.contains("[x] [ ] only.txt")),
             "the file row must be visible: {rows:?}"
         );
         assert!(
@@ -2518,7 +2819,7 @@ mod tests {
         );
         assert!(
             content.contains(
-                "↑↓ select Space toggle → open ← up Enter start Esc cancel"
+                "↑↓ Space Read e Edit → open ← up Enter start Esc cancel"
             ),
             "all four controls must be visible: {content:?}"
         );
@@ -2553,7 +2854,7 @@ mod tests {
             let rows = frame_rows(&terminal);
             let content = normalized_content(&rows);
             assert!(
-                rows.iter().any(|row| row.contains("[x] only.txt")),
+                rows.iter().any(|row| row.contains("[x] [ ] only.txt")),
                 "case {width}x{height} truncated={truncated}: the checked \
                  file row must be visible before Space: {rows:?}"
             );
@@ -2564,7 +2865,7 @@ mod tests {
             );
             assert!(
                 content.contains(
-                    "↑↓ select Space toggle → open ← up Enter start Esc cancel"
+                    "↑↓ Space Read e Edit → open ← up Enter start Esc cancel"
                 ),
                 "case {width}x{height} truncated={truncated}: the complete \
                  controls must be visible: {content:?}"
@@ -2588,13 +2889,13 @@ mod tests {
             let rows = frame_rows(&terminal);
             let content = normalized_content(&rows);
             assert!(
-                rows.iter().any(|row| row.contains("[ ] only.txt")),
+                rows.iter().any(|row| row.contains("[ ] [ ] only.txt")),
                 "case {width}x{height} truncated={truncated}: the unchecked \
                  file row must be visible immediately after Space: {rows:?}"
             );
             assert!(
                 content.contains(
-                    "↑↓ select Space toggle → open ← up Enter start Esc cancel"
+                    "↑↓ Space Read e Edit → open ← up Enter start Esc cancel"
                 ),
                 "case {width}x{height} truncated={truncated}: the controls \
                  must remain visible after Space: {content:?}"
@@ -2675,7 +2976,10 @@ mod tests {
             let rows = frame_rows(&terminal);
             let unchecked_folder = rows
                 .iter()
-                .find(|row| row.contains("[ ] ") && row.ends_with('│'))
+                .find(|row| {
+                    row.trim_start_matches('│').starts_with("[ ] [ ]")
+                        && row.ends_with('│')
+                })
                 .expect("unchecked folder row");
             assert!(
                 unchecked_folder.trim_matches('│').trim_end().ends_with('/'),
@@ -2683,7 +2987,10 @@ mod tests {
             );
             let checked_file = rows
                 .iter()
-                .find(|row| row.contains("[x] ") && row.ends_with('│'))
+                .find(|row| {
+                    row.trim_start_matches('│').starts_with("[x] [ ]")
+                        && row.ends_with('│')
+                })
                 .expect("checked file row");
             assert!(
                 !checked_file.trim_matches('│').trim_end().ends_with('/'),
@@ -2734,18 +3041,18 @@ mod tests {
         let rows = frame_rows(&terminal);
         let content = normalized_content(&rows);
         assert!(
-            rows.iter().any(|row| row.contains("[ ] only.txt")),
+            rows.iter().any(|row| row.contains("[ ] [ ] only.txt")),
             "the changed checkbox must stay visible: {rows:?}"
         );
         assert!(
             content.contains(
-                "Enter applies changes in a fresh Read-only conversation; unchanged keeps this conversation."
+                "Enter applies in a fresh scoped conversation; unchanged keeps this one."
             ),
             "the explanation must stay visible: {content:?}"
         );
         assert!(
             content.contains(
-                "↑↓ select Space toggle → open ← up Enter apply Esc return"
+                "↑↓ Space Read e Edit → open ← up Enter apply Esc return"
             ),
             "the apply/return controls must stay visible: {content:?}"
         );
@@ -2772,7 +3079,7 @@ mod tests {
         let rows = frame_rows(&terminal);
         let content = normalized_content(&rows);
         assert!(
-            rows.iter().any(|row| row.contains("[x] only.txt")),
+            rows.iter().any(|row| row.contains("[x] [ ] only.txt")),
             "the selected entry must be visible at 60x11: {rows:?}"
         );
         assert!(
@@ -2781,7 +3088,7 @@ mod tests {
         );
         assert!(
             content.contains(
-                "↑↓ select Space toggle → open ← up Enter start Esc cancel"
+                "↑↓ Space Read e Edit → open ← up Enter start Esc cancel"
             ),
             "the controls must be visible: {content:?}"
         );
@@ -2798,7 +3105,7 @@ mod tests {
         draw_picker_test(&mut terminal, &picker);
         let rows = frame_rows(&terminal);
         assert!(
-            rows.iter().any(|row| row.contains("[ ] only.txt")),
+            rows.iter().any(|row| row.contains("[ ] [ ] only.txt")),
             "Space must visibly uncheck the entry at 60x11: {rows:?}"
         );
         let _ = fs::remove_dir_all(&root);
@@ -2828,7 +3135,7 @@ mod tests {
             "the resize hint must be visible: {rows:?}"
         );
         assert!(
-            !rows.iter().any(|row| row.contains("[x] only.txt")),
+            !rows.iter().any(|row| row.contains("[x] [ ] only.txt")),
             "the hidden entry must not be rendered: {rows:?}"
         );
 
@@ -2879,7 +3186,7 @@ mod tests {
         assert!(visible);
         let rows = frame_rows(&terminal);
         assert!(
-            rows.iter().any(|row| row.contains("[x] only.txt")),
+            rows.iter().any(|row| row.contains("[x] [ ] only.txt")),
             "the previous selection must be visible after resizing: {rows:?}"
         );
         assert_eq!(
@@ -2894,7 +3201,7 @@ mod tests {
         draw_picker_test(&mut terminal, &picker);
         let rows = frame_rows(&terminal);
         assert!(
-            rows.iter().any(|row| row.contains("[ ] only.txt")),
+            rows.iter().any(|row| row.contains("[ ] [ ] only.txt")),
             "Space must be usable after resizing: {rows:?}"
         );
         assert_eq!(
@@ -2909,12 +3216,17 @@ mod tests {
     }
 
     #[test]
-    fn picker_screen_shows_the_title_choices_and_edit_off() {
+    fn picker_screen_shows_the_title_choices_and_both_columns() {
         let root = fixture();
         let mut picker =
             PermissionsPicker::from_workspace(&root).expect("picker");
         picker.move_down();
         picker.toggle();
+        picker.move_up();
+        assert_eq!(
+            handle_key(&mut picker, key(KeyCode::Char('e'))),
+            PickerAction::Continue
+        );
         let backend = TestBackend::new(80, 24);
         let mut terminal = Terminal::new(backend).expect("terminal");
         draw_picker_test(&mut terminal, &picker);
@@ -2926,18 +3238,249 @@ mod tests {
             .map(|cell| cell.symbol())
             .collect();
         assert!(content.contains("Workspace Read permissions"));
-        assert!(content.contains("[x] private.txt"));
-        assert!(content.contains("[ ] public.txt"));
-        assert!(
-            content.contains(
-                "Only immediate entries; Edit and commands are off."
-            )
-        );
+        assert!(content.contains("[x] [x] private.txt"));
+        assert!(content.contains("[ ] [ ] public.txt"));
         assert!(
             content
-                .contains("Applying starts a fresh Read-only conversation.")
+                .contains("Edit grants exact files only; commands are off.")
+        );
+        assert!(
+            content.contains("Applying starts a fresh scoped conversation.")
         );
         assert!(content.contains("Enter start"));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn edit_requires_read_and_unchecking_read_clears_edit() {
+        let root = fixture();
+        let mut picker =
+            PermissionsPicker::from_workspace(&root).expect("picker");
+        let public = picker
+            .entries()
+            .iter()
+            .position(|entry| entry.name == "public.txt")
+            .expect("public row");
+        picker.selected = public;
+        assert_eq!(
+            handle_key(&mut picker, key(KeyCode::Char('e'))),
+            PickerAction::Continue
+        );
+        assert!(picker.entries()[public].edit);
+        assert_eq!(picker.edit_count(), 1);
+        let grant = picker.edit_grant().expect("grant");
+        assert_eq!(grant.rules().len(), 1);
+        assert_eq!(grant.rules()[0].path.as_str(), "public.txt");
+
+        // Unchecking Read clears Edit on the same row.
+        picker.toggle();
+        assert!(!picker.entries()[public].read);
+        assert!(!picker.entries()[public].edit);
+        assert_eq!(picker.edit_count(), 0);
+        assert!(picker.edit_grant().expect("empty grant").is_empty());
+        // Re-checking Read does not restore the cleared Edit grant.
+        picker.toggle();
+        assert!(picker.entries()[public].read);
+        assert!(!picker.entries()[public].edit);
+        assert!(picker.edit_grant().expect("grant still empty").is_empty());
+
+        // Edit on a Read-denied row is refused with a message and no change.
+        let private = picker
+            .entries()
+            .iter()
+            .position(|entry| entry.name == "private.txt")
+            .expect("private row");
+        picker.selected = private;
+        picker.toggle();
+        assert!(!picker.entries()[private].read);
+        assert_eq!(
+            handle_key(&mut picker, key(KeyCode::Char('e'))),
+            PickerAction::Continue
+        );
+        assert!(!picker.entries()[private].edit);
+        assert_eq!(
+            picker.notice(),
+            Some("Edit requires Read; allow Read first.")
+        );
+        assert!(picker.edit_grant().expect("grant empty").is_empty());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn folder_edit_is_mixed_for_descendant_grants_and_folder_toggle_refuses() {
+        let root = fixture();
+        fs::create_dir(root.join("src")).expect("src");
+        fs::write(root.join("src").join("a.txt"), b"a").expect("a");
+        fs::write(root.join("src").join("b.txt"), b"b").expect("b");
+        let mut picker =
+            PermissionsPicker::from_workspace(&root).expect("picker");
+        let src = picker
+            .entries()
+            .iter()
+            .position(|entry| entry.name == "src")
+            .expect("src folder");
+        picker.selected = src;
+        // A folder itself cannot be granted Edit.
+        assert_eq!(
+            handle_key(&mut picker, key(KeyCode::Char('e'))),
+            PickerAction::Continue
+        );
+        assert_eq!(
+            picker.notice(),
+            Some(
+                "Edit grants exact files only; open the folder and grant its files."
+            )
+        );
+        assert!(picker.edit_grant().expect("empty").is_empty());
+        assert!(!picker.entries()[src].edit_mixed);
+
+        assert!(picker.open_selected());
+        picker.selected = 0;
+        assert_eq!(
+            handle_key(&mut picker, key(KeyCode::Char('e'))),
+            PickerAction::Continue
+        );
+        assert!(picker.entries()[0].edit);
+        assert!(picker.go_parent());
+        let src = picker
+            .entries()
+            .iter()
+            .position(|entry| entry.name == "src")
+            .expect("src folder");
+        assert!(!picker.entries()[src].edit);
+        assert!(picker.entries()[src].edit_mixed);
+        let backend = TestBackend::new(80, 24);
+        let mut terminal = Terminal::new(backend).expect("terminal");
+        draw_picker_test(&mut terminal, &picker);
+        let rows = frame_rows(&terminal);
+        assert!(
+            rows.iter().any(|row| row.contains("[x] [-] src/")),
+            "the folder's Edit column must show mixed: {rows:?}"
+        );
+
+        // Denying the folder for Read also clears the descendant Edit grant.
+        picker.selected = src;
+        picker.toggle();
+        assert!(!picker.entries()[src].read);
+        assert!(!picker.entries()[src].edit_mixed);
+        assert!(picker.edit_grant().expect("cleared").is_empty());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn session_picker_seeds_and_merges_edit_grant_changes() {
+        let root = fixture();
+        let grant = PathGrant::from_files([WorkspaceRelativePath::parse(
+            "public.txt",
+        )
+        .expect("public")]);
+        let current = ReadPolicy::allow_all();
+        let mut picker =
+            PermissionsPicker::from_workspace_for_session_with_grant(
+                &root, &current, &grant,
+            )
+            .expect("session picker");
+        let public = picker
+            .entries()
+            .iter()
+            .position(|entry| entry.name == "public.txt")
+            .expect("public row");
+        let private = picker
+            .entries()
+            .iter()
+            .position(|entry| entry.name == "private.txt")
+            .expect("private row");
+        assert!(picker.entries()[public].edit);
+        assert!(!picker.entries()[private].edit);
+        assert!(
+            picker
+                .selection_from_changes(&current, &grant)
+                .expect("unchanged")
+                .is_none()
+        );
+
+        picker.selected = private;
+        picker.toggle_edit();
+        let selection = picker
+            .selection_from_changes(&current, &grant)
+            .expect("merge")
+            .expect("changed selection");
+        assert_eq!(selection.policy, current, "Edit does not change Read");
+        assert_eq!(selection.edit_grant.rules().len(), 2);
+        for path in ["public.txt", "private.txt"] {
+            let target = WorkspaceRelativePath::parse(path).expect("path");
+            assert!(matches!(
+                selection.edit_grant.decide(&target, true),
+                PermissionDecision::Allow
+            ));
+        }
+
+        picker.toggle_edit();
+        assert!(!picker.changed());
+        assert!(
+            picker
+                .selection_from_changes(&current, &grant)
+                .expect("restored")
+                .is_none()
+        );
+
+        // Unchecking Read on the seeded grant clears it from the merge.
+        picker.selected = public;
+        picker.toggle();
+        let selection = picker
+            .selection_from_changes(&current, &grant)
+            .expect("merge")
+            .expect("changed selection");
+        assert!(selection.edit_grant.is_empty());
+        assert!(matches!(
+            selection.policy.decide(
+                &WorkspaceRelativePath::parse("public.txt").expect("path"),
+                true
+            ),
+            PermissionDecision::Deny { .. }
+        ));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn restoring_ancestor_read_does_not_resurrect_seeded_descendant_edit() {
+        let root = fixture();
+        fs::create_dir(root.join("src")).expect("src");
+        fs::write(root.join("src").join("a.txt"), b"a").expect("a");
+        let current = ReadPolicy::allow_all();
+        let grant =
+            PathGrant::from_files([
+                WorkspaceRelativePath::parse("src/a.txt").expect("path")
+            ]);
+        let mut picker =
+            PermissionsPicker::from_workspace_for_session_with_grant(
+                &root, &current, &grant,
+            )
+            .expect("session picker");
+        let src = picker
+            .entries()
+            .iter()
+            .position(|entry| entry.name == "src")
+            .expect("src folder");
+        assert!(picker.entries()[src].edit_mixed);
+        picker.selected = src;
+        picker.toggle();
+        assert!(!picker.entries()[src].read);
+        assert!(!picker.entries()[src].edit_mixed);
+        assert!(picker.edit_grant().expect("cleared").is_empty());
+
+        // Re-checking Read restores no Edit grant: the seeded descendant rule
+        // was cleared by the Read revoke and must stay cleared.
+        picker.toggle();
+        assert!(picker.entries()[src].read);
+        assert!(!picker.entries()[src].edit_mixed);
+        assert!(picker.edit_grant().expect("still cleared").is_empty());
+        let selection = picker
+            .selection_from_changes(&current, &grant)
+            .expect("merge")
+            .expect("the cleared grant is still a change");
+        assert_eq!(selection.policy, current);
+        assert!(selection.edit_grant.is_empty());
         let _ = fs::remove_dir_all(&root);
     }
 

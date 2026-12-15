@@ -1,14 +1,12 @@
-//! Startup window for choosing the Host's existing Read scope.
+//! Startup window for choosing the Host's existing Read and Edit scope.
 
 use std::cell::{Cell, RefCell};
 use std::path::Path;
 use std::rc::Rc;
 
-use native_windows_gui as nwg;
-use siralos_core::tool::permission::ReadPolicy;
-
-use crate::interactive::PermissionsPicker;
+use crate::interactive::{PermissionSelection, PermissionsPicker};
 use crate::sanitize::sanitize_for_display;
+use native_windows_gui as nwg;
 
 const PAGE_SIZE: usize = 12;
 
@@ -25,6 +23,7 @@ fn native_caption(text: &str) -> String {
 
 struct Row {
     read: nwg::CheckBox,
+    edit: nwg::CheckBox,
     open: nwg::Button,
 }
 
@@ -40,14 +39,14 @@ struct ReadPicker {
     cancel: nwg::Button,
     picker: RefCell<PermissionsPicker>,
     offset: Cell<usize>,
-    result: RefCell<Option<ReadPolicy>>,
+    result: RefCell<Option<PermissionSelection>>,
 }
 
 impl ReadPicker {
     fn build(picker: PermissionsPicker) -> Result<Self, String> {
         let mut window = nwg::Window::default();
         nwg::Window::builder()
-            .title("Siralos Read permissions")
+            .title("Siralos Read/Edit permissions")
             .size((720, 510))
             .position((140, 100))
             .flags(nwg::WindowFlags::WINDOW)
@@ -69,15 +68,27 @@ impl ReadPicker {
             nwg::CheckBox::builder()
                 .parent(&window)
                 .position((12, y))
-                .size((580, 26))
+                .size((404, 26))
                 .flags(
                     nwg::CheckBoxFlags::TRISTATE
                         | nwg::CheckBoxFlags::TAB_STOP,
                 )
                 .build(&mut read)
                 .map_err(|error| error.to_string())?;
+            let mut edit = nwg::CheckBox::default();
+            nwg::CheckBox::builder()
+                .parent(&window)
+                .text("Edit")
+                .position((424, y))
+                .size((176, 26))
+                .flags(
+                    nwg::CheckBoxFlags::TRISTATE
+                        | nwg::CheckBoxFlags::TAB_STOP,
+                )
+                .build(&mut edit)
+                .map_err(|error| error.to_string())?;
             let open = button(&window, "Open", 610, y)?;
-            rows.push(Row { read, open });
+            rows.push(Row { read, edit, open });
         }
 
         let mut notice = nwg::Label::default();
@@ -120,6 +131,7 @@ impl ReadPicker {
         for (slot, row) in self.rows.iter().enumerate() {
             let entry = entries.get(offset + slot);
             row.read.set_visible(entry.is_some());
+            row.edit.set_visible(entry.is_some());
             row.open.set_visible(entry.is_some_and(|entry| entry.is_dir));
             if let Some(entry) = entry {
                 row.read.set_text(&native_caption(&sanitize_for_display(
@@ -133,16 +145,29 @@ impl ReadPicker {
                     nwg::CheckBoxState::Unchecked
                 };
                 row.read.set_check_state(state);
+                row.edit.set_enabled(!entry.is_dir);
+                let edit_state = if entry.is_dir && entry.edit_mixed {
+                    nwg::CheckBoxState::Indeterminate
+                } else if !entry.is_dir && entry.edit {
+                    nwg::CheckBoxState::Checked
+                } else {
+                    nwg::CheckBoxState::Unchecked
+                };
+                row.edit.set_check_state(edit_state);
                 row.open.set_enabled(entry.read || entry.mixed);
             }
         }
         self.previous.set_enabled(offset > 0);
         self.next.set_enabled(offset + PAGE_SIZE < entries.len());
-        self.notice.set_text(if picker.truncated() {
-            "Listing limit reached. Other entries keep their current Read policy."
+        let notice = if let Some(message) = picker.notice() {
+            sanitize_for_display(message)
+        } else if picker.truncated() {
+            "Listing limit reached. Other entries keep their current Read/Edit policy."
+                .to_owned()
         } else {
-            ""
-        });
+            String::new()
+        };
+        self.notice.set_text(&notice);
     }
 
     fn click(&self, handle: nwg::ControlHandle) {
@@ -151,9 +176,9 @@ impl ReadPicker {
             return;
         }
         if handle == self.apply.handle {
-            match self.picker.borrow().policy() {
-                Ok(policy) => {
-                    *self.result.borrow_mut() = Some(policy);
+            match self.picker.borrow().selection() {
+                Ok(selection) => {
+                    *self.result.borrow_mut() = Some(selection);
                     nwg::stop_thread_dispatch();
                 }
                 Err(error) => {
@@ -179,7 +204,9 @@ impl ReadPicker {
             }
         } else if let Some((slot, row)) =
             self.rows.iter().enumerate().find(|(_, row)| {
-                handle == row.read.handle || handle == row.open.handle
+                handle == row.read.handle
+                    || handle == row.edit.handle
+                    || handle == row.open.handle
             })
         {
             let mut picker = self.picker.borrow_mut();
@@ -188,6 +215,8 @@ impl ReadPicker {
             }
             if handle == row.read.handle {
                 picker.toggle();
+            } else if handle == row.edit.handle {
+                picker.toggle_edit();
             } else if picker.open_selected() {
                 self.offset.set(0);
             } else {
@@ -216,7 +245,9 @@ fn button(
     Ok(button)
 }
 
-pub(super) fn choose(root: &Path) -> Result<Option<ReadPolicy>, String> {
+pub(super) fn choose(
+    root: &Path,
+) -> Result<Option<PermissionSelection>, String> {
     let picker = PermissionsPicker::from_workspace(root)?;
     let dialog = Rc::new(ReadPicker::build(picker)?);
     dialog.refresh();

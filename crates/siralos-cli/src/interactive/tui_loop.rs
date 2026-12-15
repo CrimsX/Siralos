@@ -3,7 +3,7 @@
 
 use super::{
     InteractiveError, InteractiveOptions, ModelListingGate, Path, Rc, RefCell,
-    SKILL_USAGE, SessionReadScope, SlashCommand, TuiState, Until, VecDeque,
+    SKILL_USAGE, SessionScope, SlashCommand, TuiState, Until, VecDeque,
     WorkerCommand, WorkerEvent, WorkerGuard, WorkerSource, Write, ask_worker,
     ask_worker_effects, await_worker_ready, drain_pending_worker,
     drain_ui_spec_form, execute_ui_remove,
@@ -716,8 +716,8 @@ pub(super) fn resume_suspended_turn(
     Ok(())
 }
 
-/// Reopen the workspace Read picker and, on explicit Apply, replace the
-/// scoped worker with a fresh Read-only conversation.
+/// Reopen the workspace permission picker and, on explicit Apply, replace the
+/// scoped worker with a fresh scoped conversation.
 ///
 /// From an ordinary (unscoped) TUI session, `/permissions` now opens the same
 /// picker the `--permissions` entry uses; Apply always enters scoped mode,
@@ -739,7 +739,7 @@ fn reopen_session_permissions(
         >,
     >,
     worker: &mut WorkerGuard,
-    scope: &mut Option<SessionReadScope>,
+    scope: &mut Option<SessionScope>,
     config_path: Option<&Path>,
     approval_audit_root: Option<std::path::PathBuf>,
     workspace_root: &Path,
@@ -781,6 +781,7 @@ fn reopen_session_permissions(
                 &mut terminal,
                 workspace_root,
                 &current.policy,
+                &current.edit_grant,
             ),
             None => crate::interactive::pick_new_scope_permissions(
                 &mut terminal,
@@ -801,12 +802,15 @@ fn reopen_session_permissions(
         }
         Err(error) => return Err(error),
     };
-    let Some(policy) = selected else {
+    let Some(selection) = selected else {
         let _ = sink.write_all(
             sanitize_for_display("permissions unchanged\n").as_bytes(),
         );
         return Ok(());
     };
+    let new_scope = selection.into_scope();
+    let denied_items = new_scope.denied_items;
+    let edit_items = new_scope.edit_items;
     let cancelled = cancel_queued_submissions(pending_submits);
     if let Err(error) = worker.shutdown_result() {
         let _ = sink.write_all(
@@ -817,8 +821,6 @@ fn reopen_session_permissions(
         );
         return Err(InteractiveError::Worker(error));
     }
-    let denied_items = super::permissions::denied_rule_count(&policy);
-    let new_scope = SessionReadScope { denied_items, policy };
     {
         let mut state = state.borrow_mut();
         state.begin_fresh_conversation();
@@ -850,9 +852,16 @@ fn reopen_session_permissions(
     };
     *worker = WorkerGuard::new(source);
     *scope = Some(new_scope);
-    state.borrow_mut().push_line(format!(
-        "Read permissions applied: {denied_items} item(s) denied; fresh Read-only conversation (Edit and commands off)"
-    ));
+    let applied = if edit_items == 0 {
+        format!(
+            "Read permissions applied: {denied_items} item(s) denied; Edit off for this run; fresh scoped conversation (commands off)"
+        )
+    } else {
+        format!(
+            "Read permissions applied: {denied_items} item(s) denied; Edit on for {edit_items} exact file(s); fresh scoped conversation (commands off)"
+        )
+    };
+    state.borrow_mut().push_line(applied);
     Ok(())
 }
 
@@ -867,7 +876,7 @@ fn reopen_session_permissions(
         >,
     >,
     _worker: &mut WorkerGuard,
-    _scope: &mut Option<SessionReadScope>,
+    _scope: &mut Option<SessionScope>,
     _config_path: Option<&Path>,
     _approval_audit_root: Option<std::path::PathBuf>,
     _workspace_root: &Path,
@@ -936,7 +945,7 @@ pub fn run_interactive_tui_with_options(
 /// Run the TUI shell with a one-run Workspace Read scope.
 pub fn run_interactive_tui_scoped(
     options: InteractiveOptions<'_>,
-    scope: SessionReadScope,
+    scope: SessionScope,
     approval_audit_root: Option<std::path::PathBuf>,
 ) -> Result<(), InteractiveError> {
     run_interactive_tui_inner(options, Some(scope), approval_audit_root)
@@ -944,7 +953,7 @@ pub fn run_interactive_tui_scoped(
 
 fn run_interactive_tui_inner(
     options: InteractiveOptions<'_>,
-    mut scope: Option<SessionReadScope>,
+    mut scope: Option<SessionScope>,
     approval_audit_root: Option<std::path::PathBuf>,
 ) -> Result<(), InteractiveError> {
     use std::cell::RefCell;

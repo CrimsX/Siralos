@@ -36,8 +36,7 @@ use siralos_core::tool::{
 };
 
 use crate::interactive::{
-    SessionReadScope, denied_rule_count, desktop_ui_preview_argument,
-    render_startup_notices,
+    desktop_ui_preview_argument, render_startup_notices,
 };
 use crate::sanitize::{TerminalSanitizer, sanitize_for_display};
 use crate::session_worker::{
@@ -968,11 +967,10 @@ pub fn run(
             .map_err(|error| error.to_string())?;
     nwg::init().map_err(|error| error.to_string())?;
     let _ = nwg::Font::set_global_family("Segoe UI");
-    let Some(policy) = read_picker::choose(&root)? else {
+    let Some(selection) = read_picker::choose(&root)? else {
         return Ok(());
     };
-    let scope =
-        SessionReadScope { denied_items: denied_rule_count(&policy), policy };
+    let scope = selection.into_scope();
     let worker = spawn_worker_with_scope(
         Some(root),
         None,

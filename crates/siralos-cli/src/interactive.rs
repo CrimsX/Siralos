@@ -177,15 +177,13 @@ pub use model::InteractiveOptions;
 use model::SCOPED_SYSTEM_INSTRUCTIONS;
 use model::SIRALOS_SYSTEM_INSTRUCTIONS;
 use model::SessionProvider;
-pub use model::SessionReadScope;
 #[cfg(windows)]
 pub(crate) use model::declare_desktop_composition;
+pub use model::{PermissionSelection, SessionScope};
 use modules::apply_declared_modules;
 use modules::module_ui_state;
 use modules::modules_report;
 use modules::render_modules;
-#[cfg(windows)]
-pub(crate) use permissions::denied_rule_count;
 #[cfg(windows)]
 pub use permissions::{
     PermissionEntry, PermissionsPicker, pick_new_scope_permissions,
@@ -248,11 +246,10 @@ pub fn run_permissions_tui(
     let current =
         std::env::current_dir().map_err(InteractiveError::CurrentDirectory)?;
     let root = resolve_workspace_root(&current)?;
-    let Some(policy) = run_permissions_picker(&root)? else {
+    let Some(selection) = run_permissions_picker(&root)? else {
         return Ok(());
     };
-    let denied_items = permissions::denied_rule_count(&policy);
-    let scope = SessionReadScope { denied_items, policy };
+    let scope = selection.into_scope();
     run_interactive_tui_scoped(
         InteractiveOptions { workspace_root: Some(&root), config_path: None },
         scope,
