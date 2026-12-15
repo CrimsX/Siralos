@@ -1455,6 +1455,17 @@ not be re-run: the escalated approval prompt timed out. Documentation truth,
 public hygiene and the differential therefore remain verified at `5e007ad`, the
 last HEAD where the full gate ran, and not at the current one.
 
+**2026-12-14, history audit.** The history was rewritten so the personal home
+name used in the self-build fixtures never exists in reachable history: the fix
+is folded into the commit that introduced it (`e16fd8f`), the two later docs
+commits were replayed (`381bd8f`, `0c47827`), and the single citation of a
+replayed commit was updated. A full-history audit over 16,623 blobs then found
+no remaining personal identifier. What remains is the project's public GitHub
+handle in repository URLs, a generic `reviewer` home placeholder in sandbox
+tests that predates this work and was accepted as noise, generic CI runner paths
+in recorded evidence, synthetic test tokens, and reserved example domains. No
+credential, real email, or host path was found.
+
 Direct replay corroborates the runner: the harness binary was invoked once per
 scenario with the runner's own arguments (`run --corpus … --root … --out …
 --scenario <id>`) and every record compared canonically against its pinned
