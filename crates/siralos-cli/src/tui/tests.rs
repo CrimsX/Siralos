@@ -3305,7 +3305,9 @@ fn field_descriptions_render() {
         "url description missing"
     );
     assert!(
-        joined.contains("the environment variable holding your key"),
+        joined.contains(
+            "your api key, or the name of an environment variable holding it"
+        ),
         "api key description missing"
     );
     assert!(
@@ -3329,7 +3331,9 @@ fn field_descriptions_render() {
     let buf = render_to_buffer(&state, 120, 30);
     let content: String = buf.content().iter().map(|c| c.symbol()).collect();
     assert!(content.contains("the provider endpoint"));
-    assert!(content.contains("the environment variable holding your key"));
+    assert!(content.contains(
+        "your api key, or the name of an environment variable holding it"
+    ));
 }
 
 #[test]

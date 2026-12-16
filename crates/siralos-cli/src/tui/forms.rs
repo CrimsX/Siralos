@@ -99,7 +99,7 @@ pub enum ProviderAddField {
     DisplayName,
     /// URL endpoint (optional, https:// or http://).
     Url,
-    /// API key env-var name (the env-var NAME, never the secret).
+    /// API key text: a literal key (stored locally) or an env-var name.
     ApiKey,
     /// API protocol (openai-completions, openai-responses, or anthropic-messages).
     ApiProtocol,
@@ -127,7 +127,7 @@ impl ProviderAddField {
         match self {
             Self::Url => "the provider endpoint",
             Self::ApiKey => {
-                "the environment variable holding your key; set it before starting Siralos"
+                "your api key, or the name of an environment variable holding it"
             }
             Self::DisplayName => "the name shown for this provider",
             Self::ApiProtocol => {
