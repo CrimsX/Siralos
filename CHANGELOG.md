@@ -6,13 +6,18 @@ same number, and the release workflow refuses a tag that disagrees with it.
 
 ## Unreleased — the 1.0 surface
 
-The version identity is not stamped yet. The standalone Godot plugin repository
-pins the core crate at `0.0.0`, so the workspace version cannot move until that
-independent project updates its pin; the release workflow refuses to publish a
-mislabelled tag in the meantime. Everything below is implemented and gated today,
-and the number does not change any of it.
+The version stays `0.0.0` (owner decision, 2026-12-15). The standalone Godot
+plugin repository pins the core crate at `0.0.0`, and rather than coordinate a
+cross-repository bump the owner decided the workspace version stays where it is;
+the release workflow still refuses to publish a mislabelled tag. Everything below
+is implemented and gated today, and the number does not change any of it.
 
 ### Added
+
+- **Apache-2.0 license** (2026-12-15). The repository now carries the Apache
+  License, Version 2.0 in `LICENSE`, declares it in the workspace manifest and
+  each crate, and states it in the README. This removes the release workflow's
+  refusal to build an artifact for lack of a license.
 
 - **The module recovery chain** (2026-11-30). `siralos recovery stage` copies
   the declared crate source and restores the known-good module bytes;

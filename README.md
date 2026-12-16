@@ -488,4 +488,5 @@ boundary, or before reporting a vulnerability.
 
 ## License
 
-No project license has been published yet.
+Licensed under the [Apache License, Version 2.0](LICENSE). The full text is in
+[LICENSE](LICENSE).
