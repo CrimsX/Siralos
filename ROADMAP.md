@@ -1531,10 +1531,10 @@ locate work and evidence.
    total Rust tests passed, 4 ignored, 304/304 applicable differential) and moved
    independent package and known-good module recovery evidence forward in
    parallel. The test-only native, checkpoint, and Host proof remains recorded
-   below. Product scoped Edit remains unavailable and Phase 2 remains open.
-   The Host path grant, exact approval integration and production cleanup
-   approval are complete; the real frontend, the release gate and Linux remain
-   unfinished.
+   below. Product scoped Edit shipped on Windows on 2026-12-14; the Host path
+   grant, exact approval integration and production cleanup approval are
+   complete, and Phase 2 remains open for the real frontend, the release gate
+   and Linux.
 
    **Scoped Edit preparation (2026-12-02).** The per-path grant and the
    prepared-edit action now exist and are verified: `PathGrant` is root-`Deny`
