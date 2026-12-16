@@ -893,8 +893,10 @@ later session needs must appear here or in a commit.
 
 - **The version identity (§9)** — decided 2026-12-15: the workspace stays
   `0.0.0`. The prepared patch is not applied.
-- **Publishing anything** — no license file exists, and the release workflow refuses
-  to publish without one. The license choice is the owner's.
+- **Publishing anything** — the license is now Apache-2.0 (`LICENSE`,
+  2026-12-15), so the release workflow's license gate is satisfied. Nothing is
+  published: the branch has not been pushed, and the owner decided on 2026-12-15
+  to leave external validation and publishing unpursued for now.
 
 ### Owner decisions pending
 
@@ -908,7 +910,8 @@ later session needs must appear here or in a commit.
   says enforceable gates need a stable same-machine history that does not exist yet. The
   two measured optimizations — the secret-redaction byte scan and the diagnostic sort —
   have before/after columns and no budget, so a regression in either would not be caught by
-  anything today.
+  anything today. **Decided 2026-12-15: the numbers stay informational; no
+  enforced budget is added.**
 - **The hardlink-target refusal in `atomic.rs`.** Two options were weighed: refuse a
   target with more than one hard link (Unix-only, and disclosed as a behaviour
   change), or leave replacement as it is. Not implemented; roughly ten lines plus a
@@ -916,10 +919,11 @@ later session needs must appear here or in a commit.
 - **W2.5's AGENTS.md roll-call.** The plan recorded a "seat roll-call" to be moved
   into `docs/development/PROJECT_CONTEXT.md`; it exists in neither that file nor
   `AGENTS.md` today, and the 32k-character line it was meant to fix is absent
-  (longest line 1,246). Not claimed as done.
+  (longest line 1,246). **Dropped by owner decision 2026-12-15.**
 - **External validation of the exact current revision.** A push is required before the
   canonical workflows can produce evidence, but a push alone does not change an
-  unverified status into a pass.
+  unverified status into a pass. **Decided 2026-12-15: not pursued for now; the
+  branch stays local until the owner pushes.**
 - **The O3/I3 credential teaching message.** `crates/siralos-cli/src/tui.rs` carried
   a second credential-env-name validator whose failure text taught the pattern
   instead of restating the rule — verbatim: `this looks like the key itself -
