@@ -5,7 +5,7 @@
 //! replaces, renames, or activates the running binary; activation lives in
 //! `siralos self activate` and no code path here touches it.
 
-use std::io::Write;
+use std::io::{IsTerminal, Write};
 use std::path::Path;
 
 use siralos_adapters::self_build::{
@@ -14,8 +14,8 @@ use siralos_adapters::self_build::{
 };
 use siralos_adapters::self_failure::{
     MAX_SELF_FAILURE_SEGMENT_BYTES, SELF_FAILURE_SEGMENT_ID,
-    SelfBuildFailureRecord, clear_last_failure, last_failure_path,
-    read_last_failure,
+    SelfBuildFailureRecord, clear_last_failure, last_failure_log_path,
+    last_failure_path, read_last_failure,
 };
 use siralos_core::projection::segments::{SegmentInput, Stability};
 
@@ -124,6 +124,20 @@ pub fn run(
             if write_line(out, &line).is_err() {
                 return Err(RunFailure::SummaryUnwritten);
             }
+            // The human log path is for the person at the terminal. Agent-facing
+            // output stays path-free, and the next session gets the sanitized
+            // record automatically.
+            if std::io::stderr().is_terminal() {
+                if let Some(state_dir) = state_dir {
+                    let log = last_failure_log_path(state_dir);
+                    if log.is_file() {
+                        eprintln!(
+                            "siralos: build error log: {}",
+                            log.display()
+                        );
+                    }
+                }
+            }
             Err(RunFailure::Refused(failure))
         }
     }
@@ -215,13 +229,21 @@ pub fn run_failure(
     }
     let record = read_last_failure(state_dir)
         .map_err(|_| SelfFailureError::RecordUnreadable)?;
+    let record_present = record.is_some();
     let rendered = match record {
         None => "siralos: no self build failure recorded\n".to_owned(),
         Some(record) => render_failure_record(&record),
     };
     out.write_all(rendered.as_bytes())
         .and_then(|()| out.flush())
-        .map_err(|_| SelfFailureError::SummaryUnwritten)
+        .map_err(|_| SelfFailureError::SummaryUnwritten)?;
+    if record_present && std::io::stderr().is_terminal() {
+        let log = last_failure_log_path(state_dir);
+        if log.is_file() {
+            eprintln!("siralos: build error log: {}", log.display());
+        }
+    }
+    Ok(())
 }
 
 /// Render one path-free, bounded, sanitized failure report for the terminal.

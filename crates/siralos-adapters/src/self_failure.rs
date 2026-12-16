@@ -22,6 +22,11 @@ use siralos_core::language::sanitize_control_characters;
 
 /// File name of the durable last-failure record under `<state>/self/`.
 pub const LAST_FAILURE_FILE: &str = "last-failure.json";
+
+/// The human-readable failure log written beside the durable record: the
+/// summary plus the raw compiler tail, kept as emitted (host paths included)
+/// for the user who opens the file, never for the provider.
+pub const LAST_FAILURE_LOG_FILE: &str = "last-failure.log";
 /// Directory under the trusted state directory that owns self-build state.
 const SELF_STATE_DIR: &str = "self";
 /// Schema version of the last-failure document.
@@ -247,6 +252,58 @@ pub fn last_failure_path(state_dir: &Path) -> PathBuf {
     state_dir.join(SELF_STATE_DIR).join(LAST_FAILURE_FILE)
 }
 
+/// The human-readable log path under one trusted state directory.
+#[must_use]
+pub fn last_failure_log_path(state_dir: &Path) -> PathBuf {
+    state_dir.join(SELF_STATE_DIR).join(LAST_FAILURE_LOG_FILE)
+}
+
+/// Durably and atomically write the human-readable failure log.
+///
+/// The log is the file the user reads directly, so it keeps the compiler output
+/// as emitted, host paths included; the JSON record beside it stays sanitized
+/// for provider-facing context.
+///
+/// # Errors
+///
+/// Returns [`SelfFailureRecordError::WriteFailed`] when the directory cannot be
+/// created or the atomic replacement fails.
+pub fn write_last_failure_log(
+    state_dir: &Path,
+    run_id: &str,
+    step: &str,
+    code: &str,
+    detail: &str,
+    artifact_version: Option<&str>,
+    raw_tail: &[u8],
+) -> Result<(), SelfFailureRecordError> {
+    let directory = state_dir.join(SELF_STATE_DIR);
+    fs::create_dir_all(&directory)
+        .map_err(|_| SelfFailureRecordError::WriteFailed)?;
+    let mut text = String::new();
+    text.push_str(&format!("siralos self build failed at {step}: {code}\n"));
+    text.push_str(&format!("detail: {detail}\n"));
+    text.push_str(&format!("run: {run_id}\n"));
+    text.push_str(&format!(
+        "artifact version: {}\n",
+        artifact_version.unwrap_or("unknown")
+    ));
+    text.push_str("\n--- compiler output (last 16 KiB) ---\n");
+    text.push_str(&String::from_utf8_lossy(raw_tail));
+    if !text.ends_with('\n') {
+        text.push('\n');
+    }
+    let staged = crate::atomic::stage_atomic(
+        &directory,
+        LAST_FAILURE_LOG_FILE,
+        ".last-failure-log",
+        text.as_bytes(),
+        Some(0o600),
+    )
+    .map_err(|_| SelfFailureRecordError::WriteFailed)?;
+    staged.commit().map_err(|_| SelfFailureRecordError::WriteFailed)
+}
+
 /// Durably and atomically write the last-failure record.
 ///
 /// The record directory is created when absent and the bytes are staged
@@ -336,11 +393,17 @@ pub fn clear_last_failure(
     state_dir: &Path,
 ) -> Result<bool, SelfFailureRecordError> {
     let path = last_failure_path(state_dir);
-    match fs::remove_file(&path) {
-        Ok(()) => Ok(true),
-        Err(error) if error.kind() == ErrorKind::NotFound => Ok(false),
-        Err(_) => Err(SelfFailureRecordError::ClearFailed),
+    let existed = match fs::remove_file(&path) {
+        Ok(()) => true,
+        Err(error) if error.kind() == ErrorKind::NotFound => false,
+        Err(_) => return Err(SelfFailureRecordError::ClearFailed),
+    };
+    match fs::remove_file(last_failure_log_path(state_dir)) {
+        Ok(()) => {}
+        Err(error) if error.kind() == ErrorKind::NotFound => {}
+        Err(_) => return Err(SelfFailureRecordError::ClearFailed),
     }
+    Ok(existed)
 }
 
 /// Sanitize one compiler tail for provider-facing storage and context.
@@ -1002,10 +1065,12 @@ fn push_metadata_token(out: &mut String, token: &mut String) {
 #[cfg(test)]
 mod tests {
     use super::{
-        LAST_FAILURE_FILE, MAX_SELF_FAILURE_RECORD_BYTES,
-        MAX_SELF_FAILURE_TAIL_BYTES, SelfBuildFailureRecord,
-        clear_last_failure, last_failure_path, read_last_failure,
-        sanitize_build_tail, sanitize_build_tail_with_env, write_last_failure,
+        LAST_FAILURE_FILE, LAST_FAILURE_LOG_FILE,
+        MAX_SELF_FAILURE_RECORD_BYTES, MAX_SELF_FAILURE_TAIL_BYTES,
+        SelfBuildFailureRecord, clear_last_failure, last_failure_log_path,
+        last_failure_path, read_last_failure, sanitize_build_tail,
+        sanitize_build_tail_with_env, write_last_failure,
+        write_last_failure_log,
     };
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -1271,6 +1336,48 @@ mod tests {
         assert!(clear_last_failure(&state).expect("clear"));
         assert!(!clear_last_failure(&state).expect("idempotent clear"));
         assert!(read_last_failure(&state).expect("absent").is_none());
+        let _ = std::fs::remove_dir_all(&state);
+    }
+
+    #[test]
+    fn the_human_failure_log_is_written_readable_and_cleared_with_the_record()
+    {
+        let state = scratch("human-log");
+        let record = SelfBuildFailureRecord::new(
+            "run-1",
+            "build",
+            "SELF_BUILD_BUILD_EXIT_NONZERO",
+            "the cargo build did not complete successfully",
+            Some("0.0.0"),
+            Some(b"error at src/lib.rs:1:1"),
+        );
+        write_last_failure(&state, &record).expect("record written");
+        write_last_failure_log(
+            &state,
+            "run-1",
+            "build",
+            "SELF_BUILD_BUILD_EXIT_NONZERO",
+            "the cargo build did not complete successfully",
+            Some("0.0.0"),
+            b"error: C:\\Users\\test\\repo\\src\\main.rs:1:1",
+        )
+        .expect("human log written");
+        let path = last_failure_log_path(&state);
+        assert_eq!(
+            path,
+            state.join("self").join(LAST_FAILURE_LOG_FILE),
+            "the human log lives beside the record"
+        );
+        let text = std::fs::read_to_string(&path).expect("log readable");
+        assert!(text.contains(
+            "siralos self build failed at build: SELF_BUILD_BUILD_EXIT_NONZERO"
+        ));
+        assert!(
+            text.contains("C:\\Users\\test\\repo\\src\\main.rs:1:1"),
+            "the human log keeps the compiler output as emitted"
+        );
+        assert!(clear_last_failure(&state).expect("clear"));
+        assert!(!path.exists(), "clearing removes the human log too");
         let _ = std::fs::remove_dir_all(&state);
     }
 

@@ -562,6 +562,17 @@ note: \\server\share\src\lib.rs:3:3
     for forbidden in ["C:\\", "/home/test", "\\\\server"] {
         assert!(!tail.contains(forbidden), "{forbidden:?} in {tail}");
     }
+    let human_log =
+        std::fs::read_to_string(state.join("self").join("last-failure.log"))
+            .expect("human failure log");
+    assert!(
+        human_log.contains("siralos self build failed at build"),
+        "{human_log}"
+    );
+    assert!(
+        human_log.contains("compiler output"),
+        "the human log carries the compiler tail: {human_log}"
+    );
     assert!(!workspace.join("self").exists(), "the workspace stays read-only");
     let _ = std::fs::remove_dir_all(&workspace);
     let _ = std::fs::remove_dir_all(&state);

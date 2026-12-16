@@ -927,6 +927,15 @@ fn persist_last_failure(
         raw_tail,
     );
     let _ = self_failure::write_last_failure(state_dir, &record);
+    let _ = self_failure::write_last_failure_log(
+        state_dir,
+        failure.run_id(),
+        failure.step(),
+        failure.code(),
+        failure.detail(),
+        artifact_version,
+        raw_tail.unwrap_or(b""),
+    );
 }
 
 /// Bound one printed line at a character boundary.
