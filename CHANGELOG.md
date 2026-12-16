@@ -14,6 +14,10 @@ is implemented and gated today, and the number does not change any of it.
 
 ### Added
 
+- **Hardlink edit behaviour documented** (2026-12-15). Replacing a file with more
+  than one hard link is allowed; the other names keep the old contents. The
+  behaviour is now stated in SECURITY.md rather than left implicit.
+
 - **Human-readable self-build failure log** (2026-12-15). A failed
   `siralos self build` now also writes `~/.siralos/self/last-failure.log` with
   the summary and the raw compiler tail, so the user can open it or copy it

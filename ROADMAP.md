@@ -912,10 +912,11 @@ later session needs must appear here or in a commit.
   have before/after columns and no budget, so a regression in either would not be caught by
   anything today. **Decided 2026-12-15: the numbers stay informational; no
   enforced budget is added.**
-- **The hardlink-target refusal in `atomic.rs`.** Two options were weighed: refuse a
-  target with more than one hard link (Unix-only, and disclosed as a behaviour
-  change), or leave replacement as it is. Not implemented; roughly ten lines plus a
-  test.
+- **The hardlink-target refusal in `atomic.rs`.** **Decided 2026-12-15: allow
+  the replacement.** A target with more than one hard link is not refused; the
+  replaced name gets the new contents and the other names keep the old contents,
+  which is what rename-based editors do. The behaviour is stated in SECURITY.md;
+  no check was added.
 - **W2.5's AGENTS.md roll-call.** The plan recorded a "seat roll-call" to be moved
   into `docs/development/PROJECT_CONTEXT.md`; it exists in neither that file nor
   `AGENTS.md` today, and the 32k-character line it was meant to fix is absent
