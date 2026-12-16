@@ -460,17 +460,17 @@ Status: complete and **Verified** per decisions 66–71 — ProfileRecord fields
 
 ## 9. Release readiness (1.0)
 
-Two things stand between this tree and a published 1.0 release. Both are recorded
-here rather than implied, and neither is a coding task inside this repository.
+Two things stood between this tree and a published release. The version question
+was decided on 2026-12-15; the license remains open. Neither is a coding task
+inside this repository.
 
-- **The version identity is blocked outside this repository.** The workspace is
-  versioned `0.0.0`. Moving it to `1.0.0` stops the external Godot plugin
-  (`siralos-godot`) from resolving: that project declares
-  `siralos-core = { path = …, version = "0.0.0" }`, and a caret requirement on
-  `0.0.0` admits exactly `0.0.0`. The plugin is an independent repository with its
-  own maintainers, so the workspace version stays behind its pin. The change is
-  prepared and verified locally — removing the `version` key from that path
-  dependency is enough — and deliberately not applied from here.
+- **The version stays `0.0.0` (owner decision, 2026-12-15).** Moving it to
+  `1.0.0` would stop the external Godot plugin (`siralos-godot`) from resolving:
+  that project declares `siralos-core = { path = …, version = "0.0.0" }`, and a
+  caret requirement on `0.0.0` admits exactly `0.0.0`. The change — removing the
+  `version` key from that path dependency — is prepared and verified locally, but
+  the owner decided the workspace version stays where it is rather than
+  coordinating a cross-repository bump.
 - **No license has been published.** Until one is chosen, every artifact is
   "all rights reserved"; the release workflow therefore refuses to publish while
   no license file exists. The tag-triggered workflow has never executed and is
@@ -891,10 +891,10 @@ later session needs must appear here or in a commit.
 
 ### Blocked
 
-- **The version identity (§9)** — the external plugin's `version = "0.0.0"`
-  requirement. A prepared patch is verified locally and re-applies unchanged.
+- **The version identity (§9)** — decided 2026-12-15: the workspace stays
+  `0.0.0`. The prepared patch is not applied.
 - **Publishing anything** — no license file exists, and the release workflow refuses
-  to publish without one.
+  to publish without one. The license choice is the owner's.
 
 ### Owner decisions pending
 
