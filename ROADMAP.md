@@ -934,9 +934,12 @@ with setx YOUR_API_KEY_NAME "the-key" and enter YOUR_API_KEY_NAME here`. It coul
   (`crates/siralos-cli/src/tui.rs:3510`) stores a non-`env:` value verbatim as
   `key:<value>` with no validation at all, so nothing displayed it. It was deleted
   in the round-3 consolidation, and the surviving production message is the terse
-  `A credential env name must match [A-Z0-9_]{1,64} after "env:".`. Promoting that
-  teaching branch into the provider-add path — and validating the field at all — is
-  a user-visible product change the owner has not made.
+  `A credential env name must match [A-Z0-9_]{1,64} after "env:".`. **Decided
+  2026-12-15: the provider-add form accepts the actual key.** A literal value is
+  stored as `key:VALUE`; an environment-variable name stays optional. The field
+  description now says so instead of implying an environment variable is
+  required, and no validating or teaching branch was added. The README's
+  recommendation to prefer `env:NAME` remains advice, not a requirement.
 - **The `corpus_scenario` fuzz target — RESOLVED (owner-directed rewire,
   2026-10-10).** The fuzz crate depends on the harness workspace
   (`fuzz/Cargo.toml`), and the target calls the harness's own strict
