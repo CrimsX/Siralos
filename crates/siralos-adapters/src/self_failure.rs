@@ -413,7 +413,7 @@ fn replace_environment_values(
         if value.is_empty() {
             continue;
         }
-        let token_bounded = value.chars().count() <= 2
+        let token_bounded = value.chars().count() <= 3
             || value.chars().all(|character| character.is_ascii_digit());
         for (start, _) in text.match_indices(value) {
             let end = start + value.len();
@@ -907,10 +907,12 @@ fn sanitize_metadata_field_with_env(
     scanned[..cut].to_owned()
 }
 
-/// Redact environment values from metadata. Ambiguous one/two-character or
-/// all-digit values only replace standalone whitespace-delimited tokens, so
+/// Redact environment values from metadata. Ambiguous one/two/three-character
+/// or all-digit values only replace standalone whitespace-delimited tokens, so
 /// generated ids like `run-1` and semantic versions survive while longer
-/// secrets and padded values are removed everywhere.
+/// secrets and padded values are removed everywhere. A three-character guard is
+/// needed because an environment value such as `run` would otherwise rewrite
+/// the generated run id.
 fn redact_metadata_environment_values(
     text: &str,
     env_values: &[String],
@@ -935,7 +937,7 @@ fn redact_metadata_environment_values(
         if value.is_empty() {
             continue;
         }
-        let ambiguous = value.chars().count() <= 2
+        let ambiguous = value.chars().count() <= 3
             || value.chars().all(|character| character.is_ascii_digit());
         for (start, _) in text.match_indices(value) {
             let end = start + value.len();
@@ -1174,6 +1176,7 @@ mod tests {
             "  padded-meta  ".to_owned(),
             "1".to_owned(),
             "42".to_owned(),
+            "run".to_owned(),
         ];
         let sanitized = super::sanitize_metadata_field_with_env(
             "run-1 CUSTOM-SIRALOS-METADATA-SECRET padded-meta 42 0.0.0",
