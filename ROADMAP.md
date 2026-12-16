@@ -1466,6 +1466,19 @@ tests that predates this work and was accepted as noise, generic CI runner paths
 in recorded evidence, synthetic test tokens, and reserved example domains. No
 credential, real email, or host path was found.
 
+**2026-12-15, fifth gate (self activate and rollback).** The gate ran end to end
+at `2c06b39`: documentation links and truth, project context, identity, public
+and secret hygiene, Rust architecture, reachability and both evidence guards all
+pass, and the differential holds **297/297 applicable required scenarios, 4
+platform skips, 1 accepted informational deviation**. The Rust test step reports
+**798 passed, 2 failed, 8 ignored** - the same two `handle_mutation` rows. The
+run also caught a real bug: an environment value of `run` was treated as
+unambiguous by the self-build failure sanitizer and rewrote the generated run
+id; three-character values now replace only standalone tokens and a regression
+row injects `run`. Two earlier attempts failed for environmental reasons rather
+than code: the differential harness could not write under a temp root its token
+could not access, and the first fixed run then exposed the sanitizer bug.
+
 Direct replay corroborates the runner: the harness binary was invoked once per
 scenario with the runner's own arguments (`run --corpus … --root … --out …
 --scenario <id>`) and every record compared canonically against its pinned
