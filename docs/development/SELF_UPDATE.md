@@ -152,6 +152,18 @@ what was in flight, and `self rollback` can restore a recorded rollback image
 explicitly when it is still present. A kill during rollback is likewise left
 as `rollback_pending` for inspection.
 
+## Build failure log
+
+A failed `siralos self build` leaves two files under `<state>/self/`. The JSON
+`last-failure.json` holds the sanitized record the next session sees as context.
+Beside it, `last-failure.log` is the human-readable log: the failing step and
+code, the fixed detail, the run, and the compiler output as emitted, host paths
+included. It exists for the person at the terminal, who can open it or copy the
+error into a session; the terminal prints its path only when stderr is a
+terminal, so agent-facing output stays path-free. A successful build and
+`siralos self failure --clear` remove both files. Nothing is activated or
+replaced when a build fails: the binary that is running is the last good one.
+
 ## Cleanup
 
 Cleanup of older rollback images is chosen not to happen at all. The module has

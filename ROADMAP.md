@@ -1660,7 +1660,11 @@ proof:installation-update` stages a copied installation - the binary, a
    context carries one bounded segment naming the failure with the sanitized
    tail, marked as untrusted build output, so Siralos can read the error, edit
    the source and rebuild; a successful build clears it and
-   `siralos self failure --clear` dismisses it.
+   `siralos self failure --clear` dismisses it. A failed build also writes
+   `<state>/self/last-failure.log` beside the record: the summary and the raw
+   compiler tail, kept as emitted for the person reading the file; the terminal
+   prints its path only when stderr is a terminal, and a successful build or a
+   clear removes both.
 
    **Activation and rollback (2026-12-14).** With the hold lifted,
    `siralos self activate` and `siralos self rollback` ship on Windows.
@@ -1676,6 +1680,15 @@ proof:installation-update` stages a copied installation - the binary, a
    health-checks the result. A per-installation record keyed by the canonical
    installation path is written before the first rename and updated at every
    step, and every update is checked.
+
+   **Installation object and journal - shelved (2026-12-15).** After a design
+   pass, the owner clarified that the wanted "automatic recovery" is the failed
+   self-build loop above, not an installation pointer, journal or launcher: the
+   running binary is the previous generation, the error is recorded in a file
+   the user can read, and the next session already carries the sanitized record,
+   so the source can be fixed and the build re-run. Closing a crash between the
+   two activation renames would need a stable launcher; that design is not
+   pursued, and the shipped activation and rollback keep their disclosed window.
 
    No cleanup is performed, so older rollback and failed images remain under
    run-tied names. A process killed between the two renames is not automatically

@@ -14,6 +14,13 @@ is implemented and gated today, and the number does not change any of it.
 
 ### Added
 
+- **Human-readable self-build failure log** (2026-12-15). A failed
+  `siralos self build` now also writes `~/.siralos/self/last-failure.log` with
+  the summary and the raw compiler tail, so the user can open it or copy it
+  into a session; the path is printed only at a terminal. A successful build
+  and `self failure --clear` remove it. The running binary is never touched by a
+  failed build.
+
 - **Apache-2.0 license** (2026-12-15). The repository now carries the Apache
   License, Version 2.0 in `LICENSE`, declares it in the workspace manifest and
   each crate, and states it in the README. This removes the release workflow's
