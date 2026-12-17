@@ -15,25 +15,70 @@
 //! credential, parent approval ledger, or configuration path reaches it.
 
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 use siralos_core::recovery::attempt::AttemptPlan;
 use siralos_core::recovery::ledger::{StepObservation, ValidatedLedger};
 use siralos_core::recovery::report::RecoveryReport;
 use siralos_core::recovery::{
-    RecoveryCode, RecoveryRefusal, RecoveryStep, RefusalCode,
+    ATTEMPT_TOTAL_TIMEOUT_MS, RecoveryCode, RecoveryRefusal, RecoveryStep,
+    RefusalCode,
 };
 
-use crate::recovery::launch::launch;
+use crate::recovery::launch::launch_within;
 use crate::recovery::ledger::StageLedger;
 use crate::recovery::plan::{bind_plan, read_plan};
-use crate::recovery::recipe::{build_staged, test_staged};
-use crate::recovery::verify::{VerifyRequest, verify};
+use crate::recovery::recipe::{build_staged_within, test_staged_within};
+use crate::recovery::verify::{VerifyRequest, verify_within};
+
+/// The wall-clock deadline one child attempt enforces on itself.
+///
+/// The deadline is absolute so the child can bound the remaining budget of
+/// each supervised step process, not merely restart one timeout per spawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StepDeadline {
+    at: Instant,
+}
+
+impl StepDeadline {
+    /// A deadline `timeout_ms` from now.
+    #[must_use]
+    pub fn after_ms(timeout_ms: u64) -> Self {
+        let now = Instant::now();
+        let at = now
+            .checked_add(Duration::from_millis(timeout_ms))
+            .unwrap_or(now + Duration::from_secs(31_536_000));
+        Self { at }
+    }
+
+    /// Whether the total budget is spent.
+    #[must_use]
+    pub fn expired(self) -> bool {
+        Instant::now() >= self.at
+    }
+
+    /// The remaining budget; zero once the deadline passed.
+    #[must_use]
+    pub fn remaining(self) -> Duration {
+        self.at.saturating_duration_since(Instant::now())
+    }
+
+    /// The absolute instant, for the supervised step helpers.
+    #[must_use]
+    pub fn instant(self) -> Instant {
+        self.at
+    }
+}
 
 /// The one seam the child protocol runs its four steps through.
 ///
 /// The production runner calls the slices this repository already shipped; a
 /// test can observe the protocol (snapshot per step, stop at the first
 /// failure, report at the end) without a compiler or a built component.
+/// The deadline is the child's own remaining total wall-clock budget: the
+/// production runner checks it inside every step: activation and verification
+/// and launch calls receive the deadline, and the supervised build and test
+/// process timeouts can never outlive it.
 pub trait AttemptStepRunner {
     /// Run one step and report its typed refusal on failure.
     fn run(
@@ -41,6 +86,7 @@ pub trait AttemptStepRunner {
         step: RecoveryStep,
         plan: &AttemptPlan,
         stage: &Path,
+        deadline: StepDeadline,
     ) -> Result<(), RecoveryRefusal>;
 }
 
@@ -54,10 +100,14 @@ impl AttemptStepRunner for ProductRunner {
         step: RecoveryStep,
         plan: &AttemptPlan,
         stage: &Path,
+        deadline: StepDeadline,
     ) -> Result<(), RecoveryRefusal> {
         match step {
             RecoveryStep::Verify => {
-                let report = verify(&VerifyRequest::new(stage, None, None))?;
+                let report = verify_within(
+                    &VerifyRequest::new(stage, None, None),
+                    Some(deadline.instant()),
+                )?;
                 if !plan.known_good_approval().matches(
                     report.module_id(),
                     report.module_abi(),
@@ -77,7 +127,11 @@ impl AttemptStepRunner for ProductRunner {
                 Ok(())
             }
             RecoveryStep::Build => {
-                let built = build_staged(stage, None)?;
+                let built = build_staged_within(
+                    stage,
+                    None,
+                    Some(deadline.instant()),
+                )?;
                 if built.output_digest() != plan.build().output_digest() {
                     return Err(refusal(
                         RefusalCode::BuildOutputDrift,
@@ -86,13 +140,16 @@ impl AttemptStepRunner for ProductRunner {
                 }
                 Ok(())
             }
-            RecoveryStep::Test => test_staged(stage, None),
+            RecoveryStep::Test => {
+                test_staged_within(stage, None, Some(deadline.instant()))
+            }
             RecoveryStep::Launch => {
-                let launched = launch(
+                let launched = launch_within(
                     stage,
                     plan.attempt(),
                     plan.candidate_approval(),
                     plan.evidence().probe_digest(),
+                    Some(deadline.instant()),
                 )?;
                 if launched.component_digest()
                     != plan.candidate_approval().digest()
@@ -164,7 +221,9 @@ fn recovery_code(step: RecoveryStep, code: RefusalCode) -> RecoveryCode {
         | RefusalCode::LedgerAbsent
         | RefusalCode::LedgerEmpty
         | RefusalCode::AttemptPlanInvalid
-        | RefusalCode::AttemptChildFailed => match step {
+        | RefusalCode::AttemptChildFailed
+        | RefusalCode::AttemptPending
+        | RefusalCode::AttemptStale => match step {
             RecoveryStep::Verify => RecoveryCode::KnownGoodRestoreFailed,
             RecoveryStep::Build => RecoveryCode::BuildExitNonzero,
             RecoveryStep::Test => RecoveryCode::TestExitNonzero,
@@ -256,6 +315,30 @@ fn write_report(stage: &Path) -> Result<ValidatedLedger, RecoveryRefusal> {
     Ok(ledger)
 }
 
+/// Append one failed step record, write the report, and return that failure.
+fn finish_failed(
+    plan: &AttemptPlan,
+    stage: &Path,
+    ledger: &StageLedger,
+    mut observations: Vec<StepObservation>,
+    step: RecoveryStep,
+    code: RecoveryCode,
+) -> Result<ChildOutcome, RecoveryRefusal> {
+    observations.push(StepObservation::failed(step, code));
+    ledger.append_step(
+        plan.attempt(),
+        plan.evidence(),
+        observations.clone(),
+    )?;
+    let validated = write_report(stage)?;
+    Ok(ChildOutcome {
+        attempt: plan.attempt(),
+        failure: Some((step, code)),
+        observations: observations.len(),
+        ledger: validated,
+    })
+}
+
 /// Run the child protocol for one plan document.
 ///
 /// The plan is read and bound to the stage before the first step: the
@@ -263,6 +346,11 @@ fn write_report(stage: &Path) -> Result<ValidatedLedger, RecoveryRefusal> {
 /// re-derived from the stage and must be the plan's. Each completed step is
 /// appended to the ledger before the next one starts; the first failure is
 /// appended, the report is written, and the child returns that failure.
+///
+/// The attempt carries its own total wall-clock budget. It is checked before
+/// each step, passed into every supervised step process as the remaining
+/// time, and checked again when a step returns: a step that outlives the
+/// budget is recorded as a failed RECOVERY_TIMEOUT step, never as a pass.
 ///
 /// # Errors
 ///
@@ -274,6 +362,20 @@ pub fn run_child(
     plan_path: &Path,
     steps: &mut dyn AttemptStepRunner,
 ) -> Result<ChildOutcome, RecoveryRefusal> {
+    run_child_within(plan_path, steps, ATTEMPT_TOTAL_TIMEOUT_MS)
+}
+
+/// Run the child protocol with an explicit total wall-clock budget.
+///
+/// # Errors
+///
+/// Returns every refusal [run_child] returns.
+pub fn run_child_within(
+    plan_path: &Path,
+    steps: &mut dyn AttemptStepRunner,
+    total_timeout_ms: u64,
+) -> Result<ChildOutcome, RecoveryRefusal> {
+    let deadline = StepDeadline::after_ms(total_timeout_ms);
     let plan = read_plan(plan_path)?;
     let stage = plan_path.parent().ok_or_else(|| {
         refusal(
@@ -285,25 +387,40 @@ pub fn run_child(
     let ledger = StageLedger::at(stage);
     let mut observations: Vec<StepObservation> = Vec::new();
     for step in RecoveryStep::ALL {
-        match steps.run(step, &plan, stage) {
-            Ok(()) => {
+        if deadline.expired() {
+            return finish_failed(
+                &plan,
+                stage,
+                &ledger,
+                observations,
+                step,
+                RecoveryCode::RecoveryTimeout,
+            );
+        }
+        match steps.run(step, &plan, stage, deadline) {
+            Ok(()) if !deadline.expired() => {
                 observations.push(StepObservation::passed(step));
+            }
+            Ok(()) => {
+                return finish_failed(
+                    &plan,
+                    stage,
+                    &ledger,
+                    observations,
+                    step,
+                    RecoveryCode::RecoveryTimeout,
+                );
             }
             Err(error) => {
                 let code = recovery_code(step, error.code());
-                observations.push(StepObservation::failed(step, code));
-                ledger.append_step(
-                    plan.attempt(),
-                    plan.evidence(),
-                    observations.clone(),
-                )?;
-                let validated = write_report(stage)?;
-                return Ok(ChildOutcome {
-                    attempt: plan.attempt(),
-                    failure: Some((step, code)),
-                    observations: observations.len(),
-                    ledger: validated,
-                });
+                return finish_failed(
+                    &plan,
+                    stage,
+                    &ledger,
+                    observations,
+                    step,
+                    code,
+                );
             }
         }
         ledger.append_step(
@@ -325,17 +442,23 @@ pub fn run_child(
 mod tests {
     use std::fs;
     use std::path::{Path, PathBuf};
+    use std::time::Duration;
 
     use siralos_core::recovery::report::RecoveryReport;
     use siralos_core::recovery::{
         RecoveryCode, RecoveryRefusal, RecoveryStep, RefusalCode,
     };
 
-    use super::{AttemptStepRunner, run_child};
+    use super::{
+        AttemptStepRunner, ProductRunner, StepDeadline, run_child,
+        run_child_within,
+    };
     use crate::recovery::ledger::{
         RECOVERY_LEDGER_FILE, RECOVERY_REPORT_MARKDOWN_FILE, StageLedger,
     };
-    use crate::recovery::plan::{inspect_stage, plan_path, write_plan};
+    use crate::recovery::plan::{
+        inspect_stage, plan_path, read_plan, write_plan,
+    };
     use crate::recovery::test_stage::staged_outline;
 
     struct FakeRunner {
@@ -355,6 +478,7 @@ mod tests {
             step: RecoveryStep,
             _plan: &siralos_core::recovery::attempt::AttemptPlan,
             _stage: &Path,
+            _deadline: StepDeadline,
         ) -> Result<(), RecoveryRefusal> {
             self.calls.push(step);
             match self.failures.iter().find(|(failed, _)| *failed == step) {
@@ -363,6 +487,60 @@ mod tests {
                 }
                 None => Ok(()),
             }
+        }
+    }
+
+    struct WaitingRunner;
+
+    impl AttemptStepRunner for WaitingRunner {
+        fn run(
+            &mut self,
+            _step: RecoveryStep,
+            _plan: &siralos_core::recovery::attempt::AttemptPlan,
+            _stage: &Path,
+            deadline: StepDeadline,
+        ) -> Result<(), RecoveryRefusal> {
+            while !deadline.expired() {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            Ok(())
+        }
+    }
+
+    struct ReadingRunner {
+        saw_verify: bool,
+    }
+
+    impl AttemptStepRunner for ReadingRunner {
+        fn run(
+            &mut self,
+            step: RecoveryStep,
+            _plan: &siralos_core::recovery::attempt::AttemptPlan,
+            stage: &Path,
+            _deadline: StepDeadline,
+        ) -> Result<(), RecoveryRefusal> {
+            if step == RecoveryStep::Build {
+                let ledger =
+                    StageLedger::at(stage).read().expect("mid-run ledger");
+                assert_eq!(ledger.attempts(), 1);
+                let report = RecoveryReport::render(&ledger)
+                    .expect("mid-run report renders");
+                let markdown = report.markdown();
+                assert!(
+                    markdown.contains("| verify | passed | - |"),
+                    "{markdown}"
+                );
+                assert!(
+                    markdown.contains("| build | unknown | - |"),
+                    "{markdown}"
+                );
+                assert!(
+                    markdown.contains("| test | unknown | - |"),
+                    "{markdown}"
+                );
+                self.saw_verify = true;
+            }
+            Ok(())
         }
     }
 
@@ -408,6 +586,22 @@ mod tests {
                 markdown.contains(&format!("| {step} | passed | - |")),
                 "{markdown}"
             );
+        }
+        cleanup(&stage);
+    }
+
+    #[test]
+    fn the_production_runner_checks_the_deadline_inside_verify_and_launch() {
+        let stage = staged_outline("child-deadline-steps");
+        let path = written_plan(&stage);
+        let plan = read_plan(&path).expect("plan");
+        let mut runner = ProductRunner;
+        let expired = StepDeadline::after_ms(0);
+        for step in [RecoveryStep::Verify, RecoveryStep::Launch] {
+            let error = runner
+                .run(step, &plan, &stage, expired)
+                .expect_err("the expired step refuses");
+            assert_eq!(error.code(), RefusalCode::RecoveryTimeout);
         }
         cleanup(&stage);
     }
@@ -471,6 +665,65 @@ mod tests {
             !stage.join(RECOVERY_LEDGER_FILE).exists(),
             "a refused child writes no ledger"
         );
+        cleanup(&stage);
+    }
+
+    #[test]
+    fn an_attempt_that_outlives_its_total_budget_records_a_timeout() {
+        let stage = staged_outline("child-timeout");
+        let path = written_plan(&stage);
+        let mut runner = WaitingRunner;
+        let outcome = run_child_within(&path, &mut runner, 100)
+            .expect("recorded timeout");
+        assert_eq!(
+            outcome.failure(),
+            Some((RecoveryStep::Verify, RecoveryCode::RecoveryTimeout))
+        );
+        assert_eq!(ledger_lines(&stage), 1);
+        let markdown =
+            fs::read_to_string(stage.join(RECOVERY_REPORT_MARKDOWN_FILE))
+                .expect("report");
+        assert!(
+            markdown.contains("| verify | failed | RECOVERY_TIMEOUT |"),
+            "{markdown}"
+        );
+        assert!(markdown.contains("| build | unknown | - |"), "{markdown}");
+        assert!(markdown.contains("| launch | unknown | - |"), "{markdown}");
+        cleanup(&stage);
+    }
+
+    #[test]
+    fn a_step_output_cap_is_recorded_as_a_typed_cap_not_a_pass() {
+        let stage = staged_outline("child-cap");
+        let path = written_plan(&stage);
+        let mut runner = FakeRunner::new(vec![(
+            RecoveryStep::Build,
+            RefusalCode::OutputCap,
+        )]);
+        let outcome = run_child(&path, &mut runner).expect("recorded cap");
+        assert_eq!(
+            outcome.failure(),
+            Some((RecoveryStep::Build, RecoveryCode::RecoveryOutputCap))
+        );
+        let markdown =
+            fs::read_to_string(stage.join(RECOVERY_REPORT_MARKDOWN_FILE))
+                .expect("report");
+        assert!(
+            markdown.contains("| build | failed | RECOVERY_OUTPUT_CAP |"),
+            "{markdown}"
+        );
+        assert!(markdown.contains("| test | unknown | - |"), "{markdown}");
+        cleanup(&stage);
+    }
+
+    #[test]
+    fn the_ledger_and_report_are_readable_while_the_child_runs() {
+        let stage = staged_outline("child-midrun");
+        let path = written_plan(&stage);
+        let mut runner = ReadingRunner { saw_verify: false };
+        let outcome = run_child(&path, &mut runner).expect("child pass");
+        assert!(runner.saw_verify, "the build step observed the ledger");
+        assert_eq!(outcome.failure(), None);
         cleanup(&stage);
     }
 }

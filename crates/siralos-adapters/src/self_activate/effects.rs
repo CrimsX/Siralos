@@ -71,6 +71,18 @@ pub enum FileState {
     Other,
 }
 
+/// Why one journal compare-and-swap commit did not replace the journal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JournalWriteFault {
+    /// The journal bytes changed after the caller observed them (or a
+    /// journal appeared before an exclusive create); the old journal is
+    /// unchanged.
+    Conflict,
+    /// The staged write, its identity check, or the replacement failed; the
+    /// old journal is unchanged.
+    Failed,
+}
+
 /// The file and process effects one activation or rollback uses.
 pub trait ActivateSeam {
     /// What exists at one path, without following a link.
@@ -137,6 +149,55 @@ pub trait ActivateSeam {
     /// replacement fails.
     fn write_atomic(&self, path: &Path, bytes: &[u8])
     -> Result<(), SeamFault>;
+
+    /// Replace one small state file only when its bytes still match
+    /// `expected`, or create it only when absent when `expected` is None.
+    ///
+    /// # Errors
+    ///
+    /// Returns [JournalWriteFault::Conflict] when the target no longer
+    /// matches the observed bytes (the old file is left intact), and
+    /// [JournalWriteFault::Failed] when the staged replace could not be
+    /// performed.
+    fn commit_journal(
+        &self,
+        path: &Path,
+        expected: Option<&[u8]>,
+        bytes: &[u8],
+    ) -> Result<(), JournalWriteFault>;
+
+    /// List the direct child paths of one image directory.
+    ///
+    /// A missing directory is an empty list.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [SeamFault] when the directory cannot be read.
+    fn list_images(&self, directory: &Path)
+    -> Result<Vec<PathBuf>, SeamFault>;
+
+    /// Delete one regular, non-link image file for garbage collection.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [SeamFault] when the path is not a regular file or the
+    /// delete fails (for example because the image is running on Windows).
+    fn remove_image(&self, path: &Path) -> Result<(), SeamFault>;
+
+    /// Atomically create or replace an executable launcher entry with the
+    /// exact bytes of `source`, streaming the source into a unique sibling and
+    /// renaming it over the entry. The entry is never a directory or link.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [SeamFault] when the parent cannot be created, the entry is
+    /// not a regular file, the source is not a regular file, or the
+    /// replacement fails.
+    fn install_launcher_entry(
+        &self,
+        source: &Path,
+        destination: &Path,
+    ) -> Result<(), SeamFault>;
 
     /// Move one regular file to a destination that must be absent, refusing
     /// an existing destination atomically rather than replacing it.
@@ -207,6 +268,20 @@ pub struct HostSeam;
 
 fn fault(check: &'static str) -> SeamFault {
     SeamFault::new(check)
+}
+
+fn entry_nonce() -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let seconds = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |duration| duration.as_secs());
+    format!(
+        "{}-{}-{}",
+        std::process::id(),
+        seconds,
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    )
 }
 
 impl ActivateSeam for HostSeam {
@@ -382,6 +457,149 @@ impl ActivateSeam for HostSeam {
         staged.commit().map_err(|_| fault("write"))
     }
 
+    fn commit_journal(
+        &self,
+        path: &Path,
+        expected: Option<&[u8]>,
+        bytes: &[u8],
+    ) -> Result<(), JournalWriteFault> {
+        // Serialize commits inside this process so two threads racing on the
+        // same journal bytes always yield one winner and one typed conflict;
+        // the staged compare-and-swap still carries the cross-process guard
+        // (and its documented pathname residual in `crate::atomic`).
+        static COMMIT_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _guard = COMMIT_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let parent = path.parent().ok_or(JournalWriteFault::Failed)?;
+        let name = path
+            .file_name()
+            .and_then(std::ffi::OsStr::to_str)
+            .ok_or(JournalWriteFault::Failed)?;
+        let staged =
+            stage_atomic(parent, name, ".journal", bytes, Some(0o600))
+                .map_err(|_| JournalWriteFault::Failed)?;
+        let committed = match expected {
+            Some(old) => staged
+                .commit_if_digest(&siralos_core::identity::sha256_hex(old)),
+            None => staged.commit_if_absent(),
+        };
+        match committed {
+            Ok(()) => Ok(()),
+            Err(crate::atomic::AtomicWriteFailure::TargetChanged {
+                ..
+            }) => Err(JournalWriteFault::Conflict),
+            Err(_) => Err(JournalWriteFault::Failed),
+        }
+    }
+
+    fn list_images(
+        &self,
+        directory: &Path,
+    ) -> Result<Vec<PathBuf>, SeamFault> {
+        let entries = match fs::read_dir(directory) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == ErrorKind::NotFound => {
+                return Ok(Vec::new());
+            }
+            Err(_) => return Err(fault("list")),
+        };
+        let mut paths = Vec::new();
+        for entry in entries {
+            let entry = entry.map_err(|_| fault("list"))?;
+            paths.push(entry.path());
+        }
+        paths.sort();
+        Ok(paths)
+    }
+
+    fn remove_image(&self, path: &Path) -> Result<(), SeamFault> {
+        let metadata =
+            fs::symlink_metadata(path).map_err(|_| fault("remove"))?;
+        if is_link_or_reparse(&metadata) || !metadata.is_file() {
+            return Err(fault("remove"));
+        }
+        fs::remove_file(path).map_err(|_| fault("remove"))
+    }
+
+    fn install_launcher_entry(
+        &self,
+        source: &Path,
+        destination: &Path,
+    ) -> Result<(), SeamFault> {
+        let source_metadata =
+            fs::symlink_metadata(source).map_err(|_| fault("entry"))?;
+        if is_link_or_reparse(&source_metadata) || !source_metadata.is_file() {
+            return Err(fault("entry"));
+        }
+        let parent = destination.parent().ok_or_else(|| fault("entry"))?;
+        let name = destination
+            .file_name()
+            .and_then(std::ffi::OsStr::to_str)
+            .ok_or_else(|| fault("entry"))?;
+        fs::create_dir_all(parent).map_err(|_| fault("entry"))?;
+        match fs::symlink_metadata(destination) {
+            Ok(metadata) => {
+                if is_link_or_reparse(&metadata) || !metadata.is_file() {
+                    return Err(fault("entry"));
+                }
+            }
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            Err(_) => return Err(fault("entry")),
+        }
+        let canonical_source = fs::canonicalize(source).ok();
+        let canonical_destination = fs::canonicalize(destination).ok();
+        if canonical_source.is_some()
+            && canonical_source == canonical_destination
+        {
+            return Ok(());
+        }
+        let temporary =
+            parent.join(format!(".{name}.launcher-{}", entry_nonce()));
+        if fs::hard_link(source, &temporary).is_err() {
+            let mut input = File::open(source).map_err(|_| fault("entry"))?;
+            let mut output = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&temporary)
+                .map_err(|_| fault("entry"))?;
+            let result = (|| -> Result<(), SeamFault> {
+                let mut buffer = [0u8; 64 * 1024];
+                loop {
+                    let read =
+                        input.read(&mut buffer).map_err(|_| fault("entry"))?;
+                    if read == 0 {
+                        break;
+                    }
+                    output
+                        .write_all(&buffer[..read])
+                        .map_err(|_| fault("entry"))?;
+                }
+                output.sync_all().map_err(|_| fault("entry"))?;
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    fs::set_permissions(
+                        &temporary,
+                        fs::Permissions::from_mode(0o755),
+                    )
+                    .map_err(|_| fault("entry"))?;
+                }
+                Ok(())
+            })();
+            drop(output);
+            if result.is_err() {
+                let _ = fs::remove_file(&temporary);
+                return Err(fault("entry"));
+            }
+        }
+        if fs::rename(&temporary, destination).is_err() {
+            let _ = fs::remove_file(&temporary);
+            return Err(fault("entry"));
+        }
+        Ok(())
+    }
+
     fn rename_new(
         &self,
         source: &Path,
@@ -452,29 +670,7 @@ impl ActivateSeam for HostSeam {
         &self,
         installation: &Path,
     ) -> Result<String, SeamFault> {
-        let parent = installation.parent().ok_or_else(|| fault("key"))?;
-        let name = installation.file_name().ok_or_else(|| fault("key"))?;
-        let canonical_parent =
-            fs::canonicalize(parent).map_err(|_| fault("key"))?;
-        let full = canonical_parent.join(name);
-        let mut hasher = Sha256::new();
-        #[cfg(windows)]
-        {
-            use std::os::windows::ffi::OsStrExt;
-            for unit in full.as_os_str().encode_wide() {
-                hasher.update(&unit.to_le_bytes());
-            }
-        }
-        #[cfg(unix)]
-        {
-            use std::os::unix::ffi::OsStrExt;
-            hasher.update(full.as_os_str().as_bytes());
-        }
-        #[cfg(not(any(windows, unix)))]
-        {
-            hasher.update(full.as_os_str().to_string_lossy().as_bytes());
-        }
-        Ok(hasher.finish())
+        super::journal::entry_key(installation).ok_or_else(|| fault("key"))
     }
 
     fn stage_directories(

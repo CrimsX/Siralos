@@ -419,6 +419,15 @@ fn run_captured(
     for (name, value) in overrides {
         command.env(name, value);
     }
+    // Every captured child runs with piped stdio and no console window: on
+    // Windows a console-subsystem child of a console-less process would
+    // otherwise allocate a visible console. The child never needs a console.
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
     let mut child = command.spawn()?;
     let stdout_pipe = match child.stdout.take() {
         Some(pipe) => pipe,

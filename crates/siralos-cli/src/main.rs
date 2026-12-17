@@ -391,6 +391,26 @@ fn main() -> ExitCode {
                     }
                 };
             let mut stdout = std::io::stdout();
+            if args.detach() {
+                return match siralos_cli::recovery_attempt::run_detached_attempt(
+                    &stage_root,
+                    repository.as_deref(),
+                    &mut launcher,
+                    &mut stdout,
+                ) {
+                    Ok(_) => ExitCode::SUCCESS,
+                    Err(refusal) => {
+                        eprintln!(
+                            "siralos: recovery attempt refused: {} ({})",
+                            refusal.code_str(),
+                            siralos_cli::sanitize::sanitize_for_display(
+                                refusal.detail()
+                            )
+                        );
+                        ExitCode::from(1)
+                    }
+                };
+            }
             match siralos_cli::recovery_attempt::run_attempt(
                 &stage_root,
                 repository.as_deref(),
@@ -538,6 +558,38 @@ fn main() -> ExitCode {
                 Err(_) => ExitCode::from(1),
             }
         }
+        Ok(Command::SelfInstall(args)) => {
+            // Installs or migrates a stable-launcher entry: writes the
+            // launcher beside the running binary into the entry (never over
+            // the running executable), creates the installation root, journal,
+            // and initial image, and collects unreferenced images.
+            let state_dir = siralos_adapters::paths::state_dir().ok();
+            let entry = args
+                .entry()
+                .map(std::path::Path::to_path_buf)
+                .or_else(|| env::current_exe().ok());
+            let launcher =
+                siralos_cli::launcher::launcher_binary_beside_current_exe();
+            let (Some(state_dir), Some(entry), Some(launcher)) =
+                (state_dir, entry, launcher)
+            else {
+                eprintln!(
+                    "siralos: self install unavailable: the entry, launcher, or trusted state directory could not be resolved"
+                );
+                return ExitCode::from(1);
+            };
+            let mut stdout = std::io::stdout();
+            match siralos_cli::self_install::run_install(
+                &args,
+                &state_dir,
+                &entry,
+                &launcher,
+                &mut stdout,
+            ) {
+                Ok(_) => ExitCode::SUCCESS,
+                Err(_) => ExitCode::from(1),
+            }
+        }
         Ok(Command::Version) => print_version(),
         Ok(Command::Help) => {
             print_usage();
@@ -588,9 +640,10 @@ fn print_usage() -> ExitCode {
          \x20   siralos recovery verify --stage <dir> [--fixture <path>]\n\
          \x20   siralos recovery build --stage <dir>\n\
          \x20   siralos recovery keep --stage <dir>\n\
-         \x20   siralos recovery attempt --stage <dir>\n\
+         \x20   siralos recovery attempt --stage <dir> [--detach]\n\
          \x20   siralos self build [--stage <dir>] [--json]\n\
          \x20   siralos self failure [--clear]\n\
+         \x20   siralos self install [--entry <path>] [--stage <dir>]\n\
          \x20   siralos self activate [--stage <dir>] [--installation <path>]\n\
          \x20   siralos self rollback [--installation <path>]\n\
          \x20   siralos --child --plan <file>\n\
@@ -620,15 +673,17 @@ fn print_usage() -> ExitCode {
          \x20   recovery keep\n\
          \x20                   Read <dir>'s complete passing ledger, plan, and artifact; re-hash the built artifact, refuse BUILD_OUTPUT_DRIFT on any drift, and install the exact verified component into the module path the workspace declaration names, updating the module manifest, workspace record, and lock atomically; print the module id, artifact digest, and whether the lock now verifies current, and leave every target byte-identical on refusal\n\
          \x20   recovery attempt\n\
-         \x20                   Validate <dir>, compute the next attempt from <dir>/recovery-ledger.jsonl under RECOVERY_NO_NEW_EVIDENCE and RECOVERY_ATTEMPT_LIMIT, write <dir>/attempt-plan.json, launch this executable as --child --plan under the supervisor, and print one bounded line naming each step, its code, and the output digest; a step failure is recorded by the child, never inferred by the parent\n\
+         \x20                   Validate <dir>, refuse while another attempt owns the stage marker (RECOVERY_ATTEMPT_PENDING) or clear a stale one once (RECOVERY_ATTEMPT_STALE), compute the next attempt from <dir>/recovery-ledger.jsonl under RECOVERY_NO_NEW_EVIDENCE and RECOVERY_ATTEMPT_LIMIT, write <dir>/attempt-plan.json, and run this executable as --child --plan; with --detach the parent writes the pending marker, spawns the child with null stdio and the allowlisted environment, prints one bounded path-free line with the run id and the report command, and exits immediately while the child enforces its own total wall clock and step bounds, writes the ledger and report, and clears the marker when it ends; without --detach it supervises the child and prints one bounded line naming each step, its code, and the output digest\n\
          \x20   self build\n\
          \x20                   Build the host siralos binary into a stage under the trusted state directory (default .siralos/self/<run-id>/) or under --stage, with a cleared RUSTFLAGS, no inherited CARGO_TARGET_DIR, the pinned toolchain checked, and the locked offline recipe; the workspace stays read-only, a failed build keeps the last 16 KiB of stderr in <stage>/build.log and its typed code in <stage>/self-build.json, and a successful candidate is health-checked but never installed, renamed, or activated; --json prints one bounded JSON record instead of the human line\n\
          \x20   self failure\n\
          \x20                   Print the durable last self-build failure record path-free (step, code, fixed detail, artifact version, sanitized compiler tail) or report that none exists; --clear removes it idempotently so a later session injects no failure context, and a successful self build also clears it\n\
          \x20   self activate\n\
-         \x20                   Activate a successful self-build candidate (--stage <dir>; default: the latest successful stage under the trusted state directory) over the installed executable (--installation <path>; default: the running executable): re-hash the candidate against its receipt, health-check it (version, help, and one headless turn) before any rename, stage it beside the installation, write the bounded installation record under the state directory, rename the installed image aside to a run-tied rollback name, rename the candidate into the absent path, and health-check the installed path; a failed installed health check restores the displaced image and reports that the previous installation is back; rename-over and deletion of the running image are never used, and a process killed between the two renames is not automatically recovered\n\
+         \x20                   Activate a successful self-build candidate (--stage <dir>; default: the latest successful stage under the trusted state directory) over the installed executable (--installation <path>; default: the running executable): re-hash the candidate against its receipt, health-check it (version, help, and one headless turn), and then either replace a launcher-owned installation by publishing the content-addressed image, health-checking it at its final path, and compare-and-swap replacing the bounded journal (current becomes the candidate, rollback becomes the old current) and deleting unreferenced images while keeping both referenced ones, or, for a legacy entry without a journal, keep the rename-aside swap: stage the candidate beside the installation, write the bounded installation record, rename the installed image aside to a run-tied rollback name, rename the candidate into the absent path, and health-check the installed path; a failed installed health check restores the displaced image; rename-over and deletion of the running image are never used, and the entry of a launcher-owned installation is never replaced\n\
          \x20   self rollback\n\
-         \x20                   Restore the recorded rollback image over the installed executable (--installation <path>; default: the running executable): rename the current image aside to a failed name kept for inspection, restore the rollback image, and health-check it; refuse with a typed code when no rollback image exists; the running image is never deleted and a failed rollback health check restores the current installation when one existed\n\
+         \x20                   Restore the recorded rollback image over the installed executable (--installation <path>; default: the running executable): for a launcher-owned installation, health-check the recorded rollback image at its content-addressed path and compare-and-swap replace the journal (current becomes the rollback, rollback is cleared); for a legacy entry, rename the current image aside to a failed name, restore the rollback image, and health-check it; refuse with a typed code when no rollback image exists; the running image is never deleted and a failed rollback health check leaves the current installation\n\
+         \x20   self install\n\
+         \x20                   Install or migrate a stable-launcher entry (--entry <path>; default: the running executable, which is refused while running): copy the sibling siralos-launcher binary into the entry (never over the running executable), create the installation root, journal, and initial image from an explicit or latest successful build stage candidate, the existing entry bytes, or the running executable, health-check the image at its content-addressed path, and delete unreferenced images while reporting delete failures truthfully\n\
          \x20   recovery verify\n\
          \x20                   Load <dir>/known-good, store the fixture source under <dir> at the fixed stage-relative path, mint an attempt-scoped module approval from the staged declaration, activate the known-good artifact through the existing loader, invoke rust_outline once on the stored fixture, and print the module identity plus the fixture and output digests; a refusal prints its typed code, registers no tool, and writes no ledger\n\
          \n\

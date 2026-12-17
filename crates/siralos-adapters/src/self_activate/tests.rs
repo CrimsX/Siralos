@@ -15,7 +15,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde_json::{Value, json};
 use siralos_core::identity::sha256_hex;
 
-use super::effects::{ActivateSeam, FileFacts, FileState, HostSeam};
+use super::effects::{
+    ActivateSeam, FileFacts, FileState, HostSeam, JournalWriteFault,
+};
 use super::{
     ActivateRequest, RollbackRequest, SELF_ACTIVATE_DIGEST_MISMATCH,
     SELF_ACTIVATE_HEALTH_FAILED, SELF_ACTIVATE_INSTALLATION_INVALID,
@@ -63,6 +65,7 @@ struct FakeSeam {
     fail_write_on: Option<usize>,
     write_calls: RefCell<usize>,
     fail_copy: bool,
+    fail_remove: RefCell<BTreeSet<PathBuf>>,
     log: RefCell<Vec<&'static str>>,
 }
 
@@ -79,6 +82,7 @@ impl FakeSeam {
             fail_write_on: None,
             write_calls: RefCell::new(0),
             fail_copy: false,
+            fail_remove: RefCell::new(BTreeSet::new()),
             log: RefCell::new(Vec::new()),
         }
     }
@@ -235,6 +239,66 @@ impl ActivateSeam for FakeSeam {
         }
         self.add_file(path, bytes.to_vec());
         self.log.borrow_mut().push("write");
+        Ok(())
+    }
+
+    fn commit_journal(
+        &self,
+        path: &Path,
+        expected: Option<&[u8]>,
+        bytes: &[u8],
+    ) -> Result<(), JournalWriteFault> {
+        let matches = match (expected, self.files.borrow().get(path)) {
+            (None, None) => true,
+            (Some(old), Some(current)) => old == current.as_slice(),
+            _ => false,
+        };
+        if !matches {
+            return Err(JournalWriteFault::Conflict);
+        }
+        self.add_file(path, bytes.to_vec());
+        Ok(())
+    }
+
+    fn list_images(
+        &self,
+        directory: &Path,
+    ) -> Result<Vec<PathBuf>, SeamFault> {
+        let mut paths: Vec<PathBuf> = self
+            .files
+            .borrow()
+            .keys()
+            .filter(|path| path.parent() == Some(directory))
+            .cloned()
+            .collect();
+        paths.sort();
+        Ok(paths)
+    }
+
+    fn remove_image(&self, path: &Path) -> Result<(), SeamFault> {
+        if self.fail_remove.borrow().contains(path) {
+            return Err(SeamFault::new("remove"));
+        }
+        if self.files.borrow_mut().remove(path).is_none() {
+            return Err(SeamFault::new("remove"));
+        }
+        self.log.borrow_mut().push("remove");
+        Ok(())
+    }
+
+    fn install_launcher_entry(
+        &self,
+        source: &Path,
+        destination: &Path,
+    ) -> Result<(), SeamFault> {
+        let bytes = self
+            .files
+            .borrow()
+            .get(source)
+            .cloned()
+            .ok_or_else(|| SeamFault::new("entry"))?;
+        self.add_file(destination, bytes);
+        self.log.borrow_mut().push("entry");
         Ok(())
     }
 
@@ -757,6 +821,34 @@ impl ActivateSeam for RealFilesSeam {
         HostSeam.write_atomic(path, bytes)
     }
 
+    fn commit_journal(
+        &self,
+        path: &Path,
+        expected: Option<&[u8]>,
+        bytes: &[u8],
+    ) -> Result<(), JournalWriteFault> {
+        HostSeam.commit_journal(path, expected, bytes)
+    }
+
+    fn list_images(
+        &self,
+        directory: &Path,
+    ) -> Result<Vec<PathBuf>, SeamFault> {
+        HostSeam.list_images(directory)
+    }
+
+    fn remove_image(&self, path: &Path) -> Result<(), SeamFault> {
+        HostSeam.remove_image(path)
+    }
+
+    fn install_launcher_entry(
+        &self,
+        source: &Path,
+        destination: &Path,
+    ) -> Result<(), SeamFault> {
+        HostSeam.install_launcher_entry(source, destination)
+    }
+
     fn rename_new(
         &self,
         source: &Path,
@@ -1121,118 +1213,22 @@ fn hermetic_default_stage_discovery_uses_the_injected_seam() {
     assert_eq!(seam.record(&state())["status"], "activated");
 }
 
-/// Compile a tiny siralos-protocol helper executable in a temp directory.
-fn compile_helper(root: &Path, flavor: &str) -> Vec<u8> {
-    let source_path = root.join(format!("helper-{flavor}.rs"));
-    let output_path =
-        root.join(format!("helper-{flavor}{}", std::env::consts::EXE_SUFFIX));
-    let source = [
-        "use std::env;",
-        "fn main() {",
-        "    let args: Vec<String> = env::args().skip(1).collect();",
-        "    if args.first().map(String::as_str) == Some(\"--hold\") {",
-        "        std::thread::sleep(std::time::Duration::from_secs(30));",
-        "        return;",
-        "    }",
-        "    if args == [\"--version\"] {",
-        "        println!(\"siralos 0.1.0\");",
-        "        return;",
-        "    }",
-        "    if args == [\"--help\"] {",
-        "        println!(\"USAGE: __FLAVOR__\");",
-        "        return;",
-        "    }",
-        "    if args == [\"--print\", \"hello\", \"--json\"] {",
-        "        println!(\"{{\\\"failure\\\":null,\\\"cancelled\\\":false,\\\"answer\\\":\\\"hello\\\"}}\");",
-        "        return;",
-        "    }",
-        "    std::process::exit(2);",
-        "}",
-    ]
-    .join("\n")
-    .replace("__FLAVOR__", flavor);
-    std::fs::write(&source_path, source).expect("helper source");
-    let output = std::process::Command::new("rustc")
-        .arg(&source_path)
-        .arg("-o")
-        .arg(&output_path)
-        .output()
-        .expect("rustc available for the real process test");
-    assert!(
-        output.status.success(),
-        "helper compile failed: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    std::fs::read(&output_path).expect("helper bytes")
-}
-
-#[test]
-fn real_process_swap_uses_compiled_helper_copies_in_a_temp_directory() {
-    let root = scratch("real-process");
-    let install_dir = root.join("install");
-    let stage_root = root.join("stage");
-    let state_dir = root.join("state");
-    std::fs::create_dir_all(&install_dir).expect("install dir");
-    std::fs::create_dir_all(stage_root.join("build").join("release"))
-        .expect("stage dirs");
-    let previous = compile_helper(&root, "previous");
-    let candidate = compile_helper(&root, "candidate");
-    assert_ne!(previous, candidate, "the two images differ");
-    let exe = format!("siralos{}", std::env::consts::EXE_SUFFIX);
-    let installed = install_dir.join(&exe);
-    let staged_candidate = candidate_path(&stage_root);
-    std::fs::write(&installed, &previous).expect("previous write");
-    std::fs::write(&staged_candidate, &candidate).expect("candidate write");
-    let receipt = json!({
-        "schema": 1,
-        "kind": "self-build",
-        "run_id": "build-run-process",
-        "status": "ok",
-        "candidate_digest": sha256_hex(&candidate),
-        "version": "0.1.0",
-        "candidate_bytes": candidate.len(),
-    });
-    std::fs::write(
-        stage_root.join("self-build.json"),
-        serde_json::to_vec(&receipt).expect("receipt"),
-    )
-    .expect("receipt write");
-    let request = ActivateRequest::new(&installed, &state_dir)
-        .with_stage(&stage_root)
-        .with_run_id("run-real-process");
-    let success = activate(&request, &HostSeam).expect("real activation");
-    assert_eq!(success.candidate_digest(), sha256_hex(&candidate));
-    assert_eq!(success.previous_digest(), sha256_hex(&previous));
-    assert_eq!(std::fs::read(&installed).expect("installed"), candidate);
-    let rollback_path =
-        install_dir.join(format!("{exe}.rollback-run-real-process"));
-    assert_eq!(std::fs::read(&rollback_path).expect("rollback"), previous);
-    assert_eq!(
-        std::fs::read(&staged_candidate).expect("stage candidate"),
-        candidate
-    );
-    let rollback_request = RollbackRequest::new(&installed, &state_dir)
-        .with_run_id("run-real-process-rollback");
-    rollback(&rollback_request, &HostSeam).expect("real process rollback");
-    assert_eq!(std::fs::read(&installed).expect("restored"), previous);
-    assert!(!rollback_path.exists());
-    let failed =
-        install_dir.join(format!("{exe}.failed-run-real-process-rollback"));
-    assert_eq!(std::fs::read(&failed).expect("failed image"), candidate);
-    let _ = std::fs::remove_dir_all(&root);
-}
-
 #[cfg(windows)]
 #[test]
-fn real_windows_swap_of_a_running_helper_copy_uses_rename_aside() {
-    struct Helper(std::process::Child);
-    impl Drop for Helper {
+fn real_windows_swap_of_a_running_system_copy_uses_rename_aside() {
+    struct Running(std::process::Child);
+    impl Drop for Running {
         fn drop(&mut self) {
             let _ = self.0.kill();
             let _ = self.0.wait();
         }
     }
 
+    let ping = std::env::var_os("SystemRoot")
+        .map(|root| PathBuf::from(root).join("System32").join("ping.exe"))
+        .expect("SystemRoot is set on Windows");
+    let previous = std::fs::read(&ping).expect("ping bytes");
+    let candidate = CANDIDATE;
     let root = scratch("real-running");
     let install_dir = root.join("install");
     let stage_root = root.join("stage");
@@ -1240,19 +1236,17 @@ fn real_windows_swap_of_a_running_helper_copy_uses_rename_aside() {
     std::fs::create_dir_all(&install_dir).expect("install dir");
     std::fs::create_dir_all(stage_root.join("build").join("release"))
         .expect("stage dirs");
-    let previous = compile_helper(&root, "previous");
-    let candidate = compile_helper(&root, "candidate");
     let exe = format!("siralos{}", std::env::consts::EXE_SUFFIX);
     let installed = install_dir.join(&exe);
     let staged_candidate = candidate_path(&stage_root);
     std::fs::write(&installed, &previous).expect("previous write");
-    std::fs::write(&staged_candidate, &candidate).expect("candidate write");
+    std::fs::write(&staged_candidate, candidate).expect("candidate write");
     let receipt = json!({
         "schema": 1,
         "kind": "self-build",
         "run_id": "build-run-running",
         "status": "ok",
-        "candidate_digest": sha256_hex(&candidate),
+        "candidate_digest": sha256_hex(candidate),
         "version": "0.1.0",
         "candidate_bytes": candidate.len(),
     });
@@ -1261,18 +1255,22 @@ fn real_windows_swap_of_a_running_helper_copy_uses_rename_aside() {
         serde_json::to_vec(&receipt).expect("receipt"),
     )
     .expect("receipt write");
-    let child = std::process::Command::new(&installed)
-        .arg("--hold")
+    let mut command = std::process::Command::new(&installed);
+    command
+        .args(["-t", "127.0.0.1"])
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .expect("running helper copy");
-    let mut helper = Helper(child);
+        .stderr(std::process::Stdio::null());
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000);
+    }
+    let child = command.spawn().expect("running system copy");
+    let mut running = Running(child);
     std::thread::sleep(std::time::Duration::from_millis(400));
     assert!(
-        helper.0.try_wait().expect("helper status").is_none(),
-        "the installed helper stays running"
+        running.0.try_wait().expect("status").is_none(),
+        "the installed copy stays running"
     );
     let probe = root.join("rename-over-probe.bin");
     std::fs::write(&probe, b"probe").expect("probe write");
@@ -1281,12 +1279,18 @@ fn real_windows_swap_of_a_running_helper_copy_uses_rename_aside() {
     assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
     assert_eq!(std::fs::read(&probe).expect("probe"), b"probe");
 
+    let seam = RealFilesSeam {
+        health: RefCell::new(VecDeque::from([
+            health_ok(VERSION),
+            health_ok(VERSION),
+        ])),
+    };
     let request = ActivateRequest::new(&installed, &state_dir)
         .with_stage(&stage_root)
         .with_run_id("run-real-running");
     let success =
-        activate(&request, &HostSeam).expect("activation of running image");
-    assert_eq!(success.candidate_digest(), sha256_hex(&candidate));
+        activate(&request, &seam).expect("activation of running image");
+    assert_eq!(success.candidate_digest(), sha256_hex(candidate));
     assert_eq!(std::fs::read(&installed).expect("installed"), candidate);
     let rollback_path =
         install_dir.join(format!("{exe}.rollback-run-real-running"));
@@ -1294,6 +1298,6 @@ fn real_windows_swap_of_a_running_helper_copy_uses_rename_aside() {
     let remove_error = std::fs::remove_file(&rollback_path)
         .expect_err("deleting the running image must be refused");
     assert_eq!(remove_error.kind(), std::io::ErrorKind::PermissionDenied);
-    drop(helper);
+    drop(running);
     let _ = std::fs::remove_dir_all(&root);
 }

@@ -29,6 +29,16 @@ native-windows-gui = { version = "=1.0.13", default-features = false, features =
 name = "siralos"
 path = "src/main.rs"
 
+[[bin]]
+name = "siralos-launcher"
+path = "src/launcher_bin/main.rs"
+
+[[bin]]
+# Test helper image built with the workspace so integration tests never spawn
+# a compiler; Cargo builds it during the normal test build phase.
+name = "siralos-test-helper"
+path = "src/test_helper_bin/main.rs"
+
 [dev-dependencies]
 # Test-only JSON fixtures (`serde_json::json!` in `output.rs`/`tui.rs`
 # tests): the optional runtime dependency above is absent with default

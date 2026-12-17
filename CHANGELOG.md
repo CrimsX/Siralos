@@ -14,6 +14,26 @@ is implemented and gated today, and the number does not change any of it.
 
 ### Added
 
+- **Launcher-based self-update** (2026-12-16). The installed entry can be a
+  stable `siralos-launcher` that starts the image named by a bounded
+  installation journal under `~/.siralos/self/installations/<key>/`, with
+  content-addressed images. `self activate` and `self rollback` write the
+  journal in one compare-and-swap after a health check; the launcher falls back
+  to the recorded rollback image when the current image does not validate, and
+  handles an explicit `self rollback` without the current image starting.
+  `self install` performs the one-time install or migration and refuses the
+  running entry; activation and install garbage-collect unreferenced images.
+  Legacy plain-binary entries keep the earlier swap. Journal writes are
+  serialized within one process only; two simultaneous processes are not
+  prevented from racing (disclosed).
+
+- **Detached recovery attempt** (2026-12-16). `siralos recovery attempt --stage
+  <dir> --detach` starts the attempt child without waiting, prints the report
+  command and returns; a schema-v2 pending marker carrying the owner PID
+  prevents a second attempt while an owner is alive. The child enforces the
+  30-minute total deadline across verify, build, test and launch, kills its
+  step tree on timeout or output cap, and writes the typed failure and report.
+
 - **Hardlink edit behaviour documented** (2026-12-15). Replacing a file with more
   than one hard link is allowed; the other names keep the old contents. The
   behaviour is now stated in SECURITY.md rather than left implicit.
@@ -43,8 +63,7 @@ is implemented and gated today, and the number does not change any of it.
   atomically across component, manifest, record and lock, restoring every target
   byte-identically on any handled failure; a process killed between two commits
   is not rolled back, because no cross-file journal exists, and the code says so.
-  A detached attempt that lets the conversation continue while the child works
-  remains open.
+  The detached attempt is described in its own entry above.
 
 - **Self build and failure handoff** (2026-12-14). `siralos self build`
   builds the next binary into a staging directory, records the failing step,

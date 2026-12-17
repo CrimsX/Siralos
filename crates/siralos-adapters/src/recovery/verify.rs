@@ -29,6 +29,7 @@
 use std::fs;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 use serde_json::json;
 use siralos_core::identity::{canonicalize_json, sha256_hex, sha256_hex_str};
@@ -585,16 +586,39 @@ fn tool_failed(result: &ToolExecutionResult) -> RecoveryRefusal {
 /// (`RECOVERY_VERIFY_ACTIVATION_FAILED`); and for a guest call that does not
 /// return a bounded outline (`RECOVERY_VERIFY_TOOL_CALL_FAILED`). Every
 /// refusal detail is fixed text.
+/// `RECOVERY_TIMEOUT` is returned when a caller-supplied attempt deadline
+/// has passed at a phase boundary.
 pub fn verify(
     request: &VerifyRequest<'_>,
 ) -> Result<VerifiedKnownGood, RecoveryRefusal> {
+    verify_within(request, None)
+}
+
+/// Verify one staged known-good artifact, checking the attempt's absolute
+/// wall-clock deadline before and after each phase.
+///
+/// Activation and the single guest call are individually bounded by the
+/// component's fixed size and fuel limit; the deadline check makes a step
+/// that has already consumed the attempt budget a typed timeout rather than
+/// a success or a later-step pass.
+pub(crate) fn verify_within(
+    request: &VerifyRequest<'_>,
+    deadline: Option<Instant>,
+) -> Result<VerifiedKnownGood, RecoveryRefusal> {
+    check_deadline(deadline)?;
     let fixture = read_fixture_source(request.fixture)?;
+    check_deadline(deadline)?;
     let stage = resolve_stage(request.stage, request.repository)?;
+    check_deadline(deadline)?;
     let (tool, staged) = activate_staged(&stage)?;
+    check_deadline(deadline)?;
     store_fixture(&stage, fixture.as_bytes())?;
+    check_deadline(deadline)?;
     let stored = read_stored_fixture(&stage, &fixture)?;
+    check_deadline(deadline)?;
     let fixture_digest = sha256_hex(stored.as_bytes());
     let result = tool.execute_source(&stored);
+    check_deadline(deadline)?;
     let ToolExecutionResult::Success { summary, output } = result else {
         return Err(tool_failed(&result));
     };
@@ -613,11 +637,23 @@ pub fn verify(
     })
 }
 
+/// Refuse with the one timeout code once the absolute deadline has passed.
+fn check_deadline(deadline: Option<Instant>) -> Result<(), RecoveryRefusal> {
+    if deadline.is_some_and(|at| Instant::now() >= at) {
+        return Err(refusal(
+            RefusalCode::RecoveryTimeout,
+            "the verification step outlived the attempt budget",
+        ));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use std::fs;
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::Instant;
 
     use siralos_core::composition::lock::{
         LockHostIdentity, LockModuleIdentity, LockRenderer,
@@ -633,6 +669,7 @@ mod tests {
         VERIFY_FIXTURE_PATH, VERIFY_FIXTURE_SIDE, VerifyRequest,
         attempt_approval, known_good_root, read_fixture_source,
         read_staged_known_good, read_stored_fixture, store_fixture, verify,
+        verify_within,
     };
     use crate::config::ModuleApproval;
     use crate::lockfile::render_workspace_lock;
@@ -894,6 +931,22 @@ mod tests {
         );
         assert!(!empty_stage.join(VERIFY_FIXTURE_SIDE).exists());
         let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn verify_within_an_expired_budget_is_a_typed_timeout_and_writes_nothing()
+    {
+        let fixture = fixture("deadline");
+        let stage_root = staged(&fixture, "kg");
+        let refused = verify_within(
+            &VerifyRequest::new(&stage_root, None, None),
+            Some(Instant::now()),
+        );
+        assert_eq!(refusal_code(refused), "RECOVERY_TIMEOUT");
+        assert!(
+            !stage_root.join(VERIFY_FIXTURE_SIDE).exists(),
+            "an expired verification stores no fixture"
+        );
     }
 
     #[test]

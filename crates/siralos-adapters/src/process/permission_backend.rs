@@ -11,7 +11,10 @@
 //! - no network isolation: the child holds the launching account's
 //!   network access;
 //! - no process-tree guarantee: timeout and cancellation kill the
-//!   direct shell child, and descendants are not guaranteed to follow.
+//!   direct shell child and ask the shared supervisor to terminate its tree
+//!   best effort (`taskkill /T` with a PowerShell Toolhelp fallback on
+//!   Windows, a `ps`/`kill` walk on Unix); descendants are not guaranteed to
+//!   follow, and no process-tree confinement is claimed.
 //!
 //! The bounds that do exist are enforced by the shared supervisor:
 //! stdout and stderr are capped, a cap overflow kills and reaps the

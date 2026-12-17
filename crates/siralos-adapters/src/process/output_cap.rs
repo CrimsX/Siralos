@@ -7,6 +7,13 @@
 //! cancellation, and the deadline, and on overflow it kills and reaps the
 //! child. A success status can therefore never coexist with a truncated
 //! stream, and no byte past the cap is retained.
+//! On every termination path the supervisor also asks the platform to
+//! terminate the child's process tree while the direct child still exists to
+//! anchor it: `taskkill /T` on Windows with a PowerShell Toolhelp fallback
+//! when the host denies `taskkill`, and a recursive `ps`/`kill` walk on
+//! Unix. That tree termination is best effort; the direct child is always
+//! killed and reaped, and the typed timeout/cap outcome never depends on the
+//! tree helper succeeding.
 //!
 //! The module is portable. The permission-only backend uses it for the
 //! real launch path on every platform; the adversarial tests spawn a
@@ -19,13 +26,17 @@
 //! retained bytes are always bounded by the cap.
 
 use std::io::Read;
-use std::process::Child;
+use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use siralos_core::provider::CancellationSignal;
 use siralos_core::runtime::sandbox::SandboxLimits;
+
+/// Windows `CREATE_NO_WINDOW` for the best-effort tree-termination helper.
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 /// Poll cadence while waiting on a child.
 const WAIT_POLL_INTERVAL: Duration = Duration::from_millis(5);
@@ -81,13 +92,11 @@ pub fn supervise_child(
     cancellation: CancellationSignal<'_>,
 ) -> Result<BoundedRun, SuperviseFault> {
     let Some(stdout) = child.stdout.take() else {
-        let _ = child.kill();
-        let _ = child.wait();
+        terminate_child(child);
         return Err(SuperviseFault::Pipes);
     };
     let Some(stderr) = child.stderr.take() else {
-        let _ = child.kill();
-        let _ = child.wait();
+        terminate_child(child);
         return Err(SuperviseFault::Pipes);
     };
     let stdout_sink = spawn_reader(stdout, limits.stdout_max_bytes);
@@ -98,24 +107,20 @@ pub fn supervise_child(
             Ok(Some(status)) => break (status.code(), false, false),
             Ok(None) => {}
             Err(_) => {
-                let _ = child.kill();
-                let _ = child.wait();
+                terminate_child(child);
                 return Err(SuperviseFault::Wait);
             }
         }
         if cancellation.is_cancelled() {
-            let _ = child.kill();
-            let _ = child.wait();
+            terminate_child(child);
             break (None, false, true);
         }
         if Instant::now() >= deadline {
-            let _ = child.kill();
-            let _ = child.wait();
+            terminate_child(child);
             break (None, true, false);
         }
         if stdout_sink.overflowed() || stderr_sink.overflowed() {
-            let _ = child.kill();
-            let _ = child.wait();
+            terminate_child(child);
             break (None, false, false);
         }
         std::thread::sleep(WAIT_POLL_INTERVAL);
@@ -139,6 +144,252 @@ pub fn supervise_child(
         timed_out,
         cancelled,
     })
+}
+
+/// Kill one child and its descendants, then reap the direct child.
+///
+/// The direct child is terminated by the platform tree helper first, while it
+/// still exists for the helper to find its descendants, and then reaped by the
+/// standard handle operation. The helper is best effort and its own failure
+/// never hides the caller's typed timeout/cap outcome; the direct child is
+/// still killed and reaped as before.
+fn terminate_child(child: &mut Child) {
+    terminate_tree(child.id());
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+/// Terminate one process tree by its root process id.
+#[cfg(windows)]
+fn terminate_tree(pid: u32) {
+    use std::os::windows::process::CommandExt as _;
+
+    let taskkill = platform_program("System32", "taskkill.exe", "taskkill");
+    let killed = Command::new(taskkill)
+        .args(["/PID", &pid.to_string(), "/T", "/F"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .status()
+        .is_ok_and(|status| status.success());
+    if killed {
+        return;
+    }
+    // Some hosts deny `taskkill` access to processes of the same account.
+    // PowerShell's .NET `Process.Kill` can still terminate each descendant
+    // once a Toolhelp snapshot names the tree, so the fallback retries the
+    // whole tree through a short script fed on standard input.
+    let script = tree_kill_script(pid);
+    let encoded = base64_utf16le(&script);
+    let powershell = platform_program(
+        "System32\\WindowsPowerShell\\v1.0",
+        "powershell.exe",
+        "powershell",
+    );
+    let mut command = Command::new(powershell);
+    command
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-EncodedCommand",
+            &encoded,
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW);
+    if let Ok(mut child) = command.spawn() {
+        let _ = child.wait();
+    }
+}
+
+/// Resolve one Windows system program, falling back to the bare name.
+#[cfg(windows)]
+fn platform_program(
+    directory: &str,
+    file: &str,
+    fallback: &str,
+) -> std::ffi::OsString {
+    if let Some(root) = std::env::var_os("SystemRoot") {
+        let candidate =
+            std::path::PathBuf::from(root).join(directory).join(file);
+        if candidate.is_file() {
+            return candidate.into_os_string();
+        }
+    }
+    fallback.into()
+}
+
+/// The PowerShell tree-kill script with the root pid already substituted.
+#[cfg(windows)]
+fn tree_kill_script(pid: u32) -> String {
+    const SOURCE: &str = r#"
+$code = @"
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+public static class SiralosTree {
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    public struct Entry {
+        public uint Size;
+        public uint Usage;
+        public uint Pid;
+        public IntPtr Heap;
+        public uint Module;
+        public uint Threads;
+        public uint Parent;
+        public int BasePriority;
+        public uint Flags;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)]
+        public string Name;
+    }
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern IntPtr CreateToolhelp32Snapshot(uint flags, uint pid);
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    static extern bool Process32FirstW(IntPtr snapshot, ref Entry entry);
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    static extern bool Process32NextW(IntPtr snapshot, ref Entry entry);
+    [DllImport("kernel32.dll")]
+    static extern bool CloseHandle(IntPtr handle);
+    public static void KillTree(int root) {
+        var entries = new List<KeyValuePair<int, int>>();
+        IntPtr snapshot = CreateToolhelp32Snapshot(2, 0);
+        if (snapshot == IntPtr.Zero || snapshot == new IntPtr(-1)) return;
+        var entry = new Entry();
+        entry.Size = (uint)Marshal.SizeOf(typeof(Entry));
+        if (Process32FirstW(snapshot, ref entry)) {
+            do {
+                entries.Add(new KeyValuePair<int, int>(
+                    (int)entry.Pid, (int)entry.Parent));
+            } while (Process32NextW(snapshot, ref entry));
+        }
+        CloseHandle(snapshot);
+        var descendants = new List<int>();
+        var frontier = new Queue<int>();
+        frontier.Enqueue(root);
+        while (frontier.Count > 0) {
+            int parent = frontier.Dequeue();
+            foreach (var pair in entries) {
+                if (pair.Value == parent && pair.Key != root
+                    && !descendants.Contains(pair.Key)) {
+                    descendants.Add(pair.Key);
+                    frontier.Enqueue(pair.Key);
+                }
+            }
+        }
+        // Kill the root first so it cannot run further commands while its
+        // descendants are being terminated. Descendants are then killed in
+        // breadth-first order, so a parent shell cannot run its next command
+        // because a child process died first.
+        Kill(root);
+        foreach (int pid in descendants) Kill(pid);
+    }
+    static void Kill(int pid) {
+        try { System.Diagnostics.Process.GetProcessById(pid).Kill(); }
+        catch { }
+    }
+}
+"@
+Add-Type -TypeDefinition $code
+[SiralosTree]::KillTree(__PID__)
+"#;
+    SOURCE.replace("__PID__", &pid.to_string())
+}
+
+/// Base64 of a UTF-16LE script for `powershell -EncodedCommand`.
+#[cfg(windows)]
+fn base64_utf16le(script: &str) -> String {
+    const TABLE: &[u8; 64] =
+        b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let bytes: Vec<u8> =
+        script.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    let mut encoded = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let first = u32::from(chunk[0]);
+        let second = u32::from(chunk.get(1).copied().unwrap_or(0));
+        let third = u32::from(chunk.get(2).copied().unwrap_or(0));
+        let triple = (first << 16) | (second << 8) | third;
+        encoded.push(char::from(TABLE[((triple >> 18) & 0x3f) as usize]));
+        encoded.push(char::from(TABLE[((triple >> 12) & 0x3f) as usize]));
+        if chunk.len() > 1 {
+            encoded.push(char::from(TABLE[((triple >> 6) & 0x3f) as usize]));
+        } else {
+            encoded.push('=');
+        }
+        if chunk.len() > 2 {
+            encoded.push(char::from(TABLE[(triple & 0x3f) as usize]));
+        } else {
+            encoded.push('=');
+        }
+    }
+    encoded
+}
+/// Terminate one process tree by its root process id.
+#[cfg(unix)]
+fn terminate_tree(pid: u32) {
+    let pairs = process_parent_pairs();
+    // Kill the root first so it cannot run a further command when a child
+    // dies, then descendants breadth-first (parents before children).
+    let mut victims = vec![pid];
+    victims.extend(descendants_of(pid, &pairs));
+    for victim in victims {
+        let _ = Command::new("kill")
+            .args(["-KILL", &victim.to_string()])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+}
+
+/// Terminate one process tree by its root process id.
+#[cfg(not(any(windows, unix)))]
+fn terminate_tree(_pid: u32) {}
+
+/// Read `pid ppid` pairs from `ps` for the Unix tree walk.
+#[cfg(unix)]
+fn process_parent_pairs() -> Vec<(u32, u32)> {
+    let Ok(output) = Command::new("ps")
+        .args(["-e", "-o", "pid=,ppid="])
+        .stdin(Stdio::null())
+        .output()
+    else {
+        return Vec::new();
+    };
+    let text = String::from_utf8_lossy(&output.stdout);
+    let mut pairs = Vec::new();
+    for line in text.lines() {
+        let mut fields = line.split_whitespace();
+        let (Some(child), Some(parent)) = (fields.next(), fields.next())
+        else {
+            continue;
+        };
+        if let (Ok(child), Ok(parent)) =
+            (child.parse::<u32>(), parent.parse::<u32>())
+        {
+            pairs.push((child, parent));
+        }
+    }
+    pairs
+}
+
+/// Every descendant of one root id in breadth-first order.
+#[cfg(unix)]
+fn descendants_of(root: u32, pairs: &[(u32, u32)]) -> Vec<u32> {
+    let mut found = Vec::new();
+    let mut frontier = vec![root];
+    while let Some(parent) = frontier.pop() {
+        for &(child, ppid) in pairs {
+            if ppid == parent && child != root && !found.contains(&child) {
+                found.push(child);
+                frontier.push(child);
+            }
+        }
+    }
+    found
 }
 
 /// One stream reader target: at most cap bytes, an overflow flag, and a

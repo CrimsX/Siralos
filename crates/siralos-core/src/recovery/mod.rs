@@ -34,6 +34,14 @@ pub const MAX_RECOVERY_LINE_BYTES: usize = 1024;
 /// with `RECOVERY_ATTEMPT_LIMIT`.
 pub const MAX_RECOVERY_ATTEMPTS: u32 = 3;
 
+/// Maximum wall-clock budget of one recovery attempt in milliseconds.
+///
+/// The foreground parent bounds the child with this budget through the
+/// shared supervisor, and a detached child bounds its own steps and
+/// supervised step processes with the same budget because no parent
+/// survives to supervise it.
+pub const ATTEMPT_TOTAL_TIMEOUT_MS: u64 = 30 * 60 * 1000;
+
 /// Maximum declared input digests in one evidence snapshot.
 pub const MAX_RECOVERY_INPUTS: usize = 64;
 
@@ -215,7 +223,8 @@ impl fmt::Display for RecoveryCode {
 /// report codes, the recovery-level guard tokens the record vocabulary also
 /// defines, the slice-S2 staging and known-good codes, the slice-S3 verification
 /// codes, the slice-S4 build-recipe codes, the slice-S5 attempt-plan and child
-/// codes, and the slice-S6 keep preconditions and install codes. A refusal
+/// codes (including the per-stage pending and stale attempt markers), and the
+/// slice-S6 keep preconditions and install codes. A refusal
 /// detail is fixed text and never carries a path, an environment value, or an
 /// operating-system error message.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -341,6 +350,10 @@ pub enum RefusalCode {
     AttemptPlanInvalid,
     /// The child attempt ended without recording a step of its attempt.
     AttemptChildFailed,
+    /// One detached attempt already owns the stage pending marker.
+    AttemptPending,
+    /// A pending marker outlived its child and was cleared.
+    AttemptStale,
     /// Recovery would recurse into itself: a child plan spawned by a child.
     NoRecursion,
     /// The staged ledger does not end in a complete passing attempt, so there
@@ -364,7 +377,7 @@ pub enum RefusalCode {
 
 impl RefusalCode {
     /// Every refusal code, in declaration order.
-    pub const ALL: [Self; 61] = [
+    pub const ALL: [Self; 63] = [
         Self::LedgerEmpty,
         Self::LedgerAbsent,
         Self::LedgerUnreadable,
@@ -419,6 +432,8 @@ impl RefusalCode {
         Self::CandidateToolCallFailed,
         Self::AttemptPlanInvalid,
         Self::AttemptChildFailed,
+        Self::AttemptPending,
+        Self::AttemptStale,
         Self::NoRecursion,
         Self::KeepIncomplete,
         Self::KeepReportMissing,
@@ -494,6 +509,8 @@ impl RefusalCode {
             Self::CandidateToolCallFailed => "CANDIDATE_TOOL_CALL_FAILED",
             Self::AttemptPlanInvalid => "RECOVERY_ATTEMPT_PLAN_INVALID",
             Self::AttemptChildFailed => "RECOVERY_CHILD_FAILED",
+            Self::AttemptPending => "RECOVERY_ATTEMPT_PENDING",
+            Self::AttemptStale => "RECOVERY_ATTEMPT_STALE",
             Self::NoRecursion => "RECOVERY_NO_RECURSION",
             Self::KeepIncomplete => "RECOVERY_KEEP_INCOMPLETE",
             Self::KeepReportMissing => "RECOVERY_KEEP_REPORT_MISSING",
@@ -600,7 +617,7 @@ mod tests {
 
     #[test]
     fn refusal_codes_are_stable_and_distinct() {
-        assert_eq!(RefusalCode::ALL.len(), 61);
+        assert_eq!(RefusalCode::ALL.len(), 63);
         let tokens: Vec<&str> =
             RefusalCode::ALL.iter().map(|code| code.as_str()).collect();
         let mut sorted = tokens.clone();
@@ -692,6 +709,14 @@ mod tests {
         assert_eq!(
             RefusalCode::KeepRollbackFailed.as_str(),
             "RECOVERY_KEEP_ROLLBACK_FAILED"
+        );
+        assert_eq!(
+            RefusalCode::AttemptPending.as_str(),
+            "RECOVERY_ATTEMPT_PENDING"
+        );
+        assert_eq!(
+            RefusalCode::AttemptStale.as_str(),
+            "RECOVERY_ATTEMPT_STALE"
         );
     }
 

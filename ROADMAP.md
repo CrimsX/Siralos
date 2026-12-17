@@ -1628,10 +1628,26 @@ bb0e9c62…`. A flipped input byte refuses with `BUILD_INPUT_DRIFT` and leaves
    and record with compare-and-swap, rewrites the lock and restores every target
    byte-identically on any handled failure. A process killed between two commits
    is not rolled back, because there is no cross-file journal; that limit is
-   disclosed in the code rather than implied by the test. Still open in this
-   item: a detached attempt that lets a conversation continue while the child
-   works (the current parent is foreground) and the interactive preview. Profile
-   generations are dropped with the profile feature (ADR 0045).
+   disclosed in the code rather than implied by the test.
+
+   **Detached recovery attempt (2026-12-16).** `siralos recovery attempt --stage
+   <dir> --detach` validates the stage, new-evidence and attempt rules, writes
+   the plan, claims a schema-v2 pending marker carrying an explicit owner PID,
+   spawns itself as `--child --plan`, prints one bounded path-free run-id line
+   naming `siralos recovery report --stage <dir>`, and returns; the child runs
+   the same four steps with no parent supervision. Liveness is owner-first: a
+   starting owner's marker is pending regardless of age, a running owner's
+   marker is stale only when the owner is gone, and a starting owner that is
+   verifiably gone waits out the ten-second startup grace. The child enforces
+   the 30-minute total deadline itself across all four steps (verify and launch
+   included), kills its step tree on timeout or cap, and records the typed
+   failure and report; the foreground parent and the detached child clear a
+   marker only when no child can still exist. Unix `kill -0` liveness and the
+   Windows `tasklist` fallback are conservative and documented, and a single
+   stalled verify/launch phase is bounded at the phase boundary. Still open in
+   this item: the interactive preview (preview defaults accepted 2026-12-16).
+   Profile generations are dropped with the profile feature (ADR 0045).
+
 6. **Installation recovery and final verification** (Phase 8). Once module
    recovery works, trial a shell or Host update on copied state. Activate
    it after a startup health check. Verify a failed or interrupted launch
@@ -1682,30 +1698,41 @@ proof:installation-update` stages a copied installation - the binary, a
    installation path is written before the first rename and updated at every
    step, and every update is checked.
 
-   **Installation object and journal - shelved (2026-12-15).** After a design
-   pass, the owner clarified that the wanted "automatic recovery" is the failed
-   self-build loop above, not an installation pointer, journal or launcher: the
-   running binary is the previous generation, the error is recorded in a file
-   the user can read, and the next session already carries the sanitized record,
-   so the source can be fixed and the build re-run. Closing a crash between the
-   two activation renames would need a stable launcher; that design is not
-   pursued, and the shipped activation and rollback keep their disclosed window.
-
-   No cleanup is performed, so older rollback and failed images remain under
-   run-tied names. A process killed between the two renames is not automatically
-   recovered - the record shows `pending` - and that window is disclosed in
-   `docs/development/SELF_UPDATE.md`. A journal that would recover it remains
-   the open owner decision.
-
-   It does not claim automatic restore. No installation root, current-install
-   pointer or journal exists, so a crash-consistent restore remains out of reach
-   without new persistence, and the product still starts a fresh conversation
-   because it persists none. What the proof does establish is the part that can
-   be established: never activate before a passing check, activate by one
-   rename so the target is old-or-new, retain the previous binary, and detect
-   and report an interrupted state rather than claim a working install. Whether
-   installation becomes a product object with its own ADR is an owner decision;
-   until then the procedure is documented and proven, not productized.
+   **Launcher-based self-update (2026-12-16).** The owner chose a stable
+   launcher as the answer to the activation crash window, reversing the earlier
+   shelving. Each launcher-owned installation lives under
+   `<state>/self/installations/<key>/` (key = SHA-256 of the canonical entry
+   path) with content-addressed images at `images/<sha256><EXE_SUFFIX>` and one
+   strict bounded schema-v1 `journal.json` (4096 bytes, no path fields) holding
+   the generation, `current` and `rollback` slots (digest, byte length,
+   version, run id). The installed entry is the `siralos-launcher` binary: it
+   reads its own canonical path, validates the current image (regular non-link
+   file, byte length, SHA-256), spawns it forwarding arguments, environment,
+   stdio, working directory and exit status, falls back to the rollback image
+   when the current image does not validate, refuses path-free and spawns
+   nothing when neither validates, never rolls back because a child exits
+   non-zero, and on Windows passes `CREATE_NO_WINDOW` only when none of the
+   standard handles is a terminal. Activation publishes the health-checked
+   candidate image exclusively, health-checks it at its final image path, then
+   commits generation+1 with `current=candidate` and `rollback=old current` in
+   one journal write; rollback verifies and health-checks the recorded rollback
+   image and commits it back; there is no pending phase. The launcher itself
+   handles an explicit `self rollback` (verify, health check, journal write), so
+   recovery does not need the current image to start. `siralos self install
+[--entry <path>] [--stage <dir>]` is the one-time installation or migration:
+   it refuses to overwrite the running entry, installs the launcher (hard link
+   or streamed copy), publishes the initial image and generation-1 journal, and
+   completes an interrupted install idempotently. Activation and install
+   garbage-collect images the journal no longer references, skipping images
+   that are running on Windows and retrying later, and report delete failures
+   truthfully. Legacy plain-binary entries keep the earlier rename-aside swap
+   and record until migrated once; a process killed between those two renames
+   leaves the entry absent and the record at `pending` until restored by hand.
+   Journal commits use the existing atomic check-then-rename compare-and-swap
+   under a process-local mutex: thread races are closed and tested, but two
+   processes activating the same installation at once are not serialized (an OS
+   lock would need a new dependency or unsafe at MSRV 1.85); that residual is
+   disclosed rather than claimed.
 
 **Personal prompt acceptance (Windows, 2026-11-25).** `prompt.md` beside the
 trusted user configuration (default `~/.siralos/prompt.md`) is read once at

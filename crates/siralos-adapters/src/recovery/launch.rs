@@ -16,6 +16,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 use siralos_core::identity::sha256_hex;
 use siralos_core::provider::ToolExecutionResult;
@@ -216,13 +217,31 @@ fn install_attempt_module(
 /// component cannot be installed or activated, RECOVERY_VERIFY_FIXTURE_INVALID
 /// when the stored fixture is not the pinned input, and
 /// CANDIDATE_TOOL_CALL_FAILED when the guest does not return a result.
+/// `RECOVERY_TIMEOUT` is returned when a caller-supplied attempt deadline
+/// has passed at a phase boundary.
 pub fn launch(
     stage: &Path,
     attempt: u32,
     approval: &ModuleApproval,
     fixture_digest: &str,
 ) -> Result<LaunchedCandidate, RecoveryRefusal> {
+    launch_within(stage, attempt, approval, fixture_digest, None)
+}
+
+/// Load and invoke the candidate, checking the attempt deadline before and
+/// after each phase. Activation and the guest call are bounded by the
+/// component size and fuel limit; an exhausted attempt budget becomes a
+/// typed timeout even if the operation itself completed.
+pub(crate) fn launch_within(
+    stage: &Path,
+    attempt: u32,
+    approval: &ModuleApproval,
+    fixture_digest: &str,
+    deadline: Option<Instant>,
+) -> Result<LaunchedCandidate, RecoveryRefusal> {
+    check_deadline(deadline)?;
     let stage = resolve_stage(stage)?;
+    check_deadline(deadline)?;
     let known_good = stage.join(KNOWN_GOOD_SIDE);
     let loaded = load_module_declarations(&known_good).map_err(|_| {
         refusal(
@@ -261,6 +280,7 @@ pub fn launch(
                 "the staged module manifest is invalid",
             )
         })?;
+    check_deadline(deadline)?;
     let abi = manifest.package().abi().as_str().to_owned();
     if abi != approval.abi() {
         return Err(activation_failed(
@@ -297,6 +317,7 @@ pub fn launch(
             ));
         }
     };
+    check_deadline(deadline)?;
     let root = install_attempt_module(
         &stage,
         attempt,
@@ -305,6 +326,7 @@ pub fn launch(
         &component,
         approval,
     )?;
+    check_deadline(deadline)?;
     let host_approval = HostApproval {
         id: approval.id().to_owned(),
         abi: approval.abi().to_owned(),
@@ -321,6 +343,7 @@ pub fn launch(
             "the built candidate did not activate a tool",
         ));
     };
+    check_deadline(deadline)?;
     if record.id != approval.id()
         || record.digest != format!("sha256:{}", approval.digest())
     {
@@ -329,7 +352,9 @@ pub fn launch(
         ));
     }
     let (fixture, stored_digest) = read_fixture(&stage, fixture_digest)?;
+    check_deadline(deadline)?;
     let result = tool.execute_source(&fixture);
+    check_deadline(deadline)?;
     let ToolExecutionResult::Success { summary, output } = result else {
         return Err(refusal(
             RefusalCode::CandidateToolCallFailed,
@@ -349,4 +374,47 @@ pub fn launch(
         output_digest,
         declarations,
     })
+}
+
+/// Refuse with the one timeout code once the absolute deadline has passed.
+fn check_deadline(deadline: Option<Instant>) -> Result<(), RecoveryRefusal> {
+    if deadline.is_some_and(|at| Instant::now() >= at) {
+        return Err(refusal(
+            RefusalCode::RecoveryTimeout,
+            "the launch step outlived the attempt budget",
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+    use std::time::Instant;
+
+    use siralos_core::recovery::RefusalCode;
+    use siralos_core::recovery::attempt::ModuleApproval;
+
+    use super::launch_within;
+    use crate::module::RUST_OUTLINE_ABI;
+
+    #[test]
+    fn launch_within_an_expired_budget_is_a_typed_timeout_before_any_stage_read()
+     {
+        let approval = ModuleApproval::new(
+            "rust-outline",
+            RUST_OUTLINE_ABI,
+            &"a".repeat(64),
+        )
+        .expect("approval");
+        let refused = launch_within(
+            Path::new("missing-stage"),
+            1,
+            &approval,
+            &"b".repeat(64),
+            Some(Instant::now()),
+        )
+        .expect_err("expired launch");
+        assert_eq!(refused.code(), RefusalCode::RecoveryTimeout);
+    }
 }

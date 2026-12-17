@@ -184,8 +184,9 @@ pub struct SandboxCommand {
 
 /// Execution bounds. Cancellation arrives separately through the
 /// signal; the timeout kills the supervised child when it wins, and the
-/// direct shell child is all that is guaranteed to die (no process-tree
-/// confinement is claimed).
+/// direct shell child is all that is guaranteed to die (the shared
+/// supervisor also asks the platform to terminate the child tree best
+/// effort, but no process-tree confinement is claimed).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SandboxLimits {
     /// Wall-clock timeout in milliseconds; expiry kills the child.

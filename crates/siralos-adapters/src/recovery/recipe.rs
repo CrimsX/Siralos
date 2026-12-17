@@ -62,6 +62,7 @@ use std::fs;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::time::Instant;
 
 use siralos_core::composition::lock::LockBuildIdentity;
 use siralos_core::identity::sha256_hex;
@@ -532,6 +533,30 @@ fn default_limits() -> SandboxLimits {
     }
 }
 
+/// Shrink one step's base limits to the attempt's remaining wall clock.
+///
+/// The step keeps its own per-spawn timeout and both output caps; when an
+/// outer attempt deadline is supplied and tighter, only the timeout shrinks
+/// so no supervised process can outlive the attempt. An already-spent budget
+/// refuses with RECOVERY_TIMEOUT before any process is spawned.
+fn limits_within(
+    base: SandboxLimits,
+    deadline: Option<Instant>,
+) -> Result<SandboxLimits, RecoveryRefusal> {
+    let Some(deadline) = deadline else {
+        return Ok(base);
+    };
+    let remaining = deadline
+        .checked_duration_since(Instant::now())
+        .ok_or_else(build_timeout)?;
+    let remaining_ms =
+        u64::try_from(remaining.as_millis()).unwrap_or(u64::MAX);
+    if remaining_ms == 0 {
+        return Err(build_timeout());
+    }
+    Ok(SandboxLimits { timeout_ms: base.timeout_ms.min(remaining_ms), ..base })
+}
+
 /// Run one child under the shared output-cap supervisor.
 ///
 /// The returned run is raw: a non-zero status is not mapped here because the
@@ -544,7 +569,9 @@ fn run_supervised(
     workdir: &Path,
     environment: &[(String, String)],
     limits: &SandboxLimits,
+    deadline: Option<Instant>,
 ) -> Result<BoundedRun, RecoveryRefusal> {
+    let limits = limits_within(*limits, deadline)?;
     let mut command = Command::new(program);
     command
         .args(args)
@@ -566,13 +593,16 @@ fn run_supervised(
     // The recipe has no cancellation source of its own: the token is created
     // here only because the supervisor requires one, so the `cancelled` branch
     // below is defensive rather than reachable from this call site.
-    let run =
-        supervise_child(&mut child, limits, CancellationToken::new().signal())
-            .map_err(|fault| match fault {
-                SuperviseFault::Pipes | SuperviseFault::Wait => {
-                    build_io("the build process could not be supervised")
-                }
-            })?;
+    let run = supervise_child(
+        &mut child,
+        &limits,
+        CancellationToken::new().signal(),
+    )
+    .map_err(|fault| match fault {
+        SuperviseFault::Pipes | SuperviseFault::Wait => {
+            build_io("the build process could not be supervised")
+        }
+    })?;
     if run.stdout_truncated || run.stderr_truncated {
         return Err(build_output_cap());
     }
@@ -592,8 +622,10 @@ fn run_checked(
     workdir: &Path,
     environment: &[(String, String)],
     limits: &SandboxLimits,
+    deadline: Option<Instant>,
 ) -> Result<BoundedRun, RecoveryRefusal> {
-    let run = run_supervised(program, args, workdir, environment, limits)?;
+    let run =
+        run_supervised(program, args, workdir, environment, limits, deadline)?;
     if run.status_code != Some(0) {
         return Err(build_exit_nonzero());
     }
@@ -605,6 +637,7 @@ fn probe_toolchain(
     workdir: &Path,
     declared: &str,
     target: &str,
+    deadline: Option<Instant>,
 ) -> Result<ToolchainIdentity, RecoveryRefusal> {
     check_declared_toolchain(declared)?;
     if target != PINNED_TARGET {
@@ -622,6 +655,7 @@ fn probe_toolchain(
         workdir,
         &environment,
         &default_limits(),
+        deadline,
     )?;
     if version.status_code != Some(0) {
         return Err(toolchain_mismatch());
@@ -642,6 +676,7 @@ fn probe_toolchain(
         workdir,
         &environment,
         &default_limits(),
+        deadline,
     )?;
     if sysroot.status_code != Some(0) {
         return Err(toolchain_mismatch());
@@ -757,6 +792,7 @@ fn write_source_replacement(source: &Path) -> Result<(), RecoveryRefusal> {
 fn vendor_dependencies(
     source: &Path,
     declared: &str,
+    deadline: Option<Instant>,
 ) -> Result<(), RecoveryRefusal> {
     let vendor = source.join(VENDOR_DIR);
     let vendor_text = vendor.to_string_lossy().into_owned();
@@ -776,6 +812,7 @@ fn vendor_dependencies(
         source,
         &environment,
         &default_limits(),
+        deadline,
     )?;
     let metadata = fs::symlink_metadata(&vendor).map_err(|_| {
         build_io("the vendored dependency tree was not created")
@@ -792,6 +829,7 @@ fn vendor_dependencies(
 fn run_cargo_build(
     source: &Path,
     declared: &str,
+    deadline: Option<Instant>,
 ) -> Result<(), RecoveryRefusal> {
     let home = source.join(CARGO_HOME_DIR);
     let target_directory = source.join(TARGET_DIR);
@@ -813,8 +851,15 @@ fn run_cargo_build(
         "--target-dir".to_owned(),
         target_directory.to_string_lossy().into_owned(),
     ];
-    run_checked("rustup", &args, source, &environment, &default_limits())
-        .map(|_run| ())
+    run_checked(
+        "rustup",
+        &args,
+        source,
+        &environment,
+        &default_limits(),
+        deadline,
+    )
+    .map(|_run| ())
 }
 
 /// Locate the one release .wasm artifact the build produced.
@@ -916,6 +961,14 @@ fn verify_output_digest(
 pub fn build(
     request: &BuildRequest<'_>,
 ) -> Result<BuiltRecipe, RecoveryRefusal> {
+    build_within(request, None)
+}
+
+/// Run the declared recipe with an optional total step deadline.
+fn build_within(
+    request: &BuildRequest<'_>,
+    deadline: Option<Instant>,
+) -> Result<BuiltRecipe, RecoveryRefusal> {
     let declaration = request.build;
     check_declared_identity(declaration)?;
     let identity = LockBuildIdentity::try_from(declaration)
@@ -928,12 +981,16 @@ pub fn build(
     let declared_inputs_digest = verify_declared_inputs(&source, &identity)?;
     ensure_build_paths_absent(&source)?;
 
-    let toolchain =
-        probe_toolchain(&source, &declaration.toolchain, &declaration.target)?;
-    vendor_dependencies(&source, &declaration.toolchain)?;
+    let toolchain = probe_toolchain(
+        &source,
+        &declaration.toolchain,
+        &declaration.target,
+        deadline,
+    )?;
+    vendor_dependencies(&source, &declaration.toolchain, deadline)?;
     create_owned_home(&source)?;
     write_source_replacement(&source)?;
-    run_cargo_build(&source, &declaration.toolchain)?;
+    run_cargo_build(&source, &declaration.toolchain, deadline)?;
     let artifact = locate_artifact(&source, &declaration.target)?;
     let (output_bytes, output_digest) = hash_artifact(&artifact)?;
     verify_output_digest(&identity.output_digest, &output_digest)?;
@@ -968,8 +1025,17 @@ pub fn build_staged(
     stage: &Path,
     repository: Option<&Path>,
 ) -> Result<BuiltRecipe, RecoveryRefusal> {
+    build_staged_within(stage, repository, None)
+}
+
+/// Run the recipe against one published stage within an attempt deadline.
+pub(crate) fn build_staged_within(
+    stage: &Path,
+    repository: Option<&Path>,
+    deadline: Option<Instant>,
+) -> Result<BuiltRecipe, RecoveryRefusal> {
     let (source, declaration) = staged_build_context(stage, repository)?;
-    build(&BuildRequest::new(&source, &declaration))
+    build_within(&BuildRequest::new(&source, &declaration), deadline)
 }
 
 /// Resolve one published stage's crate source and its declared build.
@@ -1040,6 +1106,15 @@ pub fn test_staged(
     stage: &Path,
     repository: Option<&Path>,
 ) -> Result<(), RecoveryRefusal> {
+    test_staged_within(stage, repository, None)
+}
+
+/// Run the candidate's tests within an optional attempt deadline.
+pub(crate) fn test_staged_within(
+    stage: &Path,
+    repository: Option<&Path>,
+    deadline: Option<Instant>,
+) -> Result<(), RecoveryRefusal> {
     let (source, declaration) = staged_build_context(stage, repository)?;
     let home = source.join(CARGO_HOME_DIR);
     let target_directory = source.join(TARGET_DIR);
@@ -1076,6 +1151,7 @@ pub fn test_staged(
         &source,
         &environment,
         &default_limits(),
+        deadline,
     )?;
     if run.status_code != Some(0) {
         return Err(refusal(
@@ -1688,6 +1764,35 @@ LLVM version: 22.1.6\n";
         }
     }
 
+    /// A step command whose direct child waits on a descendant that writes a
+    /// marker after a short delay: only a tree kill stops the marker.
+    fn tree_command(root: &Path, marker: &str) -> (String, Vec<String>) {
+        if cfg!(windows) {
+            fs::write(
+                root.join("child.cmd"),
+                "@echo off\r\ncmd /C descendant.cmd\r\nping -n 30 127.0.0.1 >NUL\r\n",
+            )
+            .expect("child script");
+            fs::write(
+                root.join("descendant.cmd"),
+                format!(
+                    "@echo off\r\nping -n 4 127.0.0.1 >NUL\r\necho late>{marker}\r\n"
+                ),
+            )
+            .expect("descendant script");
+            ("cmd".to_owned(), vec!["/C".to_owned(), "child.cmd".to_owned()])
+        } else {
+            fs::write(root.join("child.sh"), "sh descendant.sh\nsleep 30\n")
+                .expect("child script");
+            fs::write(
+                root.join("descendant.sh"),
+                format!("sleep 3\necho late > {marker}\n"),
+            )
+            .expect("descendant script");
+            ("sh".to_owned(), vec!["child.sh".to_owned()])
+        }
+    }
+
     fn supervised_environment() -> Vec<(String, String)> {
         build_environment(&super::process_environment(), None, None)
     }
@@ -1711,6 +1816,7 @@ LLVM version: 22.1.6\n";
             &root,
             &supervised_environment(),
             &small_limits(30_000, 256, 256),
+            None,
         )
         .expect_err("the cap stops the child");
         assert_eq!(failure.code(), RefusalCode::OutputCap);
@@ -1738,6 +1844,7 @@ LLVM version: 22.1.6\n";
             &root,
             &supervised_environment(),
             &small_limits(200, 4_096, 4_096),
+            None,
         )
         .expect_err("the deadline stops the child");
         assert_eq!(failure.code(), RefusalCode::RecoveryTimeout);
@@ -1748,9 +1855,8 @@ LLVM version: 22.1.6\n";
             start.elapsed()
         );
         assert!(!root.join("late-timeout.txt").exists());
-        // The supervisor kills the direct child. On Windows the blocked
-        // descendant may still hold the directory briefly, so cleanup is
-        // best-effort here rather than a second, unrelated assertion.
+        // The supervisor kills the child and best-effort its process tree;
+        // cleanup is best-effort here rather than a second assertion.
         let _ = fs::remove_dir_all(root);
     }
 
@@ -1768,11 +1874,62 @@ LLVM version: 22.1.6\n";
             &root,
             &supervised_environment(),
             &small_limits(30_000, 4_096, 4_096),
+            None,
         )
         .expect_err("a nonzero child is refused");
         assert_eq!(failure.code(), RefusalCode::BuildExitNonzero);
         assert_eq!(failure.code_str(), "BUILD_EXIT_NONZERO");
         fs::remove_dir_all(root).expect("cleanup");
+    }
+
+    #[test]
+    fn a_timing_out_step_kills_its_whole_child_tree_and_is_typed() {
+        let root = scratch("tree-timeout");
+        let (program, args) = tree_command(&root, "late-tree.txt");
+        let failure = run_supervised(
+            &program,
+            &args,
+            &root,
+            &supervised_environment(),
+            &small_limits(300, 4_096, 4_096),
+            None,
+        )
+        .expect_err("the deadline stops the step tree");
+        assert_eq!(failure.code(), RefusalCode::RecoveryTimeout);
+        assert_eq!(failure.code_str(), "RECOVERY_TIMEOUT");
+        // The direct child is reaped already; give an orphaned descendant
+        // more than its own delay to write the marker if it survived.
+        std::thread::sleep(Duration::from_millis(4_000));
+        assert!(
+            !root.join("late-tree.txt").exists(),
+            "a descendant outlived the timed-out step tree"
+        );
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn an_attempt_deadline_shrinks_the_step_timeout_before_it_elapses() {
+        let root = scratch("deadline");
+        let (program, command) = sleep_command("late-deadline.txt");
+        let start = Instant::now();
+        let deadline = Instant::now() + Duration::from_millis(200);
+        let failure = run_supervised(
+            &program,
+            &shell_args(command),
+            &root,
+            &supervised_environment(),
+            &small_limits(30_000, 4_096, 4_096),
+            Some(deadline),
+        )
+        .expect_err("the attempt deadline stops the step");
+        assert_eq!(failure.code(), RefusalCode::RecoveryTimeout);
+        assert!(
+            start.elapsed() < Duration::from_secs(20),
+            "the step did not wait out its 30s process timeout: {:?}",
+            start.elapsed()
+        );
+        assert!(!root.join("late-deadline.txt").exists());
+        let _ = fs::remove_dir_all(root);
     }
 
     #[test]

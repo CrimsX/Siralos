@@ -2675,6 +2675,7 @@ dependencies = [
  "dirs",
  "libc",
  "reqwest",
+ "serde",
  "serde_json",
  "siralos-core",
  "tokio",
