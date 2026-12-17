@@ -34,6 +34,14 @@ is implemented and gated today, and the number does not change any of it.
   30-minute total deadline across verify, build, test and launch, kills its
   step tree on timeout or output cap, and writes the typed failure and report.
 
+- **Read-only recovery preview** (2026-12-16). `siralos recovery preview --stage
+  <dir> [--json]` shows a staged attempt without writing, installing or running
+  anything: attempt count, latest attempt result, both the candidate-side
+  manifest digest and the built artifact digest labeled, the generated report
+  body labeled with the attempt it describes, and Keep eligibility from the same
+  read-only checks `keep` uses (a stage Keep would refuse is still a successful
+  preview naming the refusal code). The Windows desktop view is still open.
+
 - **Hardlink edit behaviour documented** (2026-12-15). Replacing a file with more
   than one hard link is allowed; the other names keep the old contents. The
   behaviour is now stated in SECURITY.md rather than left implicit.

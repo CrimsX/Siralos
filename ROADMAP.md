@@ -1644,9 +1644,25 @@ bb0e9c62…`. A flipped input byte refuses with `BUILD_INPUT_DRIFT` and leaves
    failure and report; the foreground parent and the detached child clear a
    marker only when no child can still exist. Unix `kill -0` liveness and the
    Windows `tasklist` fallback are conservative and documented, and a single
-   stalled verify/launch phase is bounded at the phase boundary. Still open in
-   this item: the interactive preview (preview defaults accepted 2026-12-16).
-   Profile generations are dropped with the profile feature (ADR 0045).
+   stalled verify/launch phase is bounded at the phase boundary.
+
+   **Read-only recovery preview (2026-12-16).** `siralos recovery preview --stage
+   <dir> [--json]` shows a staged attempt without writing, installing or running
+   anything: the attempt count, the latest attempt (passed, failed, incomplete or
+   absent), the candidate-side staged-manifest digest and the built artifact
+   digest both labeled, the generated report body labeled with the attempt it
+   describes (the report keeps describing the first failed attempt), and Keep
+   eligibility. Eligibility is the exact Keep pre-write check set, moved into a
+   shared read-only `probe_keep` that `recovery keep` still calls before its own
+   commit re-verification, so preview and keep cannot drift; a stage Keep would
+   refuse is still a successful preview carrying the typed refusal code. Digests
+   come only from observed bytes, never from a recorded plan or ledger digest
+   when the bytes cannot be observed, and output is path-free. Tests cover every
+   refusal, no-write snapshots of stage and workspace bytes and mtimes, a later
+   passing attempt against a first-failure report body, and human/JSON labels.
+   Still open in this item: the Windows desktop view of the preview (preview
+   defaults accepted 2026-12-16). Profile generations are dropped with the
+   profile feature (ADR 0045).
 
 6. **Installation recovery and final verification** (Phase 8). Once module
    recovery works, trial a shell or Host update on copied state. Activate

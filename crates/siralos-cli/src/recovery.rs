@@ -5,6 +5,7 @@
 //! siralos recovery verify --stage DIR [--fixture PATH]
 //! siralos recovery build --stage DIR
 //! siralos recovery keep --stage DIR
+//! siralos recovery preview --stage DIR [--json]
 //!
 //! The report command reads and validates STAGE/recovery-ledger.jsonl, renders
 //! the pure report, and then either prints it or writes STAGE/report.md and
@@ -27,12 +28,20 @@
 //! reads the published stage, runs the declared cargo-vendored/1 recipe, and
 //! prints the recipe, toolchain, declared-input digest, output path, and
 //! observed output digest. A refusal prints its typed code and nothing else.
+//! The preview command reads the same published stage and workspace through
+//! the shared read-only Keep probe and prints the attempt count, the latest
+//! attempt result, the generated report body labeled with the attempt it
+//! describes, both labeled digests, and Keep eligibility; it writes nothing,
+//! installs nothing, and runs nothing, and every printed line is path-free.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use siralos_adapters::recovery::keep::{KeptArtifact, keep};
 use siralos_adapters::recovery::ledger::StageLedger;
+use siralos_adapters::recovery::probe::{
+    KeepEligibility, RecoveryPreview, preview_keep,
+};
 use siralos_adapters::recovery::recipe::{BuiltRecipe, build_staged};
 use siralos_adapters::recovery::stage::{StageRequest, StagedRecovery, stage};
 use siralos_adapters::recovery::verify::{
@@ -41,6 +50,8 @@ use siralos_adapters::recovery::verify::{
 use siralos_core::recovery::RecoveryRefusal;
 use siralos_core::recovery::RefusalCode;
 use siralos_core::recovery::report::RecoveryReport;
+
+use crate::evaluation::{json_optional_string, json_string};
 
 /// The CLI presentation code for an output stream that could not be written.
 ///
@@ -593,6 +604,182 @@ pub fn run_keep(
     out.write_all(render_keep_report(&summary).as_bytes())
         .map_err(|_| KeepFailure::SummaryUnwritten(artifact.clone()))?;
     Ok(artifact)
+}
+
+/// The fixed, path-free note every recovery preview carries.
+pub const PREVIEW_NOTE: &str = "note: preview writes nothing, installs nothing, and runs nothing; installing stays `siralos recovery keep`";
+
+/// Render the human preview report.
+///
+/// Every line is a fixed label, a validated identifier or digest, an attempt
+/// number, or the guarded report body; no line carries a filesystem path. The
+/// latest attempt is reported separately from the report body, which is
+/// labeled with the attempt it describes.
+#[must_use]
+pub fn render_preview_report(preview: &RecoveryPreview) -> String {
+    let mut text = String::new();
+    text.push_str(PREVIEW_NOTE);
+    text.push('\n');
+    match preview.attempts() {
+        Some(attempts) => text.push_str(&format!("attempts: {attempts}\n")),
+        None => text.push_str("attempts: unavailable\n"),
+    }
+    match preview.latest_attempt() {
+        Some(attempt) => text.push_str(&format!(
+            "latest attempt: {} {}\n",
+            attempt.attempt(),
+            attempt.result()
+        )),
+        None => text.push_str("latest attempt: absent\n"),
+    }
+    text.push_str(&format!(
+        "candidate-side staged manifest digest: {}\n",
+        preview.candidate_manifest_digest().unwrap_or("unavailable")
+    ));
+    text.push_str(&format!(
+        "built artifact digest: {}\n",
+        preview.built_artifact_digest().unwrap_or("unavailable")
+    ));
+    match preview.keep_eligibility() {
+        KeepEligibility::Eligible => {
+            text.push_str("keep eligibility: eligible\n");
+        }
+        KeepEligibility::Refused(refusal) => text.push_str(&format!(
+            "keep eligibility: refused {} ({})\n",
+            refusal.code_str(),
+            refusal.detail()
+        )),
+    }
+    match preview.report() {
+        Some(report) => {
+            text.push_str(&format!(
+                "report body (describes attempt {}):\n",
+                report.described_attempt()
+            ));
+            text.push_str(report.markdown());
+            if !report.markdown().ends_with('\n') {
+                text.push('\n');
+            }
+        }
+        None => text.push_str("report body: absent\n"),
+    }
+    text
+}
+
+/// Render the preview as one deterministic JSON record.
+///
+/// Hand-written like the other CLI JSON records because the CLI has no
+/// runtime serde_json dependency. Every value is a number, a fixed token, a
+/// digest, the guarded report body, or a fixed detail phrase; no value carries
+/// a filesystem path.
+#[must_use]
+pub fn render_preview_json(preview: &RecoveryPreview) -> String {
+    let mut out = String::new();
+    out.push_str("{\n");
+    out.push_str("  \"schema\": 1,\n");
+    match preview.attempts() {
+        Some(attempts) => {
+            out.push_str(&format!("  \"attempts\": {attempts},\n"));
+        }
+        None => out.push_str("  \"attempts\": null,\n"),
+    }
+    match preview.latest_attempt() {
+        Some(attempt) => {
+            out.push_str("  \"latest_attempt\": {\n");
+            out.push_str(&format!(
+                "    \"attempt\": {},\n",
+                attempt.attempt()
+            ));
+            out.push_str(&format!(
+                "    \"result\": {}\n",
+                json_string(attempt.result())
+            ));
+            out.push_str("  },\n");
+        }
+        None => out.push_str("  \"latest_attempt\": null,\n"),
+    }
+    match preview.report() {
+        Some(report) => {
+            out.push_str("  \"report_body\": {\n");
+            out.push_str(&format!(
+                "    \"described_attempt\": {},\n",
+                report.described_attempt()
+            ));
+            out.push_str(&format!(
+                "    \"markdown\": {}\n",
+                json_string(report.markdown())
+            ));
+            out.push_str("  },\n");
+        }
+        None => out.push_str("  \"report_body\": null,\n"),
+    }
+    out.push_str(&format!(
+        "  \"candidate_side_staged_manifest_digest\": {},\n",
+        json_optional_string(preview.candidate_manifest_digest())
+    ));
+    out.push_str(&format!(
+        "  \"built_artifact_digest\": {},\n",
+        json_optional_string(preview.built_artifact_digest())
+    ));
+    match preview.keep_eligibility() {
+        KeepEligibility::Eligible => {
+            out.push_str("  \"keep_eligibility\": {\n");
+            out.push_str("    \"eligible\": true,\n");
+            out.push_str("    \"refusal\": null\n");
+            out.push_str("  },\n");
+        }
+        KeepEligibility::Refused(refusal) => {
+            out.push_str("  \"keep_eligibility\": {\n");
+            out.push_str("    \"eligible\": false,\n");
+            out.push_str("    \"refusal\": {\n");
+            out.push_str(&format!(
+                "      \"code\": {},\n",
+                json_string(refusal.code_str())
+            ));
+            out.push_str(&format!(
+                "      \"detail\": {}\n",
+                json_string(refusal.detail())
+            ));
+            out.push_str("    }\n");
+            out.push_str("  },\n");
+        }
+    }
+    out.push_str("  \"writes_nothing\": true,\n");
+    out.push_str(&format!("  \"note\": {}\n", json_string(PREVIEW_NOTE)));
+    out.push_str("}\n");
+    out
+}
+
+/// Run one `recovery preview` invocation and print its path-free preview.
+///
+/// The preview calls the shared read-only Keep probe and never writes,
+/// installs, or runs anything. A stage the Keep probe refuses is still a
+/// successful preview whose eligibility names the typed refusal code.
+///
+/// # Errors
+///
+/// Returns RECOVERY_STAGE_IO when the preview report cannot be written to the
+/// output stream. Every Keep refusal is reported inside the returned preview.
+pub fn run_preview(
+    stage: &Path,
+    workspace: &Path,
+    repository: Option<&Path>,
+    json: bool,
+    out: &mut dyn Write,
+) -> Result<RecoveryPreview, RecoveryRefusal> {
+    let preview = preview_keep(stage, workspace, repository);
+    let text = if json {
+        render_preview_json(&preview)
+    } else {
+        render_preview_report(&preview)
+    };
+    out.write_all(text.as_bytes()).map_err(|_| {
+        RecoveryRefusal::new(
+            RefusalCode::StageIo,
+            "the preview report could not be written to the output stream",
+        )
+    })?;
+    Ok(preview)
 }
 
 /// Write one verification summary, mapping a stream failure to its code.

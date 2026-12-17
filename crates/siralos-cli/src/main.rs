@@ -363,6 +363,40 @@ fn main() -> ExitCode {
                 }
             }
         }
+        Ok(Command::RecoveryPreview(args)) => {
+            // The preview runs the same read-only Keep probe and prints its
+            // path-free facts; it writes nothing, installs nothing, and runs
+            // nothing. A stage Keep would refuse is still a successful preview
+            // that names the typed refusal code in its eligibility line.
+            let workspace = env::current_dir()
+                .unwrap_or_else(|_| std::path::PathBuf::from("."));
+            let stage_root = siralos_cli::recovery::resolve_stage_argument(
+                &workspace,
+                args.stage(),
+            );
+            let repository =
+                siralos_cli::recovery::find_repository_root(&stage_root);
+            let mut stdout = std::io::stdout();
+            match siralos_cli::recovery::run_preview(
+                &stage_root,
+                &workspace,
+                repository.as_deref(),
+                args.json(),
+                &mut stdout,
+            ) {
+                Ok(_) => ExitCode::SUCCESS,
+                Err(refusal) => {
+                    eprintln!(
+                        "siralos: recovery preview refused: {} ({})",
+                        refusal.code_str(),
+                        siralos_cli::sanitize::sanitize_for_display(
+                            refusal.detail()
+                        )
+                    );
+                    ExitCode::from(1)
+                }
+            }
+        }
         Ok(Command::RecoveryAttempt(args)) => {
             // The parent validates the stage, writes the plan, spawns this
             // executable as the child, and prints one ledger-derived summary
@@ -640,6 +674,7 @@ fn print_usage() -> ExitCode {
          \x20   siralos recovery verify --stage <dir> [--fixture <path>]\n\
          \x20   siralos recovery build --stage <dir>\n\
          \x20   siralos recovery keep --stage <dir>\n\
+         \x20   siralos recovery preview --stage <dir> [--json]\n\
          \x20   siralos recovery attempt --stage <dir> [--detach]\n\
          \x20   siralos self build [--stage <dir>] [--json]\n\
          \x20   siralos self failure [--clear]\n\
@@ -672,6 +707,8 @@ fn print_usage() -> ExitCode {
          \x20                   Read <dir>/known-good's declared build, verify every declared input against <dir>/source, vendor the locked tree offline, build in an owned empty CARGO_HOME with one /build remap, hash the single release wasm artifact, and refuse BUILD_OUTPUT_DRIFT unless it matches the declared digest; the installed module folder is not read, and a failed build leaves its own directories behind so a retry needs a fresh stage\n\
          \x20   recovery keep\n\
          \x20                   Read <dir>'s complete passing ledger, plan, and artifact; re-hash the built artifact, refuse BUILD_OUTPUT_DRIFT on any drift, and install the exact verified component into the module path the workspace declaration names, updating the module manifest, workspace record, and lock atomically; print the module id, artifact digest, and whether the lock now verifies current, and leave every target byte-identical on refusal\n\
+         \x20   recovery preview\n\
+         \x20                   Run the same read-only Keep checks on <dir> without writing, installing, or running anything, and print the attempt count, the latest attempt result, the generated report body labeled with the attempt it describes, the candidate-side staged manifest digest and the built artifact digest, and Keep eligibility (eligible or its typed refusal code); --json prints the same facts as one path-free JSON record, and a stage Keep would refuse is still a successful preview\n\
          \x20   recovery attempt\n\
          \x20                   Validate <dir>, refuse while another attempt owns the stage marker (RECOVERY_ATTEMPT_PENDING) or clear a stale one once (RECOVERY_ATTEMPT_STALE), compute the next attempt from <dir>/recovery-ledger.jsonl under RECOVERY_NO_NEW_EVIDENCE and RECOVERY_ATTEMPT_LIMIT, write <dir>/attempt-plan.json, and run this executable as --child --plan; with --detach the parent writes the pending marker, spawns the child with null stdio and the allowlisted environment, prints one bounded path-free line with the run id and the report command, and exits immediately while the child enforces its own total wall clock and step bounds, writes the ledger and report, and clears the marker when it ends; without --detach it supervises the child and prints one bounded line naming each step, its code, and the output digest\n\
          \x20   self build\n\

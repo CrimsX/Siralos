@@ -72,6 +72,9 @@ pub enum Command {
     /// Install the exact verified artifact of a complete passing attempt
     /// (`recovery keep`).
     RecoveryKeep(RecoveryKeepArgs),
+    /// Preview one published stage read-only before Keep
+    /// (`recovery preview`).
+    RecoveryPreview(RecoveryPreviewArgs),
     /// Run one recovery child from a plan (`--child --plan <file>`).
     RecoveryChild(RecoveryChildArgs),
     /// Build the host binary into one stage without activating it
@@ -255,6 +258,46 @@ impl RecoveryKeepArgs {
     #[must_use]
     pub fn stage(&self) -> &Path {
         &self.stage
+    }
+}
+
+/// Arguments of the `recovery preview` invocation.
+///
+/// The command reads one published stage and the current workspace through the
+/// same shared read-only probe `recovery keep` runs before committing, and
+/// prints the attempt state, the generated report body labeled with the attempt
+/// it describes, both labeled digests, and Keep eligibility. It writes
+/// nothing, installs nothing, and runs nothing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecoveryPreviewArgs {
+    stage: PathBuf,
+    json: bool,
+}
+
+impl RecoveryPreviewArgs {
+    /// One preview request for a published stage.
+    #[must_use]
+    pub fn new(stage: PathBuf) -> Self {
+        Self { stage, json: false }
+    }
+
+    /// The stage root published by `recovery stage`.
+    #[must_use]
+    pub fn stage(&self) -> &Path {
+        &self.stage
+    }
+
+    /// Whether to print one JSON record instead of the human summary.
+    #[must_use]
+    pub fn json(&self) -> bool {
+        self.json
+    }
+
+    /// Request the JSON rendering.
+    #[must_use]
+    pub fn with_json(mut self, json: bool) -> Self {
+        self.json = json;
+        self
     }
 }
 
@@ -454,6 +497,7 @@ impl HeadlessArgs {
 /// siralos recovery verify --stage <dir> [--fixture <path>]
 /// siralos recovery build --stage <dir>
 /// siralos recovery keep --stage <dir>
+/// siralos recovery preview --stage <dir> [--json]
 /// siralos self build [--stage <dir>] [--json]
 /// siralos self failure [--clear]
 /// siralos self activate [--stage <dir>] [--installation <path>]
@@ -490,6 +534,16 @@ impl HeadlessArgs {
 /// installs the exact verified component into the module path the current
 /// workspace declaration names, updating the module manifest, the workspace
 /// record, and the lock atomically. A refusal leaves every target byte-identical.
+///
+/// `recovery preview` reads the same published stage and the current workspace
+/// through the same shared read-only probe `recovery keep` runs before
+/// committing, and prints the attempt count, the latest attempt result, the
+/// generated report body labeled with the attempt it describes, the
+/// candidate-side staged manifest digest and the built artifact digest, and
+/// whether Keep is eligible or which typed code refuses it. It writes nothing,
+/// installs nothing, and never runs the candidate; `--json` prints one JSON
+/// record with the same facts. A stage Keep would refuse is still a successful
+/// preview that reports the typed refusal code and exits successfully.
 ///
 /// `--print` takes the following argument verbatim as its prompt, so a flag
 /// written after a completed prompt is still a flag. Repeating `--print`,
@@ -614,9 +668,10 @@ where
     Ok(Command::Interactive)
 }
 
-/// Parse one `recovery` invocation (`siralos recovery report ...`,
-/// `siralos recovery stage ...`, `siralos recovery verify ...`, or
-/// `siralos recovery build ...`).
+/// Parse one `recovery` invocation (`siralos recovery preview ...`,
+/// `siralos recovery report ...`, `siralos recovery stage ...`,
+/// `siralos recovery verify ...`, `siralos recovery build ...`,
+/// `siralos recovery keep ...`, or `siralos recovery attempt ...`).
 ///
 /// The subcommand is recognized before the flag grammar above, exactly like
 /// `lock`, so the two forms cannot be combined by accident.
@@ -628,7 +683,7 @@ where
 {
     let missing = || {
         UsageError::new(
-            "`recovery` requires the `attempt`, `build`, `keep`, `report`, `stage`, or `verify` subcommand",
+            "`recovery` requires the `attempt`, `build`, `keep`, `preview`, `report`, `stage`, or `verify` subcommand",
         )
     };
     let subcommand = args
@@ -639,6 +694,7 @@ where
         "attempt" => parse_recovery_attempt(args),
         "build" => parse_recovery_build(args),
         "keep" => parse_recovery_keep(args),
+        "preview" => parse_recovery_preview(args),
         "report" => parse_recovery_report(args),
         "stage" => parse_recovery_stage(args),
         "verify" => parse_recovery_verify(args),
@@ -934,6 +990,46 @@ where
         UsageError::new("`recovery keep` requires `--stage <dir>`")
     })?;
     Ok(Command::RecoveryKeep(RecoveryKeepArgs::new(stage)))
+}
+
+fn parse_recovery_preview<I>(
+    args: &mut std::iter::Peekable<I>,
+) -> Result<Command, UsageError>
+where
+    I: Iterator<Item = OsString>,
+{
+    let mut stage: Option<PathBuf> = None;
+    let mut json = false;
+    while let Some(raw) = args.next() {
+        let text = raw
+            .to_str()
+            .ok_or_else(|| UsageError::new("argument is not valid UTF-8"))?;
+        match text {
+            "--stage" => {
+                if stage.is_some() {
+                    return Err(UsageError::new(
+                        "`--stage` was given more than once",
+                    ));
+                }
+                stage = Some(PathBuf::from(flag_value(args, text)?));
+            }
+            "--json" => {
+                if json {
+                    return Err(UsageError::new(
+                        "`--json` was given more than once",
+                    ));
+                }
+                json = true;
+            }
+            _ => return Err(UsageError::new("unknown argument")),
+        }
+    }
+    let stage = stage.ok_or_else(|| {
+        UsageError::new("`recovery preview` requires `--stage <dir>`")
+    })?;
+    Ok(Command::RecoveryPreview(
+        RecoveryPreviewArgs::new(stage).with_json(json),
+    ))
 }
 
 fn parse_recovery_build<I>(
@@ -1895,6 +1991,54 @@ mod tests {
             vec!["recovery", "keep", "--stage", "s", "--write"],
             vec!["recovery", "keep", "--stage", "s", "--json"],
             vec!["recovery", "keep", "--stage", "s", "--plan", "p"],
+        ] {
+            let error = parse_args(args(&input)).expect_err("must fail");
+            assert!(!error.detail().is_empty(), "{input:?}");
+        }
+    }
+
+    #[test]
+    fn recovery_preview_parses_the_stage_and_optional_json() {
+        match parse_args(args(&[
+            "recovery",
+            "preview",
+            "--stage",
+            "stages/preview",
+        ]))
+        .expect("valid")
+        {
+            Command::RecoveryPreview(preview) => {
+                assert_eq!(
+                    preview.stage(),
+                    std::path::Path::new("stages/preview")
+                );
+                assert!(!preview.json());
+            }
+            other => panic!("expected recovery preview, got {other:?}"),
+        }
+        match parse_args(args(&[
+            "recovery", "preview", "--stage", "s", "--json",
+        ]))
+        .expect("valid")
+        {
+            Command::RecoveryPreview(preview) => {
+                assert_eq!(preview.stage(), std::path::Path::new("s"));
+                assert!(preview.json());
+            }
+            other => panic!("expected recovery preview, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn recovery_preview_refuses_an_incomplete_or_ambiguous_invocation() {
+        for input in [
+            vec!["recovery", "preview"],
+            vec!["recovery", "preview", "--stage"],
+            vec!["recovery", "preview", "--stage", "s", "--stage", "t"],
+            vec!["recovery", "preview", "--stage", "s", "--json", "--json"],
+            vec!["recovery", "preview", "--stage", "s", "--module", "m"],
+            vec!["recovery", "preview", "--stage", "s", "--write"],
+            vec!["recovery", "preview", "--stage", "s", "--plan", "p"],
         ] {
             let error = parse_args(args(&input)).expect_err("must fail");
             assert!(!error.detail().is_empty(), "{input:?}");
