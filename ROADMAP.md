@@ -1734,9 +1734,10 @@ proof:installation-update` stages a copied installation - the binary, a
    one journal write; rollback verifies and health-checks the recorded rollback
    image and commits it back; there is no pending phase. The launcher itself
    handles an explicit `self rollback` (verify, health check, journal write), so
-   recovery does not need the current image to start. `siralos self install
-[--entry <path>] [--stage <dir>]` is the one-time installation or migration:
-   it refuses to overwrite the running entry, installs the launcher (hard link
+   recovery does not need the current image to start. `siralos self install`
+   takes `--entry <path>` and `--stage <dir>` and is the one-time installation
+   or migration: it refuses to overwrite the running entry, installs the
+   launcher (hard link
    or streamed copy), publishes the initial image and generation-1 journal, and
    completes an interrupted install idempotently. Activation and install
    garbage-collect images the journal no longer references, skipping images
@@ -1748,7 +1749,8 @@ proof:installation-update` stages a copied installation - the binary, a
    under a process-local mutex: thread races are closed and tested, but two
    processes activating the same installation at once are not serialized (an OS
    lock would need a new dependency or unsafe at MSRV 1.85); that residual is
-   disclosed rather than claimed.
+   disclosed rather than claimed. **Decided 2026-12-16: the owner accepted this
+   documented residual; no OS lock is added.**
 
 **Personal prompt acceptance (Windows, 2026-11-25).** `prompt.md` beside the
 trusted user configuration (default `~/.siralos/prompt.md`) is read once at
