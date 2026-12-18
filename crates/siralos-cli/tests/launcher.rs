@@ -287,9 +287,10 @@ fn launcher_selects_current_then_rollback_and_fails_closed_without_paths() {
     let candidate_self =
         format!("SELF:{}", image_file_name(&candidate_digest));
     let old_self = format!("SELF:{}", image_file_name(&old_digest));
-    let (code, stdout, _stderr) = run_launcher(&entry, &home, &[], &[], None);
+    let (code, stdout, stderr) = run_launcher(&entry, &home, &[], &[], None);
     assert_eq!(code, Some(0));
     assert!(stdout.contains(&candidate_self), "{stdout}");
+    assert!(stderr.is_empty(), "{stderr}");
     assert_eq!(
         std::fs::read(journal_path(&state, &entry)).expect("journal"),
         journal_before
@@ -307,13 +308,28 @@ fn launcher_selects_current_then_rollback_and_fails_closed_without_paths() {
         b"corrupt-current",
     )
     .expect("corrupt current");
-    let (code, stdout, _stderr) = run_launcher(&entry, &home, &[], &[], None);
+    let (code, stdout, stderr) = run_launcher(&entry, &home, &[], &[], None);
     assert_eq!(code, Some(0));
-    assert!(stdout.contains(&old_self), "fallback to rollback: {stdout}");
-    assert_eq!(
-        std::fs::read(journal_path(&state, &entry)).expect("journal"),
-        journal_before
+    assert!(stdout.contains(&old_self), "auto rollback spawns old: {stdout}");
+    let notice = format!(
+        "siralos: automatic rollback: restored version {VERSION} (sha256 {old_digest}) because the current image could not be started"
     );
+    assert!(stderr.contains(&notice), "notice: {stderr}");
+    assert!(
+        !stdout.contains("automatic rollback"),
+        "notice never pollutes stdout: {stdout}"
+    );
+    let journal_after_rollback =
+        std::fs::read(journal_path(&state, &entry)).expect("journal");
+    let journal_json: Value =
+        serde_json::from_slice(&journal_after_rollback).expect("json");
+    assert_eq!(journal_json["generation"], json!(3));
+    assert_eq!(journal_json["current"]["digest"], json!(old_digest));
+    assert!(journal_json["rollback"].is_null());
+    let inner_text = inner.to_string_lossy().into_owned();
+    let home_text = home.to_string_lossy().into_owned();
+    assert!(!stderr.contains(&inner_text), "{stderr}");
+    assert!(!stderr.contains(&home_text), "{stderr}");
     std::fs::write(image_path(&state, &entry, &old_digest), b"corrupt-old")
         .expect("corrupt old");
     let unreferenced = helper_bytes(b"unreferenced");
@@ -325,15 +341,53 @@ fn launcher_selects_current_then_rollback_and_fails_closed_without_paths() {
     let (code, stdout, stderr) = run_launcher(&entry, &home, &[], &[], None);
     assert_ne!(code, Some(0));
     assert!(stdout.is_empty(), "nothing spawned: {stdout}");
-    assert!(stderr.contains("SELF_LAUNCH_IMAGE_INVALID"), "{stderr}");
-    let inner_text = inner.to_string_lossy().into_owned();
-    let home_text = home.to_string_lossy().into_owned();
+    assert!(stderr.contains("SELF_LAUNCH_ROLLBACK_MISSING"), "{stderr}");
     assert!(!stderr.contains(&inner_text), "{stderr}");
     assert!(!stderr.contains(&home_text), "{stderr}");
     assert_eq!(
         std::fs::read(journal_path(&state, &entry)).expect("journal"),
-        journal_before
+        journal_after_rollback
     );
+    // With both recorded images invalid (rollback slot still present), the
+    // automatic rollback refuses with the typed image-invalid code and
+    // commits nothing.
+    let (inner2, home2, entry2) = setup("select-both-invalid-inner");
+    let old = helper_bytes(b"old-both");
+    let candidate = helper_bytes(b"candidate-both");
+    let old_digest =
+        init_installation(&inner2, &home2, &entry2, &old, "run-old");
+    let stage = write_stage(&inner2, "stage", &candidate, "build-run-cand");
+    let state2 = state_dir(&home2);
+    activate(
+        &ActivateRequest::new(&entry2, &state2)
+            .with_stage(&stage)
+            .with_run_id("run-activate"),
+        &HostSeam,
+    )
+    .expect("activated");
+    let candidate_digest = sha256_hex(&candidate);
+    std::fs::write(
+        image_path(&state2, &entry2, &candidate_digest),
+        b"corrupt-current",
+    )
+    .expect("corrupt current");
+    std::fs::write(image_path(&state2, &entry2, &old_digest), b"corrupt-old")
+        .expect("corrupt old");
+    let journal_both =
+        std::fs::read(journal_path(&state2, &entry2)).expect("journal");
+    let (code, stdout, stderr) = run_launcher(&entry2, &home2, &[], &[], None);
+    assert_ne!(code, Some(0));
+    assert!(stdout.is_empty(), "nothing spawned: {stdout}");
+    assert!(stderr.contains("SELF_LAUNCH_IMAGE_INVALID"), "{stderr}");
+    let inner2_text = inner2.to_string_lossy().into_owned();
+    let home2_text = home2.to_string_lossy().into_owned();
+    assert!(!stderr.contains(&inner2_text), "{stderr}");
+    assert!(!stderr.contains(&home2_text), "{stderr}");
+    assert_eq!(
+        std::fs::read(journal_path(&state2, &entry2)).expect("journal"),
+        journal_both
+    );
+    let _ = std::fs::remove_dir_all(&inner2);
     let no_journal_entry = inner
         .join("nojournal")
         .join(format!("siralos{}", std::env::consts::EXE_SUFFIX));
@@ -453,12 +507,13 @@ fn launcher_owned_recovery_rolls_back_without_current_and_reports_health_failure
     );
     let (code, stdout, stderr) =
         run_launcher(&entry, &home, &["/c", "echo", "FALLBACK"], &[], None);
-    assert_eq!(
-        code,
-        Some(0),
-        "ordinary launch selects the valid rollback image: {stderr}"
+    assert_ne!(code, Some(0));
+    assert!(
+        stdout.is_empty(),
+        "unhealthy rollback is never spawned: {stdout}"
     );
-    assert!(stdout.contains("FALLBACK"), "{stdout}");
+    assert!(stderr.contains("SELF_LAUNCH_HEALTH_FAILED"), "{stderr}");
+    assert!(!stderr.contains("FALLBACK"), "{stderr}");
     assert_eq!(
         std::fs::read(journal_path(&state, &entry)).expect("journal"),
         journal_before
@@ -1016,6 +1071,284 @@ fn real_cli_activate_and_rollback_from_an_image_path_target_the_journal() {
     assert_eq!(
         std::fs::metadata(&entry).expect("entry").len(),
         std::fs::metadata(launcher_source()).expect("launcher").len()
+    );
+    let _ = std::fs::remove_dir_all(&inner);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn launcher_auto_rollback_keeps_stdout_clean_and_writes_path_free_stderr_notice()
+ {
+    let root = scratch("auto-notice");
+    let (inner, home, entry) = setup("auto-notice-inner");
+    let old = helper_bytes(b"old");
+    let candidate = helper_bytes(b"candidate");
+    let old_digest = init_installation(&inner, &home, &entry, &old, "run-old");
+    let state = state_dir(&home);
+    let stage = write_stage(&inner, "stage", &candidate, "build-run-cand");
+    activate(
+        &ActivateRequest::new(&entry, &state)
+            .with_stage(&stage)
+            .with_run_id("run-activate"),
+        &HostSeam,
+    )
+    .expect("activated");
+    let candidate_digest = sha256_hex(&candidate);
+    std::fs::write(
+        image_path(&state, &entry, &candidate_digest),
+        vec![b'X'; candidate.len()],
+    )
+    .expect("corrupt current with digest mismatch");
+    let (code, stdout, stderr) = run_launcher(
+        &entry,
+        &home,
+        &["--print", "hello", "--json"],
+        &[],
+        None,
+    );
+    assert_eq!(code, Some(0), "stdout: {stdout} stderr: {stderr}");
+    let record: Value =
+        serde_json::from_str(stdout.trim()).expect("clean JSON stdout");
+    assert_eq!(record["failure"], Value::Null);
+    assert_eq!(record["cancelled"], json!(false));
+    assert_eq!(record["answer"], json!("hello"));
+    assert!(
+        !stdout.contains("automatic rollback"),
+        "notice never pollutes stdout: {stdout}"
+    );
+    let notice = format!(
+        "siralos: automatic rollback: restored version {VERSION} (sha256 {old_digest}) because the current image could not be started\n"
+    );
+    assert_eq!(stderr, notice, "notice only on stderr");
+    let inner_text = inner.to_string_lossy().into_owned();
+    let home_text = home.to_string_lossy().into_owned();
+    assert!(!stderr.contains(&inner_text), "{stderr}");
+    assert!(!stderr.contains(&home_text), "{stderr}");
+    let journal = read_journal(&state, &entry);
+    assert_eq!(journal["generation"], json!(3));
+    assert_eq!(journal["current"]["digest"], json!(old_digest));
+    assert!(journal["rollback"].is_null());
+    let _ = std::fs::remove_dir_all(&inner);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn launcher_auto_rolls_back_when_the_validated_current_image_fails_to_spawn() {
+    let root = scratch("auto-spawn");
+    let (inner, home, entry) = setup("auto-spawn-inner");
+    let state = state_dir(&home);
+    let old = helper_bytes(b"old");
+    let old_digest = sha256_hex(&old);
+    let old_image = image_path(&state, &entry, &old_digest);
+    std::fs::create_dir_all(old_image.parent().expect("images"))
+        .expect("images dir");
+    std::fs::write(&old_image, &old).expect("old image");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(
+            &old_image,
+            std::fs::Permissions::from_mode(0o755),
+        )
+        .expect("old image executable");
+    }
+    let junk = b"not-a-runnable-image".to_vec();
+    let junk_digest = sha256_hex(&junk);
+    let junk_image = image_path(&state, &entry, &junk_digest);
+    std::fs::write(&junk_image, &junk).expect("junk current");
+    let key = entry_key(&entry);
+    let journal = json!({
+        "schema": 1,
+        "kind": "self-installation-journal",
+        "installation_key": key,
+        "generation": 1,
+        "current": {
+            "digest": junk_digest,
+            "bytes": junk.len(),
+            "version": VERSION,
+            "run_id": "run-junk",
+        },
+        "rollback": {
+            "digest": old_digest,
+            "bytes": old.len(),
+            "version": VERSION,
+            "run_id": "run-old",
+        },
+    });
+    let path = journal_path(&state, &entry);
+    std::fs::create_dir_all(path.parent().expect("root")).expect("root dir");
+    std::fs::write(&path, serde_json::to_vec(&journal).expect("json"))
+        .expect("journal");
+    let (code, stdout, stderr) = run_launcher(
+        &entry,
+        &home,
+        &["--report"],
+        &[("SIRALOS_TEST_ENV", "rollback-env")],
+        Some("rollback-input\n"),
+    );
+    assert_eq!(code, Some(0), "stdout: {stdout} stderr: {stderr}");
+    let old_self = format!("SELF:{}", image_file_name(&old_digest));
+    for expected in [
+        "ARG:0:--report",
+        "ENV:rollback-env",
+        "STDIN:rollback-input",
+        old_self.as_str(),
+    ] {
+        assert!(
+            stdout.contains(expected),
+            "missing {expected:?} in {stdout:?}"
+        );
+    }
+    let notice = format!(
+        "siralos: automatic rollback: restored version {VERSION} (sha256 {old_digest}) because the current image could not be started"
+    );
+    assert!(stderr.contains(&notice), "{stderr}");
+    assert!(stderr.contains("STDERR:helper"), "{stderr}");
+    assert!(
+        !stdout.contains("automatic rollback"),
+        "notice never pollutes stdout: {stdout}"
+    );
+    let inner_text = inner.to_string_lossy().into_owned();
+    let home_text = home.to_string_lossy().into_owned();
+    assert!(!stderr.contains(&inner_text), "{stderr}");
+    assert!(!stderr.contains(&home_text), "{stderr}");
+    let journal = read_journal(&state, &entry);
+    assert_eq!(journal["generation"], json!(2));
+    assert_eq!(journal["current"]["digest"], json!(old_digest));
+    assert!(journal["rollback"].is_null());
+    let _ = std::fs::remove_dir_all(&inner);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+fn auto_rollback_journal_bytes(
+    inner: &Path,
+    home: &Path,
+    entry: &Path,
+) -> (PathBuf, Vec<u8>, Vec<u8>) {
+    let old = helper_bytes(b"old");
+    let candidate = helper_bytes(b"candidate");
+    init_installation(inner, home, entry, &old, "run-old");
+    let state = state_dir(home);
+    let stage = write_stage(inner, "stage", &candidate, "build-run-cand");
+    activate(
+        &ActivateRequest::new(entry, &state)
+            .with_stage(&stage)
+            .with_run_id("run-activate"),
+        &HostSeam,
+    )
+    .expect("activated");
+    let journal = journal_path(&state, entry);
+    let old_journal = std::fs::read(&journal).expect("old journal");
+    let old_json: Value =
+        serde_json::from_slice(&old_journal).expect("old json");
+    let new_json = json!({
+        "schema": 1,
+        "kind": "self-installation-journal",
+        "installation_key": entry_key(entry),
+        "generation": 3,
+        "current": old_json["rollback"].clone(),
+        "rollback": null,
+    });
+    let new_journal = serde_json::to_vec(&new_json).expect("new json");
+    (journal, old_journal, new_journal)
+}
+
+#[test]
+fn killed_processes_at_auto_rollback_journal_points_leave_complete_old_or_new_journal()
+ {
+    let root = scratch("auto-kill");
+    let (inner, home, entry) = setup("auto-kill-stage-inner");
+    let (journal, old_journal, new_journal) =
+        auto_rollback_journal_bytes(&inner, &home, &entry);
+    let old_file = inner.join("old-auto-journal.bin");
+    let new_file = inner.join("new-auto-journal.bin");
+    std::fs::write(&old_file, &old_journal).expect("old file");
+    std::fs::write(&new_file, &new_journal).expect("new file");
+    let helper = PathBuf::from(env!("CARGO_BIN_EXE_siralos-test-helper"));
+    let marker_stage = inner.join("auto-marker-stage");
+    let mut stage_child = child_command(&helper);
+    stage_child
+        .args([
+            OsString::from("--stage-journal-hold"),
+            journal.as_os_str().to_owned(),
+            new_file.as_os_str().to_owned(),
+            marker_stage.as_os_str().to_owned(),
+        ])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let mut stage_child = stage_child.spawn().expect("stage child");
+    wait_for_file(&marker_stage);
+    let _ = stage_child.kill();
+    let _ = stage_child.wait();
+    let staged = std::fs::read(&journal).expect("journal after stage kill");
+    assert_eq!(staged, old_journal, "staging never replaces the journal");
+    let parsed: Value = serde_json::from_slice(&staged).expect("old complete");
+    assert_eq!(parsed["generation"], json!(2));
+    assert!(parsed["rollback"].is_object());
+    // The old journal is still the state the next launch sees; corrupting the
+    // current image makes that next launch retry and commit the rollback.
+    let state = state_dir(&home);
+    let current_digest = sha256_hex(&helper_bytes(b"candidate"));
+    std::fs::write(
+        image_path(&state, &entry, &current_digest),
+        b"corrupt-auto-kill",
+    )
+    .expect("corrupt current");
+    let (code, stdout, stderr) =
+        run_launcher(&entry, &home, &["--version"], &[], None);
+    assert_eq!(code, Some(0), "stdout: {stdout} stderr: {stderr}");
+    assert!(stdout.contains("siralos 0.1.0"), "{stdout}");
+    assert!(stderr.contains("automatic rollback"), "{stderr}");
+    let committed_by_retry = std::fs::read(&journal).expect("journal");
+    let retried: Value =
+        serde_json::from_slice(&committed_by_retry).expect("json");
+    assert_eq!(retried["generation"], json!(3));
+    assert!(retried["rollback"].is_null());
+    assert_eq!(
+        retried["current"],
+        serde_json::from_slice::<Value>(&new_journal).expect("new")["current"]
+    );
+    let _ = std::fs::remove_dir_all(&inner);
+
+    let (inner, home, entry) = setup("auto-kill-commit-inner");
+    let (journal, old_journal, new_journal) =
+        auto_rollback_journal_bytes(&inner, &home, &entry);
+    let old_file = inner.join("old-auto-journal.bin");
+    let new_file = inner.join("new-auto-journal.bin");
+    std::fs::write(&old_file, &old_journal).expect("old file");
+    std::fs::write(&new_file, &new_journal).expect("new file");
+    let marker_commit = inner.join("auto-marker-commit");
+    let mut commit_child = child_command(&helper);
+    commit_child
+        .args([
+            OsString::from("--commit-journal-hold"),
+            journal.as_os_str().to_owned(),
+            old_file.as_os_str().to_owned(),
+            new_file.as_os_str().to_owned(),
+            marker_commit.as_os_str().to_owned(),
+        ])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let mut commit_child = commit_child.spawn().expect("commit child");
+    wait_for_file(&marker_commit);
+    let _ = commit_child.kill();
+    let _ = commit_child.wait();
+    let committed =
+        std::fs::read(&journal).expect("journal after commit kill");
+    assert_eq!(committed, new_journal, "committed journal is complete");
+    let parsed: Value =
+        serde_json::from_slice(&committed).expect("new complete");
+    assert_eq!(parsed["generation"], json!(3));
+    assert!(parsed["rollback"].is_null());
+    let (code, stdout, stderr) =
+        run_launcher(&entry, &home, &["--version"], &[], None);
+    assert_eq!(code, Some(0), "stdout: {stdout} stderr: {stderr}");
+    assert!(stdout.contains("siralos 0.1.0"), "{stdout}");
+    assert!(stderr.is_empty(), "{stderr}");
+    assert_eq!(
+        std::fs::read(&journal).expect("journal"),
+        new_journal,
+        "the next launch spawns the restored current without rewriting"
     );
     let _ = std::fs::remove_dir_all(&inner);
     let _ = std::fs::remove_dir_all(&root);

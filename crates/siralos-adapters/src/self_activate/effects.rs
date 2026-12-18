@@ -270,6 +270,44 @@ fn fault(check: &'static str) -> SeamFault {
     SeamFault::new(check)
 }
 
+/// A seam fault that preserves whether the underlying OS error is transient
+/// (a retry may succeed) or permanent (a missing, non-regular, or mismatched
+/// object never becomes valid by retrying).
+fn io_fault(check: &'static str, error: &std::io::Error) -> SeamFault {
+    if is_transient_io_error(error) {
+        SeamFault::transient(check)
+    } else {
+        fault(check)
+    }
+}
+
+/// Whether one OS error is the kind a single immediate retry may clear.
+fn is_transient_io_error(error: &std::io::Error) -> bool {
+    if matches!(error.kind(), ErrorKind::Interrupted | ErrorKind::WouldBlock) {
+        return true;
+    }
+    #[cfg(unix)]
+    {
+        matches!(
+            error.raw_os_error(),
+            Some(code)
+                if code == libc::EINTR
+                    || code == libc::EAGAIN
+                    || code == libc::ETXTBSY
+        )
+    }
+    #[cfg(windows)]
+    {
+        // ERROR_SHARING_VIOLATION and ERROR_LOCK_VIOLATION: another handle
+        // briefly holds the image; a single immediate retry may open it.
+        matches!(error.raw_os_error(), Some(32 | 33))
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        false
+    }
+}
+
 fn entry_nonce() -> String {
     use std::sync::atomic::{AtomicU64, Ordering};
     static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -290,7 +328,7 @@ impl ActivateSeam for HostSeam {
             Err(error) if error.kind() == ErrorKind::NotFound => {
                 Ok(FileState::Absent)
             }
-            Err(_) => Err(fault("file_state")),
+            Err(error) => Err(io_fault("file_state", &error)),
             Ok(metadata) => {
                 if is_link_or_reparse(&metadata) || !metadata.is_file() {
                     Ok(FileState::Other)
@@ -342,8 +380,8 @@ impl ActivateSeam for HostSeam {
         path: &Path,
         max_bytes: usize,
     ) -> Result<FileFacts, SeamFault> {
-        let metadata =
-            fs::symlink_metadata(path).map_err(|_| fault("hash"))?;
+        let metadata = fs::symlink_metadata(path)
+            .map_err(|error| io_fault("hash", &error))?;
         if is_link_or_reparse(&metadata) || !metadata.is_file() {
             return Err(fault("hash"));
         }
@@ -352,12 +390,15 @@ impl ActivateSeam for HostSeam {
         if declared > bound {
             return Err(fault("hash"));
         }
-        let mut file = File::open(path).map_err(|_| fault("hash"))?;
+        let mut file =
+            File::open(path).map_err(|error| io_fault("hash", &error))?;
         let mut hasher = Sha256::new();
         let mut buffer = [0u8; 64 * 1024];
         let mut total = 0u64;
         loop {
-            let read = file.read(&mut buffer).map_err(|_| fault("hash"))?;
+            let read = file
+                .read(&mut buffer)
+                .map_err(|error| io_fault("hash", &error))?;
             if read == 0 {
                 break;
             }

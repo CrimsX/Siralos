@@ -79,6 +79,8 @@ mod effects;
 mod journal;
 pub mod launch;
 #[cfg(test)]
+mod launch_tests;
+#[cfg(test)]
 mod pointer_tests;
 mod record;
 #[cfg(test)]

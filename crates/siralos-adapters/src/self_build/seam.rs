@@ -129,6 +129,7 @@ impl Toolchain {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SeamFault {
     check: &'static str,
+    transient: bool,
 }
 
 impl SeamFault {
@@ -138,8 +139,18 @@ impl SeamFault {
         self.check
     }
 
+    /// Whether the same effect may succeed if retried once.
+    #[must_use]
+    pub fn is_transient(&self) -> bool {
+        self.transient
+    }
+
     pub(crate) fn new(check: &'static str) -> Self {
-        Self { check }
+        Self { check, transient: false }
+    }
+
+    pub(crate) fn transient(check: &'static str) -> Self {
+        Self { check, transient: true }
     }
 }
 

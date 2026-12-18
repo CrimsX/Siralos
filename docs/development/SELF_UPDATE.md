@@ -126,33 +126,94 @@ candidate image. On an ordinary launch the launcher:
 1. resolves the trusted state directory, canonicalizes its own entry path, and
    computes the installation key;
 2. reads and strictly validates `journal.json` for that key (missing,
-   oversized, or invalid is a typed path-free refusal; nothing is spawned);
+   oversized, or invalid is a typed path-free refusal; nothing is spawned and
+   the legacy rename-aside path is never entered);
 3. validates the recorded `current` image at
    `images/<digest><EXE_SUFFIX>`: a regular file that is not a symlink or
    reparse point, with the exact recorded byte length and a SHA-256 equal to
-   the recorded digest;
-4. if `current` fails validation, validates the recorded `rollback` image the
-   same way; an image present in `images/` but not named by the journal is
-   never selected; if neither recorded image validates, the launcher refuses
-   path-free and spawns nothing;
-5. spawns the selected image with the forwarded arguments, inherited
+   the recorded digest. A transient read or open error is retried once; a
+   missing or non-regular image, a wrong byte length, or a digest mismatch is
+   invalid immediately and is never retried;
+4. spawns the validated image with the forwarded arguments, inherited
    environment, inherited stdio, and inherited working directory, propagating
    the child's exit status. On Unix it uses process replacement (`exec`) where
-   standard.
+   standard; an `exec` failure returns and permits the automatic rollback
+   below. For the validated current image, a transient spawn or exec failure is
+   retried once immediately before it is treated as a spawn failure.
 
-Ordinary launches never mutate installation state, and a non-zero child exit
-never triggers a rollback: the next launch still selects by journal validation,
-not by the previous child's exit code. On Windows the launcher starts its
-child with `CREATE_NO_WINDOW` when stdio is not an interactive terminal, so a
-launcher started without a console cannot allocate a visible console for the
-child; an interactive launch keeps the inherited console. Launcher refusals
-are typed codes with fixed path-free details on stderr.
+A non-zero child exit never triggers a rollback: the child's exit status is
+propagated and the journal is untouched. There is no time window, crash
+counter, launch-time health probe, or startup-readiness handshake. On Windows
+the launcher starts its child with `CREATE_NO_WINDOW` when stdio is not an
+interactive terminal, so a launcher started without a console cannot allocate
+a visible console for the child; an interactive launch keeps the inherited
+console. Launcher refusals are typed codes with fixed path-free details on
+stderr. An image present in `images/` but not named by the journal is never
+selected.
+
+### Automatic rollback
+
+Automatic rollback triggers only when the current image cannot be launched at
+all: its launcher validation fails (step 3 above), or the OS cannot spawn or
+exec the validated current image after the one immediate transient retry. It
+never triggers because a child exited non-zero (a user quit, provider failure,
+cancellation, or denied command), and there is no launch-time health probe on
+every launch. When it triggers, the launcher:
+
+1. re-reads the journal and proceeds only if the failed image is still the
+   recorded `current` at the observed generation and slot identity. If another
+   activation or rollback changed the journal, it does not undo the newer
+   state: it selects and launches the new state once or refuses typed and
+   path-free;
+2. validates the recorded `rollback` image at its content-addressed path with
+   the same validation and one-retry rule;
+3. health-checks that rollback image at its content-addressed path
+   (`--version`, `--help`, and one headless `--print hello --json` turn in an
+   isolated workspace and home under `<state>/self/health/<run-id>/`) and
+   requires the reported version to match the journal slot;
+4. commits exactly one journal compare-and-swap with generation + 1,
+   `current = rollback`, and `rollback = null`; there is no pending phase, no
+   image rename, and no second journal write;
+5. writes the path-free notice to stderr and spawns the restored image with
+   the original arguments, environment, stdio, and working directory,
+   propagating its exit status.
+
+The successful notice is always on stderr and never on stdout, so headless
+JSON output stays clean:
+
+```text
+siralos: automatic rollback: restored version <v> (sha256 <digest>) because the current image could not be started
+```
+
+A rollback image that is missing, fails validation, fails its health check, or
+reports the wrong version leaves the journal unchanged, spawns nothing, and
+returns a typed path-free refusal; `current` stays recorded and explicit
+`self rollback` remains available. A lost commit race
+(`SELF_LAUNCH_JOURNAL_CONFLICT`) is not retried against the changed journal (at
+most one re-read of the journal per launch). A journal write failure
+(`SELF_LAUNCH_JOURNAL_FAILED`) leaves the old journal and spawns nothing. The
+rollback slot is consumed by the commit, so there is no loop: if the restored
+image fails to spawn after the commit, the launcher reports
+`SELF_LAUNCH_SPAWN_FAILED` and does not roll back again. A kill before the
+commit leaves the complete old journal and the next launch retries; a kill
+after the commit leaves `current = rollback` with no rollback slot and the
+next launch spawns the restored image.
+
+Automatic rollback applies only to launcher-owned installations with a valid
+journal. Legacy rename-aside installations remain explicit-only until migrated
+with `self install`, and a missing or invalid journal never falls back to the
+legacy path. Journal schema stays 1 with no format change; no OS lock is added
+and the cross-process compare-and-swap residual above remains. The explicit
+`self rollback` body and automatic rollback share one rollback operation
+taking an optional expected failed current (generation and slot): explicit
+`self rollback` passes none, while automatic rollback passes the observed
+failed slot.
 
 ### Launcher-owned recovery
 
 The launcher recognizes the exact explicit command line `self rollback`.
-That one command line is the launcher's only mutating path, and it does not
-need the `current` image to exist or validate:
+That command line uses the shared rollback operation without an expected
+failed current, and it does not need the `current` image to exist or validate:
 
 1. read and validate the journal for its own entry key;
 2. refuse with `SELF_LAUNCH_ROLLBACK_MISSING` when no rollback is recorded;
@@ -449,6 +510,13 @@ uses `SELF_INSTALL_ARGUMENT_INVALID`, `SELF_INSTALL_ENTRY_INVALID`,
 `SELF_INSTALL_STATE_INVALID`, `SELF_INSTALL_JOURNAL_CONFLICT`, and
 `SELF_INSTALL_JOURNAL_FAILED`.
 
+Automatic launcher rollback uses the same `SELF_LAUNCH_*` codes:
+`SELF_LAUNCH_IMAGE_INVALID`, `SELF_LAUNCH_ROLLBACK_MISSING`,
+`SELF_LAUNCH_HEALTH_FAILED`, `SELF_LAUNCH_JOURNAL_CONFLICT`,
+`SELF_LAUNCH_JOURNAL_FAILED`, and `SELF_LAUNCH_SPAWN_FAILED`. Its success
+notice is the path-free stderr line above; failure lines are the typed code
+and fixed path-free detail only.
+
 ## Tests
 
 Hermetic tests in `crates/siralos-adapters/src/self_activate/tests.rs` inject
@@ -465,37 +533,49 @@ and deletion are refused.
 
 The journal codec tests in `self_activate/journal/mod.rs` cover round-trip,
 bounds, unknown fields, duplicate members, bad digests/keys/versions/run ids/
-generations, and the absence of path fields in encoded bytes. The real-
+generations, and the absence of path fields in encoded bytes. The hermetic
+automatic-rollback tests in the `self_activate` launch test module cover every
+validation trigger (missing, non-regular/link, wrong length, wrong digest),
+the spawn-failure trigger, one retry for transient validation and spawn errors
+versus no retry for a digest mismatch, non-zero child exit propagation without
+rollback, rollback missing/validation/health/version failures with no commit
+and no spawn, concurrent activation superseded or CAS conflict without undoing
+newer state, write failure, kill points around the commit, no-loop rollback
+spawn failure, generation increment, and path-free notices. The real-
 filesystem tests in `self_activate/pointer_tests.rs` cover exclusive image
 publish, digest verification, identical-content reuse, mismatched-object
-refusal, failed-copy partial cleanup and retry, launcher selection (current,
-rollback, both invalid, never unreferenced), two concurrent journal commits
-with one winner and one typed conflict, failed writes leaving the old journal,
-complete old or new journals at kill points, pointer activation/rollback and
-every pre-commit failure leaving the journal unchanged, activation/rollback
-started from an image path using the journal and never legacy, launcher-owned
-recovery without the current image, install/migration/repair/idempotence/
-running-entry refusal, image collection with truthful delete failures and
-non-regular leftovers, and the unchanged legacy rename-aside path.
+refusal, failed-copy partial cleanup and retry, launcher current selection and
+automatic rollback commit (never selecting an unreferenced image), two
+concurrent journal commits with one winner and one typed conflict, failed
+writes leaving the old journal, complete old or new journals at kill points,
+pointer activation/rollback and every pre-commit failure leaving the journal
+unchanged, activation/rollback started from an image path using the journal
+and never legacy, launcher-owned recovery without the current image,
+install/migration/repair/idempotence/running-entry refusal, image collection
+with truthful delete failures and non-regular leftovers, and the unchanged
+legacy rename-aside path.
 
 The real-binary integration tests in `crates/siralos-cli/tests/launcher.rs`
 run temporary entries and use the Cargo-built `siralos-test-helper` helper
 image target (always built during the normal workspace build phase; no test
 spawns a compiler or linker, and the integration suite is not gated behind an
 opt-in feature). They cover launcher argument,
-environment, stdio, and exit-code forwarding; current/rollback selection and
-path-free fail-closed refusal; launcher-owned recovery success and health
-failure; a real temporary installation where activation commits while the old
-image process keeps running, the next launch selects the candidate, and
-rollback restores the old digest; `self install` migration, idempotence,
+environment, stdio, and exit-code forwarding; current selection, automatic
+rollback commit with a path-free stderr notice and clean JSON stdout, spawn-
+failure rollback with forwarded arguments/environment/stdin, and path-free
+fail-closed refusals; launcher-owned recovery success and health failure; a
+real temporary installation where activation commits while the old image
+process keeps running, the next launch selects the candidate, and rollback
+restores the old digest; `self install` migration, idempotence,
 stage installation, running-entry refusal, and collection; killed helper
-processes at staged and committed journal points leaving complete old or new
-journals; the real built `siralos` binary running `self install` with the
-real built launcher binary and launching through the installed entry; the
-real built product binary invoked from an image path running `self activate`
-and `self rollback` against the journal, with launches through the installed
-entry selecting the committed images; and the Windows running-image
-collection skip and retry. Every child is started with `CREATE_NO_WINDOW` on
-Windows and piped or null stdio. Tests never write, replace, or delete the
-repository's own target binaries; the real-binary tests hardlink or copy them
-read-only into temporary roots and remove only their temporary links.
+processes at staged and committed journal points (including the automatic
+rollback commit) leaving complete old or new journals; the real built
+`siralos` binary running `self install` with the real built launcher binary
+and launching through the installed entry; the real built product binary
+invoked from an image path running `self activate` and `self rollback`
+against the journal, with launches through the installed entry selecting the
+committed images; and the Windows running-image collection skip and retry.
+Every child is started with `CREATE_NO_WINDOW` on Windows and piped or null
+stdio. Tests never write, replace, or delete the repository's own target
+binaries; the real-binary tests hardlink or copy them read-only into temporary
+roots and remove only their temporary links.

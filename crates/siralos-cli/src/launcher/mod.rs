@@ -1,18 +1,23 @@
 //! The stable launcher entry point.
 //!
 //! The installed entry binary reads its own canonical path, computes the
-//! installation key, reads the bounded installation journal, validates the
+//! installation key, reads the bounded installation journal, and validates the
 //! recorded current image (regular file, not a reparse point, exact byte
-//! length, matching SHA-256) and spawns it with the forwarded arguments,
-//! environment, stdio, and exit status. When the current image fails
-//! validation, the recorded rollback image is validated and spawned instead;
-//! when neither validates, the launcher refuses path-free and spawns nothing.
-//! Ordinary launches never mutate state and never roll back because a child
-//! exited non-zero.
+//! length, matching SHA-256). It spawns the validated image with the forwarded
+//! arguments, environment, stdio, and exit status. When the current image
+//! cannot be launched at all (validation fails, or the OS cannot spawn/exec
+//! the validated image after one transient retry), the launcher performs one
+//! bounded automatic rollback: it re-reads the journal, validates and
+//! health-checks the recorded rollback image, commits generation + 1 with the
+//! rollback image as current and the rollback slot cleared through one journal
+//! compare-and-swap, writes a path-free notice to stderr, and spawns the
+//! restored image. A non-zero child exit never triggers a rollback, and there
+//! is no launch-time health probe.
 //!
-//! The explicit `self rollback` command line is the one mutating path:
-//! without needing the current image to start, the launcher verifies and
-//! health-checks the recorded rollback image and commits the journal itself.
+//! The explicit `self rollback` command line uses the same rollback operation
+//! without an expected failed current: without needing the current image to
+//! start, the launcher verifies and health-checks the recorded rollback image
+//! and commits the journal itself.
 
 use std::ffi::{OsStr, OsString};
 use std::io::Write;
@@ -21,7 +26,8 @@ use std::process::Command;
 
 use siralos_adapters::paths;
 use siralos_adapters::self_activate::launch::{
-    self as launch, SELF_LAUNCH_STATE_UNAVAILABLE,
+    self, LaunchOutcome, LaunchProcess, SELF_LAUNCH_STATE_UNAVAILABLE,
+    SpawnFailure, SpawnOutcome,
 };
 use siralos_adapters::self_activate::{HostSeam, entry_key};
 
@@ -31,8 +37,6 @@ pub const LAUNCHER_BINARY_NAME: &str = "siralos-launcher";
 
 const STATE_DETAIL: &str =
     "the installation entry or state directory could not be resolved";
-const SPAWN_FAILED: &str = "SELF_LAUNCH_SPAWN_FAILED";
-const SPAWN_DETAIL: &str = "the selected image could not be started";
 
 /// The path of the launcher binary beside the running executable.
 #[must_use]
@@ -81,10 +85,19 @@ pub fn run() -> i32 {
             }
         };
     }
-    match launch::select_image(&state_dir, &key, &seam) {
-        Ok(selected) => launch_image(selected.path(), &args),
-        Err(refusal) => {
-            let _ = writeln!(std::io::stderr(), "{}", refusal.summary_line());
+    let process = HostLaunchProcess;
+    let mut stderr = std::io::stderr();
+    match launch::run_launch(
+        &state_dir,
+        &key,
+        &args,
+        &seam,
+        &process,
+        &mut stderr,
+    ) {
+        LaunchOutcome::Exited { code, .. } => code,
+        LaunchOutcome::Refused { refusal, .. } => {
+            let _ = writeln!(stderr, "{}", refusal.summary_line());
             1
         }
     }
@@ -103,39 +116,74 @@ fn refuse_state() {
     );
 }
 
-fn refuse_spawn() {
-    let _ = writeln!(
-        std::io::stderr(),
-        "siralos: launch failed: {SPAWN_FAILED} ({SPAWN_DETAIL})"
-    );
-}
+/// The production process seam. On Unix the normal success path replaces the
+/// launcher process with `exec`; an exec failure returns and permits
+/// automatic rollback. On other platforms the child inherits arguments,
+/// environment, stdio, and working directory, and its exit status is
+/// propagated.
+struct HostLaunchProcess;
 
-#[cfg(unix)]
-fn launch_image(image: &Path, args: &[OsString]) -> i32 {
-    use std::os::unix::process::CommandExt;
-    let mut command = Command::new(image);
-    command.args(args);
-    let _ = command.exec();
-    refuse_spawn();
-    1
-}
-
-#[cfg(not(unix))]
-fn launch_image(image: &Path, args: &[OsString]) -> i32 {
-    let mut command = Command::new(image);
-    command.args(args);
-    #[cfg(windows)]
-    if suppress_console_window() {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        command.creation_flags(CREATE_NO_WINDOW);
-    }
-    match command.status() {
-        Ok(status) => status.code().unwrap_or(1),
-        Err(_) => {
-            refuse_spawn();
-            1
+impl LaunchProcess for HostLaunchProcess {
+    fn start(&self, image: &Path, args: &[OsString]) -> SpawnOutcome {
+        let mut command = Command::new(image);
+        command.args(args);
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            let error = command.exec();
+            SpawnOutcome::Failed(classify_spawn_error(&error))
         }
+        #[cfg(not(unix))]
+        {
+            #[cfg(windows)]
+            if suppress_console_window() {
+                use std::os::windows::process::CommandExt;
+                const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+                command.creation_flags(CREATE_NO_WINDOW);
+            }
+            match command.status() {
+                Ok(status) => SpawnOutcome::Exited(status.code().unwrap_or(1)),
+                Err(error) => {
+                    SpawnOutcome::Failed(classify_spawn_error(&error))
+                }
+            }
+        }
+    }
+}
+
+fn classify_spawn_error(error: &std::io::Error) -> SpawnFailure {
+    if is_transient_spawn_error(error) {
+        SpawnFailure::Transient
+    } else {
+        SpawnFailure::Permanent
+    }
+}
+
+fn is_transient_spawn_error(error: &std::io::Error) -> bool {
+    if matches!(
+        error.kind(),
+        std::io::ErrorKind::Interrupted | std::io::ErrorKind::WouldBlock
+    ) {
+        return true;
+    }
+    #[cfg(unix)]
+    {
+        // EINTR (4), EAGAIN (11), ETXTBSY (26): a single immediate retry may
+        // succeed without replacing the launcher with a supervising spawn.
+        matches!(
+            error.raw_os_error(),
+            Some(code) if code == 4 || code == 11 || code == 26
+        )
+    }
+    #[cfg(windows)]
+    {
+        // ERROR_SHARING_VIOLATION and ERROR_LOCK_VIOLATION: another handle
+        // briefly holds the image; one immediate retry may start it.
+        matches!(error.raw_os_error(), Some(32 | 33))
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        false
     }
 }
 

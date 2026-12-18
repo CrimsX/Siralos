@@ -14,6 +14,24 @@ is implemented and gated today, and the number does not change any of it.
 
 ### Added
 
+- **Automatic launcher rollback** (2026-12-17,
+  [ADR 0046](docs/adr/0046-automatic-launcher-rollback.md)). A launcher-owned
+  installation now automatically restores its recorded rollback image when the
+  current image cannot be launched at all: launcher validation fails (missing,
+  non-regular/link, wrong length, wrong SHA-256; one transient read/open retry,
+  never on a digest/byte mismatch) or the OS cannot spawn/exec the validated
+  image after one transient retry. On trigger the launcher re-reads the journal
+  (never undoing a newer concurrent state), validates and health-checks the
+  rollback image, commits one journal compare-and-swap (generation + 1,
+  current = rollback, rollback = null), writes a path-free notice to stderr
+  (never stdout), and spawns the restored image with the original arguments,
+  environment, stdio, and cwd. A non-zero child exit never rolls back, there is
+  no launch-time health probe or startup-readiness handshake, failures are
+  typed path-free refusals that leave the journal unchanged, and the consumed
+  rollback slot prevents a loop. Explicit `self rollback` shares the same
+  operation with unchanged output; legacy rename-aside entries stay
+  explicit-only until migrated with `self install`.
+
 - **Launcher-based self-update** (2026-12-16). The installed entry can be a
   stable `siralos-launcher` that starts the image named by a bounded
   installation journal under `~/.siralos/self/installations/<key>/`, with

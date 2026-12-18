@@ -23,9 +23,9 @@ use super::journal::{
     journal_path,
 };
 use super::launch::{
-    self as launch, SELF_LAUNCH_HEALTH_FAILED, SELF_LAUNCH_IMAGE_INVALID,
+    self as launch, LaunchOutcome, LaunchProcess, SELF_LAUNCH_HEALTH_FAILED,
     SELF_LAUNCH_JOURNAL_CONFLICT, SELF_LAUNCH_JOURNAL_FAILED,
-    SELF_LAUNCH_ROLLBACK_MISSING,
+    SELF_LAUNCH_ROLLBACK_MISSING, SpawnOutcome,
 };
 use super::{
     ActivateRequest, InstallRequest, PublishError, PublishOutcome,
@@ -52,6 +52,21 @@ fn health_ok(version: &str) -> Result<HealthReport, SeamFault> {
 
 fn health_err() -> Result<HealthReport, SeamFault> {
     Err(SeamFault::new("health"))
+}
+
+struct RecordingProcess {
+    calls: RefCell<Vec<PathBuf>>,
+}
+
+impl LaunchProcess for RecordingProcess {
+    fn start(
+        &self,
+        image: &Path,
+        _args: &[std::ffi::OsString],
+    ) -> SpawnOutcome {
+        self.calls.borrow_mut().push(image.to_path_buf());
+        SpawnOutcome::Exited(0)
+    }
 }
 
 struct TestSeam {
@@ -423,7 +438,7 @@ fn image_publish_is_exclusive_verifies_reuses_and_refuses_mismatch() {
 }
 
 #[test]
-fn selection_prefers_current_falls_back_to_rollback_and_never_picks_unreferenced()
+fn launch_selects_current_then_auto_commits_rollback_and_never_picks_unreferenced()
  {
     let setup = fresh_setup("selection");
     let old = b"old-image-bytes";
@@ -435,21 +450,59 @@ fn selection_prefers_current_falls_back_to_rollback_and_never_picks_unreferenced
     let success = activate(&activate_request(&setup, &stage), &setup.seam)
         .expect("activated");
     assert_eq!(success.candidate_digest(), sha256_hex(candidate));
-    let old_path = image_path(&setup.state, &setup.key, &sha256_hex(old));
+    let old_digest = sha256_hex(old);
+    let old_path = image_path(&setup.state, &setup.key, &old_digest);
     let candidate_path =
         image_path(&setup.state, &setup.key, &sha256_hex(candidate));
     let before = std::fs::read(journal_path(&setup.state, &setup.key))
         .expect("journal");
-    let selected = launch::select_image(&setup.state, &setup.key, &setup.seam)
-        .expect("current selected");
-    assert_eq!(selected.path(), candidate_path.as_path());
-    assert_eq!(selected.digest(), sha256_hex(candidate));
+    let process = RecordingProcess { calls: RefCell::new(Vec::new()) };
+    let mut stderr = Vec::new();
+    let outcome = launch::run_launch(
+        &setup.state,
+        &setup.key,
+        &[],
+        &setup.seam,
+        &process,
+        &mut stderr,
+    );
+    assert_eq!(outcome, LaunchOutcome::Exited { code: 0, rolled_back: false });
+    assert!(stderr.is_empty(), "{stderr:?}");
+    assert_eq!(*process.calls.borrow(), vec![candidate_path.clone()]);
+    assert_eq!(
+        std::fs::read(journal_path(&setup.state, &setup.key))
+            .expect("journal"),
+        before
+    );
     std::fs::write(&candidate_path, vec![b'X'; candidate.len()])
         .expect("corrupt");
-    let selected = launch::select_image(&setup.state, &setup.key, &setup.seam)
-        .expect("rollback selected");
-    assert_eq!(selected.path(), old_path.as_path());
-    assert_eq!(selected.digest(), sha256_hex(old));
+    setup.seam.script_health(vec![health_ok(VERSION)]);
+    let outcome = launch::run_launch(
+        &setup.state,
+        &setup.key,
+        &[],
+        &setup.seam,
+        &process,
+        &mut stderr,
+    );
+    assert_eq!(outcome, LaunchOutcome::Exited { code: 0, rolled_back: true });
+    let notice = String::from_utf8(stderr).expect("utf8");
+    assert!(
+        notice.contains(&format!(
+            "automatic rollback: restored version {VERSION} (sha256 {old_digest})"
+        )),
+        "{notice}"
+    );
+    assert_eq!(
+        *process.calls.borrow(),
+        vec![candidate_path, old_path.clone()]
+    );
+    let journal = decode_journal(&setup);
+    assert_eq!(journal.generation, 3);
+    assert_eq!(journal.current.digest, old_digest);
+    assert!(journal.rollback.is_none());
+    let after_rollback = std::fs::read(journal_path(&setup.state, &setup.key))
+        .expect("journal");
     std::fs::write(&old_path, b"corrupt").expect("corrupt old");
     let unreferenced = b"unreferenced-image";
     std::fs::write(
@@ -457,13 +510,28 @@ fn selection_prefers_current_falls_back_to_rollback_and_never_picks_unreferenced
         unreferenced,
     )
     .expect("unreferenced image");
-    let refusal = launch::select_image(&setup.state, &setup.key, &setup.seam)
-        .expect_err("both invalid");
-    assert_eq!(refusal.code(), SELF_LAUNCH_IMAGE_INVALID);
+    let mut stderr = Vec::new();
+    let outcome = launch::run_launch(
+        &setup.state,
+        &setup.key,
+        &[],
+        &setup.seam,
+        &process,
+        &mut stderr,
+    );
+    match outcome {
+        LaunchOutcome::Refused { refusal, rolled_back } => {
+            assert_eq!(refusal.code(), SELF_LAUNCH_ROLLBACK_MISSING);
+            assert!(!rolled_back);
+        }
+        other => panic!("expected refusal, got {other:?}"),
+    }
+    assert!(stderr.is_empty(), "{stderr:?}");
+    assert_eq!(process.calls.borrow().len(), 2, "nothing new spawned");
     assert_eq!(
         std::fs::read(journal_path(&setup.state, &setup.key))
             .expect("journal"),
-        before
+        after_rollback
     );
     let _ = std::fs::remove_dir_all(&setup.root);
 }

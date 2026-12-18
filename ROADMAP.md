@@ -1675,11 +1675,17 @@ bb0e9c62…`. A flipped input byte refuses with `BUILD_INPUT_DRIFT` and leaves
    profile feature (ADR 0045).
 
 6. **Installation recovery and final verification** (Phase 8). Once module
-   recovery works, trial a shell or Host update on copied state. Activate
-   it after a startup health check. Verify a failed or interrupted launch
-   restores the previously healthy installation and preserves the
-   conversation. Run the integrated acceptance checks before retiring
-   superseded paths.
+   recovery works, trial a shell or Host update on copied state. Activation
+   health-checks the candidate before any journal commit; there is no
+   startup-readiness handshake and no launch-time health probe. A
+   launcher-owned installation rolls back automatically only when the
+   journal's current image fails launcher validation or the OS cannot
+   spawn/exec the validated image
+   ([ADR 0046](docs/adr/0046-automatic-launcher-rollback.md)), committing one
+   journal compare-and-swap and consuming the rollback slot; a non-zero child
+   exit never rolls back, and an interrupted launch leaves either the complete
+   old or the complete new journal. Run the integrated acceptance checks
+   before retiring superseded paths.
 
    **Installation update proof (2026-11-30).** `npm run
 proof:installation-update` stages a copied installation - the binary, a
@@ -1761,6 +1767,30 @@ proof:installation-update` stages a copied installation - the binary, a
    lock would need a new dependency or unsafe at MSRV 1.85); that residual is
    disclosed rather than claimed. **Decided 2026-12-16: the owner accepted this
    documented residual; no OS lock is added.**
+
+   **Automatic launcher rollback (2026-12-17, ADR 0046).** The owner accepted
+   a narrow automatic rollback for launcher-owned installations, replacing the
+   earlier 2026-12-16 "never auto-rollback" acceptance. It triggers only when
+   the current image cannot be launched at all: launcher validation fails
+   (missing, non-regular/link, wrong length, wrong SHA-256; one transient
+   read/open retry, never on a digest/byte mismatch), or the OS cannot
+   spawn/exec the validated current image after one immediate transient retry.
+   On trigger the launcher re-reads the journal and proceeds only while the
+   failed image is still the recorded current at the observed generation and
+   slot identity (never undoing a newer concurrent activation or rollback),
+   validates and health-checks the recorded rollback image at its
+   content-addressed path with the existing isolated workspace/home and
+   version check, commits exactly one journal compare-and-swap (generation + 1,
+   current = rollback, rollback = null), writes a path-free notice to stderr
+   (never stdout), and spawns the restored image with the original arguments,
+   environment, stdio, and cwd. A non-zero child exit never rolls back, there
+   is no launch-time health probe or startup-readiness handshake, failures are
+   typed path-free refusals with fixed details, a CAS conflict is not retried
+   against a changed journal, a write failure spawns nothing, and the consumed
+   rollback slot prevents a loop. Explicit `self rollback` shares the one
+   rollback operation with unchanged behavior and output; legacy rename-aside
+   entries stay explicit-only until migrated with `self install`; journal
+   schema stays 1 and the no-OS-lock cross-process CAS residual stands.
 
 **Personal prompt acceptance (Windows, 2026-11-25).** `prompt.md` beside the
 trusted user configuration (default `~/.siralos/prompt.md`) is read once at
