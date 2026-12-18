@@ -17,6 +17,7 @@ pub mod launch;
 pub mod ledger;
 pub mod pending;
 pub mod plan;
+pub mod preview;
 pub mod probe;
 pub mod recipe;
 pub mod stage;

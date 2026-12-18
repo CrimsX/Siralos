@@ -35,15 +35,21 @@
 //! installs nothing, and runs nothing, and every printed line is path-free.
 
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use siralos_adapters::recovery::keep::{KeptArtifact, keep};
 use siralos_adapters::recovery::ledger::StageLedger;
+pub use siralos_adapters::recovery::preview::{
+    PREVIEW_NOTE, render_preview_report,
+};
 use siralos_adapters::recovery::probe::{
     KeepEligibility, RecoveryPreview, preview_keep,
 };
 use siralos_adapters::recovery::recipe::{BuiltRecipe, build_staged};
 use siralos_adapters::recovery::stage::{StageRequest, StagedRecovery, stage};
+pub use siralos_adapters::recovery::stage::{
+    find_repository_root, resolve_stage_argument,
+};
 use siralos_adapters::recovery::verify::{
     VerifiedKnownGood, VerifyRequest, verify,
 };
@@ -161,46 +167,6 @@ pub fn run(
     let text = if json { report.json() } else { report.markdown() };
     out.write_all(text.as_bytes()).map_err(|_| ReportFailure::output())?;
     Ok(ReportOutcome::Printed)
-}
-
-/// Find the nearest ancestor that holds a `.git` entry.
-///
-/// The repository root is only a containment guard input: the stage command
-/// refuses to write anywhere under it. A workspace outside any repository has
-/// no repository guard.
-#[must_use]
-pub fn find_repository_root(workspace: &Path) -> Option<PathBuf> {
-    workspace
-        .ancestors()
-        .find(|directory| directory.join(".git").exists())
-        .map(Path::to_path_buf)
-}
-
-/// Resolve a `--stage` argument against one workspace and normalize it
-/// lexically.
-///
-/// An absolute path is normalized; a relative path is resolved against the
-/// workspace root. The result is still subject to every stage guard, so a
-/// resolved path inside the workspace is refused exactly like an absolute
-/// one.
-#[must_use]
-pub fn resolve_stage_argument(workspace: &Path, stage: &Path) -> PathBuf {
-    let base = if stage.is_absolute() {
-        stage.to_path_buf()
-    } else {
-        workspace.join(stage)
-    };
-    let mut resolved = PathBuf::new();
-    for component in base.components() {
-        match component {
-            std::path::Component::CurDir => {}
-            std::path::Component::ParentDir => {
-                resolved.pop();
-            }
-            other => resolved.push(other.as_os_str()),
-        }
-    }
-    resolved
 }
 
 /// Run one `recovery stage` invocation and print its path-free report.
@@ -604,66 +570,6 @@ pub fn run_keep(
     out.write_all(render_keep_report(&summary).as_bytes())
         .map_err(|_| KeepFailure::SummaryUnwritten(artifact.clone()))?;
     Ok(artifact)
-}
-
-/// The fixed, path-free note every recovery preview carries.
-pub const PREVIEW_NOTE: &str = "note: preview writes nothing, installs nothing, and runs nothing; installing stays `siralos recovery keep`";
-
-/// Render the human preview report.
-///
-/// Every line is a fixed label, a validated identifier or digest, an attempt
-/// number, or the guarded report body; no line carries a filesystem path. The
-/// latest attempt is reported separately from the report body, which is
-/// labeled with the attempt it describes.
-#[must_use]
-pub fn render_preview_report(preview: &RecoveryPreview) -> String {
-    let mut text = String::new();
-    text.push_str(PREVIEW_NOTE);
-    text.push('\n');
-    match preview.attempts() {
-        Some(attempts) => text.push_str(&format!("attempts: {attempts}\n")),
-        None => text.push_str("attempts: unavailable\n"),
-    }
-    match preview.latest_attempt() {
-        Some(attempt) => text.push_str(&format!(
-            "latest attempt: {} {}\n",
-            attempt.attempt(),
-            attempt.result()
-        )),
-        None => text.push_str("latest attempt: absent\n"),
-    }
-    text.push_str(&format!(
-        "candidate-side staged manifest digest: {}\n",
-        preview.candidate_manifest_digest().unwrap_or("unavailable")
-    ));
-    text.push_str(&format!(
-        "built artifact digest: {}\n",
-        preview.built_artifact_digest().unwrap_or("unavailable")
-    ));
-    match preview.keep_eligibility() {
-        KeepEligibility::Eligible => {
-            text.push_str("keep eligibility: eligible\n");
-        }
-        KeepEligibility::Refused(refusal) => text.push_str(&format!(
-            "keep eligibility: refused {} ({})\n",
-            refusal.code_str(),
-            refusal.detail()
-        )),
-    }
-    match preview.report() {
-        Some(report) => {
-            text.push_str(&format!(
-                "report body (describes attempt {}):\n",
-                report.described_attempt()
-            ));
-            text.push_str(report.markdown());
-            if !report.markdown().ends_with('\n') {
-                text.push('\n');
-            }
-        }
-        None => text.push_str("report body: absent\n"),
-    }
-    text
 }
 
 /// Render the preview as one deterministic JSON record.

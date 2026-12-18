@@ -17,7 +17,11 @@
 //! saved per effective Profile beside the trusted user configuration. The one
 //! explicit local `/ui-preview <id>` command shares the TUI grammar and
 //! dispatches the worker's existing preview report; it never becomes a prompt.
-//! Generated views, installation, and recovery remain later milestones.
+//! The recovery preview window is a local read-only view: the user types one
+//! stage directory, the worker runs the same read-only Keep probe the CLI
+//! preview uses, and this window renders the facts from the dedicated
+//! [`WorkerEvent::RecoveryPreview`] event. It writes nothing, installs nothing,
+//! and spawns nothing; installation stays `siralos recovery keep`.
 
 #[cfg(test)]
 mod failure_tests;
@@ -31,6 +35,8 @@ use std::time::Duration;
 pub(crate) use layout::LayoutStore;
 use layout::{FailuresWidth, WINDOW_WIDTH, geometry};
 use native_windows_gui as nwg;
+use siralos_adapters::recovery::preview::render_preview_view;
+use siralos_adapters::recovery::probe::RecoveryPreview;
 use siralos_core::tool::{
     ApprovalVerdict, FailureRecord, MAX_FAILURE_DETAIL_BYTES, ToolLoopEvent,
 };
@@ -53,6 +59,18 @@ const WORKER_UNAVAILABLE: &str =
 /// The local notice for a preview command that did not enter the worker queue.
 const PREVIEW_UNAVAILABLE: &str =
     "Worker is unavailable; the preview was not applied.";
+/// The initial hint in the read-only recovery preview window.
+const RECOVERY_PREVIEW_HINT: &str = "Enter a stage directory and choose Preview to show a read-only recovery preview.";
+/// Notice for a preview request with an empty stage field.
+const RECOVERY_PREVIEW_EMPTY: &str = "Enter a stage directory to preview.";
+/// Notice after a preview request enters the worker queue.
+const RECOVERY_PREVIEW_REQUESTED: &str = "Read-only preview requested.";
+/// Notice for a stage path over the shared worker command bound.
+const RECOVERY_PREVIEW_TOO_LONG: &str =
+    "Stage path is too long. Shorten it and try again.";
+/// Notice when the worker command could not be queued.
+const RECOVERY_PREVIEW_UNAVAILABLE: &str =
+    "Worker is unavailable; the preview was not requested.";
 /// The one approval the desktop can grant: the Host's prepared outside read.
 const OUTSIDE_READ_TOOL: &str = "outside.read";
 
@@ -82,6 +100,7 @@ pub(crate) enum DesktopAction {
 pub(crate) struct DesktopView {
     chat: String,
     failures: Vec<FailureRecord>,
+    recovery_preview: Option<RecoveryPreview>,
     status: String,
     revision: u64,
     sanitizer: TerminalSanitizer,
@@ -136,6 +155,22 @@ impl DesktopView {
             text.push('\n');
         }
         text
+    }
+
+    /// The latest read-only recovery preview delivered by the worker.
+    pub(crate) fn recovery_preview(&self) -> Option<&RecoveryPreview> {
+        self.recovery_preview.as_ref()
+    }
+
+    /// The dedicated read-only recovery preview view contents.
+    ///
+    /// The facts and the fresh ledger-rendered report body come from the
+    /// shared adapter renderer; this view renders no report file itself.
+    pub(crate) fn recovery_preview_text(&self) -> String {
+        match self.recovery_preview() {
+            Some(preview) => render_preview_view(preview),
+            None => RECOVERY_PREVIEW_HINT.to_owned(),
+        }
     }
 
     /// The current Host status line.
@@ -282,6 +317,13 @@ impl DesktopView {
                 // authority for sequence, order, bounds, and eviction, so this
                 // view holds exactly the records the application holds.
                 self.failures = records.into_vec();
+                self.bump();
+                None
+            }
+            WorkerEvent::RecoveryPreview(preview) => {
+                // Replace the dedicated view state only; never append to the
+                // conversation or claim a turn.
+                self.recovery_preview = Some(*preview);
                 self.bump();
                 None
             }
@@ -468,6 +510,14 @@ struct DesktopApp {
     chat: nwg::TextBox,
     failures: nwg::TextBox,
     failures_toggle: nwg::Button,
+    preview_open: nwg::Button,
+    preview_window: nwg::Window,
+    _preview_stage_label: nwg::Label,
+    preview_stage: nwg::TextInput,
+    preview_request: nwg::Button,
+    _preview_note_label: nwg::Label,
+    preview_output: nwg::TextBox,
+    preview_status: nwg::Label,
     input: nwg::TextInput,
     send: nwg::Button,
     cancel: nwg::Button,
@@ -487,6 +537,7 @@ struct DesktopApp {
     pending_approval: Cell<Option<u64>>,
     handler: RefCell<Option<nwg::EventHandler>>,
     popup_handler: RefCell<Option<nwg::EventHandler>>,
+    preview_handler: RefCell<Option<nwg::EventHandler>>,
 }
 
 impl DesktopApp {
@@ -547,6 +598,15 @@ impl DesktopApp {
             .size((80, 24))
             .enabled(false)
             .build(&mut failures_toggle)
+            .map_err(|error| error.to_string())?;
+
+        let mut preview_open = nwg::Button::default();
+        nwg::Button::builder()
+            .parent(&window)
+            .text("Recovery Preview...")
+            .position((12, 574))
+            .size((170, 28))
+            .build(&mut preview_open)
             .map_err(|error| error.to_string())?;
 
         let mut status = nwg::Label::default();
@@ -631,6 +691,71 @@ impl DesktopApp {
             .build(&mut approval_popup_cancel)
             .map_err(|error| error.to_string())?;
 
+        let mut preview_window = nwg::Window::default();
+        nwg::Window::builder()
+            .parent(Some(&window))
+            .flags(nwg::WindowFlags::WINDOW)
+            .title("Recovery Preview (read-only)")
+            .size((780, 640))
+            .position((120, 80))
+            .build(&mut preview_window)
+            .map_err(|error| error.to_string())?;
+        preview_window.set_visible(false);
+
+        let mut preview_stage_label = nwg::Label::default();
+        nwg::Label::builder()
+            .parent(&preview_window)
+            .text("Stage directory")
+            .position((12, 12))
+            .size((200, 20))
+            .build(&mut preview_stage_label)
+            .map_err(|error| error.to_string())?;
+
+        let mut preview_stage = nwg::TextInput::default();
+        nwg::TextInput::builder()
+            .parent(&preview_window)
+            .position((12, 36))
+            .size((610, 28))
+            .limit(MAX_COMMAND_STRING_BYTES + 1)
+            .build(&mut preview_stage)
+            .map_err(|error| error.to_string())?;
+
+        let mut preview_request = nwg::Button::default();
+        nwg::Button::builder()
+            .parent(&preview_window)
+            .text("Preview")
+            .position((634, 36))
+            .size((114, 28))
+            .build(&mut preview_request)
+            .map_err(|error| error.to_string())?;
+
+        let mut preview_note_label = nwg::Label::default();
+        nwg::Label::builder()
+            .parent(&preview_window)
+            .text("Read-only preview: writes nothing, installs nothing, runs nothing. Keep stays CLI-only.")
+            .position((12, 74))
+            .size((736, 20))
+            .build(&mut preview_note_label)
+            .map_err(|error| error.to_string())?;
+
+        let mut preview_output = nwg::TextBox::default();
+        nwg::TextBox::builder()
+            .parent(&preview_window)
+            .position((12, 100))
+            .size((736, 440))
+            .readonly(true)
+            .build(&mut preview_output)
+            .map_err(|error| error.to_string())?;
+
+        let mut preview_status = nwg::Label::default();
+        nwg::Label::builder()
+            .parent(&preview_window)
+            .text(RECOVERY_PREVIEW_HINT)
+            .position((12, 552))
+            .size((736, 20))
+            .build(&mut preview_status)
+            .map_err(|error| error.to_string())?;
+
         let mut timer = nwg::AnimationTimer::default();
         nwg::AnimationTimer::builder()
             .parent(&window)
@@ -645,6 +770,14 @@ impl DesktopApp {
             chat,
             failures,
             failures_toggle,
+            preview_open,
+            preview_window,
+            _preview_stage_label: preview_stage_label,
+            preview_stage,
+            preview_request,
+            _preview_note_label: preview_note_label,
+            preview_output,
+            preview_status,
             input,
             send,
             cancel,
@@ -664,6 +797,7 @@ impl DesktopApp {
             pending_approval: Cell::new(None),
             handler: RefCell::new(None),
             popup_handler: RefCell::new(None),
+            preview_handler: RefCell::new(None),
         })
     }
 
@@ -689,6 +823,11 @@ impl DesktopApp {
                         if handle == app.failures_toggle.handle =>
                     {
                         app.toggle_failures_width();
+                    }
+                    nwg::Event::OnButtonClick
+                        if handle == app.preview_open.handle =>
+                    {
+                        app.open_recovery_preview();
                     }
                     nwg::Event::OnWindowClose
                         if handle == app.window.handle =>
@@ -729,6 +868,30 @@ impl DesktopApp {
             },
         );
         *self.popup_handler.borrow_mut() = Some(popup_handler);
+
+        let preview_weak: Weak<Self> = Rc::downgrade(self);
+        let preview_handler = nwg::full_bind_event_handler(
+            &self.preview_window.handle,
+            move |event, _, handle| {
+                let Some(app) = preview_weak.upgrade() else {
+                    return;
+                };
+                match event {
+                    nwg::Event::OnButtonClick
+                        if handle == app.preview_request.handle =>
+                    {
+                        app.request_recovery_preview();
+                    }
+                    nwg::Event::OnWindowClose
+                        if handle == app.preview_window.handle =>
+                    {
+                        app.preview_window.set_visible(false);
+                    }
+                    _ => {}
+                }
+            },
+        );
+        *self.preview_handler.borrow_mut() = Some(preview_handler);
     }
 
     fn pump_worker(&self) {
@@ -882,6 +1045,7 @@ impl DesktopApp {
         let view = self.view.borrow();
         self.chat.set_text_unix2dos(view.chat());
         self.failures.set_text_unix2dos(&view.failures());
+        self.preview_output.set_text_unix2dos(&view.recovery_preview_text());
         self.status.set_text(view.status());
         self.chat.scroll_lastline();
         self.failures.scroll_lastline();
@@ -932,10 +1096,46 @@ impl DesktopApp {
         self.view.borrow_mut().note_cancel_requested();
         self.sync_view();
     }
+
+    /// Open the read-only recovery preview window and focus its stage field.
+    fn open_recovery_preview(&self) {
+        self.preview_window.set_visible(true);
+        self.preview_window.set_focus();
+        self.preview_stage.set_focus();
+    }
+
+    /// Ask the worker for one read-only preview of the typed stage path.
+    ///
+    /// The window only sends the local stage directory; the worker resolves
+    /// it and runs the shared read-only Keep probe. No install action exists.
+    fn request_recovery_preview(&self) {
+        let raw = self.preview_stage.text();
+        let stage = raw.trim();
+        if stage.is_empty() {
+            self.preview_status.set_text(RECOVERY_PREVIEW_EMPTY);
+            return;
+        }
+        if stage.len() > MAX_COMMAND_STRING_BYTES {
+            self.preview_status.set_text(RECOVERY_PREVIEW_TOO_LONG);
+            return;
+        }
+        let sent = self
+            .worker
+            .borrow()
+            .send(WorkerCommand::RecoveryPreview(stage.to_owned()));
+        self.preview_status.set_text(if sent {
+            RECOVERY_PREVIEW_REQUESTED
+        } else {
+            RECOVERY_PREVIEW_UNAVAILABLE
+        });
+    }
 }
 
 impl Drop for DesktopApp {
     fn drop(&mut self) {
+        if let Some(handler) = self.preview_handler.borrow_mut().take() {
+            nwg::unbind_event_handler(&handler);
+        }
         if let Some(handler) = self.popup_handler.borrow_mut().take() {
             nwg::unbind_event_handler(&handler);
         }
@@ -994,13 +1194,21 @@ mod tests {
     use super::layout::FailuresWidth;
     use super::{
         DesktopAction, DesktopView, MAX_CHAT_BYTES, PROMPT_TOO_LONG,
-        WORKER_UNAVAILABLE, prompt_delivery_notice,
+        RECOVERY_PREVIEW_HINT, WORKER_UNAVAILABLE, prompt_delivery_notice,
     };
     use crate::session_worker::{PromptDelivery, SessionStatus, WorkerEvent};
+    use siralos_adapters::recovery::ledger::StageLedger;
+    use siralos_adapters::recovery::probe::preview_keep;
+    use siralos_core::recovery::ledger::{
+        AttemptEvidence, DeclaredInput, StepObservation,
+    };
+    use siralos_core::recovery::{RecoveryCode, RecoveryStep};
     use siralos_core::tool::{
         FAILURE_TRUNCATION_MARKER, FailureLedger, MAX_FAILURE_DETAIL_BYTES,
         ToolLoopEvent,
     };
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicU64, Ordering};
 
     fn ready() -> WorkerEvent {
         WorkerEvent::Ready(Box::new(SessionStatus {
@@ -1289,5 +1497,85 @@ mod tests {
             "chat length {}",
             view.chat().len()
         );
+    }
+
+    fn preview_scratch(label: &str) -> PathBuf {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "siralos-desktop-preview-{label}-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_dir_all(&path);
+        std::fs::create_dir_all(&path).expect("preview scratch");
+        path
+    }
+
+    fn digest(character: char) -> String {
+        character.to_string().repeat(64)
+    }
+
+    #[test]
+    fn a_recovery_preview_event_fills_only_the_dedicated_view() {
+        let stage = preview_scratch("view");
+        let evidence = AttemptEvidence::new(
+            &digest('a'),
+            vec![
+                DeclaredInput::new("src/lib.rs", &digest('b')).expect("input"),
+            ],
+            "cargo-vendored/1",
+            &digest('c'),
+            &digest('d'),
+        )
+        .expect("evidence");
+        StageLedger::at(&stage)
+            .append(
+                evidence,
+                vec![
+                    StepObservation::passed(RecoveryStep::Verify),
+                    StepObservation::failed(
+                        RecoveryStep::Build,
+                        RecoveryCode::BuildExitNonzero,
+                    ),
+                ],
+            )
+            .expect("failed attempt");
+        let preview = preview_keep(&stage, &stage, None);
+
+        let mut view = DesktopView::new();
+        assert_eq!(view.recovery_preview_text(), RECOVERY_PREVIEW_HINT);
+        view.note_prompt("preview this stage");
+        let chat_before = view.chat().to_owned();
+        let revision_before = view.revision();
+        let action = view
+            .apply(WorkerEvent::RecoveryPreview(Box::new(preview.clone())));
+        assert_eq!(action, None);
+        assert_eq!(view.chat(), chat_before, "the preview is not transcript");
+        assert!(view.busy(), "the unrelated turn state is untouched");
+        assert!(view.revision() > revision_before);
+        assert_eq!(view.recovery_preview(), Some(&preview));
+        let text = view.recovery_preview_text();
+        for needle in [
+            "note: preview writes nothing",
+            "attempts: 1",
+            "latest attempt: 1 failed",
+            "candidate-side staged manifest digest: unavailable",
+            "built artifact digest: unavailable",
+            "keep eligibility: refused RECOVERY_KEEP_INCOMPLETE",
+            "generated reports: report.md absent, report.json absent",
+            "report body (describes attempt 1):",
+            "## Steps (attempt 1)",
+        ] {
+            assert!(text.contains(needle), "missing {needle:?} in {text}");
+        }
+        assert!(!text.contains(&stage.to_string_lossy().into_owned()));
+        assert!(!text.contains('\\'));
+
+        // A generic report is a different event and never fills this view.
+        let mut other = DesktopView::new();
+        other.apply(WorkerEvent::Report("report text".to_owned()));
+        assert!(other.recovery_preview().is_none());
+        assert_eq!(other.recovery_preview_text(), RECOVERY_PREVIEW_HINT);
+        let _ = std::fs::remove_dir_all(stage);
     }
 }

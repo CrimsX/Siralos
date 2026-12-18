@@ -647,6 +647,18 @@ impl crate::session_worker::WorkerSession for SessionComposition<'_> {
         render_ui_preview_text(&inputs, id)
     }
 
+    fn recovery_preview(
+        &self,
+        stage: &str,
+    ) -> siralos_adapters::recovery::probe::RecoveryPreview {
+        // The desktop's typed stage field and the CLI pass through the same
+        // lexical resolution, repository guard, and read-only Keep probe.
+        siralos_adapters::recovery::probe::preview_stage_argument(
+            &self.workspace_root,
+            stage,
+        )
+    }
+
     fn panels_report(&self) -> crate::tui::UiPanels {
         use siralos_core::ui::{UiRegistry, project_components};
         // User specs plus module-declared specs gated by

@@ -40,7 +40,14 @@ is implemented and gated today, and the number does not change any of it.
   manifest digest and the built artifact digest labeled, the generated report
   body labeled with the attempt it describes, and Keep eligibility from the same
   read-only checks `keep` uses (a stage Keep would refuse is still a successful
-  preview naming the refusal code). The Windows desktop view is still open.
+  preview naming the refusal code).
+
+- **Recovery preview desktop view** (2026-12-17). The Windows desktop app (Read
+  scope) has a "Recovery Preview..." button that opens a read-only preview with
+  a typed stage path: attempts, latest result, both labeled digests, the labeled
+  ledger report, generated report-file presence and Keep eligibility from the
+  shared probe. No install action and no writes; it uses its own worker event,
+  not the generic report flow.
 
 - **Hardlink edit behaviour documented** (2026-12-15). Replacing a file with more
   than one hard link is allowed; the other names keep the old contents. The

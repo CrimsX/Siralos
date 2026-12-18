@@ -14,6 +14,7 @@
 
 use crate::interactive::ApprovalExchange;
 use crate::sanitize::{TerminalSanitizer, sanitize_for_display};
+use siralos_adapters::recovery::probe::RecoveryPreview;
 use siralos_core::tool::{FailureRecord, ToolLoopEvent};
 
 /// Bounded cooperative drain budget used before a stopping worker flushes.
@@ -96,6 +97,11 @@ pub enum WorkerCommand {
     Rebuild,
     /// Render one UI component preview with live feed content.
     UiPreview(String),
+    /// Display-only: read-only preview of one staged recovery attempt. The
+    /// payload is the local stage directory the user typed; the worker
+    /// resolves it against its workspace and runs the shared Keep probe.
+    /// Nothing is written, installed, built, or spawned.
+    RecoveryPreview(String),
     /// Resolve and project the current UI panel snapshot.
     PanelsReport,
     /// Report why this session cannot be replaced by a scoped
@@ -130,6 +136,10 @@ pub enum WorkerEvent {
     /// without re-resolving feeds. Boxed: the snapshot dwarfs the
     /// other event payloads.
     Panels(Box<crate::tui::UiPanels>),
+    /// A read-only recovery preview answering `RecoveryPreview`. Dedicated
+    /// frontend state for the desktop preview view; never a transcript report
+    /// and never reconstructed from a saved report file.
+    RecoveryPreview(Box<RecoveryPreview>),
     /// A command failed. The text is for a frontend to render truthfully;
     /// failing a command must never look like success.
     Failed(String),
@@ -450,6 +460,9 @@ pub trait WorkerSession {
     }
     /// Render one UI component preview with live feed content.
     fn ui_preview(&self, id: &str) -> String;
+    /// Read-only preview of one recovery stage, resolved against this
+    /// session's workspace. It never writes, installs, builds, or spawns.
+    fn recovery_preview(&self, stage: &str) -> RecoveryPreview;
     /// Resolve and project the current UI panel snapshot.
     fn panels_report(&self) -> crate::tui::UiPanels;
     /// Apply a model switch the UI has already persisted (decision 167 D3).
@@ -938,6 +951,11 @@ fn run_worker_loop_with_stop<S: WorkerSession>(
                 let report = session.ui_preview(&id);
                 let _ = events.send(WorkerEvent::Report(report));
             }
+            WorkerCommand::RecoveryPreview(stage) => {
+                let preview = session.recovery_preview(&stage);
+                let _ = events
+                    .send(WorkerEvent::RecoveryPreview(Box::new(preview)));
+            }
             WorkerCommand::PanelsReport => {
                 let panels = session.panels_report();
                 let _ = events.send(WorkerEvent::Panels(Box::new(panels)));
@@ -1076,7 +1094,8 @@ impl WorkerHandle {
         let string_len = match &command {
             WorkerCommand::Prompt(value)
             | WorkerCommand::SetModel(value)
-            | WorkerCommand::UiPreview(value) => Some(value.len()),
+            | WorkerCommand::UiPreview(value)
+            | WorkerCommand::RecoveryPreview(value) => Some(value.len()),
             WorkerCommand::Skill { name, task } => {
                 Some(name.len().saturating_add(task.len()))
             }
@@ -1692,6 +1711,9 @@ pub fn apply_worker_event<W: std::io::Write>(
         // The failure snapshot is frontend STATE as well: the desktop pane
         // mirrors it, and the shared bridge owns only a transcript writer.
         WorkerEvent::Failures(_) => {}
+        // The read-only recovery preview is dedicated frontend state for the
+        // desktop view, never transcript.
+        WorkerEvent::RecoveryPreview(_) => {}
         WorkerEvent::Session(event) => match event {
             ToolLoopEvent::TextDelta { text } => {
                 writer.write_all(sanitizer.push(&text).as_bytes())?;
@@ -2196,6 +2218,34 @@ mod loop_tests {
     }
 
     #[test]
+    fn the_shared_bridge_never_writes_a_recovery_preview() {
+        use super::{WorkerEvent, apply_worker_event};
+        use crate::sanitize::TerminalSanitizer;
+        let preview = siralos_adapters::recovery::probe::preview_keep(
+            std::path::Path::new(""),
+            std::path::Path::new(""),
+            None,
+        );
+        let mut sanitizer = TerminalSanitizer::new();
+        let mut out: Vec<u8> = Vec::new();
+        let mut pane = None;
+        let mut reasoning = |_text: &str| {};
+        apply_worker_event(
+            WorkerEvent::RecoveryPreview(Box::new(preview)),
+            &mut sanitizer,
+            &mut out,
+            &mut reasoning,
+            &mut pane,
+        )
+        .expect("write");
+        assert_eq!(
+            String::from_utf8(out).expect("utf8"),
+            "",
+            "the recovery preview is dedicated frontend state, not transcript"
+        );
+    }
+
+    #[test]
     fn a_stop_offers_a_failure_ledger_it_never_published() {
         // The quiesce drain at shutdown can record failures after the last
         // event-loop snapshot. The stop must still hand the frontend the
@@ -2396,6 +2446,8 @@ mod loop_tests {
         /// Why a scoped replacement is refused, when the scripted session
         /// models an approved replay profile.
         scoped_refusal: Option<String>,
+        /// The stage arguments the preview command reached the session with.
+        preview_requests: std::cell::RefCell<Vec<String>>,
         polls: usize,
     }
 
@@ -2462,6 +2514,17 @@ mod loop_tests {
         }
         fn ui_preview(&self, id: &str) -> String {
             format!("preview of {id}\n")
+        }
+        fn recovery_preview(
+            &self,
+            stage: &str,
+        ) -> siralos_adapters::recovery::probe::RecoveryPreview {
+            self.preview_requests.borrow_mut().push(stage.to_owned());
+            siralos_adapters::recovery::probe::preview_keep(
+                std::path::Path::new(""),
+                std::path::Path::new(""),
+                None,
+            )
         }
         fn panels_report(&self) -> crate::tui::UiPanels {
             crate::tui::UiPanels {
@@ -3302,6 +3365,44 @@ mod loop_tests {
         );
     }
 
+    #[test]
+    fn a_recovery_preview_command_answers_with_the_dedicated_event() {
+        let mut session = FakeSession::default();
+        let events = run(
+            vec![WorkerCommand::RecoveryPreview("stages/s7".to_owned())],
+            &mut session,
+            &CancelFlag::new(),
+        );
+        assert_eq!(
+            session.preview_requests.borrow().as_slice(),
+            ["stages/s7".to_owned()],
+            "the typed stage reaches the session unchanged"
+        );
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event, WorkerEvent::Report(_))),
+            "a preview must not reuse the generic report event: {events:?}"
+        );
+        let previews: Vec<_> = events
+            .iter()
+            .filter_map(|event| match event {
+                WorkerEvent::RecoveryPreview(preview) => Some(preview),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(previews.len(), 1, "{events:?}");
+        let refusal = previews[0]
+            .keep_eligibility()
+            .refusal()
+            .expect("the empty test stage is refused");
+        assert_eq!(refusal.code_str(), "RECOVERY_STAGE_PATH_INVALID");
+        assert!(
+            !events.contains(&WorkerEvent::TurnFinished),
+            "a preview never starts or ends a model turn: {events:?}"
+        );
+    }
+
     /// A session that behaves like a STALLED provider: every event costs
     /// `delay`, and every cancel is timestamped where it lands. The C4 evidence
     /// pack measures the two things a stall decides -- how many frames the
@@ -3359,6 +3460,16 @@ mod loop_tests {
         }
         fn ui_preview(&self, _id: &str) -> String {
             String::new()
+        }
+        fn recovery_preview(
+            &self,
+            _stage: &str,
+        ) -> siralos_adapters::recovery::probe::RecoveryPreview {
+            siralos_adapters::recovery::probe::preview_keep(
+                std::path::Path::new(""),
+                std::path::Path::new(""),
+                None,
+            )
         }
         fn panels_report(&self) -> crate::tui::UiPanels {
             crate::tui::UiPanels {

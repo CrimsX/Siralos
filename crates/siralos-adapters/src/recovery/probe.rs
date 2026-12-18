@@ -43,7 +43,8 @@ use crate::recovery::recipe::{
     MAX_BUILD_ARTIFACT_BYTES, staged_built_component,
 };
 use crate::recovery::stage::{
-    CANDIDATE_SIDE, canonical_directory, is_within, published_side_digest,
+    CANDIDATE_SIDE, canonical_directory, find_repository_root, is_within,
+    published_side_digest, resolve_stage_argument,
 };
 use crate::workspace::fs::{
     BoundedFileRead, is_link_or_reparse, read_complete_file_bounded,
@@ -186,6 +187,51 @@ impl PreparedKeep {
     }
 }
 
+/// Presence of the two generated report files under one stage.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PreviewReportFiles {
+    markdown: bool,
+    json: bool,
+}
+
+impl PreviewReportFiles {
+    /// Whether `report.md` is a regular file directly under the stage root.
+    #[must_use]
+    pub fn markdown_present(self) -> bool {
+        self.markdown
+    }
+
+    /// Whether `report.json` is a regular file directly under the stage root.
+    #[must_use]
+    pub fn json_present(self) -> bool {
+        self.json
+    }
+
+    /// Whether both generated report files are present.
+    #[must_use]
+    pub fn all_present(self) -> bool {
+        self.markdown && self.json
+    }
+}
+
+/// Whether one generated report file is a regular, non-link file.
+fn report_file_present(stage: &Path, file: &str) -> bool {
+    matches!(
+        std::fs::symlink_metadata(stage.join(file)),
+        Ok(metadata)
+            if metadata.is_file() && !metadata.file_type().is_symlink()
+    )
+}
+
+/// Observe the presence of both generated report files without following links
+/// or reading their bytes.
+fn observe_report_files(stage: &Path) -> PreviewReportFiles {
+    PreviewReportFiles {
+        markdown: report_file_present(stage, RECOVERY_REPORT_MARKDOWN_FILE),
+        json: report_file_present(stage, RECOVERY_REPORT_JSON_FILE),
+    }
+}
+
 /// Run every read-only check `keep` requires before it may write a byte.
 ///
 /// The order of checks is the order `keep` reports refusals in. Nothing here
@@ -250,13 +296,8 @@ fn verified_attempt(stage: &Path) -> Result<AttemptPlan, RecoveryRefusal> {
     if !record.is_complete_pass() {
         return Err(incomplete());
     }
-    for file in [RECOVERY_REPORT_MARKDOWN_FILE, RECOVERY_REPORT_JSON_FILE] {
-        match std::fs::symlink_metadata(stage.join(file)) {
-            Ok(metadata)
-                if metadata.is_file()
-                    && !metadata.file_type().is_symlink() => {}
-            _ => return Err(report_missing()),
-        }
+    if !observe_report_files(stage).all_present() {
+        return Err(report_missing());
     }
     let plan = read_plan(&plan_path(stage))?;
     bind_plan(&plan, stage)?;
@@ -655,6 +696,7 @@ pub struct RecoveryPreview {
     attempts: Option<usize>,
     latest_attempt: Option<PreviewAttempt>,
     report: Option<PreviewReport>,
+    report_files: Option<PreviewReportFiles>,
     candidate_manifest_digest: Option<String>,
     built_artifact_digest: Option<String>,
     keep_eligibility: KeepEligibility,
@@ -678,6 +720,14 @@ impl RecoveryPreview {
     #[must_use]
     pub fn report(&self) -> Option<&PreviewReport> {
         self.report.as_ref()
+    }
+
+    /// Which generated report files are present under the stage root when the
+    /// stage directory could itself be resolved; the generated report body is
+    /// rendered from the ledger and never read from these files.
+    #[must_use]
+    pub fn report_files(&self) -> Option<PreviewReportFiles> {
+        self.report_files
     }
 
     /// The candidate-side staged manifest digest, lowercase hexadecimal.
@@ -728,6 +778,7 @@ pub fn preview_keep(
         };
     let ledger =
         canonical_stage.as_deref().map(|root| StageLedger::at(root).read());
+    let report_files = canonical_stage.as_deref().map(observe_report_files);
     let (attempts, latest_attempt, report) = match ledger {
         Some(Ok(ledger)) => {
             let latest = ledger.records().last().expect(
@@ -769,10 +820,26 @@ pub fn preview_keep(
         attempts,
         latest_attempt,
         report,
+        report_files,
         candidate_manifest_digest,
         built_artifact_digest,
         keep_eligibility,
     }
+}
+
+/// Preview one stage given as the user typed it against one workspace.
+///
+/// The stage argument is resolved with the same lexical rules and repository
+/// containment guard the CLI uses, and eligibility still comes from
+/// [`preview_keep`] alone. Nothing here writes, installs, or spawns a process.
+#[must_use]
+pub fn preview_stage_argument(
+    workspace: &Path,
+    stage: &str,
+) -> RecoveryPreview {
+    let stage_root = resolve_stage_argument(workspace, Path::new(stage));
+    let repository = find_repository_root(&stage_root);
+    preview_keep(&stage_root, workspace, repository.as_deref())
 }
 
 #[cfg(test)]

@@ -458,6 +458,44 @@ pub(crate) fn canonical_directory(
         .map_err(|_| stage_path_invalid("the named directory is unreadable"))
 }
 
+/// Find the nearest ancestor that holds a `.git` entry.
+///
+/// The repository root is only a containment guard input: staging refuses a
+/// stage root inside it. A workspace outside any repository has no repository
+/// guard.
+#[must_use]
+pub fn find_repository_root(workspace: &Path) -> Option<PathBuf> {
+    workspace
+        .ancestors()
+        .find(|directory| directory.join(".git").exists())
+        .map(Path::to_path_buf)
+}
+
+/// Resolve a stage argument against one workspace and normalize it lexically.
+///
+/// An absolute path is normalized; a relative path is resolved against the
+/// workspace root. The result is still subject to every stage guard, so a
+/// resolved path inside the workspace is refused exactly like an absolute one.
+#[must_use]
+pub fn resolve_stage_argument(workspace: &Path, stage: &Path) -> PathBuf {
+    let base = if stage.is_absolute() {
+        stage.to_path_buf()
+    } else {
+        workspace.join(stage)
+    };
+    let mut resolved = PathBuf::new();
+    for component in base.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                resolved.pop();
+            }
+            other => resolved.push(other.as_os_str()),
+        }
+    }
+    resolved
+}
+
 /// Whether one canonical path is the root or sits below it.
 pub(crate) fn is_within(path: &Path, root: &Path) -> bool {
     let path_components: Vec<String> = path
@@ -1529,7 +1567,7 @@ fn prepare_stage_path(
 mod tests {
     use super::{
         CANDIDATE_SIDE, KNOWN_GOOD_SIDE, SOURCE_SIDE, STAGE_MANIFEST_FILE,
-        StageRequest, stage,
+        StageRequest, find_repository_root, resolve_stage_argument, stage,
     };
     use crate::lockfile::{load_workspace_lock, render_workspace_lock};
     use crate::module::manifest::load_module_declarations;
@@ -2216,6 +2254,39 @@ path = "plugins/rust-outline"
             .expect("declaration");
         assert!(!declaration.contains("[profile]"), "{declaration}");
         assert_eq!(outcome.candidate().entries().len(), 2);
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn stage_arguments_resolve_lexically_against_the_workspace() {
+        let base = scratch("resolve");
+        let workspace = base.join("ws");
+        fs::create_dir_all(&workspace).expect("workspace");
+        assert_eq!(
+            resolve_stage_argument(&workspace, Path::new("../out")),
+            base.join("out")
+        );
+        assert_eq!(
+            resolve_stage_argument(&workspace, &base.join("a/../b")),
+            base.join("b")
+        );
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn the_repository_root_walks_to_the_nearest_git_entry() {
+        let base = scratch("repo");
+        let repo = base.join("repo");
+        let nested = repo.join("a/b");
+        fs::create_dir_all(&nested).expect("nested");
+        fs::create_dir_all(repo.join(".git")).expect("git marker");
+        assert_eq!(
+            find_repository_root(&nested).as_deref(),
+            Some(repo.as_path())
+        );
+        let outside = base.join("outside");
+        fs::create_dir_all(&outside).expect("outside");
+        assert_eq!(find_repository_root(&outside), None);
         let _ = fs::remove_dir_all(base);
     }
 }

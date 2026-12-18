@@ -1660,8 +1660,18 @@ bb0e9c62…`. A flipped input byte refuses with `BUILD_INPUT_DRIFT` and leaves
    when the bytes cannot be observed, and output is path-free. Tests cover every
    refusal, no-write snapshots of stage and workspace bytes and mtimes, a later
    passing attempt against a first-failure report body, and human/JSON labels.
-   Still open in this item: the Windows desktop view of the preview (preview
-   defaults accepted 2026-12-16). Profile generations are dropped with the
+
+   **Recovery preview desktop view (2026-12-17).** On Windows, the desktop app
+   (Read scope) has a "Recovery Preview..." button that opens the read-only
+   preview: the user types a stage directory and Preview renders the attempt
+   count, latest attempt result, both labeled digests, the ledger-generated
+   report body labeled with its attempt, generated report-file presence and
+   Keep eligibility, using the same shared `preview_keep` probe and rendering
+   as the CLI. The view has no install action and writes nothing. It travels
+   over its own `RecoveryPreview` worker command and event, not the generic
+   report events; there is no TUI slash command and no stage picker. Tests cover
+   the worker round-trip, desktop state, shared stage-path parsing, report-file
+   presence and stale-report rejection. Profile generations are dropped with the
    profile feature (ADR 0045).
 
 6. **Installation recovery and final verification** (Phase 8). Once module

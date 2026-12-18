@@ -165,6 +165,17 @@ impl<P: ModelProvider> WorkerSession for ApplicationSession<'_, P> {
         String::new()
     }
 
+    fn recovery_preview(
+        &self,
+        _stage: &str,
+    ) -> siralos_adapters::recovery::probe::RecoveryPreview {
+        siralos_adapters::recovery::probe::preview_keep(
+            std::path::Path::new(""),
+            std::path::Path::new(""),
+            None,
+        )
+    }
+
     fn panels_report(&self) -> crate::tui::UiPanels {
         crate::tui::UiPanels {
             projection: siralos_core::ui::UiProjection {

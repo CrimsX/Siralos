@@ -14,11 +14,16 @@ use siralos_core::recovery::{
     RecoveryCode, RecoveryRefusal, RecoveryStep, RefusalCode,
 };
 
-use super::{KeepEligibility, preview_keep, probe_keep};
+use super::{
+    KeepEligibility, preview_keep, preview_stage_argument, probe_keep,
+};
 use crate::lockfile::render_workspace_lock;
 use crate::module::RUST_OUTLINE_ABI;
-use crate::recovery::ledger::{RECOVERY_REPORT_JSON_FILE, StageLedger};
+use crate::recovery::ledger::{
+    RECOVERY_REPORT_JSON_FILE, RECOVERY_REPORT_MARKDOWN_FILE, StageLedger,
+};
 use crate::recovery::plan::{inspect_stage, write_plan};
+use crate::recovery::preview::{render_preview_report, render_preview_view};
 use crate::recovery::stage::{StageRequest, stage};
 
 const MODULE_ID: &str = "rust-outline";
@@ -711,4 +716,123 @@ fn a_stage_without_a_ledger_previews_an_absent_report_body_and_typed_refusal()
     assert!(preview.candidate_manifest_digest().is_some());
     assert!(preview.built_artifact_digest().is_some());
     cleanup(&fixture);
+}
+
+#[test]
+fn preview_observes_the_generated_report_file_presence() {
+    let fixture = fixture("presence");
+    passing_attempt(&fixture);
+    let preview = preview_keep(&fixture.stage, &fixture.workspace, None);
+    let files = preview.report_files().expect("resolved stage");
+    assert!(files.markdown_present());
+    assert!(files.json_present());
+    assert!(files.all_present());
+    fs::remove_file(fixture.stage.join(RECOVERY_REPORT_JSON_FILE))
+        .expect("remove json report");
+    let preview = preview_keep(&fixture.stage, &fixture.workspace, None);
+    let files = preview.report_files().expect("resolved stage");
+    assert!(files.markdown_present());
+    assert!(!files.json_present());
+    assert!(!files.all_present());
+    assert_eq!(eligibility_code(&preview), RefusalCode::KeepReportMissing);
+    let view = render_preview_view(&preview);
+    assert!(
+        view.contains(
+            "generated reports: report.md present, report.json absent"
+        ),
+        "{view}"
+    );
+    assert!(view.contains("report body (describes attempt 1):"), "{view}");
+    cleanup(&fixture);
+}
+
+#[test]
+fn preview_body_is_rendered_from_the_ledger_not_a_stale_report_file() {
+    let fixture = fixture("stale-report");
+    passing_attempt(&fixture);
+    fs::write(
+        fixture.stage.join(RECOVERY_REPORT_MARKDOWN_FILE),
+        b"STALE REPORT FILE\n",
+    )
+    .expect("stale report file");
+    let preview = preview_keep(&fixture.stage, &fixture.workspace, None);
+    assert_eq!(preview.keep_eligibility(), KeepEligibility::Eligible);
+    let report = preview.report().expect("report body from the ledger");
+    assert!(!report.markdown().contains("STALE REPORT FILE"));
+    assert!(report.markdown().contains("## Steps (attempt 1)"));
+    let view = render_preview_view(&preview);
+    assert!(!view.contains("STALE REPORT FILE"), "{view}");
+    assert!(view.contains("report body (describes attempt 1):"), "{view}");
+    assert!(
+        view.contains(
+            "generated reports: report.md present, report.json present"
+        ),
+        "{view}"
+    );
+    cleanup(&fixture);
+}
+
+#[test]
+fn the_shared_preview_renderings_agree_and_the_cli_form_stays_unchanged() {
+    let fixture = fixture("render");
+    passing_attempt(&fixture);
+    let facts = inspect_stage(&fixture.stage, None).expect("inspected");
+    let preview = preview_keep(&fixture.stage, &fixture.workspace, None);
+    let report = render_preview_report(&preview);
+    let view = render_preview_view(&preview);
+    for text in [&report, &view] {
+        for needle in [
+            "note: preview writes nothing, installs nothing, and runs nothing; installing stays `siralos recovery keep`",
+            "attempts: 1",
+            "latest attempt: 1 passed",
+            &format!(
+                "candidate-side staged manifest digest: {}",
+                facts.evidence().stage_manifest_digest()
+            ),
+            &format!("built artifact digest: {}", fixture.artifact_digest),
+            "keep eligibility: eligible",
+            "report body (describes attempt 1):",
+            "## Steps (attempt 1)",
+        ] {
+            assert!(text.contains(needle), "missing {needle:?} in {text}");
+        }
+        assert!(!text.contains(&fixture.stage.to_string_lossy().into_owned()));
+        assert!(!text.contains('\\'));
+    }
+    assert!(
+        !report.contains("generated reports:"),
+        "the shipped CLI human output is unchanged"
+    );
+    assert!(view.contains(
+        "generated reports: report.md present, report.json present"
+    ));
+    cleanup(&fixture);
+}
+
+#[test]
+fn a_typed_stage_argument_resolves_against_the_workspace_and_previews() {
+    let fixture = fixture("argument");
+    passing_attempt(&fixture);
+    let preview = preview_stage_argument(&fixture.workspace, "../stages/s7");
+    assert_eq!(preview.keep_eligibility(), KeepEligibility::Eligible);
+    assert_eq!(preview.attempts(), Some(1));
+    assert_eq!(
+        preview.built_artifact_digest(),
+        Some(fixture.artifact_digest.as_str())
+    );
+    fs::create_dir_all(fixture.base.join(".git")).expect("git marker");
+    let preview = preview_stage_argument(&fixture.workspace, "../stages/s7");
+    assert_eq!(eligibility_code(&preview), RefusalCode::StageInsideRepository);
+    cleanup(&fixture);
+}
+
+#[test]
+fn an_unresolvable_stage_previews_report_file_presence_as_unavailable() {
+    let missing = scratch("missing-stage").join("absent");
+    let preview = preview_keep(&missing, &missing, None);
+    assert!(preview.report_files().is_none());
+    let view = render_preview_view(&preview);
+    assert!(view.contains("generated reports: unavailable"), "{view}");
+    assert!(view.contains("report body: absent"), "{view}");
+    let _ = fs::remove_dir_all(missing.parent().expect("scratch parent"));
 }
