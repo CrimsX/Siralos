@@ -43,34 +43,6 @@ pub enum RetentionClass {
     Retained,
 }
 
-/// Reference-only descriptor of one captured runtime artifact (H1
-/// semantics: the digest is identity, never trust).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RuntimeArtifactRef {
-    /// Stable artifact id.
-    pub id: String,
-    /// 64-hex content digest.
-    pub digest: String,
-    /// Owning run id.
-    pub run_id: String,
-    /// Artifact kind.
-    pub kind: RuntimeArtifactKind,
-    /// Media type of the captured content.
-    pub media_type: String,
-    /// Exact size in bytes.
-    pub size: u64,
-    /// Producer identity.
-    pub producer: String,
-    /// Controlled-clock creation time.
-    pub created_at_ms: u64,
-    /// Retention class.
-    pub retention_class: RetentionClass,
-    /// Host-resolved location (never model-supplied).
-    pub location: String,
-    /// True when truncated at a budget limit (explicit).
-    pub truncated: bool,
-}
-
 /// Per-run artifact budget limits (0 = unlimited for each bound).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ArtifactBudget {

@@ -38,8 +38,7 @@ use super::{
     SELF_ROLLBACK_DIGEST_MISMATCH, SELF_ROLLBACK_HEALTH_FAILED,
     SELF_ROLLBACK_JOURNAL_CONFLICT, SELF_ROLLBACK_JOURNAL_FAILED,
     SELF_ROLLBACK_MISSING, SELF_ROLLBACK_STATE_INVALID, activate,
-    initialize_launcher_installation, install_launcher, publish_image,
-    rollback,
+    install_launcher, publish_image, rollback,
 };
 use crate::atomic::stage_atomic;
 use crate::self_build::{HealthReport, SeamFault, candidate_path};
@@ -319,18 +318,20 @@ fn fresh_setup(label: &str) -> Setup {
 }
 
 fn initial_image(setup: &Setup, bytes: &[u8]) -> PathBuf {
-    let source = setup.root.join("initial-image-source");
-    std::fs::write(&source, bytes).expect("initial source");
+    let stage = write_stage(&setup.root, bytes, "run-initial", VERSION, None);
+    let launcher = setup.root.join("siralos-launcher.bin");
+    std::fs::write(&launcher, b"launcher-bytes").expect("launcher");
+    // install_launcher refuses an entry that already equals the launcher
+    // without a journal; a fresh install starts from the legacy bytes.
+    std::fs::write(&setup.entry, bytes).expect("legacy entry");
     setup.seam.script_health(vec![health_ok(VERSION)]);
-    initialize_launcher_installation(
-        &setup.entry,
-        &source,
-        &setup.state,
-        VERSION,
-        "run-initial",
-        &setup.seam,
-    )
-    .expect("initialized");
+    let request = InstallRequest::new(&setup.entry, &launcher, &setup.state)
+        .with_stage(&stage)
+        .with_run_id("run-initial");
+    install_launcher(&request, &setup.seam).expect("initialized");
+    // install_launcher_entry hardlinks the launcher when the volume allows it;
+    // drop this fixture source so a test writing the entry cannot touch it.
+    let _ = std::fs::remove_file(&launcher);
     image_path(&setup.state, &setup.key, &sha256_hex(bytes))
 }
 
@@ -1335,18 +1336,20 @@ fn invalid_journal_and_entry_states_are_refused() {
     let setup = fresh_setup("init-existing");
     let old = b"old-image-bytes";
     initial_image(&setup, old);
-    let source = setup.root.join("second-source");
-    std::fs::write(&source, b"second-image").expect("source");
-    let failure = initialize_launcher_installation(
-        &setup.entry,
-        &source,
-        &setup.state,
-        VERSION,
-        "run-second",
-        &setup.seam,
-    )
-    .expect_err("existing journal");
-    assert_eq!(failure.code(), SELF_ACTIVATE_STATE_INVALID);
+    let journal_before = std::fs::read(journal_path(&setup.state, &setup.key))
+        .expect("journal");
+    let launcher = setup.root.join("siralos-launcher.bin");
+    std::fs::write(&launcher, b"launcher-bytes").expect("launcher");
+    let request = InstallRequest::new(&setup.entry, &launcher, &setup.state)
+        .with_run_id("run-second");
+    let success = install_launcher(&request, &setup.seam)
+        .expect("an existing journal is completed idempotently");
+    assert!(success.already_installed());
+    assert_eq!(
+        std::fs::read(journal_path(&setup.state, &setup.key))
+            .expect("journal"),
+        journal_before
+    );
     let _ = std::fs::remove_dir_all(&setup.root);
 }
 #[test]

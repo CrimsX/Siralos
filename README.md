@@ -136,6 +136,12 @@ cargo run --locked --bin siralos -- --version
 cargo run --locked --bin siralos -- --help
 ```
 
+To install or migrate a stable-launcher entry, run
+`cargo run --locked --bin siralos -- self install --entry <path> [--stage <dir>]`.
+`--entry` is required: omitting it is a usage error, not a default to the
+running executable. The install, activation, and rollback rules are in
+[docs/development/SELF_UPDATE.md](docs/development/SELF_UPDATE.md).
+
 ### An offline first turn
 
 Siralos includes a deterministic fake provider, so a first turn needs no credential

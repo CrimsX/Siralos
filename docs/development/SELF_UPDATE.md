@@ -16,7 +16,7 @@ remains `siralos`.
 ## Commands
 
 ```text
-siralos self install [--entry <path>] [--stage <dir>]
+siralos self install --entry <path> [--stage <dir>]
 siralos self activate [--stage <dir>] [--installation <path>]
 siralos self rollback [--installation <path>]
 ```
@@ -36,9 +36,10 @@ the most recently modified successful stage directory directly under
 its own path under `<state>/self/installations/<key>/images/` identifies
 the installation key so the command targets that journal and never falls
 back to the legacy path) both commands use the running executable. `self
-install` takes `--entry`
-(default: the running executable, which is refused while running) and an
-optional `--stage` for the initial image. The flags are distinct:
+install` requires an explicit `--entry <path>` (there is no default entry;
+the running executable is refused while running) and takes an optional
+`--stage` for the initial image. Omitting `--entry` is a path-free usage
+error. The flags are distinct:
 `--stage` selects the candidate stage, `--installation` or `--entry`
 selects the target executable, and `rollback` accepts only
 `--installation`.
@@ -364,7 +365,10 @@ failure or a commit conflict/failure leaves the journal unchanged.
 ## Stable launcher installation and migration
 
 `siralos self install --entry <path> [--stage <dir>]` performs the one-time
-launcher installation or migration:
+launcher installation or migration. `--entry` is required: omitting it is
+refused at argument parsing with the path-free usage error
+`` `self install` requires `--entry <path>` `` before any state or path
+resolution. The command:
 
 - It reads the launcher binary beside the running executable
   (`siralos-launcher<EXE_SUFFIX>`) and refuses an invalid launcher source.
@@ -575,8 +579,8 @@ Activation uses `SELF_ACTIVATE_STAGE_INVALID`, `SELF_ACTIVATE_STAGE_NOT_FOUND`,
 `SELF_ACTIVATE_SWAP_FAILED`, `SELF_ACTIVATE_INSTALLED_HEALTH_FAILED`,
 `SELF_ACTIVATE_INSTALLED_DIGEST_MISMATCH`, `SELF_ACTIVATE_RESTORE_FAILED`,
 `SELF_ACTIVATE_RECORD_FAILED`, `SELF_ACTIVATE_IMAGE_INVALID`,
-`SELF_ACTIVATE_IMAGE_FAILED`, `SELF_ACTIVATE_JOURNAL_FAILED`,
-`SELF_ACTIVATE_JOURNAL_CONFLICT`, and `SELF_ACTIVATE_INIT_INVALID`.
+`SELF_ACTIVATE_IMAGE_FAILED`, `SELF_ACTIVATE_JOURNAL_FAILED`, and
+`SELF_ACTIVATE_JOURNAL_CONFLICT`.
 Rollback uses `SELF_ROLLBACK_MISSING`, `SELF_ROLLBACK_STATE_INVALID`,
 `SELF_ROLLBACK_TARGET_MISMATCH`, `SELF_ROLLBACK_IMAGE_INVALID`,
 `SELF_ROLLBACK_DIGEST_MISMATCH`, `SELF_ROLLBACK_INSTALLATION_INVALID`,

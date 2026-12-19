@@ -415,6 +415,16 @@ is implemented and gated today, and the number does not change any of it.
 
 ### Removed
 
+- **Dead types and a test-only launcher helper are deleted** (owner-approved,
+  2026-12-18). The unconstructed `projection/calibration.rs` module and its
+  five types (`CalibrationSample`, `SegmentBytes`, `PerModelCalibration`,
+  `PerSegmentFit`, `CalibrationReport`) are deleted, along with the two
+  re-exported never-constructed types `SeededRandomSource` and
+  `RuntimeArtifactRef` and their re-exports. The test-only
+  `self_activate::initialize_launcher_installation` helper,
+  `LauncherInstallSuccess`, and `SELF_ACTIVATE_INIT_INVALID` are retired; the
+  callers now exercise the real `install_launcher` path.
+
 - **Profiles are gone entirely** (2026-11-29, ADR 0045). The workspace profile
   document and its composition unit are deleted. The provider route moved into
   `~/.siralos/config.json`, so a workspace can no longer name a provider, model,
@@ -443,6 +453,12 @@ is implemented and gated today, and the number does not change any of it.
   that was false, and the contract now states what the binary does.
 
 ### Changed
+
+- **`siralos self install` requires `--entry <path>`** (owner-approved,
+  2026-12-18). Omitting the flag is now a path-free usage error at argument
+  parsing (exit 2) instead of defaulting the entry to the running executable,
+  which `install_launcher` always refuses. Help text, SELF_UPDATE and README
+  are updated; explicit `--entry` install and migration behavior is unchanged.
 
 - **Credential and protocol validation agree across boundaries**
   (2026-11-27). An over-long `env:` credential name now reports the name-shape

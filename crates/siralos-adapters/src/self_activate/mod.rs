@@ -186,8 +186,6 @@ pub const SELF_ACTIVATE_JOURNAL_FAILED: &str = "SELF_ACTIVATE_JOURNAL_FAILED";
 /// The installation journal changed after it was read; nothing was replaced.
 pub const SELF_ACTIVATE_JOURNAL_CONFLICT: &str =
     "SELF_ACTIVATE_JOURNAL_CONFLICT";
-/// The launcher installation initialization arguments are not valid.
-pub const SELF_ACTIVATE_INIT_INVALID: &str = "SELF_ACTIVATE_INIT_INVALID";
 
 /// No rollback image is recorded or the recorded image is missing.
 pub const SELF_ROLLBACK_MISSING: &str = "SELF_ROLLBACK_MISSING";
@@ -302,7 +300,6 @@ const RECORD_BACK_DETAIL: &str = "the previous installation is back but the inst
 const RECORD_RESTORE_FAILED_DETAIL: &str = "the previous installation could not be restored and the installation record could not be updated";
 const RECORD_VERIFY_FAILED_DETAIL: &str = "the previous installation could not be verified after a failed swap and the installation record could not be updated";
 const JOURNAL_INVALID_DETAIL: &str = "the installation journal is not valid";
-const JOURNAL_EXISTS_DETAIL: &str = "the installation journal already exists";
 const IMAGE_INVALID_DETAIL: &str =
     "the content-addressed image does not match its digest";
 const IMAGE_FAILED_DETAIL: &str = "the candidate image could not be published";
@@ -310,8 +307,6 @@ const JOURNAL_FAILED_DETAIL: &str =
     "the installation journal could not be written";
 const JOURNAL_CONFLICT_DETAIL: &str =
     "the installation journal changed concurrently";
-const INIT_ARGUMENT_DETAIL: &str =
-    "the launcher installation arguments are not valid";
 const ROLLBACK_JOURNAL_HEALTH_DETAIL: &str = "the recorded rollback image failed its health check and the journal was not changed";
 const INSTALL_RUNNING_DETAIL: &str = "the entry is the running executable";
 const INSTALL_LAUNCHER_DETAIL: &str =
@@ -1592,43 +1587,6 @@ pub fn rollback(
     })
 }
 
-/// One initialized launcher-owned installation.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LauncherInstallSuccess {
-    image_digest: String,
-    image_version: String,
-    image_run_id: String,
-}
-
-impl LauncherInstallSuccess {
-    /// The SHA-256 of the initial current image.
-    #[must_use]
-    pub fn image_digest(&self) -> &str {
-        &self.image_digest
-    }
-
-    /// The version recorded for the initial current image.
-    #[must_use]
-    pub fn image_version(&self) -> &str {
-        &self.image_version
-    }
-
-    /// The build run recorded for the initial current image.
-    #[must_use]
-    pub fn image_run_id(&self) -> &str {
-        &self.image_run_id
-    }
-
-    /// The one bounded, path-free summary line.
-    #[must_use]
-    pub fn summary_line(&self) -> String {
-        bounded_line(format!(
-            "siralos: launcher installation initialized: version {}, image sha256 {}, run {}",
-            self.image_version, self.image_digest, self.image_run_id
-        ))
-    }
-}
-
 /// One installation or migration request for the stable launcher.
 #[derive(Debug, Clone, Copy)]
 pub struct InstallRequest<'a> {
@@ -1850,183 +1808,6 @@ fn entry_is_launcher(
                 && entry_facts.digest() == launcher_facts.digest()
         }
         _ => false,
-    }
-}
-
-/// Write the initial launcher journal for an installation whose entry already
-/// holds the launcher binary.
-///
-/// The image is published content-addressed (exclusive create, reused only
-/// when its bytes and digest match), health-checked at its final image path,
-/// and recorded as generation 1 with no rollback. An existing journal is
-/// refused. The entry itself is not modified.
-///
-/// # Errors
-///
-/// Returns [ActivateFailure] with a typed code when the arguments, entry,
-/// image, health check, image publish, or journal write refuse or fail.
-#[allow(clippy::too_many_arguments)]
-pub fn initialize_launcher_installation(
-    installation: &Path,
-    image: &Path,
-    state_dir: &Path,
-    version: &str,
-    run_id: &str,
-    seam: &dyn ActivateSeam,
-) -> Result<LauncherInstallSuccess, ActivateFailure> {
-    if !is_safe_run_id(run_id) {
-        return Err(activate_failure(
-            "run-init",
-            SELF_ACTIVATE_INIT_INVALID,
-            RUN_DETAIL,
-        ));
-    }
-    if Version::parse(version).is_err() {
-        return Err(activate_failure(
-            run_id,
-            SELF_ACTIVATE_INIT_INVALID,
-            INIT_ARGUMENT_DETAIL,
-        ));
-    }
-    let Some(_installed_file) = plain_file_name(installation) else {
-        return Err(activate_failure(
-            run_id,
-            SELF_ACTIVATE_INSTALLATION_INVALID,
-            INSTALLATION_DETAIL,
-        ));
-    };
-    let Ok(key) = seam.installation_key(installation) else {
-        return Err(activate_failure(
-            run_id,
-            SELF_ACTIVATE_INSTALLATION_INVALID,
-            INSTALLATION_DETAIL,
-        ));
-    };
-    if !matches!(seam.file_state(installation), Ok(FileState::Regular { .. }))
-    {
-        return Err(activate_failure(
-            run_id,
-            SELF_ACTIVATE_INSTALLATION_INVALID,
-            INSTALLATION_DETAIL,
-        ));
-    }
-    match read_journal(state_dir, &key, seam) {
-        JournalPresence::Absent => {}
-        JournalPresence::Invalid | JournalPresence::Present(_) => {
-            return Err(activate_failure(
-                run_id,
-                SELF_ACTIVATE_STATE_INVALID,
-                JOURNAL_EXISTS_DETAIL,
-            ));
-        }
-    }
-    let Ok(facts) = seam.hash_file(image, MAX_IMAGE_BYTES) else {
-        return Err(activate_failure(
-            run_id,
-            SELF_ACTIVATE_CANDIDATE_INVALID,
-            CANDIDATE_DETAIL,
-        ));
-    };
-    if facts.bytes() == 0 {
-        return Err(activate_failure(
-            run_id,
-            SELF_ACTIVATE_CANDIDATE_INVALID,
-            CANDIDATE_DETAIL,
-        ));
-    }
-    if seam.create_dir_all(&images_dir(state_dir, &key)).is_err() {
-        return Err(activate_failure(
-            run_id,
-            SELF_ACTIVATE_IMAGE_FAILED,
-            IMAGE_FAILED_DETAIL,
-        ));
-    }
-    let destination = image_path(state_dir, &key, facts.digest());
-    match publish_image(
-        seam,
-        image,
-        &destination,
-        facts.digest(),
-        facts.bytes(),
-    ) {
-        Ok(_) => {}
-        Err(PublishError::ImageInvalid) => {
-            return Err(activate_failure(
-                run_id,
-                SELF_ACTIVATE_IMAGE_INVALID,
-                IMAGE_INVALID_DETAIL,
-            ));
-        }
-        Err(PublishError::ImageFailed) => {
-            return Err(activate_failure(
-                run_id,
-                SELF_ACTIVATE_IMAGE_FAILED,
-                IMAGE_FAILED_DETAIL,
-            ));
-        }
-    }
-    let health = match prepare_health(state_dir, run_id, seam) {
-        Ok(health) => health,
-        Err(()) => {
-            return Err(activate_failure(
-                run_id,
-                SELF_ACTIVATE_HEALTH_FAILED,
-                HEALTH_WORKSPACE_DETAIL,
-            ));
-        }
-    };
-    match seam.health(&destination, &health.workspace, &health.home) {
-        Ok(report) if report.version == version => {}
-        Ok(_) => {
-            return Err(activate_failure(
-                run_id,
-                SELF_ACTIVATE_VERSION_MISMATCH,
-                VERSION_DETAIL,
-            ));
-        }
-        Err(_) => {
-            return Err(activate_failure(
-                run_id,
-                SELF_ACTIVATE_HEALTH_FAILED,
-                HEALTH_DETAIL,
-            ));
-        }
-    }
-    let journal = Journal {
-        installation_key: key.clone(),
-        generation: 1,
-        current: JournalSlot {
-            digest: facts.digest().to_owned(),
-            bytes: facts.bytes(),
-            version: version.to_owned(),
-            run_id: run_id.to_owned(),
-        },
-        rollback: None,
-    };
-    let Some(bytes) = journal.encode() else {
-        return Err(activate_failure(
-            run_id,
-            SELF_ACTIVATE_JOURNAL_FAILED,
-            JOURNAL_FAILED_DETAIL,
-        ));
-    };
-    let path = journal_path(state_dir, &key);
-    match seam.commit_journal(&path, None, &bytes) {
-        Ok(()) => Ok(LauncherInstallSuccess {
-            image_digest: facts.digest().to_owned(),
-            image_version: version.to_owned(),
-            image_run_id: run_id.to_owned(),
-        }),
-        Err(JournalWriteFault::Conflict) => Err(activate_failure(
-            run_id,
-            SELF_ACTIVATE_JOURNAL_CONFLICT,
-            JOURNAL_CONFLICT_DETAIL,
-        )),
-        Err(JournalWriteFault::Failed) => Err(activate_failure(
-            run_id,
-            SELF_ACTIVATE_JOURNAL_FAILED,
-            JOURNAL_FAILED_DETAIL,
-        )),
     }
 }
 

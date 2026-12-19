@@ -64,49 +64,6 @@ pub trait RandomSource {
     fn next_token(&mut self) -> String;
 }
 
-/// Deterministic seeded PRNG (mulberry32), bit-exact with the oracle:
-/// `state = state + 0x6D2B79F5`, then `Math.imul(t ^ (t >>> 15), t | 1)`
-/// followed by `t ^= t + Math.imul(t ^ (t >>> 7), t | 61)`, normalized
-/// by `2^32`.
-#[derive(Debug, Clone)]
-pub struct SeededRandomSource {
-    state: u32,
-}
-
-impl SeededRandomSource {
-    fn draw_u32(&mut self) -> u32 {
-        self.state = self.state.wrapping_add(0x6d2b_79f5);
-        let mut t = self.state;
-        // Math.imul(t ^ (t >>> 15), t | 1)
-        t = (t ^ (t >> 15)).wrapping_mul(t | 1);
-        // t ^= t + Math.imul(t ^ (t >>> 7), t | 61)
-        t ^= t.wrapping_add((t ^ (t >> 7)).wrapping_mul(t | 61));
-        t ^ (t >> 14)
-    }
-}
-
-impl RandomSource for SeededRandomSource {
-    fn next_f64(&mut self) -> f64 {
-        f64::from(self.draw_u32()) / 4294967296.0
-    }
-
-    fn next_int(&mut self, bound: u64) -> Option<u64> {
-        if bound == 0 || bound > i64::MAX as u64 {
-            return None;
-        }
-        Some((self.next_f64() * bound as f64).floor() as u64)
-    }
-
-    fn next_token(&mut self) -> String {
-        let mut token = String::with_capacity(32);
-        for _ in 0..4 {
-            let word = (self.next_f64() * 4294967295.0).floor() as u32;
-            token.push_str(&format!("{word:08x}"));
-        }
-        token
-    }
-}
-
 /// Canonical code-unit comparison (locale-independent; byte order on
 /// UTF-8 equals code-unit order).
 #[must_use]
@@ -142,51 +99,8 @@ pub fn normalize_keyed_results<T: IdKeyed + Clone>(results: &[T]) -> Vec<T> {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        Clock, FixedClock, RandomSource, SeededRandomSource,
-        compare_code_units,
-    };
+    use super::{Clock, FixedClock, compare_code_units};
     use std::cmp::Ordering;
-
-    fn seeded(seed: u32) -> SeededRandomSource {
-        SeededRandomSource { state: seed }
-    }
-
-    #[test]
-    fn mulberry32_seed_42_first_draw_matches_the_oracle() {
-        let mut rng = seeded(42);
-        let first = rng.next_f64();
-        assert!(
-            (first - 0.6011037519201636).abs() < 1e-15,
-            "first draw {first} does not match oracle"
-        );
-    }
-
-    #[test]
-    fn mulberry32_second_draw_matches_the_oracle() {
-        let mut rng = seeded(42);
-        rng.next_f64(); // consume first draw
-        let second = rng.next_f64();
-        assert!(
-            (second - 0.44829055899754167).abs() < 1e-15,
-            "second draw {second} does not match oracle"
-        );
-    }
-
-    #[test]
-    fn mulberry32_token_sequence_matches_the_oracle() {
-        let mut rng = seeded(42);
-        let token = rng.next_token();
-        assert_eq!(token, "99e1ef7b72c32b89da3b32bfab73b0ac");
-    }
-
-    #[test]
-    fn next_int_rejects_zero_bound() {
-        let mut rng = seeded(42);
-        assert!(rng.next_int(0).is_none());
-        let value = rng.next_int(5).expect("valid bound");
-        assert!(value < 5);
-    }
 
     #[test]
     fn code_unit_comparison_is_locale_independent() {

@@ -15,8 +15,8 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use siralos_adapters::self_activate::{
-    ActivateSeam, FileFacts, FileState, HostSeam, JournalWriteFault,
-    entry_key, initialize_launcher_installation,
+    ActivateSeam, FileFacts, FileState, HostSeam, InstallRequest,
+    JournalWriteFault, entry_key, install_launcher,
 };
 use siralos_adapters::self_build::{HealthReport, SeamFault};
 use siralos_cli::interactive::{
@@ -413,18 +413,19 @@ fn host_backend_launcher_success_commits_generation_plus_one_and_opens_the_new_i
     // Generation 1: the actual launcher-owned installation layout. The file,
     // digest and journal operations are the real host seam; only the binary
     // health check result is injected.
-    let old_source = root.join("old-image.bin");
-    std::fs::write(&old_source, b"old launcher image bytes")
-        .expect("old source");
-    initialize_launcher_installation(
-        &entry,
-        &old_source,
-        &state,
-        VERSION,
+    let old_stage = write_stage(
+        &root,
+        "old-stage",
+        b"old launcher image bytes",
         "run-old",
-        &HealthFakingSeam,
-    )
-    .expect("initial launcher installation");
+    );
+    let launcher = root.join("launcher.bin");
+    std::fs::write(&launcher, b"launcher-bytes").expect("launcher");
+    let request = InstallRequest::new(&entry, &launcher, &state)
+        .with_stage(&old_stage)
+        .with_run_id("run-old");
+    install_launcher(&request, &HealthFakingSeam)
+        .expect("initial launcher installation");
     let initial: serde_json::Value = serde_json::from_slice(
         &std::fs::read(journal_path(&state, &entry)).expect("initial journal"),
     )

@@ -603,21 +603,18 @@ fn main() -> ExitCode {
         }
         Ok(Command::SelfInstall(args)) => {
             // Installs or migrates a stable-launcher entry: writes the
-            // launcher beside the running binary into the entry (never over
-            // the running executable), creates the installation root, journal,
-            // and initial image, and collects unreferenced images.
+            // launcher beside the running binary into the required entry
+            // (never over the running executable), creates the installation
+            // root, journal, and initial image, and collects unreferenced
+            // images.
             let state_dir = siralos_adapters::paths::state_dir().ok();
-            let entry = args
-                .entry()
-                .map(std::path::Path::to_path_buf)
-                .or_else(|| env::current_exe().ok());
+            let entry = args.entry();
             let launcher =
                 siralos_cli::launcher::launcher_binary_beside_current_exe();
-            let (Some(state_dir), Some(entry), Some(launcher)) =
-                (state_dir, entry, launcher)
+            let (Some(state_dir), Some(launcher)) = (state_dir, launcher)
             else {
                 eprintln!(
-                    "siralos: self install unavailable: the entry, launcher, or trusted state directory could not be resolved"
+                    "siralos: self install unavailable: the launcher or trusted state directory could not be resolved"
                 );
                 return ExitCode::from(1);
             };
@@ -625,7 +622,7 @@ fn main() -> ExitCode {
             match siralos_cli::self_install::run_install(
                 &args,
                 &state_dir,
-                &entry,
+                entry,
                 &launcher,
                 &mut stdout,
             ) {
@@ -687,7 +684,7 @@ fn print_usage() -> ExitCode {
          \x20   siralos recovery attempt --stage <dir> [--detach]\n\
          \x20   siralos self build [--stage <dir>] [--json]\n\
          \x20   siralos self failure [--clear]\n\
-         \x20   siralos self install [--entry <path>] [--stage <dir>]\n\
+         \x20   siralos self install --entry <path> [--stage <dir>]\n\
          \x20   siralos self activate [--stage <dir>] [--installation <path>]\n\
          \x20   siralos self rollback [--installation <path>]\n\
          \x20   siralos --child --plan <file>\n\
@@ -729,7 +726,7 @@ fn print_usage() -> ExitCode {
          \x20   self rollback\n\
          \x20                   Restore the recorded rollback image over the installed executable (--installation <path>; default: the running executable): for a launcher-owned installation, health-check the recorded rollback image at its content-addressed path and compare-and-swap replace the journal (current becomes the rollback, rollback is cleared); for a legacy entry, rename the current image aside to a failed name, restore the rollback image, and health-check it; refuse with a typed code when no rollback image exists; the running image is never deleted and a failed rollback health check leaves the current installation\n\
          \x20   self install\n\
-         \x20                   Install or migrate a stable-launcher entry (--entry <path>; default: the running executable, which is refused while running): copy the sibling siralos-launcher binary into the entry (never over the running executable), create the installation root, journal, and initial image from an explicit or latest successful build stage candidate, the existing entry bytes, or the running executable, health-check the image at its content-addressed path, and delete unreferenced images while reporting delete failures truthfully\n\
+         \x20                   Install or migrate a stable-launcher entry (--entry <path>, required; there is no default entry): copy the sibling siralos-launcher binary into the entry (never over the running executable), create the installation root, journal, and initial image from an explicit or latest successful build stage candidate, the existing entry bytes, or the running executable, health-check the image at its content-addressed path, and delete unreferenced images while reporting delete failures truthfully\n\
          \x20   recovery verify\n\
          \x20                   Load <dir>/known-good, store the fixture source under <dir> at the fixed stage-relative path, mint an attempt-scoped module approval from the staged declaration, activate the known-good artifact through the existing loader, invoke rust_outline once on the stored fixture, and print the module identity plus the fixture and output digests; a refusal prints its typed code, registers no tool, and writes no ledger\n\
          \n\

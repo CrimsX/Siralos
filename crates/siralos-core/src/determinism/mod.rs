@@ -52,8 +52,8 @@ pub use ownership::{
     OWNERSHIP_INDEX, OwnershipEntry, list_ownership, resolve_owner,
 };
 pub use ports::{
-    Clock, FixedClock, IdKeyed, RandomSource, SeededRandomSource, SystemClock,
-    compare_code_units, normalize_keyed_results, stable_sort_by_key,
+    Clock, FixedClock, IdKeyed, RandomSource, SystemClock, compare_code_units,
+    normalize_keyed_results, stable_sort_by_key,
 };
 pub use provider_replay::{
     CollectingReplayRecorder, MAX_REPLAY_IDENTIFIER_BYTES, NoopReplayRecorder,

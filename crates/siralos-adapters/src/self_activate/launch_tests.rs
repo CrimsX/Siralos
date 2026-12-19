@@ -21,7 +21,7 @@ use super::launch::{
     SELF_LAUNCH_JOURNAL_FAILED, SELF_LAUNCH_ROLLBACK_MISSING,
     SELF_LAUNCH_SPAWN_FAILED, SpawnFailure, SpawnOutcome,
 };
-use super::{ActivateRequest, activate, initialize_launcher_installation};
+use super::{ActivateRequest, InstallRequest, activate, install_launcher};
 use crate::self_build::{HealthReport, SeamFault, candidate_path};
 
 const VERSION: &str = "0.1.0";
@@ -325,18 +325,16 @@ fn entry_path(setup: &Setup) -> PathBuf {
 }
 
 fn initialize(setup: &Setup, bytes: &[u8]) {
-    let source = setup.root.join("initial-source");
-    std::fs::write(&source, bytes).expect("initial source");
+    let entry = entry_path(setup);
+    let stage = write_stage(setup, bytes, "run-initial");
+    let launcher = setup.root.join("siralos-launcher.bin");
+    std::fs::write(&launcher, b"launcher-bytes").expect("launcher");
+    std::fs::write(&entry, bytes).expect("legacy entry");
     setup.seam.script_health(vec![health_ok(VERSION)]);
-    initialize_launcher_installation(
-        &entry_path(setup),
-        &source,
-        &setup.state,
-        VERSION,
-        "run-initial",
-        &setup.seam,
-    )
-    .expect("initialized");
+    let request = InstallRequest::new(&entry, &launcher, &setup.state)
+        .with_stage(&stage)
+        .with_run_id("run-initial");
+    install_launcher(&request, &setup.seam).expect("initialized");
     setup.seam.reset_records();
 }
 

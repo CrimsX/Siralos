@@ -408,18 +408,18 @@ impl SelfRollbackArgs {
 /// The command installs or migrates a stable-launcher entry: it writes the
 /// launcher binary to the entry (never over the running executable), creates
 /// the installation root, journal, and initial image, and collects
-/// unreferenced images.
+/// unreferenced images. `--entry` is required; there is no default entry.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SelfInstallArgs {
-    entry: Option<PathBuf>,
+    entry: PathBuf,
     stage: Option<PathBuf>,
 }
 
 impl SelfInstallArgs {
-    /// Another entry path, or `None` for the running executable.
+    /// The required entry path to install or migrate.
     #[must_use]
-    pub fn entry(&self) -> Option<&Path> {
-        self.entry.as_deref()
+    pub fn entry(&self) -> &Path {
+        &self.entry
     }
 
     /// The explicit build stage for the initial image, or `None` for the
@@ -500,6 +500,7 @@ impl HeadlessArgs {
 /// siralos recovery preview --stage <dir> [--json]
 /// siralos self build [--stage <dir>] [--json]
 /// siralos self failure [--clear]
+/// siralos self install --entry <path> [--stage <dir>]
 /// siralos self activate [--stage <dir>] [--installation <path>]
 /// siralos self rollback [--installation <path>]
 /// ```
@@ -730,7 +731,7 @@ where
 }
 
 /// Parse one `self` invocation (`siralos self build [--stage <dir>] [--json]`,
-/// `siralos self failure [--clear]`, `siralos self install [--entry <path>]
+/// `siralos self failure [--clear]`, `siralos self install --entry <path>
 /// [--stage <dir>]`, `siralos self activate [--stage <dir>] [--installation
 /// <path>]`, or `siralos self rollback [--installation <path>]`).
 ///
@@ -824,7 +825,7 @@ where
     Ok(Command::SelfRollback(SelfRollbackArgs { installation }))
 }
 
-/// Parse `siralos self install [--entry <path>] [--stage <dir>]`.
+/// Parse `siralos self install --entry <path> [--stage <dir>]`.
 fn parse_self_install<I>(
     args: &mut std::iter::Peekable<I>,
 ) -> Result<Command, UsageError>
@@ -857,6 +858,9 @@ where
             _ => return Err(UsageError::new("unknown argument")),
         }
     }
+    let entry = entry.ok_or_else(|| {
+        UsageError::new("`self install` requires `--entry <path>`")
+    })?;
     Ok(Command::SelfInstall(SelfInstallArgs { entry, stage }))
 }
 
@@ -1520,16 +1524,9 @@ mod tests {
             Ok(Command::SelfInstall(install)) => {
                 assert_eq!(
                     install.entry(),
-                    Some(std::path::Path::new("bin/siralos"))
+                    std::path::Path::new("bin/siralos")
                 );
                 assert_eq!(install.stage(), Some(std::path::Path::new("out")));
-            }
-            other => panic!("expected self install, got {other:?}"),
-        }
-        match parse_args(args(&["self", "install"])) {
-            Ok(Command::SelfInstall(install)) => {
-                assert!(install.entry().is_none());
-                assert!(install.stage().is_none());
             }
             other => panic!("expected self install, got {other:?}"),
         }
@@ -1542,6 +1539,20 @@ mod tests {
             vec!["self", "install", "extra"],
         ] {
             assert!(parse_args(args(&input)).is_err(), "{input:?}");
+        }
+    }
+
+    #[test]
+    fn self_install_requires_an_explicit_entry() {
+        for input in [
+            vec!["self", "install"],
+            vec!["self", "install", "--stage", "out"],
+        ] {
+            let error = parse_args(args(&input)).expect_err("missing --entry");
+            assert_eq!(
+                error.detail(),
+                "`self install` requires `--entry <path>`"
+            );
         }
     }
 

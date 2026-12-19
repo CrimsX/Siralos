@@ -49,7 +49,7 @@ pub mod supervision;
 pub use artifacts::{
     ArtifactAdmission, ArtifactBudget, ArtifactBudgetState,
     DEFAULT_RUNTIME_ARTIFACT_BUDGET, RetentionClass, RuntimeArtifactKind,
-    RuntimeArtifactRef, enforce_artifact_budget,
+    enforce_artifact_budget,
 };
 pub use budget::{
     CancellationPhase, CancellationState, IncompleteRunClassification,

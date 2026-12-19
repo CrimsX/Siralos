@@ -14,8 +14,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde_json::{Value, json};
 use siralos_adapters::self_activate::{
-    ActivateRequest, HostSeam, RollbackRequest, activate,
-    initialize_launcher_installation, rollback,
+    ActivateRequest, HostSeam, InstallRequest, RollbackRequest, activate,
+    install_launcher, rollback,
 };
 use siralos_core::identity::sha256_hex;
 
@@ -151,18 +151,20 @@ fn init_installation(
     helper: &[u8],
     run_id: &str,
 ) -> String {
-    let source =
-        root.join(format!("source-{run_id}{}", std::env::consts::EXE_SUFFIX));
-    std::fs::write(&source, helper).expect("source");
-    initialize_launcher_installation(
-        entry,
-        &source,
-        &state_dir(home),
-        VERSION,
-        run_id,
-        &HostSeam,
-    )
-    .expect("initialized");
+    let stage =
+        write_stage(root, &format!("init-stage-{run_id}"), helper, run_id);
+    let launcher = launcher_source();
+    // install_launcher refuses an entry that already holds the launcher
+    // without a journal; start from the legacy helper bytes. setup() linked
+    // the entry to the launcher target, so unlink it before writing instead
+    // of mutating the shared inode.
+    std::fs::remove_file(entry).expect("unlink launcher entry");
+    std::fs::write(entry, helper).expect("legacy entry");
+    let state = state_dir(home);
+    let request = InstallRequest::new(entry, &launcher, &state)
+        .with_stage(&stage)
+        .with_run_id(run_id);
+    install_launcher(&request, &HostSeam).expect("initialized");
     sha256_hex(helper)
 }
 
@@ -745,6 +747,53 @@ fn self_install_installs_migrates_stage_images_and_refuses_the_running_entry()
     assert_eq!(journal["current"]["digest"], json!(sha256_hex(&candidate)));
     assert_eq!(journal["current"]["run_id"], json!("build-run-stage"));
     assert!(journal["rollback"].is_null());
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn self_install_without_entry_is_a_path_free_usage_error() {
+    let root = scratch("install-no-entry");
+    let home = root.join("home");
+    std::fs::create_dir_all(&home).expect("home");
+    for args in
+        [vec!["self", "install"], vec!["self", "install", "--stage", "out"]]
+    {
+        let mut command =
+            child_command(&PathBuf::from(env!("CARGO_BIN_EXE_siralos")));
+        home_env(&mut command, &home);
+        let output = command.args(args).output().expect("self install");
+        let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+        let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+        assert_eq!(
+            output.status.code(),
+            Some(2),
+            "stdout: {stdout} stderr: {stderr}"
+        );
+        assert!(stdout.is_empty(), "{stdout}");
+        assert!(
+            stderr.contains("`self install` requires `--entry <path>`"),
+            "{stderr}"
+        );
+        assert!(
+            stderr.contains("Try `siralos --help` for usage."),
+            "{stderr}"
+        );
+        assert!(!state_dir(&home).exists(), "missing --entry wrote state");
+    }
+    let mut command =
+        child_command(&PathBuf::from(env!("CARGO_BIN_EXE_siralos")));
+    home_env(&mut command, &home);
+    let output = command.arg("--help").output().expect("help");
+    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+    assert!(output.status.success(), "{stdout}");
+    assert!(
+        stdout.contains("siralos self install --entry <path> [--stage <dir>]"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("--entry <path>, required; there is no default entry"),
+        "{stdout}"
+    );
     let _ = std::fs::remove_dir_all(&root);
 }
 

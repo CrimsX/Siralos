@@ -807,6 +807,20 @@ later session needs must appear here or in a commit.
   (`SeededRandomSource`, `RuntimeArtifactRef`), so they remain exported but are
   no longer constructible in-tree.
 
+  **2026-12-18 — the owner approved both follow-ups (slice S2).** The whole
+  dead calibration module (`CalibrationSample`, `SegmentBytes`,
+  `PerModelCalibration`, `PerSegmentFit`, `CalibrationReport`) and the two
+  re-exported types (`SeededRandomSource`, `RuntimeArtifactRef`) were deleted
+  with their declarations and re-exports. The only remaining constructors of
+  `SeededRandomSource` were its four own unit tests, which were removed with
+  the type; no product caller existed. The same owner decision requires
+  `siralos self install` to take an explicit `--entry <path>` (the omitted
+  flag previously defaulted to the running executable, which the install path
+  always refuses) and retires the test-only
+  `self_activate::initialize_launcher_installation` helper, its
+  `LauncherInstallSuccess` result type, and `SELF_ACTIVATE_INIT_INVALID`;
+  its callers now use the real `install_launcher` path.
+
 - **The fuzz crate has never been built successfully, and two of its three targets were broken.**
   `fuzz/` is excluded from the workspace and needs nightly, so ordinary gates do not
   build it. All six recorded scheduled assurance attempts failed; the latest failed at
@@ -894,6 +908,17 @@ later session needs must appear here or in a commit.
     id is still named, and C1 controls are neutralized at the terminal
     boundary. Both render sites are covered by tests.
 
+- **Redundancy removals and required `self install --entry` (owner-approved
+  2026-12-18, slice S2).** The dead `projection/calibration.rs` module (five
+  types) and the two re-exported never-constructed types `SeededRandomSource`
+  and `RuntimeArtifactRef` are deleted; the 2026-11-27 follow-up text above is
+  updated, not erased. `siralos self install` now requires `--entry <path>`:
+  omitting it is a path-free usage error at argument parsing, and the dead
+  running-executable default is removed. The test-only
+  `self_activate::initialize_launcher_installation` helper,
+  `LauncherInstallSuccess`, and `SELF_ACTIVATE_INIT_INVALID` are retired; its
+  test callers now use the real `install_launcher` path.
+
 ### Remaining
 
 1. **The default-tools campaign (ADR 0038) lands in phases; `write`/`edit`, undo, and `bash` enforcement are wired.** `read`/`write`/`edit` are registered default tools
@@ -944,7 +969,8 @@ later session needs must appear here or in a commit.
   (owner-directed 2026-11-27, commit `3c8a040`). The sweep they came from records
   what was kept and why, the compiler-driven deletion of 111 uncalled items, and
   the two follow-ups — five calibration types now dead as whole types, and two
-  re-exported types that lost their only constructors.
+  re-exported types that lost their only constructors. Both follow-ups were
+  approved by the owner on 2026-12-18 and removed in slice S2.
 - **A regression budget for the measured workloads.**
   `docs/development/performance-baseline.md` defines budgets for version parsing only, and
   says enforceable gates need a stable same-machine history that does not exist yet. The
@@ -1828,12 +1854,14 @@ bb0e9c62…`. A flipped input byte refuses with `BUILD_INPUT_DRIFT` and leaves
    image and commits it back; there is no pending phase. The launcher itself
    handles an explicit `self rollback` (verify, health check, journal write), so
    recovery does not need the current image to start. `siralos self install`
-   takes `--entry <path>` and `--stage <dir>` and is the one-time installation
-   or migration: it refuses to overwrite the running entry, installs the
-   launcher (hard link
-   or streamed copy), publishes the initial image and generation-1 journal, and
-   completes an interrupted install idempotently. Activation and install
-   garbage-collect images the journal no longer references, skipping images
+   requires `--entry <path>` and takes an optional `--stage <dir>`; it is the
+   one-time installation or migration: it refuses to overwrite the running
+   entry, installs the launcher (hard link or streamed copy), publishes the
+   initial image and generation-1 journal, and completes an interrupted
+   install idempotently. **Decided 2026-12-18: `--entry` is required** — the
+   old running-executable default could never succeed and is gone; omitting
+   the flag is a path-free usage error at argument parsing. Activation and
+   install garbage-collect images the journal no longer references, skipping images
    that are running on Windows and retrying later, and report delete failures
    truthfully. Legacy plain-binary entries keep the earlier rename-aside swap
    and record until migrated once; a process killed between those two renames
