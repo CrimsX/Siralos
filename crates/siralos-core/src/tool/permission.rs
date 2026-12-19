@@ -84,6 +84,14 @@ impl PermissionPolicy {
     pub fn rule(&self, capability: &CapabilityId) -> Option<PermissionRule> {
         self.rules.get(capability).copied()
     }
+
+    /// Every defined capability rule in deterministic capability order.
+    pub fn entries(&self) -> Vec<(&CapabilityId, PermissionRule)> {
+        self.rules
+            .iter()
+            .map(|(capability, rule)| (capability, *rule))
+            .collect()
+    }
 }
 
 /// One deterministic permission decision.

@@ -261,6 +261,14 @@ impl ActionApprovals {
     pub fn is_empty(&self) -> bool {
         self.approvals.is_empty()
     }
+
+    /// Remove every unconsumed approval.
+    ///
+    /// After this call the ledger denies every approval-gated call until
+    /// the Host records a fresh approval.
+    pub fn clear(&mut self) {
+        self.approvals.clear();
+    }
 }
 
 /// Ledger handle shared between the application and its
@@ -299,6 +307,11 @@ impl SharedApprovals {
     /// Whether no unconsumed approval remains.
     pub fn is_empty(&self) -> bool {
         self.0.borrow().is_empty()
+    }
+
+    /// Remove every unconsumed approval through the shared handle.
+    pub fn clear(&self) {
+        self.0.borrow_mut().clear();
     }
 }
 

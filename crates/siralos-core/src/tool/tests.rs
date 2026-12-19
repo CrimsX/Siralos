@@ -2109,3 +2109,274 @@ fn a_cancelled_call_is_not_a_failure_record() {
     );
     assert!(app.failures().is_empty(), "{:?}", app.failures());
 }
+
+#[test]
+fn seed_history_validates_budget_pairing_and_keeps_previous_on_refusal() {
+    let provider =
+        TurnScriptProvider::new(vec![vec![text("ok"), completed()]]);
+    let registry = registry(vec![]);
+    let mut app = SiralosApplication::new(
+        &provider,
+        &registry,
+        default_policy(),
+        None,
+        None,
+    );
+    let valid = vec![
+        ConversationItem::UserMessage { content: "question".to_owned() },
+        ConversationItem::AssistantToolCall {
+            call_id: "c1".to_owned(),
+            tool_name: "read".to_owned(),
+            input: crate::provider::AssistantToolCallInput::Omitted,
+        },
+        ConversationItem::ToolResult {
+            call_id: "c1".to_owned(),
+            tool_name: "read".to_owned(),
+            result: success_result(),
+        },
+        ConversationItem::AssistantMessage { content: "answer".to_owned() },
+    ];
+    assert_eq!(crate::tool::validate_history_seed(&valid), Ok(()));
+    assert_eq!(app.seed_history(valid.clone()), Ok(()));
+    assert_eq!(app.history(), valid.as_slice());
+
+    let unpaired = vec![ConversationItem::AssistantToolCall {
+        call_id: "c1".to_owned(),
+        tool_name: "read".to_owned(),
+        input: crate::provider::AssistantToolCallInput::Omitted,
+    }];
+    assert!(matches!(
+        crate::tool::validate_history_seed(&unpaired),
+        Err(crate::tool::HistorySeedError::InvalidTranscript(_))
+    ));
+    assert!(matches!(
+        app.seed_history(unpaired),
+        Err(crate::tool::HistorySeedError::InvalidTranscript(_))
+    ));
+    assert_eq!(app.history(), valid.as_slice());
+
+    let too_many: Vec<ConversationItem> = (0
+        ..=crate::tool::session::MAX_HISTORY_ITEMS)
+        .map(|index| ConversationItem::UserMessage {
+            content: format!("u{index}"),
+        })
+        .collect();
+    assert_eq!(
+        crate::tool::validate_history_seed(&too_many),
+        Err(crate::tool::HistorySeedError::TooLong)
+    );
+    assert_ne!(
+        crate::tool::validate_history_seed(
+            &too_many[..crate::tool::session::MAX_HISTORY_ITEMS]
+        ),
+        Err(crate::tool::HistorySeedError::TooLong)
+    );
+    let exact = vec![ConversationItem::UserMessage {
+        content: "x".repeat(crate::tool::session::MAX_HISTORY_BYTES - 32),
+    }];
+    assert_eq!(crate::tool::validate_history_seed(&exact), Ok(()));
+    let over = vec![ConversationItem::UserMessage {
+        content: "x".repeat(crate::tool::session::MAX_HISTORY_BYTES - 31),
+    }];
+    assert_eq!(
+        crate::tool::validate_history_seed(&over),
+        Err(crate::tool::HistorySeedError::TooLong)
+    );
+
+    app.send_prompt("next".to_owned()).expect("prompt starts");
+    assert!(matches!(
+        app.seed_history(valid.clone()),
+        Err(crate::tool::HistorySeedError::AlreadyResponding)
+    ));
+    assert!(matches!(
+        app.clear_conversation(),
+        Err(crate::tool::PromptStartError::AlreadyResponding)
+    ));
+    let events = run_to_end(&mut app);
+    assert!(events.contains(&ToolLoopEvent::ResponseCompleted));
+    assert!(app.clear_conversation().is_ok());
+    assert!(app.history().is_empty());
+}
+
+#[test]
+fn seeding_prunes_oldest_turns_when_the_next_response_exceeds_the_history_bound()
+ {
+    let provider =
+        TurnScriptProvider::new(vec![vec![text("done"), completed()]]);
+    let registry = registry(vec![]);
+    let mut app = SiralosApplication::new(
+        &provider,
+        &registry,
+        default_policy(),
+        None,
+        None,
+    );
+    let mut seeded = Vec::new();
+    for index in 0..127 {
+        seeded.push(ConversationItem::UserMessage {
+            content: format!("u{index}"),
+        });
+        seeded.push(ConversationItem::AssistantMessage {
+            content: format!("a{index}"),
+        });
+    }
+    seeded.push(ConversationItem::UserMessage { content: "tail".to_owned() });
+    assert_eq!(seeded.len(), 255);
+    app.seed_history(seeded).expect("seed accepted");
+    app.send_prompt("new".to_owned()).expect("prompt starts");
+    let events = run_to_end(&mut app);
+    assert!(events.contains(&ToolLoopEvent::ResponseCompleted));
+    assert!(app.history().len() <= crate::tool::session::MAX_HISTORY_ITEMS);
+    assert_eq!(
+        app.history().first(),
+        Some(&ConversationItem::UserMessage { content: "u1".to_owned() })
+    );
+}
+
+#[test]
+fn a_seed_at_the_exact_item_limit_still_accepts_the_next_prompt() {
+    let provider =
+        TurnScriptProvider::new(vec![vec![text("done"), completed()]]);
+    let registry = registry(vec![]);
+    let mut app = SiralosApplication::new(
+        &provider,
+        &registry,
+        default_policy(),
+        None,
+        None,
+    );
+    let mut seeded = Vec::new();
+    for index in 0..128 {
+        seeded.push(ConversationItem::UserMessage {
+            content: format!("u{index}"),
+        });
+        seeded.push(ConversationItem::AssistantMessage {
+            content: format!("a{index}"),
+        });
+    }
+    assert_eq!(seeded.len(), crate::tool::session::MAX_HISTORY_ITEMS);
+    app.seed_history(seeded).expect("exact-limit seed accepted");
+    app.send_prompt("next".to_owned())
+        .expect("the next prompt prunes an older turn instead of refusing");
+    let events = run_to_end(&mut app);
+    assert!(events.contains(&ToolLoopEvent::ResponseCompleted));
+    assert!(app.history().len() <= crate::tool::session::MAX_HISTORY_ITEMS);
+    assert_eq!(
+        app.history().first(),
+        Some(&ConversationItem::UserMessage { content: "u1".to_owned() })
+    );
+}
+
+#[test]
+fn a_seed_at_the_exact_byte_limit_still_accepts_the_next_prompt() {
+    let provider =
+        TurnScriptProvider::new(vec![vec![text("done"), completed()]]);
+    let registry = registry(vec![]);
+    let mut app = SiralosApplication::new(
+        &provider,
+        &registry,
+        default_policy(),
+        None,
+        None,
+    );
+    let budget = crate::tool::session::MAX_HISTORY_BYTES;
+    let first = "a".repeat(262_000);
+    let second = "b".repeat((budget - 128 - 524_000) / 2);
+    let seeded = vec![
+        ConversationItem::UserMessage { content: first.clone() },
+        ConversationItem::AssistantMessage { content: first },
+        ConversationItem::UserMessage { content: second.clone() },
+        ConversationItem::AssistantMessage { content: second.clone() },
+    ];
+    assert_eq!(crate::tool::validate_history_seed(&seeded), Ok(()));
+    app.seed_history(seeded).expect("exact-byte seed accepted");
+    app.send_prompt("next".to_owned()).expect(
+        "the next prompt prunes the oldest turn to fit the byte budget",
+    );
+    let events = run_to_end(&mut app);
+    assert!(events.contains(&ToolLoopEvent::ResponseCompleted));
+    assert_eq!(
+        app.history().first(),
+        Some(&ConversationItem::UserMessage { content: second })
+    );
+}
+
+#[test]
+fn a_single_turn_seed_at_the_exact_byte_limit_clears_to_admit_the_prompt() {
+    let provider =
+        TurnScriptProvider::new(vec![vec![text("done"), completed()]]);
+    let registry = registry(vec![]);
+    let mut app = SiralosApplication::new(
+        &provider,
+        &registry,
+        default_policy(),
+        None,
+        None,
+    );
+    let content =
+        "z".repeat((crate::tool::session::MAX_HISTORY_BYTES - 64) / 2);
+    let seeded = vec![
+        ConversationItem::UserMessage { content: content.clone() },
+        ConversationItem::AssistantMessage { content },
+    ];
+    assert_eq!(crate::tool::validate_history_seed(&seeded), Ok(()));
+    app.seed_history(seeded).expect("exact-byte seed accepted");
+    app.send_prompt("next".to_owned())
+        .expect("sole exact-limit turn is replaced by the prompt");
+    let events = run_to_end(&mut app);
+    assert!(events.contains(&ToolLoopEvent::ResponseCompleted));
+    assert_eq!(
+        app.history().first(),
+        Some(&ConversationItem::UserMessage { content: "next".to_owned() })
+    );
+}
+
+#[test]
+fn clear_conversation_clears_history_failures_and_approvals_while_idle() {
+    let tool = FixedTool::new(
+        "read",
+        ToolExecutionResult::Denied {
+            message: DENIED_READ_MESSAGE.to_owned(),
+        },
+    );
+    let registry = registry(vec![boxed(tool)]);
+    let provider = TurnScriptProvider::new(vec![
+        vec![tool_call("c1", "read", json!({})), completed()],
+        vec![text("recovered"), completed()],
+        vec![tool_call("c2", "read", json!({})), completed()],
+        vec![text("again"), completed()],
+    ]);
+    let approvals = crate::tool::SharedApprovals::new();
+    let digest = action_digest("read", "{}", None);
+    approvals
+        .approve(ActionApproval::new("read", digest, None).expect("approval"));
+    let mut app = SiralosApplication::new(
+        &provider,
+        &registry,
+        default_policy(),
+        None,
+        None,
+    )
+    .with_action_approvals(approvals.clone());
+    app.seed_history(vec![
+        ConversationItem::UserMessage { content: "old".to_owned() },
+        ConversationItem::AssistantMessage { content: "turn".to_owned() },
+    ])
+    .expect("seed");
+    app.send_prompt("first".to_owned()).unwrap();
+    run_to_end(&mut app);
+    assert_eq!(app.failures().len(), 1);
+    assert!(!approvals.is_empty());
+    app.clear_conversation().expect("clear while idle");
+    assert!(app.history().is_empty());
+    assert!(app.failures().is_empty());
+    assert!(approvals.is_empty(), "pending approvals are cleared");
+    let first_sequence = 1;
+    app.send_prompt("second".to_owned()).unwrap();
+    run_to_end(&mut app);
+    assert_eq!(app.failures().len(), 1);
+    assert!(
+        app.failures()[0].sequence() > first_sequence,
+        "clearing must not reuse a failure sequence"
+    );
+}

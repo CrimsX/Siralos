@@ -103,6 +103,9 @@ pub mod ui;
 pub mod undo;
 mod worker;
 
+#[cfg(test)]
+mod thread_tests;
+
 /// The compiled-in execution posture (ADR 0045), as ordered Host rules.
 ///
 /// This is the one posture the binary carries: three base rules, plus the
@@ -202,7 +205,9 @@ pub use profile::write_provider_config;
 pub use profile::write_provider_config_at;
 pub use profile::{ConfigWriteError, ConfigWriteErrorKind};
 pub(crate) use session::compose_session;
+#[allow(unused_imports)]
 pub(crate) use session::compose_session_with_scope;
+pub(crate) use session::compose_session_with_scope_and_threads;
 #[cfg(test)]
 pub(crate) use session::compose_session_without_audit;
 pub use session::trusted_approval_audit_root;

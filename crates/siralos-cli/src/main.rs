@@ -726,6 +726,8 @@ fn print_usage() -> ExitCode {
          \n\
          With no arguments, start the interactive terminal session.\n\
          Interactive command: /skill <name> <task> loads one selected skill for the next turn (also accepted by --stdio and --print).\n\
+         Interactive command: /new clears the current conversation and starts a new thread (unscoped TUI and --stdio; processed only while idle).\n\
+         Ordinary unscoped TUI/--stdio sessions resume their active conversation thread at startup; scoped, --permissions, --desktop, --print, headless, evaluation, harness, and health-probe runs never read or save threads.\n\
          \n\
          User state directory: (hidden)"
     );

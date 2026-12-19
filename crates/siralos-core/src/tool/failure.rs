@@ -231,6 +231,15 @@ impl FailureLedger {
         self.records.push(record);
         self.records.last().expect("the ledger just appended one record")
     }
+
+    /// Clear all retained failure records.
+    ///
+    /// The next-sequence counter keeps advancing, so a sequence number is
+    /// never reused for a different record and a frontend watermark cannot
+    /// mistake a later record for one it already received.
+    pub fn clear(&mut self) {
+        self.records.clear();
+    }
 }
 
 /// Flatten every line break and tab to one space, then trim.

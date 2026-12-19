@@ -347,6 +347,16 @@ pub(crate) struct SessionComposition<'a> {
     /// renders them too; the batch evaluation path has no terminal and
     /// ignores them.
     pub(crate) startup_notices: Vec<String>,
+    /// Durable conversation-thread writer when this session participates in
+    /// the unscoped TUI/stdio thread slice. `None` for scoped, desktop,
+    /// headless, evaluation, harness, and health-probe compositions.
+    pub(super) threads: Option<siralos_adapters::threads::ThreadSession>,
+    /// Restored conversation lines from the resumed thread, raw at rest and
+    /// sanitized by the frontend at display time. Never replayed as events
+    /// and never sent to the provider automatically.
+    pub(super) restored_transcript: Vec<String>,
+    /// Path-free runtime notices awaiting frontend delivery.
+    pub(super) pending_thread_notices: Vec<String>,
 }
 
 /// C2 (ticket 130): the composition IS the worker's session.
@@ -460,6 +470,61 @@ impl crate::session_worker::WorkerSession for SessionComposition<'_> {
             // released with the turn; no handle outlives the decision.
             host.settle_unspent();
         }
+        if let Some(threads) = self.threads.as_mut() {
+            let outcome = threads.save_snapshot(
+                self.application.history(),
+                thread_clock_millis(),
+            );
+            self.pending_thread_notices.extend(outcome.notices);
+        }
+    }
+
+    fn take_thread_notices(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.pending_thread_notices)
+    }
+
+    fn restored_transcript(&self) -> Vec<String> {
+        self.restored_transcript.clone()
+    }
+
+    fn begin_new_thread(&mut self) -> Result<String, String> {
+        if self.scoped {
+            return Err(
+                "new conversation is unavailable in this scoped session"
+                    .to_owned(),
+            );
+        }
+        if self.application.is_responding() {
+            return Err(
+                "Siralos is already responding to a prompt.".to_owned()
+            );
+        }
+        let mut notices = Vec::new();
+        if let Some(threads) = self.threads.as_mut() {
+            let outcome = threads.start_new_thread(thread_clock_millis());
+            notices.extend(outcome.notices);
+            if !outcome.started {
+                return Err(if notices.is_empty() {
+                    "new conversation was not started".to_owned()
+                } else {
+                    notices.join("\n")
+                });
+            }
+        }
+        self.application
+            .clear_conversation()
+            .map_err(|error| error.to_string())?;
+        let _ = self.skills.settle(&mut self.application);
+        #[cfg(windows)]
+        if let Some(host) = &self.outside_host {
+            host.settle_unspent();
+        }
+        let mut message = String::from("Started a new conversation.\n");
+        for notice in notices {
+            message.push_str(&notice);
+            message.push('\n');
+        }
+        Ok(message)
     }
     fn poll_event(&mut self) -> Option<siralos_core::tool::ToolLoopEvent> {
         self.poll_application_event()
@@ -943,6 +1008,11 @@ impl crate::session_worker::WorkerSession for SessionComposition<'_> {
             }
         }
         self.credential_present = self.applied_credential.is_some();
+        if let Some(threads) = self.threads.as_mut() {
+            let _ = threads.update_provider_route(&thread_provider_route(
+                self.live_provider,
+            ));
+        }
         Ok(report)
     }
 
@@ -1128,7 +1198,41 @@ pub(crate) fn compose_session_with_scope<R>(
     run: impl for<'s> FnOnce(SessionComposition<'s>) -> R,
 ) -> Result<R, InteractiveError> {
     compose_session_with_scope_inner(
-        options, scope, None, true, audit_root, None, run,
+        options,
+        scope,
+        CompositionControls {
+            test_provider: None,
+            approval_audit: true,
+            approval_audit_root: audit_root,
+            scoped_edit_store: None,
+            threads_enabled: false,
+        },
+        run,
+    )
+}
+
+/// Compose one session with explicit conversation-thread participation.
+///
+/// `threads_enabled` is set only by the ordinary unscoped TUI/stdio paths
+/// (and their test seams). Scoped sessions still never open a thread store.
+pub(crate) fn compose_session_with_scope_and_threads<R>(
+    options: InteractiveOptions<'_>,
+    scope: Option<SessionScope>,
+    audit_root: Option<std::path::PathBuf>,
+    threads_enabled: bool,
+    run: impl for<'s> FnOnce(SessionComposition<'s>) -> R,
+) -> Result<R, InteractiveError> {
+    compose_session_with_scope_inner(
+        options,
+        scope,
+        CompositionControls {
+            test_provider: None,
+            approval_audit: true,
+            approval_audit_root: audit_root,
+            scoped_edit_store: None,
+            threads_enabled,
+        },
+        run,
     )
 }
 
@@ -1178,7 +1282,16 @@ pub(crate) fn compose_session_without_audit<R>(
         config_path: options.config_path.or(empty.as_deref()),
     };
     compose_session_with_scope_inner(
-        options, None, None, false, None, None, run,
+        options,
+        None,
+        CompositionControls {
+            test_provider: None,
+            approval_audit: false,
+            approval_audit_root: None,
+            scoped_edit_store: None,
+            threads_enabled: false,
+        },
+        run,
     )
 }
 
@@ -1203,10 +1316,13 @@ pub(crate) fn compose_session_with_scope_for_test<R>(
     compose_session_with_scope_inner(
         options,
         scope,
-        Some(SessionProvider::Test(provider)),
-        false,
-        None,
-        None,
+        CompositionControls {
+            test_provider: Some(SessionProvider::Test(provider)),
+            approval_audit: false,
+            approval_audit_root: None,
+            scoped_edit_store: None,
+            threads_enabled: false,
+        },
         run,
     )
 }
@@ -1233,10 +1349,13 @@ pub(crate) fn compose_session_with_scope_for_test_with_store<R>(
     compose_session_with_scope_inner(
         options,
         scope,
-        Some(SessionProvider::Test(provider)),
-        false,
-        None,
-        Some(store),
+        CompositionControls {
+            test_provider: Some(SessionProvider::Test(provider)),
+            approval_audit: false,
+            approval_audit_root: None,
+            scoped_edit_store: Some(store),
+            threads_enabled: false,
+        },
         run,
     )
 }
@@ -1256,10 +1375,99 @@ pub(crate) fn compose_session_with_provider_for_test<R>(
     compose_session_with_scope_inner(
         options,
         None,
-        Some(SessionProvider::Test(provider)),
-        false,
+        CompositionControls {
+            test_provider: Some(SessionProvider::Test(provider)),
+            approval_audit: false,
+            approval_audit_root: None,
+            scoped_edit_store: None,
+            threads_enabled: false,
+        },
+        run,
+    )
+}
+
+/// Test-only composition with a scripted provider and an explicit trusted
+/// state root, with ordinary unscoped conversation threads enabled.
+#[cfg(test)]
+pub(crate) fn compose_session_with_provider_and_state_for_test<R>(
+    options: InteractiveOptions<'_>,
+    provider: ScriptedProvider,
+    state_root: std::path::PathBuf,
+    run: impl for<'s> FnOnce(SessionComposition<'s>) -> R,
+) -> Result<R, InteractiveError> {
+    let empty = options.config_path.is_none().then(test_empty_config_path);
+    let options = InteractiveOptions {
+        workspace_root: options.workspace_root,
+        config_path: options.config_path.or(empty.as_deref()),
+    };
+    compose_session_with_scope_inner(
+        options,
         None,
+        CompositionControls {
+            test_provider: Some(SessionProvider::Test(provider)),
+            approval_audit: false,
+            approval_audit_root: Some(state_root),
+            scoped_edit_store: None,
+            threads_enabled: true,
+        },
+        run,
+    )
+}
+
+/// Test-only unscoped composition with a real host provider and an explicit
+/// trusted state root, so `/reload` can exercise live endpoint rebinding.
+#[cfg(test)]
+pub(crate) fn compose_session_with_host_provider_and_state_for_test<R>(
+    options: InteractiveOptions<'_>,
+    provider: siralos_adapters::provider::HostProvider,
+    state_root: std::path::PathBuf,
+    run: impl for<'s> FnOnce(SessionComposition<'s>) -> R,
+) -> Result<R, InteractiveError> {
+    let empty = options.config_path.is_none().then(test_empty_config_path);
+    let options = InteractiveOptions {
+        workspace_root: options.workspace_root,
+        config_path: options.config_path.or(empty.as_deref()),
+    };
+    compose_session_with_scope_inner(
+        options,
         None,
+        CompositionControls {
+            test_provider: Some(SessionProvider::Host(provider)),
+            approval_audit: false,
+            approval_audit_root: Some(state_root),
+            scoped_edit_store: None,
+            threads_enabled: true,
+        },
+        run,
+    )
+}
+
+/// Test-only scoped composition with a scripted provider and an explicit
+/// trusted state root. Thread participation is requested but the scoped gate
+/// must still refuse to open or save any thread store.
+#[cfg(all(test, windows))]
+pub(crate) fn compose_session_with_scope_provider_and_state_for_test<R>(
+    options: InteractiveOptions<'_>,
+    scope: SessionScope,
+    provider: ScriptedProvider,
+    state_root: std::path::PathBuf,
+    run: impl for<'s> FnOnce(SessionComposition<'s>) -> R,
+) -> Result<R, InteractiveError> {
+    let empty = options.config_path.is_none().then(test_empty_config_path);
+    let options = InteractiveOptions {
+        workspace_root: options.workspace_root,
+        config_path: options.config_path.or(empty.as_deref()),
+    };
+    compose_session_with_scope_inner(
+        options,
+        Some(scope),
+        CompositionControls {
+            test_provider: Some(SessionProvider::Test(provider)),
+            approval_audit: false,
+            approval_audit_root: Some(state_root),
+            scoped_edit_store: None,
+            threads_enabled: true,
+        },
         run,
     )
 }
@@ -1339,15 +1547,27 @@ pub(super) fn scoped_route_refusal(
     }
 }
 
-fn compose_session_with_scope_inner<R>(
-    options: InteractiveOptions<'_>,
-    scope: Option<SessionScope>,
+struct CompositionControls {
     test_provider: Option<SessionProvider>,
     approval_audit: bool,
     approval_audit_root: Option<std::path::PathBuf>,
     scoped_edit_store: Option<CheckpointStore>,
+    threads_enabled: bool,
+}
+
+fn compose_session_with_scope_inner<R>(
+    options: InteractiveOptions<'_>,
+    scope: Option<SessionScope>,
+    controls: CompositionControls,
     run: impl for<'s> FnOnce(SessionComposition<'s>) -> R,
 ) -> Result<R, InteractiveError> {
+    let CompositionControls {
+        test_provider,
+        approval_audit,
+        approval_audit_root,
+        scoped_edit_store,
+        threads_enabled,
+    } = controls;
     let scoped = scope.is_some();
     // --- The verbatim T1 composition both loops duplicated (one copy now).
     let composed = load_user_configuration(options.config_path)?;
@@ -1911,12 +2131,12 @@ fn compose_session_with_scope_inner<R>(
     )
     .with_projection(ProjectionService::new(), projection_config);
     if approval_audit {
-        match approval_audit_root {
+        match approval_audit_root.as_deref() {
             Some(root) => {
                 let audit: Rc<dyn siralos_core::tool::ApprovalAudit> =
                     Rc::new(
                         siralos_adapters::tool::approval_audit::ApprovalAuditLog::at(
-                            &root,
+                            root,
                         ),
                     );
                 application = application.with_approval_audit(audit);
@@ -1927,6 +2147,63 @@ fn compose_session_with_scope_inner<R>(
             ),
         }
     }
+    // Durable conversation threads (ADR 0047): ordinary unscoped interactive
+    // sessions only. Scoped sessions, desktop, headless, evaluation, harness,
+    // and health probes never open the thread store. The active pointer is
+    // the only resume source; seeding restores provider-visible history and
+    // read-only UI lines, never events, approvals, grants, or checkpoints.
+    let (thread_session, restored_transcript) = if threads_enabled && !scoped {
+        let effective_read_policy = match &scope {
+            Some(scope) => scope.policy.clone(),
+            None => siralos_core::tool::permission::ReadPolicy::allow_all(),
+        };
+        let effective_edit_grant = match &scope {
+            Some(scope) => scope.edit_grant.clone(),
+            None => siralos_core::tool::permission::PathGrant::none(),
+        };
+        let authority = siralos_adapters::threads::authority_fingerprint(
+            scoped,
+            &policy,
+            &effective_read_policy,
+            &effective_edit_grant,
+        );
+        let provider_route = thread_provider_route(&session_provider);
+        match approval_audit_root.as_deref() {
+            Some(state_root) => {
+                let (session, notices) =
+                    siralos_adapters::threads::open_and_resume(
+                        state_root,
+                        &workspace_root,
+                        &authority,
+                        &provider_route,
+                    );
+                startup_notices.extend(notices);
+                let mut restored = Vec::new();
+                if let Some(threads) = session.as_ref()
+                    && let Some(history) = threads.resumed_history()
+                {
+                    if application.seed_history(history.to_vec()).is_ok() {
+                        restored = render_thread_transcript(history);
+                    } else {
+                        startup_notices.push(
+                            "siralos: the saved conversation thread could not be restored; starting a new conversation"
+                                .to_owned(),
+                        );
+                    }
+                }
+                (session, restored)
+            }
+            None => {
+                startup_notices.push(
+                    "siralos: conversation threads are unavailable (details hidden)"
+                        .to_owned(),
+                );
+                (None, Vec::new())
+            }
+        }
+    } else {
+        (None, Vec::new())
+    };
     if let Some(scope) = &scope {
         startup_notices
             .push(scoped_scope_notice(scope, scoped_edit_registered));
@@ -1964,7 +2241,78 @@ fn compose_session_with_scope_inner<R>(
         applied_non_live_digest: non_live_state_digest(&loaded_document),
         authority_revoked: false,
         startup_notices,
+        threads: thread_session,
+        restored_transcript,
+        pending_thread_notices: Vec::new(),
     }))
+}
+
+/// Render the validated thread history as read-only transcript lines.
+///
+/// The lines are raw at rest and cross the terminal sanitizer at display.
+/// They are never replayed as events and never trigger tool execution.
+fn render_thread_transcript(
+    items: &[siralos_core::provider::ConversationItem],
+) -> Vec<String> {
+    use siralos_core::provider::{ConversationItem, ToolExecutionResult};
+    let mut lines = Vec::new();
+    for item in items {
+        match item {
+            ConversationItem::UserMessage { content } => {
+                push_prefixed_content(&mut lines, "You: ", content);
+            }
+            ConversationItem::AssistantMessage { content } => {
+                push_prefixed_content(&mut lines, "Assistant: ", content);
+            }
+            ConversationItem::AssistantToolCall { tool_name, .. } => {
+                lines.push(format!("Assistant called {tool_name}"));
+            }
+            ConversationItem::ToolResult { tool_name, result, .. } => {
+                match result {
+                    ToolExecutionResult::Success { summary, .. } => {
+                        lines.push(format!("Tool {tool_name}: {summary}"));
+                    }
+                    other => {
+                        lines.push(format!(
+                            "Tool {tool_name} failed ({}): {}",
+                            other.status_str(),
+                            other.message()
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    lines
+}
+
+fn push_prefixed_content(
+    lines: &mut Vec<String>,
+    prefix: &str,
+    content: &str,
+) {
+    let mut parts = content.split('\n');
+    let first = parts.next().unwrap_or("");
+    lines.push(format!("{prefix}{first}"));
+    for part in parts {
+        lines.push(part.to_owned());
+    }
+}
+
+/// Unix milliseconds for thread timestamps; a pre-epoch clock reports zero
+/// and retention remains deterministic because created times only order files.
+fn thread_clock_millis() -> u64 {
+    siralos_adapters::ui_feeds::now_utc_millis().unwrap_or(0)
+}
+
+/// The provider-route binding of the live route: provider id and effective
+/// endpoint only (never credentials or the model). Recomputed after `/reload`
+/// so a live endpoint change cannot stamp old-route metadata on new snapshots.
+fn thread_provider_route(provider: &SessionProvider) -> String {
+    siralos_adapters::threads::provider_route_fingerprint(
+        siralos_core::provider::ModelProvider::id(provider),
+        provider.effective_endpoint().as_deref(),
+    )
 }
 
 /// The one startup notice describing the accepted scope and Edit availability.

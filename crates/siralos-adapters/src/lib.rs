@@ -27,6 +27,7 @@ pub mod self_activate;
 pub mod self_build;
 pub mod self_failure;
 pub mod skills_loader;
+pub mod threads;
 pub mod tool;
 pub mod ui_feeds;
 pub mod user_config;

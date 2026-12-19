@@ -7,9 +7,9 @@ use super::{
     ModuleManifest, Path, PermissionPolicy, Rc, RefCell, SKILL_USAGE,
     SessionProvider, SiralosApplication, SlashCommand, StdioApprovalPrompter,
     Write, apply_model_switch, apply_provider_remove_confirmation_at,
-    compose_session, drain_events, execute_ui_remove, io,
-    is_unknown_slash_command, model_listing_diagnostic, model_listing_gate,
-    observe_config_for_write, parse_slash_command,
+    compose_session_with_scope_and_threads, drain_events, execute_ui_remove,
+    io, is_unknown_slash_command, model_listing_diagnostic,
+    model_listing_gate, observe_config_for_write, parse_slash_command,
     read_approval_via_input_queue, render_context_segment,
     render_cost_segment, render_evolve_lines, render_model_line,
     render_modules, render_provider_line, render_startup_notices,
@@ -106,6 +106,26 @@ fn read_bounded_input_line<R: BufRead>(
     Ok(Some(BoundedInputLine { text, overlong }))
 }
 
+fn write_settled_notices<S, W>(
+    session: &mut S,
+    writer: &Rc<RefCell<W>>,
+) -> Result<(), InteractiveError>
+where
+    S: crate::session_worker::WorkerSession,
+    W: Write,
+{
+    let notices = session.take_thread_notices();
+    if notices.is_empty() {
+        return Ok(());
+    }
+    let mut out = String::new();
+    for notice in notices {
+        out.push_str(&sanitize_for_display(&notice));
+        out.push('\n');
+    }
+    writer.borrow_mut().write_all(out.as_bytes()).map_err(InteractiveError::Io)
+}
+
 ///
 /// T4 (decision 108): the session-composition block is the single shared
 /// [`compose_session`] helper both the stdio loop and the TUI loop call —
@@ -128,218 +148,268 @@ where
     // Composition owns the provider and registry for exactly this scope: the
     // callback below IS the stdio frontend, so both owners (and the retaining
     // replay recorder clone the provider holds) drop when the loop finishes.
-    compose_session(options, approval_audit_root, |mut session| {
-        // The approval hook runs inside the turn drain while the loop is
-        // blocked in it, so the loop's reader and writer are shared
-        // (never doubly borrowed: every use is one brief borrow, and the
-        // hook never runs while the loop holds one).
-        let reader: Rc<RefCell<R>> = Rc::new(RefCell::new(reader));
-        let writer: Rc<RefCell<W>> = Rc::new(RefCell::new(writer));
-        session
-            .application
-            .set_approval_resolver(StdioApprovalPrompter::resolver(
-                Rc::clone(&reader),
-                Rc::clone(&writer),
-            ))
-            .map_err(|error| {
-                InteractiveError::Io(io::Error::other(error.to_string()))
-            })?;
-        // Host-owned startup notices cross the terminal sanitizer to the
-        // owned writer before the first prompt (composition owns no
-        // writer, so it returns them instead of printing them).
-        writer
-            .borrow_mut()
-            .write_all(
-                render_startup_notices(&session.startup_notices).as_bytes(),
-            )
-            .map_err(InteractiveError::Io)?;
-
-        // --- Frontend residual (stdio): prompt loop over reader/writer. ---
-        // All session state above comes from the shared helper; only the
-        // terminal I/O below is per-frontend.
-        // Keep the loop in a fallible closure so a reader/writer/dispatch error
-        // cannot bypass the single replay-store flush below.
-        let loop_result = (|| -> Result<(), InteractiveError> {
-            loop {
+    compose_session_with_scope_and_threads(
+        options,
+        None,
+        approval_audit_root,
+        true,
+        |mut session| {
+            // The approval hook runs inside the turn drain while the loop is
+            // blocked in it, so the loop's reader and writer are shared
+            // (never doubly borrowed: every use is one brief borrow, and the
+            // hook never runs while the loop holds one).
+            let reader: Rc<RefCell<R>> = Rc::new(RefCell::new(reader));
+            let writer: Rc<RefCell<W>> = Rc::new(RefCell::new(writer));
+            session
+                .application
+                .set_approval_resolver(StdioApprovalPrompter::resolver(
+                    Rc::clone(&reader),
+                    Rc::clone(&writer),
+                ))
+                .map_err(|error| {
+                    InteractiveError::Io(io::Error::other(error.to_string()))
+                })?;
+            // Host-owned startup notices cross the terminal sanitizer to the
+            // owned writer before the first prompt (composition owns no
+            // writer, so it returns them instead of printing them).
+            writer
+                .borrow_mut()
+                .write_all(
+                    render_startup_notices(&session.startup_notices)
+                        .as_bytes(),
+                )
+                .map_err(InteractiveError::Io)?;
+            if !session.restored_transcript.is_empty() {
+                let mut restored = String::new();
+                for line in &session.restored_transcript {
+                    restored.push_str(&sanitize_for_display(line));
+                    restored.push('\n');
+                }
                 writer
                     .borrow_mut()
-                    .write_all(b"> ")
+                    .write_all(restored.as_bytes())
                     .map_err(InteractiveError::Io)?;
-                writer.borrow_mut().flush().map_err(InteractiveError::Io)?;
-                let Some(bounded) =
-                    read_bounded_input_line(&mut *reader.borrow_mut())?
-                else {
-                    break;
-                };
-                if bounded.overlong {
-                    writer.borrow_mut()
+            }
+
+            // --- Frontend residual (stdio): prompt loop over reader/writer. ---
+            // All session state above comes from the shared helper; only the
+            // terminal I/O below is per-frontend.
+            // Keep the loop in a fallible closure so a reader/writer/dispatch error
+            // cannot bypass the single replay-store flush below.
+            let loop_result = (|| -> Result<(), InteractiveError> {
+                loop {
+                    writer
+                        .borrow_mut()
+                        .write_all(b"> ")
+                        .map_err(InteractiveError::Io)?;
+                    writer
+                        .borrow_mut()
+                        .flush()
+                        .map_err(InteractiveError::Io)?;
+                    let Some(bounded) =
+                        read_bounded_input_line(&mut *reader.borrow_mut())?
+                    else {
+                        break;
+                    };
+                    if bounded.overlong {
+                        writer.borrow_mut()
                 .write_all(
                     b"input line exceeded the 64 KiB bound; line discarded\n",
                 )
                 .map_err(InteractiveError::Io)?;
-                    continue;
-                }
-                let input = bounded.text.trim_end_matches(['\r', '\n']);
-                if input.trim().is_empty() {
-                    continue;
-                }
-                // T4: one shared parse, one thin stdio writer (the TUI loop calls
-                // the same parser with its sink writer). Q3 (decision 114): the
-                // stdio loop gains the same unknown-command honesty gate the TUI
-                // has, through the single shared helper — unknown slash commands
-                // render the explicit honesty line instead of falling through to
-                // the prompt path.
-                let trimmed = input.trim();
-                if is_unknown_slash_command(trimmed) {
-                    let catalog_names = slash_command_catalog()
-                        .iter()
-                        .map(|(n, _)| *n)
-                        .collect::<Vec<_>>()
-                        .join(", ");
-                    let msg = format!(
-                        "unknown command - available: {catalog_names}\n"
-                    );
-                    let sanitized = sanitize_for_display(&msg);
-                    writer
-                        .borrow_mut()
-                        .write_all(sanitized.as_bytes())
-                        .map_err(InteractiveError::Io)?;
-                    continue;
-                }
-                let command = parse_slash_command(trimmed);
-                if let SlashCommand::Skill { name, task } = &command {
-                    if session.authority_revoked {
+                        continue;
+                    }
+                    let input = bounded.text.trim_end_matches(['\r', '\n']);
+                    if input.trim().is_empty() {
+                        continue;
+                    }
+                    // T4: one shared parse, one thin stdio writer (the TUI loop calls
+                    // the same parser with its sink writer). Q3 (decision 114): the
+                    // stdio loop gains the same unknown-command honesty gate the TUI
+                    // has, through the single shared helper — unknown slash commands
+                    // render the explicit honesty line instead of falling through to
+                    // the prompt path.
+                    let trimmed = input.trim();
+                    if is_unknown_slash_command(trimmed) {
+                        let catalog_names = slash_command_catalog()
+                            .iter()
+                            .map(|(n, _)| *n)
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        let msg = format!(
+                            "unknown command - available: {catalog_names}\n"
+                        );
+                        let sanitized = sanitize_for_display(&msg);
                         writer
+                            .borrow_mut()
+                            .write_all(sanitized.as_bytes())
+                            .map_err(InteractiveError::Io)?;
+                        continue;
+                    }
+                    let command = parse_slash_command(trimmed);
+                    if matches!(command, SlashCommand::New) {
+                        let report = crate::session_worker::WorkerSession::begin_new_thread(
+                        &mut session,
+                    );
+                        let text = match report {
+                            Ok(message) | Err(message) => message,
+                        };
+                        let rendered =
+                            sanitize_for_display(&format!("{text}\n"));
+                        writer
+                            .borrow_mut()
+                            .write_all(rendered.as_bytes())
+                            .map_err(InteractiveError::Io)?;
+                        continue;
+                    }
+                    if let SlashCommand::Skill { name, task } = &command {
+                        if session.authority_revoked {
+                            writer
                             .borrow_mut()
                             .write_all(
                                 b"session authority was revoked; restart required\n",
                             )
                             .map_err(InteractiveError::Io)?;
+                            continue;
+                        }
+                        match session.skills.invoke(
+                            &mut session.application,
+                            &session.workspace_root,
+                            session.scoped,
+                            session.applied_credential.as_ref(),
+                            name,
+                            task,
+                        ) {
+                            Ok(()) => {
+                                // A `/skill` turn is a provider turn: its rounds
+                                // are accounted for like any other prompt's.
+                                let mut harvest = || {
+                                    session.live_provider.harvest_round(
+                                        &mut session.session_metrics,
+                                    );
+                                    false
+                                };
+                                drain_events(
+                                    &mut session.application,
+                                    &writer,
+                                    &mut harvest,
+                                    &mut |_| {},
+                                )?;
+                                crate::session_worker::WorkerSession::turn_settled(
+                                &mut session,
+                            );
+                                write_settled_notices(&mut session, &writer)?;
+                            }
+                            Err(message) => {
+                                let rendered = sanitize_for_display(&format!(
+                                    "{message}\n"
+                                ));
+                                writer
+                                    .borrow_mut()
+                                    .write_all(rendered.as_bytes())
+                                    .map_err(InteractiveError::Io)?;
+                            }
+                        }
                         continue;
                     }
-                    match session.skills.invoke(
-                        &mut session.application,
+                    if matches!(command, SlashCommand::Reload) {
+                        // The reload decision is session-owned: the same
+                        // `SessionComposition::reload` the TUI worker calls
+                        // validates the trusted configuration, applies the live route
+                        // cells, refreshes the selected-skill catalog, or revokes
+                        // authority. Only input and output ownership stay here.
+                        match crate::session_worker::WorkerSession::reload(
+                            &mut session,
+                        ) {
+                            Ok(report) => {
+                                writer
+                                    .borrow_mut()
+                                    .write_all(
+                                        sanitize_for_display(&report)
+                                            .as_bytes(),
+                                    )
+                                    .map_err(InteractiveError::Io)?;
+                            }
+                            Err(message) => {
+                                let rendered = sanitize_for_display(&format!(
+                                    "{message}\n"
+                                ));
+                                writer
+                                    .borrow_mut()
+                                    .write_all(rendered.as_bytes())
+                                    .map_err(InteractiveError::Io)?;
+                            }
+                        }
+                        continue;
+                    }
+                    if matches!(command, SlashCommand::Cost) {
+                        // The accumulated accounting lives on the session — the
+                        // same `SessionMetrics` the TUI footer renders — so this
+                        // is answered here rather than through the dispatcher,
+                        // exactly as `/reload` is. Both frontends call the one
+                        // renderer, so the bytes cannot drift.
+                        let rendered = sanitize_for_display(
+                            &render_cost_segment(&session.session_metrics),
+                        );
+                        writer
+                            .borrow_mut()
+                            .write_all(rendered.as_bytes())
+                            .map_err(InteractiveError::Io)?;
+                        continue;
+                    }
+                    let was_prompt =
+                        matches!(command, SlashCommand::Prompt(_));
+                    if dispatch_stdio_command(
+                        &command,
                         &session.workspace_root,
-                        session.scoped,
-                        session.applied_credential.as_ref(),
-                        name,
-                        task,
-                    ) {
-                        Ok(()) => {
-                            // A `/skill` turn is a provider turn: its rounds
-                            // are accounted for like any other prompt's.
-                            let mut harvest = || {
-                                session.live_provider.harvest_round(
-                                    &mut session.session_metrics,
-                                );
-                                false
-                            };
-                            drain_events(
-                                &mut session.application,
-                                &writer,
-                                &mut harvest,
-                                &mut |_| {},
-                            )?;
-                            let _ = session
-                                .skills
-                                .settle(&mut session.application);
-                        }
-                        Err(message) => {
-                            let rendered =
-                                sanitize_for_display(&format!("{message}\n"));
-                            writer
-                                .borrow_mut()
-                                .write_all(rendered.as_bytes())
-                                .map_err(InteractiveError::Io)?;
-                        }
+                        &session.config_path,
+                        &session.tool_definitions,
+                        &session.policy,
+                        &mut session.application,
+                        &writer,
+                        &reader,
+                        &mut session.hosts,
+                        &mut session.hostless,
+                        &mut session.manifests,
+                        session.context_control.as_ref(),
+                        session.applied_provider.as_deref(),
+                        session.live_provider,
+                        &mut session.session_metrics,
+                        &mut session.applied_model,
+                        &mut session.applied_model_display_name,
+                        &mut session.applied_credential_raw,
+                        &mut session.applied_endpoint,
+                        &mut session.applied_credential,
+                        &mut session.authority_revoked,
+                    )? {
+                        break;
                     }
-                    continue;
-                }
-                if matches!(command, SlashCommand::Reload) {
-                    // The reload decision is session-owned: the same
-                    // `SessionComposition::reload` the TUI worker calls
-                    // validates the trusted configuration, applies the live route
-                    // cells, refreshes the selected-skill catalog, or revokes
-                    // authority. Only input and output ownership stay here.
-                    match crate::session_worker::WorkerSession::reload(
-                        &mut session,
-                    ) {
-                        Ok(report) => {
-                            writer
-                                .borrow_mut()
-                                .write_all(
-                                    sanitize_for_display(&report).as_bytes(),
-                                )
-                                .map_err(InteractiveError::Io)?;
-                        }
-                        Err(message) => {
-                            let rendered =
-                                sanitize_for_display(&format!("{message}\n"));
-                            writer
-                                .borrow_mut()
-                                .write_all(rendered.as_bytes())
-                                .map_err(InteractiveError::Io)?;
-                        }
+                    if was_prompt {
+                        crate::session_worker::WorkerSession::turn_settled(
+                            &mut session,
+                        );
+                        write_settled_notices(&mut session, &writer)?;
                     }
-                    continue;
                 }
-                if matches!(command, SlashCommand::Cost) {
-                    // The accumulated accounting lives on the session — the
-                    // same `SessionMetrics` the TUI footer renders — so this
-                    // is answered here rather than through the dispatcher,
-                    // exactly as `/reload` is. Both frontends call the one
-                    // renderer, so the bytes cannot drift.
-                    let rendered = sanitize_for_display(&render_cost_segment(
-                        &session.session_metrics,
-                    ));
-                    writer
-                        .borrow_mut()
-                        .write_all(rendered.as_bytes())
-                        .map_err(InteractiveError::Io)?;
-                    continue;
+                Ok(())
+            })();
+            // Decision 78 B2: the shared record-replay flush both loops call. It is
+            // attempted even when the frontend closure failed.
+            let flush_result = session.flush_replay();
+            match (loop_result, flush_result) {
+                (Err(primary), Err(flush)) => {
+                    Err(InteractiveError::ReplayFlush(format!(
+                        "{primary}; {flush}"
+                    )))
                 }
-                if dispatch_stdio_command(
-                    &command,
-                    &session.workspace_root,
-                    &session.config_path,
-                    &session.tool_definitions,
-                    &session.policy,
-                    &mut session.application,
-                    &writer,
-                    &reader,
-                    &mut session.hosts,
-                    &mut session.hostless,
-                    &mut session.manifests,
-                    session.context_control.as_ref(),
-                    session.applied_provider.as_deref(),
-                    session.live_provider,
-                    &mut session.session_metrics,
-                    &mut session.applied_model,
-                    &mut session.applied_model_display_name,
-                    &mut session.applied_credential_raw,
-                    &mut session.applied_endpoint,
-                    &mut session.applied_credential,
-                    &mut session.authority_revoked,
-                )? {
-                    break;
+                (Err(primary), Ok(_)) => Err(primary),
+                (Ok(()), Err(flush)) => {
+                    Err(InteractiveError::ReplayFlush(flush.to_string()))
                 }
+                (Ok(()), Ok(_)) => Ok(()),
             }
-            Ok(())
-        })();
-        // Decision 78 B2: the shared record-replay flush both loops call. It is
-        // attempted even when the frontend closure failed.
-        let flush_result = session.flush_replay();
-        match (loop_result, flush_result) {
-            (Err(primary), Err(flush)) => Err(InteractiveError::ReplayFlush(
-                format!("{primary}; {flush}"),
-            )),
-            (Err(primary), Ok(_)) => Err(primary),
-            (Ok(()), Err(flush)) => {
-                Err(InteractiveError::ReplayFlush(flush.to_string()))
-            }
-            (Ok(()), Ok(_)) => Ok(()),
-        }
-    })?
+        },
+    )?
 }
 
 /// Plan one undo restore, prompt for confirmation on the input
@@ -848,6 +918,12 @@ where
                 .write_all(
                     b"permissions: the Read picker is available only in the Windows interactive session\n",
                 )
+                .map_err(InteractiveError::Io)?;
+        }
+        SlashCommand::New => {
+            writer
+                .borrow_mut()
+                .write_all(b"new conversation requires the session loop\n")
                 .map_err(InteractiveError::Io)?;
         }
         SlashCommand::Skill { .. } => {

@@ -969,6 +969,83 @@ fn real_filesystem_swap_installs_candidate_and_rollback_restores_previous() {
 }
 
 #[test]
+fn real_filesystem_activate_and_rollback_leave_thread_files_byte_intact() {
+    let root = scratch("real-swap-threads");
+    let install_dir = root.join("install");
+    let stage_root = root.join("stage");
+    let state_dir = root.join("state");
+    std::fs::create_dir_all(&install_dir).expect("install dir");
+    std::fs::create_dir_all(stage_root.join("build").join("release"))
+        .expect("stage dirs");
+    let exe_name = format!("siralos{}", std::env::consts::EXE_SUFFIX);
+    let installed = install_dir.join(&exe_name);
+    std::fs::write(&installed, PREVIOUS).expect("previous write");
+    std::fs::write(candidate_path(&stage_root), CANDIDATE)
+        .expect("candidate write");
+    let receipt = json!({
+        "schema": 1,
+        "kind": "self-build",
+        "run_id": "build-run-real-threads",
+        "status": "ok",
+        "candidate_digest": digest(CANDIDATE),
+        "version": VERSION,
+        "candidate_bytes": CANDIDATE.len(),
+        "health": {"version": true, "help": true, "headless": true},
+    });
+    std::fs::write(
+        stage_root.join("self-build.json"),
+        serde_json::to_vec(&receipt).expect("receipt"),
+    )
+    .expect("receipt write");
+    let thread_dir = state_dir
+        .join("threads")
+        .join("v1")
+        .join("workspace-fingerprint")
+        .join("authority-fingerprint");
+    std::fs::create_dir_all(&thread_dir).expect("thread dir");
+    let sentinels = [
+        ("active.json", b"{\"schema\":1,\"kind\":\"siralos-conversation-thread-active\",\"thread_id\":\"t1\"}".to_vec()),
+        ("t1.json", b"{\"thread\":\"payload\"}".to_vec()),
+        ("t1.claim", b"{\"claim\":true}".to_vec()),
+        ("quarantine-old.json", b"quarantined".to_vec()),
+    ];
+    for (name, bytes) in &sentinels {
+        std::fs::write(thread_dir.join(name), bytes).expect("thread sentinel");
+    }
+    let seam = RealFilesSeam {
+        health: RefCell::new(VecDeque::from([
+            health_ok(VERSION),
+            health_ok(VERSION),
+            health_ok(VERSION),
+        ])),
+    };
+    let request = ActivateRequest::new(&installed, &state_dir)
+        .with_stage(&stage_root)
+        .with_run_id("run-real-activate-threads");
+    activate(&request, &seam).expect("real activation");
+    for (name, bytes) in &sentinels {
+        assert_eq!(
+            std::fs::read(thread_dir.join(name))
+                .expect("activation kept thread file"),
+            *bytes,
+            "{name}"
+        );
+    }
+    let rollback_request = RollbackRequest::new(&installed, &state_dir)
+        .with_run_id("run-real-rollback-threads");
+    rollback(&rollback_request, &seam).expect("real rollback");
+    for (name, bytes) in &sentinels {
+        assert_eq!(
+            std::fs::read(thread_dir.join(name))
+                .expect("rollback kept thread file"),
+            *bytes,
+            "{name}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
 fn activation_without_a_stage_uses_the_successful_stage_under_state() {
     let root = scratch("default-stage");
     let install_dir = root.join("install");

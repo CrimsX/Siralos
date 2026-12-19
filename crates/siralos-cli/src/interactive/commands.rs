@@ -21,6 +21,9 @@ pub(super) enum SlashCommand<'a> {
     /// `/permissions` — revisit workspace Read choices in the interactive
     /// Windows `--permissions` session.
     Permissions,
+    /// `/new` — clear the current conversation and switch to a new thread
+    /// (unscoped TUI/stdio sessions).
+    New,
     /// `/exit` - no arguments.
     Exit,
     /// `/provider` - display-only (U7).
@@ -82,6 +85,7 @@ pub fn slash_command_catalog() -> Vec<(&'static str, &'static str)> {
         ("/modules", "List declared modules"),
         ("/rebuild", "Apply declared modules"),
         ("/permissions", "Change workspace Read rules"),
+        ("/new", "Start a new conversation"),
         ("/provider", "Show applied provider"),
         ("/provider remove", "Remove configured provider"),
         ("/model", "Show applied model"),
@@ -130,6 +134,7 @@ pub(super) fn parse_slash_command(input: &str) -> SlashCommand<'_> {
         "/modules" => SlashCommand::Modules,
         "/rebuild" => SlashCommand::Rebuild,
         "/permissions" => SlashCommand::Permissions,
+        "/new" => SlashCommand::New,
         "/provider" => SlashCommand::Provider,
         "/provider remove" => SlashCommand::ProviderRemove,
         "/mouse" => SlashCommand::Mouse,

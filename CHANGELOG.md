@@ -14,6 +14,36 @@ is implemented and gated today, and the number does not change any of it.
 
 ### Added
 
+- **Durable conversation threads** (owner decision 2026-12-17,
+  [ADR 0047](docs/adr/0047-conversation-thread-persistence.md)). Ordinary
+  unscoped TUI and `--stdio` sessions now persist the exact provider-visible
+  conversation (`SiralosApplication.history`: user/assistant messages, tool
+  calls with present/omitted input, paired typed tool results) under
+  `<state>/threads/v1/<workspace-fingerprint>/<authority-fingerprint>/` and
+  auto-resume the active thread when workspace, authority, and provider route
+  match. Schema 1 is strict bounded JSON (8 MiB cap, duplicate/unknown
+  fields and variants rejected, 256-item / 1 MiB core limits and transcript
+  pairing validated before seeding); unknown/newer schema stays in place,
+  corrupt/oversized known-schema files are quarantined, and an atomic
+  `create_new` claim guards resume (live/unverifiable owner blocks; dead
+  owner's exact stale claim is removed once; invalid claims are never
+  deleted). Saves use staged atomic digest CAS, refuse credential-shaped
+  snapshots whole, and enforce 64 files / 64 MiB retention with protected
+  files never evicted. Restore seeds conversation data only: system prompt,
+  tools, policy, approvals, grants, and checkpoints are fresh, the transcript
+  is read-only sanitized lines, and nothing is replayed or re-executed.
+  `/new` is now a shared command that clears history, pending one-time
+  approvals, and the failure ledger while keeping permissions/provider/model/
+  checkpoints, and moves the active pointer so quitting does not resurrect
+  the old thread. Scoped sessions, `/permissions`/`--permissions`, the
+  desktop app, headless/`--print`, evaluation, harness, and health probes
+  never read or save threads. Residuals: claims are advisory (not an OS
+  lock), PID reuse conservatively blocks resume, and the staged-write
+  check-then-rename window is unchanged. Desktop/scoped threads and thread
+  pickers, `/threads`, `/resume`, titles, search, delete, and export are
+  deferred; format and storage details are in
+  [docs/development/THREADS.md](docs/development/THREADS.md).
+
 - **Automatic launcher rollback** (2026-12-17,
   [ADR 0046](docs/adr/0046-automatic-launcher-rollback.md)). A launcher-owned
   installation now automatically restores its recorded rollback image when the

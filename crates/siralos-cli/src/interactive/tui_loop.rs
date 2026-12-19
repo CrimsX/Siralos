@@ -355,6 +355,30 @@ pub(super) fn dispatch_tui_command(
             );
             let _ = sink.write_all(rendered.as_bytes());
         }
+        SlashCommand::New => {
+            let effects = ask_worker_effects(
+                worker,
+                sink,
+                state,
+                pane,
+                progress,
+                reasoning,
+                WorkerCommand::NewConversation,
+                Until::Answer,
+            )?;
+            match effects.answer {
+                Some(WorkerEvent::Report(text)) => {
+                    {
+                        let mut guard = state.borrow_mut();
+                        guard.begin_fresh_conversation();
+                        crate::tui::push_banner_and_greeting(&mut guard);
+                    }
+                    let rendered = sanitize_for_display(&text);
+                    let _ = sink.write_all(rendered.as_bytes());
+                }
+                other => render_answer(other, sink)?,
+            }
+        }
         SlashCommand::Exit => return Ok(true),
         // The module rebuild mutates the session's module registry and
         // activates hosts, so the session does it (decision 168 R4).

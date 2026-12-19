@@ -190,6 +190,27 @@ unit is tokens because no pricing table exists. `cached` is a subset of the
 prompt rather than a separate counter. Both frontends read the same
 accumulated metrics, so the report and the footer cannot disagree.
 
+### Conversation threads
+
+Ordinary unscoped TUI and `--stdio` sessions keep the exact provider-visible
+conversation as a private local thread under
+`~/.siralos/threads/v1/<workspace-fingerprint>/<authority-fingerprint>/` and can
+resume it when the next session starts in the same workspace, authority, and
+provider route. Resuming seeds the conversation history and restores the
+transcript read-only; the system prompt, tools, policy, approvals, and
+checkpoints are rebuilt fresh, with no automatic provider request and no tool
+re-execution. `/new` clears the current conversation (history, pending one-time
+approvals, and the failure ledger) and switches to a new thread, keeping
+permissions, provider, model, and checkpoints. The store holds no credentials,
+endpoints, raw command output, or raw metadata paths, and a credential-shaped
+snapshot is refused rather than redacted. Scoped sessions, `/permissions` and
+`--permissions`, the desktop app, headless `--print`, evaluation, the harness,
+and self-update health probes never read or save threads. The first slice has no
+thread picker, `/threads`, `/resume`, titles, search, delete, or export; the
+format, retention, and residual notes live in
+[THREADS.md](docs/development/THREADS.md) and
+[ADR 0047](docs/adr/0047-conversation-thread-persistence.md).
+
 ## Configure a workspace
 
 The workspace document is `siralos.toml` at the workspace root, and its
@@ -471,6 +492,7 @@ route's. This spends the real provider budget, so it is never part of
 | [docs/requirements/REQUIREMENTS.md](docs/requirements/REQUIREMENTS.md)     | normative requirement registers                       |
 | [docs/development/RUST_STYLE.md](docs/development/RUST_STYLE.md)           | the authoritative Rust style guide                    |
 | [docs/development/SELF_UPDATE.md](docs/development/SELF_UPDATE.md)         | self build activation, rollback, and swap discipline  |
+| [docs/development/THREADS.md](docs/development/THREADS.md)                 | conversation thread storage, format, and retention    |
 | [docs/archive/](docs/archive/)                                             | historical records, never guidance                    |
 
 For development work or a new coding-agent session, read [AGENTS.md](AGENTS.md)

@@ -62,6 +62,8 @@ pub(crate) fn safe_shutdown_detail(value: &str) -> String {
 pub enum WorkerCommand {
     /// Run one prompt turn.
     Prompt(String),
+    /// `/new`: clear the conversation and switch to a new thread when idle.
+    NewConversation,
     /// Run one on-demand selected-skill turn. The name and task remain
     /// separate: the worker projects guidance, the task stays the user's
     /// prompt.
@@ -117,6 +119,10 @@ pub enum WorkerCommand {
 pub enum WorkerEvent {
     /// One session event, in order.
     Session(ToolLoopEvent),
+    /// Read-only transcript lines restored from the active conversation
+    /// thread. Sent once at worker startup after the header; never a command
+    /// answer and never replayed as session events.
+    ConversationRestored(Vec<String>),
     /// The application's authoritative failure ledger: a full bounded
     /// snapshot, oldest record first, replacing any earlier snapshot.
     ///
@@ -475,6 +481,19 @@ pub trait WorkerSession {
     /// runs HERE, with the session, because it reads state only the owner can
     /// see -- the context demand loop reads the session's own history.
     fn turn_settled(&mut self);
+    /// Path-free conversation-thread notices produced by the settled turn.
+    fn take_thread_notices(&mut self) -> Vec<String> {
+        Vec::new()
+    }
+    /// Read-only transcript lines restored from the active conversation thread.
+    fn restored_transcript(&self) -> Vec<String> {
+        Vec::new()
+    }
+    /// Clear the host-owned conversation and switch to a new thread (`/new`).
+    /// Returns the path-free report on success or a path-free refusal.
+    fn begin_new_thread(&mut self) -> Result<String, String> {
+        Err("new conversation is unavailable in this session".to_owned())
+    }
     /// The provider's model ids (decision 168 R2). Fallible exactly where a
     /// fetch is: unconfigured, unreachable, or a non-success status.
     fn fetch_models(
@@ -735,6 +754,9 @@ fn flush_and_stop<S: WorkerSession>(
         // the application state. Calling it earlier snapshots active response
         // state and can make the next prompt fail as AlreadyResponding.
         session.turn_settled();
+        for notice in session.take_thread_notices() {
+            events.send_terminal(WorkerEvent::Report(format!("{notice}\n")));
+        }
     }
     let outcome = match session.flush_result() {
         Ok(FlushOutcome::Legacy) => WorkerStopOutcome::FlushEvidenceMissing,
@@ -829,6 +851,9 @@ fn run_started_turn<S: WorkerSession>(
         let _ = events.send(WorkerEvent::Pane(pane));
     }
     let _ = events.send(WorkerEvent::Ready(Box::new(session.status())));
+    for notice in session.take_thread_notices() {
+        let _ = events.send(WorkerEvent::Report(format!("{notice}\n")));
+    }
     let _ = events.send(WorkerEvent::TurnFinished);
     cancel.clear();
 }
@@ -857,6 +882,12 @@ fn run_worker_loop_with_stop<S: WorkerSession>(
     // The frontend cannot derive its header any more: it arrives before any
     // command, and again whenever a command moves the composition under it.
     if events.send(WorkerEvent::Ready(Box::new(session.status()))).is_err() {
+        return flush_and_stop(session, &events, &mut failures);
+    }
+    let restored = session.restored_transcript();
+    if !restored.is_empty()
+        && events.send(WorkerEvent::ConversationRestored(restored)).is_err()
+    {
         return flush_and_stop(session, &events, &mut failures);
     }
     loop {
@@ -897,6 +928,16 @@ fn run_worker_loop_with_stop<S: WorkerSession>(
                         let _ = events.send(WorkerEvent::Failed(message));
                         let _ = events.send(WorkerEvent::TurnFinished);
                         cancel.clear();
+                    }
+                }
+            }
+            WorkerCommand::NewConversation => {
+                match session.begin_new_thread() {
+                    Ok(report) => {
+                        let _ = events.send(WorkerEvent::Report(report));
+                    }
+                    Err(message) => {
+                        let _ = events.send(WorkerEvent::Failed(message));
                     }
                 }
             }
@@ -1100,6 +1141,7 @@ impl WorkerHandle {
                 Some(name.len().saturating_add(task.len()))
             }
             WorkerCommand::Cancel
+            | WorkerCommand::NewConversation
             | WorkerCommand::ContextReport
             | WorkerCommand::ToolsReport
             | WorkerCommand::ModulesReport
@@ -1582,6 +1624,26 @@ pub fn spawn_worker_with_scope(
     scope: Option<crate::interactive::SessionScope>,
     approval_audit_root: Option<std::path::PathBuf>,
 ) -> WorkerHandle {
+    spawn_worker_with_scope_and_threads(
+        workspace_root,
+        config_path,
+        scope,
+        approval_audit_root,
+        false,
+    )
+}
+
+/// Spawn the worker with explicit conversation-thread participation.
+///
+/// Only the ordinary unscoped TUI path passes `threads_enabled = true`;
+/// scoped, desktop, evaluation, and test-default spawns keep it false.
+pub fn spawn_worker_with_scope_and_threads(
+    workspace_root: Option<std::path::PathBuf>,
+    config_path: Option<std::path::PathBuf>,
+    scope: Option<crate::interactive::SessionScope>,
+    approval_audit_root: Option<std::path::PathBuf>,
+    threads_enabled: bool,
+) -> WorkerHandle {
     const COMMAND_CAPACITY: usize = 256;
     const EVENT_CAPACITY: usize = 4096;
     let (command_tx, command_rx) =
@@ -1608,64 +1670,68 @@ pub fn spawn_worker_with_scope(
         // The worker thread owns its session for the whole loop: composition
         // runs the callback here, so the provider and registry live exactly as
         // long as this thread's session does.
-        let composed = crate::interactive::compose_session_with_scope(
-            options,
-            scope,
-            approval_audit_root,
-            |mut session| {
-                session.set_external_cancel_flag(thread_cancel.flag());
-                session.enable_progress_ticks();
-                #[cfg(windows)]
-                {
-                    let path_exchange = thread_exchange.clone();
-                    session.set_outside_path_resolver(std::rc::Rc::new(
-                        move |tool_name| {
-                            path_exchange.request_path_blocking(tool_name)
-                        },
-                    ));
-                }
-                let base_resolver =
-                    crate::interactive::exchange_resolver(thread_exchange);
-                #[cfg(windows)]
-                let resolver = match session.outside_host_clone() {
-                    Some(host) => {
-                        siralos_core::tool::SharedApprovalResolver::new(
-                            move |request| {
-                                let verdict = base_resolver.resolve(request);
-                                if verdict
+        let composed =
+            crate::interactive::compose_session_with_scope_and_threads(
+                options,
+                scope,
+                approval_audit_root,
+                threads_enabled,
+                |mut session| {
+                    session.set_external_cancel_flag(thread_cancel.flag());
+                    session.enable_progress_ticks();
+                    #[cfg(windows)]
+                    {
+                        let path_exchange = thread_exchange.clone();
+                        session.set_outside_path_resolver(std::rc::Rc::new(
+                            move |tool_name| {
+                                path_exchange.request_path_blocking(tool_name)
+                            },
+                        ));
+                    }
+                    let base_resolver =
+                        crate::interactive::exchange_resolver(thread_exchange);
+                    #[cfg(windows)]
+                    let resolver = match session.outside_host_clone() {
+                        Some(host) => {
+                            siralos_core::tool::SharedApprovalResolver::new(
+                                move |request| {
+                                    let verdict =
+                                        base_resolver.resolve(request);
+                                    if verdict
                                 == siralos_core::tool::ApprovalVerdict::Deny
                             {
                                 // A denied outside read releases the held
                                 // request before the next model call.
                                 host.settle_unspent();
                             }
-                                verdict
-                            },
-                        )
+                                    verdict
+                                },
+                            )
+                        }
+                        None => base_resolver,
+                    };
+                    #[cfg(not(windows))]
+                    let resolver = base_resolver;
+                    if let Err(error) = session.set_approval_resolver(resolver)
+                    {
+                        // Unreachable for a fresh composition (it is
+                        // idle by construction), but a silenced approval
+                        // path would be a security-relevant swallow, so a
+                        // failure here fails the whole composition loudly.
+                        let _ = event_tx
+                            .send(WorkerEvent::Failed(error.to_string()));
+                        let _ = event_tx.send(WorkerEvent::Stopped);
+                        return WorkerStopOutcome::AlreadyStopped;
                     }
-                    None => base_resolver,
-                };
-                #[cfg(not(windows))]
-                let resolver = base_resolver;
-                if let Err(error) = session.set_approval_resolver(resolver) {
-                    // Unreachable for a fresh composition (it is
-                    // idle by construction), but a silenced approval
-                    // path would be a security-relevant swallow, so a
-                    // failure here fails the whole composition loudly.
-                    let _ =
-                        event_tx.send(WorkerEvent::Failed(error.to_string()));
-                    let _ = event_tx.send(WorkerEvent::Stopped);
-                    return WorkerStopOutcome::AlreadyStopped;
-                }
-                run_worker_loop_with_stop(
-                    &command_rx,
-                    &event_tx,
-                    &thread_cancel,
-                    &thread_stop,
-                    &mut session,
-                )
-            },
-        );
+                    run_worker_loop_with_stop(
+                        &command_rx,
+                        &event_tx,
+                        &thread_cancel,
+                        &thread_stop,
+                        &mut session,
+                    )
+                },
+            );
         match composed {
             Ok(outcome) => outcome,
             Err(error) => {
@@ -1748,6 +1814,13 @@ pub fn apply_worker_event<W: std::io::Write>(
             | ToolLoopEvent::ProviderPending
             | ToolLoopEvent::ContextPressure { .. } => {}
         },
+        WorkerEvent::ConversationRestored(lines) => {
+            writer.write_all(sanitizer.flush().as_bytes())?;
+            for line in lines {
+                let rendered = sanitize_for_display(&format!("{line}\n"));
+                writer.write_all(rendered.as_bytes())?;
+            }
+        }
         WorkerEvent::Pane(data) => *pane = Some(data),
         // Panels snapshots are frontend state (stored by the relay
         // that owns the panels view); the shared bridge that only
@@ -2449,6 +2522,8 @@ mod loop_tests {
         /// The stage arguments the preview command reached the session with.
         preview_requests: std::cell::RefCell<Vec<String>>,
         polls: usize,
+        /// Path-free conversation-thread notices the next settled turn emits.
+        thread_notices: Vec<String>,
     }
 
     impl WorkerSession for FakeSession {
@@ -2562,6 +2637,9 @@ mod loop_tests {
         }
         fn turn_settled(&mut self) {
             self.settled += 1;
+        }
+        fn take_thread_notices(&mut self) -> Vec<String> {
+            std::mem::take(&mut self.thread_notices)
         }
         fn fetch_models(
             &mut self,
@@ -2684,6 +2762,44 @@ mod loop_tests {
             events.contains(&WorkerEvent::TurnFinished),
             "and the frontend still hears the turn is over"
         );
+    }
+
+    #[test]
+    fn settled_turn_thread_notices_reach_the_frontend() {
+        let mut session = FakeSession {
+            thread_notices: vec!["siralos: save notice".to_owned()],
+            ..FakeSession::default()
+        };
+        let cancel = CancelFlag::new();
+        let events = run(
+            vec![WorkerCommand::Prompt("hi".to_owned())],
+            &mut session,
+            &cancel,
+        );
+        assert!(
+            events.contains(&WorkerEvent::Report(
+                "siralos: save notice\n".to_owned()
+            )),
+            "thread notices must be rendered after the turn: {events:?}"
+        );
+    }
+
+    #[test]
+    fn shutdown_settlement_thread_notices_reach_the_frontend() {
+        let mut session = FakeSession {
+            responding: true,
+            thread_notices: vec!["siralos: stop notice".to_owned()],
+            ..FakeSession::default()
+        };
+        let cancel = CancelFlag::new();
+        let events = run(vec![WorkerCommand::Shutdown], &mut session, &cancel);
+        assert!(
+            events.contains(&WorkerEvent::Report(
+                "siralos: stop notice\n".to_owned()
+            )),
+            "a shutdown-settled save notice must not be dropped: {events:?}"
+        );
+        assert_eq!(session.settled, 1);
     }
 
     #[test]

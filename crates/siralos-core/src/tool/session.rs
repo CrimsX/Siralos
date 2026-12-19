@@ -23,8 +23,8 @@ use crate::projection::{
 };
 use crate::provider::{
     CancellationToken, ConversationItem, ModelProvider, ProviderEvent,
-    ToolDefinition, ToolExecutionResult, TurnOutcome, TurnStep,
-    open_provider_turn,
+    ToolDefinition, ToolExecutionResult, TranscriptFailure, TurnOutcome,
+    TurnStep, open_provider_turn, validate_conversation_items,
 };
 use crate::tool::approval::{
     ActionApproval, ActionDigest, ApprovalPreparation, ApprovalPreview,
@@ -83,6 +83,64 @@ impl fmt::Display for PromptStartError {
 }
 
 impl std::error::Error for PromptStartError {}
+
+/// Why a seeded conversation history was refused.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HistorySeedError {
+    /// Another prompt response is still active.
+    AlreadyResponding,
+    /// The seed exceeds the Host item or byte budget.
+    TooLong,
+    /// The seed is not a paired provider transcript.
+    InvalidTranscript(TranscriptFailure),
+}
+
+impl HistorySeedError {
+    /// The exact externally observable message.
+    pub fn message(&self) -> String {
+        match self {
+            Self::AlreadyResponding => {
+                "Siralos is already responding to a prompt.".to_owned()
+            }
+            Self::TooLong => {
+                "Conversation history exceeds the Host conversation budget."
+                    .to_owned()
+            }
+            Self::InvalidTranscript(failure) => {
+                format!(
+                    "Conversation history is not a paired transcript: {}",
+                    failure.message()
+                )
+            }
+        }
+    }
+}
+
+impl fmt::Display for HistorySeedError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(&self.message())
+    }
+}
+
+impl std::error::Error for HistorySeedError {}
+
+/// Validate one conversation seed against the application's own logical
+/// limits and the core transcript-pairing validator.
+///
+/// The limits are the exact ones [`SiralosApplication::send_prompt`] and
+/// the idle restore path enforce: at most [`MAX_HISTORY_ITEMS`] items and
+/// at most [`MAX_HISTORY_BYTES`] serialized history bytes.
+pub fn validate_history_seed(
+    items: &[ConversationItem],
+) -> Result<(), HistorySeedError> {
+    if items.len() > MAX_HISTORY_ITEMS
+        || history_bytes(items) > MAX_HISTORY_BYTES
+    {
+        return Err(HistorySeedError::TooLong);
+    }
+    validate_conversation_items(items)
+        .map_err(HistorySeedError::InvalidTranscript)
+}
 
 /// Denial text for a call whose action cannot be presented for
 /// review. Shared by the gate and the plain-tool Ask arm so the
@@ -1569,13 +1627,9 @@ impl<'a, P: ModelProvider> SiralosApplication<'a, P> {
             return Err(PromptStartError::TooLong);
         }
         let mut history = self.history.clone();
-        prune_history(&mut history);
         let prompt_item = ConversationItem::UserMessage { content: text };
         let prompt_bytes = history_item_bytes(&prompt_item);
-        if history.len().saturating_add(1) > MAX_HISTORY_ITEMS
-            || history_bytes(&history).saturating_add(prompt_bytes)
-                > MAX_HISTORY_BYTES
-        {
+        if !prune_history_for_prompt(&mut history, prompt_bytes) {
             return Err(PromptStartError::TooLong);
         }
         history.push(prompt_item);
@@ -1696,6 +1750,59 @@ impl<'a, P: ModelProvider> SiralosApplication<'a, P> {
         }
     }
 
+    /// Seed the Host-owned conversation history from validated data.
+    ///
+    /// This is the only way an already-composed application accepts
+    /// conversation items from outside a prompt. The seed is validated with
+    /// the same item count, byte budget, and transcript-pairing rules the
+    /// application uses for live history; an invalid or oversized seed is
+    /// refused whole and the existing history is left untouched. Seeding is
+    /// only allowed while idle. Seeded items are untrusted provider-visible
+    /// data: they grant no approval, capability, or authority.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`HistorySeedError::AlreadyResponding`] while a response is
+    /// active, [`HistorySeedError::TooLong`] over the Host history budget,
+    /// or [`HistorySeedError::InvalidTranscript`] when transcript pairing
+    /// fails.
+    pub fn seed_history(
+        &mut self,
+        items: Vec<ConversationItem>,
+    ) -> Result<(), HistorySeedError> {
+        if matches!(&self.state, AppState::Responding(_)) {
+            return Err(HistorySeedError::AlreadyResponding);
+        }
+        validate_history_seed(&items)?;
+        self.history = items;
+        Ok(())
+    }
+
+    /// Clear the Host-owned conversation state while idle.
+    ///
+    /// The authoritative history, every unconsumed one-time approval, and
+    /// the bounded failure ledger are cleared. Capability policy, tool
+    /// registrations, and provider configuration belong to the composition
+    /// and are not changed. The approval ledger starts empty again, so a
+    /// later approval-gated call is denied until a fresh approval is
+    /// recorded.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PromptStartError::AlreadyResponding`] while a response is
+    /// active; nothing is cleared in that case.
+    pub fn clear_conversation(&mut self) -> Result<(), PromptStartError> {
+        if matches!(&self.state, AppState::Responding(_)) {
+            return Err(PromptStartError::AlreadyResponding);
+        }
+        self.history.clear();
+        self.approvals.clear();
+        self.failures.clear();
+        self.completed_tool_rounds = 0;
+        self.provider_turn_count = 0;
+        Ok(())
+    }
+
     /// The number of completed Tool Rounds in the current (or most
     /// recent) response.
     pub fn completed_tool_rounds(&self) -> u32 {
@@ -1767,4 +1874,33 @@ fn prune_history(history: &mut Vec<ConversationItem>) {
         // and retain the user/assistant turn as the new context boundary.
         history.drain(..next_user + 1);
     }
+}
+
+/// Drop the oldest complete turns until the next prompt fits the Host budget.
+///
+/// Returns `false` when no earlier complete turn can be dropped. This is the
+/// exact-boundary path: a validated seed may sit at exactly the item or byte
+/// limit, so pruning only after adding a prompt (or only when already over)
+/// would make a legal saved thread reject every subsequent prompt.
+fn prune_history_for_prompt(
+    history: &mut Vec<ConversationItem>,
+    prompt_bytes: usize,
+) -> bool {
+    while history.len().saturating_add(1) > MAX_HISTORY_ITEMS
+        || history_bytes(history).saturating_add(prompt_bytes)
+            > MAX_HISTORY_BYTES
+    {
+        let Some(next_user) = history.iter().skip(1).position(is_user_item)
+        else {
+            // One complete turn has no earlier user boundary to cut at. Keep
+            // the prompt admissible by dropping that terminal turn, matching
+            // the oversized-tail fallback of the restore-time prune.
+            history.clear();
+            break;
+        };
+        history.drain(..next_user + 1);
+    }
+    history.len().saturating_add(1) <= MAX_HISTORY_ITEMS
+        && history_bytes(history).saturating_add(prompt_bytes)
+            <= MAX_HISTORY_BYTES
 }

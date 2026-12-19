@@ -35,7 +35,7 @@ const AWS_SAMPLE_KEY: &str = "AKIAIOSFODNN7EXAMPLE";
 /// - `bearer-token-shape`: case-insensitive `Bearer` + whitespace + >=8 `[A-Za-z0-9._-]`
 /// - `credential-assignment-shape`: case-insensitive word-boundary
 ///   `(api[_-]?key|secret|token|credential)\s*=\s*"(?!\$\{|env:)[^"]{8,}"`
-fn body_credential_shape(body: &str) -> Option<&'static str> {
+pub(crate) fn body_credential_shape(body: &str) -> Option<&'static str> {
     if contains_openai_key_shape(body) {
         return Some("openai-key-shape");
     }

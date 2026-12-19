@@ -361,7 +361,8 @@ impl DesktopView {
             }
             WorkerEvent::Pane(_)
             | WorkerEvent::Panels(_)
-            | WorkerEvent::Models(_) => None,
+            | WorkerEvent::Models(_)
+            | WorkerEvent::ConversationRestored(_) => None,
         }
     }
 

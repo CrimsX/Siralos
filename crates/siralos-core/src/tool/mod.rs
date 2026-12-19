@@ -70,4 +70,7 @@ pub use round::{
     ToolCallExecutor, ToolRoundKind, ToolRoundOutcome, ToolRoundRunner,
     ToolRoundStep,
 };
-pub use session::{PromptStartError, SiralosApplication};
+pub use session::{
+    HistorySeedError, PromptStartError, SiralosApplication,
+    validate_history_seed,
+};

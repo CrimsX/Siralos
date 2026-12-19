@@ -516,6 +516,30 @@ later session needs must appear here or in a commit.
 
 ### Settled by decision
 
+- **Durable conversation threads (owner decision 2026-12-17,
+  [ADR 0047](docs/adr/0047-conversation-thread-persistence.md)).** The owner
+  approved a bounded, private, unscoped thread store under
+  `<state>/threads/v1/<workspace-fingerprint>/<authority-fingerprint>/` that
+  persists exactly the provider-visible `SiralosApplication.history` plus
+  thread id, timestamps, and opaque binding fingerprints. This is the bounded
+  exception to the AGENTS.md no-persistence rule and clarifies SECURITY.md:
+  the bounded model-visible `ToolExecutionResult` may persist while raw
+  command output never does. Restore is conversation data only (fresh system
+  prompt, tools, policy, empty approvals/grants, no checkpoints, no event
+  replay, no automatic provider request, no tool re-execution). Saves use
+  staged atomic digest CAS, refuse credential-shaped snapshots whole, and
+  enforce 64 files / 64 MiB retention with current/claimed/unsupported/invalid
+  files protected; corrupt known-schema files are quarantined and newer
+  schemas are left in place. Claims are advisory (not an OS lock), live or
+  unverifiable owners block resume, PID reuse conservatively blocks resume, and
+  the stale-claim retry is once. `/new` clears history, pending one-time
+  approvals, and the failure ledger while keeping permissions/provider/model/
+  checkpoints and moves the active pointer. Scoped sessions,
+  `/permissions`/`--permissions`, desktop, headless/`--print`, evaluation, the
+  harness, and self-update health probes never read or save threads. Desktop
+  and scoped threads, thread pickers, `/threads`, `/resume`, titles, search,
+  delete, and export are deferred.
+
 - **Declarative module application (owner-directed 2026-10-20,
   [ADR 0040](docs/adr/0040-declarative-module-application.md)).**
   `[modules.<id>]` is the sole desired-state table. The product applies it at
@@ -1791,6 +1815,35 @@ proof:installation-update` stages a copied installation - the binary, a
    rollback operation with unchanged behavior and output; legacy rename-aside
    entries stay explicit-only until migrated with `self install`; journal
    schema stays 1 and the no-OS-lock cross-process CAS residual stands.
+
+   **Durable conversation threads (2026-12-17, ADR 0047).** The owner approved
+   the first bounded thread slice for ordinary unscoped TUI/stdio sessions. A
+   schema-1 thread file (max 8 MiB, duplicate/unknown fields and variants
+   rejected) stores exactly the provider-visible `ConversationItem` history
+   (including omitted tool-call input) plus thread id, timestamps, workspace /
+   authority / provider-route fingerprints, and nothing else. The authority
+   fingerprint binds scope shape, capability rules, Read policy root/rules, and
+   the edit grant; the provider-route fingerprint binds provider id and
+   effective endpoint and excludes the model. Load validates the core 256-item
+   / 1 MiB limits and transcript pairing, claims the active thread with an
+   atomic `create_new` claim, and seeds history; fresh prompts run with rebuilt
+   system/tools/policy and empty approvals. Saves happen once per settled turn
+   in both the TUI worker and stdio loop, use staged atomic digest CAS (or
+   commit-if-absent for a new thread), scan for credential shapes and refuse
+   the save whole, and enforce 64 files / 64 MiB with deterministic eviction of
+   unclaimed valid threads only. Corrupt/oversized known-schema files move to
+   `quarantine/`; newer-schema files are left in place and never resumed. `/new`
+   is in the shared vocabulary and both terminal frontends and moves the active
+   pointer after clearing history, pending one-time approvals, and the failure
+   ledger. Adapter, core, CLI, and launch/rollback tests cover the store
+   round-trips, strict decode, quarantine, CAS and write failures, live/dead/
+   invalid claims, retention and protected refusal, path/containment/link and
+   Unix-mode checks, credential-shape refusal, metadata leakage, core
+   seed/prune/clear, auto-resume to the provider with fresh composition,
+   headless isolation, `/new`, scoped exclusion, and byte-intact thread files
+   across self-update activation/rollback. The claims-are-advisory and
+   staged-write residuals stand; desktop/scoped threads and thread pickers,
+   `/threads`, `/resume`, titles, search, delete, and export are deferred.
 
 **Personal prompt acceptance (Windows, 2026-11-25).** `prompt.md` beside the
 trusted user configuration (default `~/.siralos/prompt.md`) is read once at

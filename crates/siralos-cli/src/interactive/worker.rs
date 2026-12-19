@@ -331,6 +331,14 @@ pub(super) fn pump_worker(
             // terminal transcript stays unchanged, so the relay observes the
             // snapshot and drops it here instead of rendering it.
             WorkerEvent::Failures(_) => {}
+            // Read-only restored transcript lines: sanitized once and added
+            // directly to the transcript (no stream reveal, no event replay).
+            WorkerEvent::ConversationRestored(lines) => {
+                let mut state = state.borrow_mut();
+                for line in lines {
+                    state.push_line(sanitize_for_display(&line));
+                }
+            }
             // Everything else is transcript. `Pane` never reaches this arm (it
             // is frontend state and is handled above); the bridge keeps its own
             // arm for its direct callers and its tests.
@@ -756,11 +764,12 @@ pub(super) fn spawn_tui_worker(
     scope: Option<&crate::interactive::SessionScope>,
     approval_audit_root: Option<std::path::PathBuf>,
 ) -> crate::session_worker::WorkerHandle {
-    crate::session_worker::spawn_worker_with_scope(
+    crate::session_worker::spawn_worker_with_scope_and_threads(
         Some(workspace_root.to_path_buf()),
         config_path.map(Path::to_path_buf),
         scope.cloned(),
         approval_audit_root,
+        scope.is_none(),
     )
 }
 
@@ -835,6 +844,9 @@ pub(super) fn await_worker_ready(
             Some(other) => {
                 let kind = match other {
                     WorkerEvent::Session(_) => "a session event",
+                    WorkerEvent::ConversationRestored(_) => {
+                        "a restored conversation"
+                    }
                     WorkerEvent::Pane(_) => "a pane event",
                     WorkerEvent::TurnFinished => "turn completion",
                     WorkerEvent::Stopped => "a stop event",

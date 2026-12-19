@@ -4277,6 +4277,7 @@ fn slash_command_catalog_lists_provider_model_evolve() {
     assert!(names.contains(&"/context"));
     assert!(names.contains(&"/mouse"));
     assert!(names.contains(&"/permissions"));
+    assert!(names.contains(&"/new"));
     assert!(names.contains(&"/ui-list"));
     assert!(names.contains(&"/ui-add"));
     assert!(names.contains(&"/ui-edit"));
@@ -4287,7 +4288,7 @@ fn slash_command_catalog_lists_provider_model_evolve() {
     assert!(names.contains(&"/undo --last"));
     assert!(names.contains(&"/skill <name> <task>"));
     assert!(names.contains(&"/cost"));
-    assert_eq!(names.len(), 24);
+    assert_eq!(names.len(), 25);
 }
 
 #[test]
