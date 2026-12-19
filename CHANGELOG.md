@@ -14,6 +14,25 @@ is implemented and gated today, and the number does not change any of it.
 
 ### Added
 
+- **Product-path installation-update proof** (2026-12-18, HEAD `8e7e3c7`).
+  `npm run proof:installation-update` replaces the superseded 2026-11-30
+  harness-swap script with the real product update path on a copied
+  installation, workspace and isolated home: real `self install --entry`
+  migration to the launcher entry, image store and generation-1 journal; a real
+  `self build` receipt-bearing candidate; real `self activate --stage` through
+  the launcher committing generation + 1 with current = candidate and
+  rollback = old current while an old-image `--stdio` process stays alive; real
+  launcher `self rollback`; narrow automatic rollback of a corrupt current
+  image (one journal CAS, path-free stderr notice, clean JSON stdout); and
+  unscoped thread auto-resume across the update after an old-image `--stdio`
+  turn. A truncated candidate is refused before any journal change, a non-zero
+  child exit never rolls back, and the copied workspace/config and repository
+  status stay invariant. The Windows-only, opt-in proof passed 100 assertions in
+  515.3 s (exit 0); its output separates product protocol from harness
+  decisions. Install entry-write failure/retry, kill-point, thread-exclusion
+  and `/self-rebuild` tests are cited, not re-run, by the proof and remain in
+  the repository gate.
+
 - **TUI rebuild-and-restart** (owner decision 2026-12-17/18).
   The TUI's `/self-rebuild` command (idle only; in the command catalog and
   `--help`; TUI only, `--stdio` refuses and stays open) rebuilds the running

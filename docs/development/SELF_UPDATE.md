@@ -605,6 +605,63 @@ Automatic launcher rollback uses the same `SELF_LAUNCH_*` codes:
 notice is the path-free stderr line above; failure lines are the typed code
 and fixed path-free detail only.
 
+## Product-path installation-update proof
+
+`npm run proof:installation-update` is the opt-in, Windows-only Phase 8 item 6
+proof; it is not part of `npm run check` and uses no network (the isolated
+home selects the deterministic fake provider). On 2026-12-18 at HEAD
+`8e7e3c7` the rewritten proof passed 100 assertions in
+515.3 s (exit 0). The previous 2026-11-30 harness-swap script is
+superseded: its rename-aside/rename-in activation was a harness decision, not
+the product update path.
+
+The proof builds `siralos` and `siralos-launcher` from this tree into a fresh
+temp debug-profile target directory (debug info and incremental off,
+1.65 GiB, 119.0 s) and removes that cache after copying.
+Under the temp root it keeps a copied plain `siralos.exe` entry, a copied
+workspace and an isolated home; the repository's target binaries and user
+config are never used. Real `self install --entry <copy>` migrates the plain
+entry to the launcher binary, content-addressed image and generation-1 journal
+(the running-entry refusal is checked first and writes no state). Health
+through the launcher entry uses `--version`, `--help` and one headless
+`--print hello --json` turn; the whole copied installation, workspace and home
+is entry-for-entry byte-identical before and after that check. The harness
+pre-creates the empty `.siralos/checkpoints` directory the product creates on a
+first session (a separate state-control run proves that behavior), so the
+snapshot measures the health path rather than first-run initialization.
+
+Real `self build --stage <dir>` produces the receipt-bearing release candidate
+(189.1 s). Real `self activate --stage` run through the launcher
+entry (no `--installation`) commits journal generation + 1 with current =
+candidate digest and rollback = old current, while an old-image `--stdio`
+process stays alive; the entry bytes are unchanged, and a launch with the old
+rollback image moved aside still succeeds, proving selection of the candidate.
+Real launcher `self rollback` restores and health-checks the old image.
+Re-activation followed by corrupting the current image triggers the narrow
+automatic rollback: exactly one journal CAS (generation + 1, current = old,
+rollback = null), the exact path-free stderr notice, clean one-record JSON
+stdout, and the restored image running. A truncated candidate is refused with
+`SELF_ACTIVATE_DIGEST_MISMATCH` before any journal or tree change, and a
+non-zero child exit never triggers a rollback.
+
+Conversation continuity is the accepted ADR 0047 slice: an unscoped `--stdio`
+session saves a turn to `threads/v1`, its thread survives activation
+byte-identically, and a new process on the updated build auto-resumes the
+transcript (`You: hello`) before continuing to four items; headless
+`--print` leaves the thread tree byte-identical. Scoped and headless exclusion,
+the install entry-write failure/retry, kill points and `/self-rebuild`
+close-and-open semantics are covered by
+existing tests that the proof cites by source presence only (it does not
+re-run them; they run in `npm run check`). Desktop, evaluation, harness and
+health-probe exclusion remain as specified by ADR 0047 and the repository gate.
+
+The output separates the product protocol — the real `self` commands, the
+launcher journal and rollback path, the existing health verbs and thread
+auto-resume — from the harness decisions: temp layout, source copies, the
+debug-profile build, all digest/byte snapshots, the truncated candidate,
+moving the old image aside, corrupting the current image, and the citation
+list.
+
 ## Tests
 
 Hermetic tests in `crates/siralos-adapters/src/self_activate/tests.rs` inject

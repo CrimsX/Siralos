@@ -1714,8 +1714,8 @@ bb0e9c62…`. A flipped input byte refuses with `BUILD_INPUT_DRIFT` and leaves
    presence and stale-report rejection. Profile generations are dropped with the
    profile feature (ADR 0045).
 
-6. **Installation recovery and final verification** (Phase 8). Once module
-   recovery works, trial a shell or Host update on copied state. Activation
+6. **Installation recovery and final verification** (Phase 8 — closed 2026-12-18).
+   The product-path installation-update proof below closes the item. Activation
    health-checks the candidate before any journal commit; there is no
    startup-readiness handshake and no launch-time health probe. A
    launcher-owned installation rolls back automatically only when the
@@ -1724,21 +1724,58 @@ bb0e9c62…`. A flipped input byte refuses with `BUILD_INPUT_DRIFT` and leaves
    ([ADR 0046](docs/adr/0046-automatic-launcher-rollback.md)), committing one
    journal compare-and-swap and consuming the rollback slot; a non-zero child
    exit never rolls back, and an interrupted launch leaves either the complete
-   old or the complete new journal. Run the integrated acceptance checks
-   before retiring superseded paths.
+   old or the complete new journal. An explicit `self rollback` restores and
+   health-checks the recorded rollback image after a runtime failure.
+   Conversation continuity is the ADR 0047 unscoped thread: an ordinary
+   unscoped TUI/`--stdio` session auto-resumes across the close/open, while
+   scoped sessions and the scoped `/permissions` picker, the desktop app,
+   headless `--print`, evaluation, the harness, and self-update health probes
+   never read or save threads. The TUI `/self-rebuild` uses `self build`'s
+   build path and the shared activation, saves and releases the thread, closes
+   the terminal cleanly, and opens the new build in the same terminal with the
+   original arguments; a failed build or refused activation prints the
+   path-free message and opens the last generation (including the run-tied
+   legacy rollback image), and desktop rebuild stays deferred. Run the
+   integrated acceptance checks before retiring superseded paths.
 
-   **Installation update proof (2026-11-30).** `npm run
-proof:installation-update` stages a copied installation - the binary, a
-   workspace and an isolated home bound through `--cwd` and `USERPROFILE` -
-   health-checks a candidate through existing verbs only (`--version`,
-   `--help`, and one headless turn whose answer is non-null with no failure),
-   and proves the copied tree is byte-invariant across the check. Activation is
-   rename-aside then rename-in with the previous binary retained; the
-   interrupted case performs only the first rename and shows exactly one
-   complete binary before restoring the previous bytes exactly. A truncated
-   candidate fails the check and never reaches the swap. The run prints 54 PASS
-   lines and names which part is the product's protocol and which is the
-   harness's decision.
+   **Product-path installation-update proof (Windows, 2026-12-18, HEAD
+   8e7e3c7).** `npm run proof:installation-update` was rewritten from the
+   superseded 2026-11-30 harness-swap script to the real product path and ran
+   green: 100 PASS lines, 0 FAIL, exit 0, 515.3 s. It
+   built `siralos` and `siralos-launcher` from this tree into a fresh temp
+   debug-profile target directory (debug info and incremental off; 119.0 s,
+   1.65 GiB), then removed that cache; only copies under the temp root and an
+   isolated home were used. A copied plain `siralos.exe` was migrated with real
+   `self install --entry <copy>` (the running-entry refusal is checked too)
+   to the launcher entry, content-addressed image and generation-1 journal;
+   health through the launcher entry (`--version`, `--help`, one
+   `--print hello --json` turn) ran the installed image, and the whole copied
+   tree was entry-for-entry byte-invariant across the check (the harness
+   pre-creates the empty `.siralos/checkpoints` directory the product creates on
+   a first session, proven by a separate state-control run, so the snapshot
+   measures the health path rather than first-run initialization). A real
+   `self build --stage` produced the receipt-bearing release candidate
+   (189.1 s), and real `self activate --stage` through the launcher
+   advanced the journal by exactly 1 with current = candidate and
+   rollback = old current while an old-image `--stdio` process stayed alive;
+   the entry bytes never changed, and a launch with the old image moved
+   aside selected the new image. Real `self rollback` restored and
+   health-checked the old image; after re-activation, a corrupt current image
+   made the launcher auto-rollback with one CAS (generation + 1, current =
+   old, rollback = null), the exact path-free stderr notice, clean JSON
+   stdout and the restored image running. A truncated candidate was refused
+   with `SELF_ACTIVATE_DIGEST_MISMATCH` before any journal or tree change; a
+   non-zero child exit did not roll back. An unscoped `--stdio` thread saved
+   a turn, survived activation, auto-resumed in a new process after the
+   update (`You: hello`) and grew to four items; headless `--print` left the
+   thread tree byte-identical. Install entry-write failure/retry, kill-point,
+   thread-exclusion and `/self-rebuild` tests are cited by source presence only
+   and are run by
+   the repository gate, not by this proof. The output names product-protocol
+   steps and harness decisions separately. The old 2026-11-30 harness-swap
+   proof is superseded: its rename-aside then rename-in activation was a
+   harness decision, not the product path, and its no-journal limitation no
+   longer describes the product.
 
    **Self build and failure handoff (2026-12-14).** `siralos self build` builds
    the next binary into a stage with its own target directory, records the
@@ -3581,8 +3618,9 @@ restore failure. This proves only the first Phase 7 manual restore criterion.
 **Update (2026-11-30).** Staged update builds, the staged preview path, Keep, the
 supervised child attempt and the generated report have since shipped and are
 recorded in item 5 above. Generation rollback is dropped with the profile
-feature (ADR 0045). OS-enforced controlled build verification, the Linux live
-proof and installation recovery (item 6) remain deferred.
+feature (ADR 0045). OS-enforced controlled build verification and the Linux live
+proof remain deferred; installation recovery (item 6) closed on 2026-12-18 with
+the product-path proof recorded in item 6 above.
 
 **Windows side-by-side staged module preview (2026-11-26).** The known-good
 parent process stayed live across two separate preview launches, and its
