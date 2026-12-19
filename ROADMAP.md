@@ -562,22 +562,22 @@ later session needs must appear here or in a commit.
   session startup and on `/rebuild`; `/modules-add`, `/modules-enable`, and
   `/modules-activate` are removed. `digest` may be omitted and resolved from
   the manifest; per-module failures are isolated and a failed replacement
-  retains the prior working state. `[profile] modules` is accepted but ignored.
-  `profileApproval` hashes the canonical `[profile]` semantics rather than the
-  whole file, so module edits do not invalidate approval; the legacy raw digest
-  remains accepted until the first edit. `siralos --profile-digest <dir>`
-  exposes the canonical digest without composing a session. The frozen core
-  command catalog and differential corpus are untouched.
+  retains the prior working state. ADR 0045 has since retired profiles: the
+  `[profile]` table is refused whole, `profileApproval` is refused as an
+  unknown trusted-configuration section, and `--profile-digest` is removed.
+  The frozen core command catalog and differential corpus are untouched.
 
 - **W5.3 — lock honesty: verify-only startup, explicit lock command.**
   Siralos verifies `siralos.lock` on the composition path and never writes one
   there; the module doc of
   `crates/siralos-adapters/src/lockfile.rs` records that. The explicit Windows
-  `siralos profile lock` command is the one writer: it recomputes the current
-  lock from the scoped effective profile and the approved prebuilt outline
-  record, then writes only the advisory `siralos.lock` through the existing
-  atomic writer. Startup and `/rebuild` remain verify-only, and normal
-  execution still never silently modifies `siralos.lock`.
+  `siralos lock` command is the one writer: it recomputes the current lock
+  from the module records and declared builds it can see, then writes only the
+  advisory `siralos.lock` through the existing atomic writer. Startup and
+  `/rebuild` remain verify-only, and normal execution still never silently
+  modifies `siralos.lock`. ADR 0045 has since removed the profile-era
+  `siralos profile lock` spelling, the scoped effective profile, and the
+  profile digest from lock schema v4.
 
 - **One secret-redaction owner in `siralos-core`.** `crates/siralos-core/src/doctor.rs`
   now owns the six ordered passes — `redact_secrets`, the ASCII `\b` boundary, the

@@ -23,7 +23,7 @@
 use std::collections::VecDeque;
 use std::ffi::{OsStr, OsString};
 use std::io::{Error as IoError, Read};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -36,6 +36,7 @@ use super::{
     BUILD_DIR_NAME, MAX_BUILD_LOG_BYTES, PINNED_COMMIT, PINNED_HOST,
     PINNED_RELEASE,
 };
+use crate::recovery::recipe::plain_path;
 
 /// Parent environment names any child may receive.
 ///
@@ -363,18 +364,6 @@ fn build_arguments(stage_root: &Path) -> Vec<OsString> {
         OsString::from("--target-dir"),
         target.into_os_string(),
     ]
-}
-
-/// Strip a Windows verbatim prefix from a path handed to a child.
-fn plain_path(path: &Path) -> PathBuf {
-    let text = path.to_string_lossy();
-    if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
-        PathBuf::from(format!(r"\\{rest}"))
-    } else if let Some(rest) = text.strip_prefix(r"\\?\") {
-        PathBuf::from(rest)
-    } else {
-        path.to_path_buf()
-    }
 }
 
 /// Parse the release, commit, and host from rustc -Vv.

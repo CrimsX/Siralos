@@ -31,9 +31,7 @@ use siralos_adapters::recovery::pending::{
     PendingChildGuard, PendingClaim, check_pending, claim_pending,
     clear_if_owned,
 };
-use siralos_adapters::recovery::plan::{
-    bind_plan, inspect_stage, plan_path, write_plan,
-};
+use siralos_adapters::recovery::plan::{inspect_stage, plan_path, write_plan};
 use siralos_core::provider::CancellationToken;
 use siralos_core::recovery::attempt::AttemptPlan;
 use siralos_core::recovery::ledger::{
@@ -47,9 +45,6 @@ use siralos_core::runtime::sandbox::SandboxLimits;
 
 /// Maximum bytes of one printed attempt summary line.
 pub const MAX_ATTEMPT_SUMMARY_BYTES: usize = 512;
-
-/// Wall-clock budget of one child attempt.
-pub const ATTEMPT_TIMEOUT_MS: u64 = ATTEMPT_TOTAL_TIMEOUT_MS;
 
 /// Retained stdout cap of one child attempt.
 pub const ATTEMPT_STDOUT_MAX_BYTES: usize = 64 * 1024;
@@ -181,7 +176,7 @@ where
 
 fn attempt_limits() -> SandboxLimits {
     SandboxLimits {
-        timeout_ms: ATTEMPT_TIMEOUT_MS,
+        timeout_ms: ATTEMPT_TOTAL_TIMEOUT_MS,
         stdout_max_bytes: ATTEMPT_STDOUT_MAX_BYTES,
         stderr_max_bytes: ATTEMPT_STDERR_MAX_BYTES,
     }
@@ -704,26 +699,6 @@ pub fn run_attempt_child(
     let outcome = run_child(plan_path, &mut runner);
     guard.clear();
     outcome
-}
-
-/// Bind a plan to its stage for callers that only have the plan file.
-///
-/// The child entry already binds the plan it reads; this wrapper exists so the
-/// binding can be exercised without running a step.
-///
-/// # Errors
-///
-/// Returns every [bind_plan] refusal.
-pub fn bind_plan_at(plan_path: &Path) -> Result<AttemptPlan, RecoveryRefusal> {
-    let plan = siralos_adapters::recovery::plan::read_plan(plan_path)?;
-    let stage = plan_path.parent().ok_or_else(|| {
-        refusal(
-            RefusalCode::AttemptPlanInvalid,
-            "the attempt plan has no parent stage directory",
-        )
-    })?;
-    bind_plan(&plan, stage)?;
-    Ok(plan)
 }
 
 #[cfg(test)]

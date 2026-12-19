@@ -61,6 +61,8 @@
  *
  * The "corpus subjects" column is derived by matching a module identifier inside
  * the scenario documents, so it is a pointer for a reader, not a boundary claim.
+ * No consumer column is emitted: the scan does not attribute one consumer (the
+ * binary entry `main.rs` reaches same-directory modules the scan does not count).
  *
  * Usage:
  *   node scripts/check-reachability.mjs            # check (gate mode)
@@ -292,15 +294,15 @@ function corpusManifestDigest() {
 
 function renderBlock(entries) {
   const rows = entries
-    .map((entry) => "| `" + entry.path + "` | " + entry.subjects + " | " + entry.consumer + " |")
+    .map((entry) => "| `" + entry.path + "` | " + entry.subjects + " |")
     .join("\n");
   return [
     BEGIN,
     "stamp: corpus manifest " + corpusManifestDigest(),
     "",
-    "| Module | Corpus subjects that mention it | Sole consumer |",
-    "| --- | --- | --- |",
-    rows === "" ? "| _(none)_ | — | — |" : rows,
+    "| Module | Corpus subjects that mention it |",
+    "| --- | --- |",
+    rows === "" ? "| _(none)_ | — |" : rows,
     END,
   ].join("\n");
 }
@@ -326,7 +328,6 @@ async function main() {
   const entries = unreferenced.map((module) => ({
     path: module.path,
     subjects: subjects.get(module.identifier) ?? "—",
-    consumer: "harness (`harness/src/`)",
   }));
   const text = readFileSync(REPORT, "utf8");
   const { listed, stamp } = listedModules(text);

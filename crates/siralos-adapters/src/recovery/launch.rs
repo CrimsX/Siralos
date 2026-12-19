@@ -201,33 +201,6 @@ fn install_attempt_module(
     Ok(root)
 }
 
-/// Load the built candidate component and invoke the outline tool once.
-///
-/// The approval is the plan's attempt-scoped tuple: the module id, the
-/// outline ABI, and the exact built component digest. A digest disagreement
-/// is refused before anything is compiled; a refused activation and a
-/// non-success guest call are distinct typed refusals.
-///
-/// # Errors
-///
-/// Returns RECOVERY_STAGE_PATH_INVALID for a missing or linked stage,
-/// RECOVERY_STAGE_DECLARATION_INVALID when the staged declaration does not
-/// name one declared build, COMPONENT_DIGEST_MISMATCH when the built bytes
-/// are not the approved bytes, CANDIDATE_ACTIVATION_FAILED when the built
-/// component cannot be installed or activated, RECOVERY_VERIFY_FIXTURE_INVALID
-/// when the stored fixture is not the pinned input, and
-/// CANDIDATE_TOOL_CALL_FAILED when the guest does not return a result.
-/// `RECOVERY_TIMEOUT` is returned when a caller-supplied attempt deadline
-/// has passed at a phase boundary.
-pub fn launch(
-    stage: &Path,
-    attempt: u32,
-    approval: &ModuleApproval,
-    fixture_digest: &str,
-) -> Result<LaunchedCandidate, RecoveryRefusal> {
-    launch_within(stage, attempt, approval, fixture_digest, None)
-}
-
 /// Load and invoke the candidate, checking the attempt deadline before and
 /// after each phase. Activation and the guest call are bounded by the
 /// component size and fuel limit; an exhausted attempt budget becomes a

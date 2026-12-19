@@ -1615,43 +1615,6 @@ impl RecordedReplayProvider {
         }
     }
 
-    /// Fallible constructor for callers that need an explicit rejection
-    /// instead of the compatibility constructor's fail-closed state.
-    pub fn try_new(
-        provider_id: String,
-        model: String,
-        recordings: Vec<ReplayRecording>,
-    ) -> Result<Self, String> {
-        let provider = Self::new(provider_id, model, recordings);
-        if provider.invalid {
-            return Err("replay recordings exceed safety bounds".to_owned());
-        }
-        Ok(provider)
-    }
-
-    /// Fallible route-bound constructor.
-    pub fn try_new_with_route(
-        provider_id: String,
-        model: String,
-        endpoint: String,
-        protocol: String,
-        recordings: Vec<ReplayRecording>,
-    ) -> Result<Self, String> {
-        let provider = Self::new_with_route(
-            provider_id,
-            model,
-            endpoint,
-            protocol,
-            recordings,
-        );
-        if provider.invalid {
-            return Err(
-                "replay recordings are not valid for this route".to_owned()
-            );
-        }
-        Ok(provider)
-    }
-
     /// Number of recordings remaining to be served.
     #[must_use]
     pub fn recordings_remaining(&self) -> usize {

@@ -26,6 +26,7 @@ use crate::recovery::ledger::{
 };
 use crate::recovery::plan::{inspect_stage, write_plan};
 use crate::recovery::stage::{StageRequest, stage};
+use crate::test_support::make_link;
 
 const MODULE_ID: &str = "rust-outline";
 const MODULE_PATH: &str = "plugins/rust-outline";
@@ -749,35 +750,6 @@ fn a_rollback_that_cannot_restore_reports_the_rollback_code() {
         lock_before
     );
     cleanup(&fixture);
-}
-
-fn make_link(target: &Path, link: &Path) -> bool {
-    #[cfg(windows)]
-    {
-        if std::os::windows::fs::symlink_dir(target, link).is_ok() {
-            return true;
-        }
-        let (Some(link), Some(target)) = (link.to_str(), target.to_str())
-        else {
-            return false;
-        };
-        use std::os::windows::process::CommandExt as _;
-        let command = format!("mklink /J \"{link}\" \"{target}\"");
-        std::process::Command::new("cmd")
-            .arg("/C")
-            .raw_arg(command)
-            .status()
-            .is_ok_and(|status| status.success())
-    }
-    #[cfg(unix)]
-    {
-        std::os::unix::fs::symlink(target, link).is_ok()
-    }
-    #[cfg(not(any(windows, unix)))]
-    {
-        let _ = (target, link);
-        false
-    }
 }
 
 #[test]

@@ -73,7 +73,8 @@ use serde_json::Value;
 use siralos_core::version::Version;
 
 use crate::self_build::{
-    MAX_ARTIFACT_BYTES, MAX_SUMMARY_LINE_BYTES, RECORD_FILE, candidate_path,
+    MAX_ARTIFACT_BYTES, RECORD_FILE, bounded_line, candidate_path,
+    generate_run_id,
 };
 mod effects;
 mod journal;
@@ -232,8 +233,6 @@ pub const SELF_INSTALL_LAUNCHER_INVALID: &str =
     "SELF_INSTALL_LAUNCHER_INVALID";
 /// The named build stage directory could not be used.
 pub const SELF_INSTALL_STAGE_INVALID: &str = "SELF_INSTALL_STAGE_INVALID";
-/// No successful build stage was found for the initial image.
-pub const SELF_INSTALL_STAGE_NOT_FOUND: &str = "SELF_INSTALL_STAGE_NOT_FOUND";
 /// The build stage has no valid successful receipt.
 pub const SELF_INSTALL_RECEIPT_INVALID: &str = "SELF_INSTALL_RECEIPT_INVALID";
 /// The initial candidate is missing or not a regular file.
@@ -2542,14 +2541,6 @@ fn publish_image(
     }
 }
 
-fn prepare_journal_health(
-    state_dir: &Path,
-    run_id: &str,
-    seam: &dyn ActivateSeam,
-) -> Result<HealthDirs, ()> {
-    prepare_health(state_dir, run_id, seam)
-}
-
 #[allow(clippy::too_many_arguments)]
 fn activate_pointer(
     request: &ActivateRequest<'_>,
@@ -2603,8 +2594,7 @@ fn activate_pointer(
             ));
         }
     }
-    let health = match prepare_journal_health(request.state_dir, run_id, seam)
-    {
+    let health = match prepare_health(request.state_dir, run_id, seam) {
         Ok(health) => health,
         Err(()) => {
             return Err(activate_failure(
@@ -2736,8 +2726,7 @@ fn rollback_pointer(
             ROLLBACK_DIGEST_DETAIL,
         ));
     }
-    let health = match prepare_journal_health(request.state_dir, run_id, seam)
-    {
+    let health = match prepare_health(request.state_dir, run_id, seam) {
         Ok(health) => health,
         Err(()) => {
             return Err(rollback_failure(
@@ -2855,24 +2844,4 @@ fn collect_garbage(
         }
     }
     CleanupReport { removed, failed, complete: true }
-}
-
-fn bounded_line(line: String) -> String {
-    if line.len() <= MAX_SUMMARY_LINE_BYTES {
-        return line;
-    }
-    let mut cut = MAX_SUMMARY_LINE_BYTES.saturating_sub(3);
-    while cut > 0 && !line.is_char_boundary(cut) {
-        cut -= 1;
-    }
-    format!("{}...", &line[..cut])
-}
-
-fn generate_run_id() -> String {
-    static NEXT: AtomicU64 = AtomicU64::new(0);
-    let seconds = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |duration| duration.as_secs());
-    let sequence = NEXT.fetch_add(1, Ordering::Relaxed);
-    format!("run-{seconds}-{}-{sequence}", std::process::id())
 }

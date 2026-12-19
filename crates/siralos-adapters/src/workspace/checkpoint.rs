@@ -37,8 +37,6 @@ pub const MAX_PREIMAGE_BYTES: u64 = 1024 * 1024;
 pub const MAX_TOOL_NAME_LENGTH: usize = 256;
 /// Maximum createdAt length.
 pub const MAX_CREATED_AT_LENGTH: usize = 64;
-/// Known per-checkpoint layout: metadata.json and preimage.bin only.
-pub const CHECKPOINT_DIR_MAX_ENTRIES: usize = 3;
 /// Default checkpoint count bound for bounded enumeration.
 pub const DEFAULT_MAX_CHECKPOINTS: usize = 100;
 

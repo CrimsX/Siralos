@@ -190,17 +190,6 @@ impl GenericProvider {
         self.model.borrow().clone()
     }
 
-    /// Replace the live endpoint base in place. The NEXT `stream()` reads
-    /// this cell, so a session `/reload` takes effect without rebuilding
-    /// the provider; `None` restores the provider-neutral placeholder.
-    pub fn set_endpoint(&self, endpoint: Option<String>) {
-        if endpoint.as_ref().is_none_or(|value| {
-            siralos_core::composition::is_valid_http_endpoint(value)
-        }) {
-            *self.endpoint.borrow_mut() = endpoint;
-        }
-    }
-
     /// Validate and apply an endpoint replacement, reporting refusal to the
     /// caller instead of silently retaining a stale route.
     pub fn try_set_endpoint(

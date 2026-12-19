@@ -394,46 +394,6 @@ impl TuiState {
         })
     }
 
-    /// Sync `transcript` and `transcript_lines` when the caller assigned
-    /// directly to one of them (the harness and old tests use
-    /// `transcript_lines`). When they diverge, rebuild `transcript` from
-    /// `transcript_lines` (with `None` timestamps) — the live path keeps both
-    /// in lockstep via `push_*`.
-    fn sync_transcript(&mut self) {
-        if self.transcript.len() != self.transcript_lines.len() {
-            // If `transcript` was built via the new API, `transcript_lines` may
-            // lag; if the caller wrote `transcript_lines` directly, `transcript`
-            // lags. Prefer the longer/newer `transcript_lines` when `transcript`
-            // is empty and `transcript_lines` non-empty (harness path).
-            if self.transcript.is_empty() && !self.transcript_lines.is_empty()
-            {
-                self.transcript = self
-                    .transcript_lines
-                    .iter()
-                    .map(|text| TranscriptEntry {
-                        text: text.clone(),
-                        timestamp: None,
-                    })
-                    .collect();
-            } else if self.transcript_lines.is_empty()
-                && !self.transcript.is_empty()
-            {
-                self.transcript_lines = self
-                    .transcript
-                    .iter()
-                    .map(|entry| entry.text.clone())
-                    .collect();
-            } else if self.transcript.len() != self.transcript_lines.len() {
-                // Keep both in sync by rebuilding `transcript_lines` from `transcript`.
-                self.transcript_lines = self
-                    .transcript
-                    .iter()
-                    .map(|entry| entry.text.clone())
-                    .collect();
-            }
-        }
-    }
-
     /// Effective transcript slice after syncing the two storages.
     fn effective_transcript_len(&self) -> usize {
         // `transcript` is authoritative when non-empty; otherwise fall back to
@@ -795,14 +755,6 @@ impl TuiState {
         total.saturating_sub(viewport_height)
     }
 
-    /// Clamp scroll_offset to the viewport.
-    pub fn clamp_scroll(&mut self, viewport_height: u16) {
-        let max = self.max_scroll(viewport_height);
-        if self.scroll_offset > max {
-            self.scroll_offset = max;
-        }
-    }
-
     /// Update palette based on current input (I2). Call after every key edit:
     /// when `input` starts with `/`, filter the single catalog by the typed
     /// prefix (case-insensitive, prefix match); otherwise clear the palette.
@@ -855,22 +807,6 @@ impl TuiState {
         }
         self.history_index = None;
         self.history_draft = None;
-    }
-
-    /// Returns the effective transcript entries for rendering (syncs first).
-    pub fn effective_entries(&mut self) -> Vec<TranscriptEntry> {
-        self.sync_transcript();
-        if !self.transcript.is_empty() {
-            self.transcript.clone()
-        } else {
-            self.transcript_lines
-                .iter()
-                .map(|text| TranscriptEntry {
-                    text: text.clone(),
-                    timestamp: None,
-                })
-                .collect()
-        }
     }
 }
 

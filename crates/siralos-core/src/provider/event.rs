@@ -498,11 +498,6 @@ pub trait ModelProvider {
     /// Stable provider identity.
     fn id(&self) -> &str;
 
-    /// Whether this route supports tool calling (absent means supported).
-    fn tool_calling(&self) -> bool {
-        true
-    }
-
     /// Begin one bounded turn stream for the Host-selected request.
     ///
     /// The 'cancellation' argument is the read-only provider observation

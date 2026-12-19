@@ -9,7 +9,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 use siralos_adapters::config::{
-    ConfigError, ConfigErrorCategory, ConfigurationDiagnostics, UserConfig,
+    ConfigError, ConfigurationDiagnostics, UserConfig,
     default_user_config_path, load_user_config,
     read_configuration_diagnostics, reference_configuration_error,
 };
@@ -215,13 +215,6 @@ pub fn diagnose_user_configuration(
         None => default_user_config_path()?,
     };
     Ok(read_configuration_diagnostics(&path))
-}
-
-/// Expose the adapter category without making callers depend on its enum.
-pub const fn config_error_category(
-    error: &ConfigError,
-) -> ConfigErrorCategory {
-    error.category()
 }
 
 #[cfg(test)]

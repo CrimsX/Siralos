@@ -91,13 +91,6 @@ pub fn provider_kind_from_str(
     }
 }
 
-/// Strict diagnostic path — kept for callers that want a typed refusal for
-/// an unregistered provider. The generic `HostProvider` path below accepts
-/// any provider string via `GenericProvider`.
-pub fn is_known_provider(s: &str) -> bool {
-    matches!(s, "deterministic-fake" | "openai" | "anthropic")
-}
-
 /// A Host-constructed provider that is `ModelProvider` over the
 /// `deterministic-fake` echo, or over the `openai`/`anthropic`/generic HTTP
 /// adapters (which are Host-observed, bounded, 1 MiB, sanitized, and

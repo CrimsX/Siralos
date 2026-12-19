@@ -45,6 +45,7 @@ pub use tool::outside_read::OutsidePathResolver;
 /// reachability census by construction.
 #[cfg(test)]
 pub(crate) mod test_support {
+    use std::path::Path;
     use std::sync::atomic::{AtomicU64, Ordering};
 
     /// A process-local nonce for scratch names.
@@ -57,5 +58,39 @@ pub(crate) mod test_support {
     pub(crate) fn unique() -> u64 {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         NEXT.fetch_add(1, Ordering::Relaxed)
+    }
+
+    /// Create a directory link for tests, falling back to a junction on Windows.
+    ///
+    /// Windows first tries a symbolic link and then `mklink /J` through `cmd`
+    /// when the account lacks the symlink privilege. Unix uses `symlink`;
+    /// other platforms report failure.
+    pub(crate) fn make_link(target: &Path, link: &Path) -> bool {
+        #[cfg(windows)]
+        {
+            if std::os::windows::fs::symlink_dir(target, link).is_ok() {
+                return true;
+            }
+            let (Some(link), Some(target)) = (link.to_str(), target.to_str())
+            else {
+                return false;
+            };
+            use std::os::windows::process::CommandExt as _;
+            let command = format!("mklink /J \"{link}\" \"{target}\"");
+            std::process::Command::new("cmd")
+                .arg("/C")
+                .raw_arg(command)
+                .status()
+                .is_ok_and(|status| status.success())
+        }
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(target, link).is_ok()
+        }
+        #[cfg(not(any(windows, unix)))]
+        {
+            let _ = (target, link);
+            false
+        }
     }
 }

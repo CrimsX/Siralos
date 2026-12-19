@@ -40,13 +40,14 @@
 
 use std::fs;
 use std::io::Write as _;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 use siralos_core::identity::sha256_hex;
 
+use crate::recovery::stage::{is_within, resolve_stage_argument};
 use crate::self_failure::{self, SelfBuildFailureRecord};
 use crate::workspace::fs::{
     BoundedFileRead, is_link_or_reparse, read_complete_file_bounded,
@@ -686,11 +687,11 @@ fn prepare_stage(
     };
 
     let stage = match request.stage {
-        Some(stage) => resolve_lexically(&workspace, stage),
+        Some(stage) => resolve_stage_argument(&workspace, stage),
         None => {
             let state_dir = request.state_dir.ok_or(STAGE_DETAIL_STATE)?;
             let stage = state_dir.join(SELF_DIR_NAME).join(run_id);
-            resolve_lexically(&workspace, &stage)
+            resolve_stage_argument(&workspace, &stage)
         }
     };
     if stage.file_name().is_none() {
@@ -748,58 +749,11 @@ fn ensure_outside(
     Ok(())
 }
 
-/// Resolve a stage argument against a workspace and normalize it lexically.
-fn resolve_lexically(workspace: &Path, stage: &Path) -> PathBuf {
-    let base = if stage.is_absolute() {
-        stage.to_path_buf()
-    } else {
-        workspace.join(stage)
-    };
-    let mut resolved = PathBuf::new();
-    for component in base.components() {
-        match component {
-            Component::CurDir => {}
-            Component::ParentDir => {
-                resolved.pop();
-            }
-            other => resolved.push(other.as_os_str()),
-        }
-    }
-    resolved
-}
-
 /// The nearest existing ancestor (or the path itself) of one target.
 fn deepest_existing(path: &Path) -> Option<PathBuf> {
     path.ancestors()
         .find(|candidate| fs::symlink_metadata(candidate).is_ok())
         .map(Path::to_path_buf)
-}
-
-/// Whether one absolute path is the root or lies beneath it.
-fn is_within(path: &Path, root: &Path) -> bool {
-    let path_components: Vec<String> = path
-        .components()
-        .map(|component| component.as_os_str().to_string_lossy().into_owned())
-        .collect();
-    let root_components: Vec<String> = root
-        .components()
-        .map(|component| component.as_os_str().to_string_lossy().into_owned())
-        .collect();
-    if path_components.len() < root_components.len() {
-        return false;
-    }
-    path_components
-        .iter()
-        .zip(root_components.iter())
-        .all(|(left, right)| same_component(left, right))
-}
-
-fn same_component(left: &str, right: &str) -> bool {
-    if cfg!(windows) {
-        left.eq_ignore_ascii_case(right)
-    } else {
-        left == right
-    }
 }
 
 /// The one release binary a stage build produces.
@@ -946,7 +900,7 @@ fn persist_last_failure(
 }
 
 /// Bound one printed line at a character boundary.
-fn bounded_line(line: String) -> String {
+pub(crate) fn bounded_line(line: String) -> String {
     if line.len() <= MAX_SUMMARY_LINE_BYTES {
         return line;
     }
@@ -964,7 +918,7 @@ fn elapsed_ms(started: Instant) -> u64 {
 }
 
 /// Generate one run id without any host path.
-fn generate_run_id() -> String {
+pub(crate) fn generate_run_id() -> String {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let seconds = SystemTime::now()
         .duration_since(UNIX_EPOCH)

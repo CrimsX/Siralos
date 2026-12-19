@@ -670,12 +670,6 @@ pub enum KeepEligibility {
 }
 
 impl KeepEligibility {
-    /// Whether Keep would be eligible.
-    #[must_use]
-    pub fn is_eligible(&self) -> bool {
-        matches!(self, Self::Eligible)
-    }
-
     /// The typed refusal, when Keep is not eligible.
     #[must_use]
     pub fn refusal(&self) -> Option<RecoveryRefusal> {

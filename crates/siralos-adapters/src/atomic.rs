@@ -932,12 +932,6 @@ impl<T> ObservedFile<T> {
         &self.load
     }
 
-    /// Take the detached parse outcome.
-    #[must_use]
-    pub fn into_load(self) -> T {
-        self.load
-    }
-
     /// SHA-256 over the exact bytes read once for this observation.
     #[must_use]
     pub fn raw_sha256(&self) -> &str {

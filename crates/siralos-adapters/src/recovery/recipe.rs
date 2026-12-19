@@ -276,7 +276,7 @@ impl<'a> BuildRequest<'a> {
 /// pinned toolchain uses cannot resolve the verbatim form (it reports a
 /// missing \\symbols.o), and the two-root proof used the plain path form, so
 /// the recipe hands every child and the remap the plain spelling.
-fn plain_path(path: &Path) -> PathBuf {
+pub(crate) fn plain_path(path: &Path) -> PathBuf {
     let text = path.to_string_lossy();
     if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
         PathBuf::from(format!(r"\\{rest}"))
@@ -1084,31 +1084,6 @@ fn staged_build_context(
     Ok((source, declaration))
 }
 
-/// Run the candidate's own tests in the staged crate source.
-///
-/// The tests run exactly as the declared build left the source: the owned
-/// Cargo home, the vendored offline tree, the source replacement, and the
-/// target directory the recipe created must all be present and are re-checked
-/// before anything is spawned. The pinned toolchain's Cargo runs
-/// --locked --offline, and the shared supervisor bounds the run exactly as it
-/// bounds the build.
-///
-/// # Errors
-///
-/// Returns RECOVERY_STAGE_PATH_INVALID for a missing stage side,
-/// RECOVERY_STAGE_INSIDE_REPOSITORY when the stage sits in the repository,
-/// RECOVERY_STAGE_DECLARATION_INVALID when the staged declaration names no
-/// single declared build, BUILD_IO when a recipe-owned directory is absent,
-/// TEST_EXIT_NONZERO when the test run exits non-zero, RECOVERY_TIMEOUT when
-/// it exceeds its wall-clock budget, and RECOVERY_OUTPUT_CAP when a stream
-/// exceeds its byte bound.
-pub fn test_staged(
-    stage: &Path,
-    repository: Option<&Path>,
-) -> Result<(), RecoveryRefusal> {
-    test_staged_within(stage, repository, None)
-}
-
 /// Run the candidate's tests within an optional attempt deadline.
 pub(crate) fn test_staged_within(
     stage: &Path,
@@ -1229,6 +1204,7 @@ mod tests {
     use crate::recovery::stage::{
         KNOWN_GOOD_SIDE, StageRequest, StagedRecovery, stage,
     };
+    use crate::test_support::make_link;
     use siralos_core::composition::lock::{
         LockBuildIdentity, LockHostIdentity, LockModuleIdentity, LockRenderer,
         create_workspace_lock_v4,
@@ -1480,35 +1456,6 @@ LLVM version: 22.1.6\n";
             ))),
             RefusalCode::RecipeToolchainMismatch
         );
-    }
-
-    fn make_link(target: &Path, link: &Path) -> bool {
-        #[cfg(windows)]
-        {
-            if std::os::windows::fs::symlink_dir(target, link).is_ok() {
-                return true;
-            }
-            let (Some(link), Some(target)) = (link.to_str(), target.to_str())
-            else {
-                return false;
-            };
-            use std::os::windows::process::CommandExt as _;
-            let command = format!("mklink /J \"{link}\" \"{target}\"");
-            std::process::Command::new("cmd")
-                .arg("/C")
-                .raw_arg(command)
-                .status()
-                .is_ok_and(|status| status.success())
-        }
-        #[cfg(unix)]
-        {
-            std::os::unix::fs::symlink(target, link).is_ok()
-        }
-        #[cfg(not(any(windows, unix)))]
-        {
-            let _ = (target, link);
-            false
-        }
     }
 
     #[test]

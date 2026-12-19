@@ -2383,7 +2383,6 @@ name = "siralos-fuzz"
 version = "0.0.0"
 dependencies = [
  "libfuzzer-sys",
- "serde_json",
  "siralos-cli",
  "siralos-core",
  "siralos-harness",

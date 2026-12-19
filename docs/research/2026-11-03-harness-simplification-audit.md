@@ -174,9 +174,9 @@ Their public decision functions were called only by the retired harness
 subjects and tests; the runtime evidence contracts were removed from the
 harness with those subjects in the later retirement. The related
 [generic runtime execution table](../../crates/siralos-core/src/runtime/execution.rs#L64)
-also has a permanently absent launch primitive, and its
-[adapter](../../crates/siralos-adapters/src/process/runtime_execution.rs#L47)
-forwards the decision rather than launching a process.
+also has a permanently absent launch primitive, and its adapter forwarded the
+decision rather than launching a process (the zero-caller adapter module was
+deleted in the redundancy cleanup).
 
 The actual [BashTool](../../crates/siralos-adapters/src/tool/bash_tool.rs#L22)
 uses the separate `runtime::sandbox` seam and an enforcing backend. That live

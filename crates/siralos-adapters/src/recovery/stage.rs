@@ -1571,6 +1571,7 @@ mod tests {
     };
     use crate::lockfile::{load_workspace_lock, render_workspace_lock};
     use crate::module::manifest::load_module_declarations;
+    use crate::test_support::make_link;
     use crate::workspace_config::{
         WorkspaceDocumentLoad, parse_workspace_document_bytes,
     };
@@ -1857,35 +1858,6 @@ mod tests {
             "the installed module folder is not the crate source"
         );
     }
-    fn make_link(target: &Path, link: &Path) -> bool {
-        #[cfg(windows)]
-        {
-            if std::os::windows::fs::symlink_dir(target, link).is_ok() {
-                return true;
-            }
-            let (Some(link), Some(target)) = (link.to_str(), target.to_str())
-            else {
-                return false;
-            };
-            use std::os::windows::process::CommandExt as _;
-            let command = format!("mklink /J \"{link}\" \"{target}\"");
-            std::process::Command::new("cmd")
-                .arg("/C")
-                .raw_arg(command)
-                .status()
-                .is_ok_and(|status| status.success())
-        }
-        #[cfg(unix)]
-        {
-            std::os::unix::fs::symlink(target, link).is_ok()
-        }
-        #[cfg(not(any(windows, unix)))]
-        {
-            let _ = (target, link);
-            false
-        }
-    }
-
     #[test]
     fn an_unknown_module_is_refused_as_a_declaration_problem() {
         let fixture = fixture("unknown-module", false);
