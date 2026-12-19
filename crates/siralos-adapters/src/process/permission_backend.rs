@@ -92,9 +92,9 @@ impl SandboxBackend for PermissionOnlyBackend {
             process.spawn().map_err(|_| SandboxError::ExecutionFailed)?;
         let run = supervise_child(&mut child, limits, cancellation).map_err(
             |fault| match fault {
-                SuperviseFault::Pipes | SuperviseFault::Wait => {
-                    SandboxError::ExecutionFailed
-                }
+                SuperviseFault::Pipes
+                | SuperviseFault::Wait
+                | SuperviseFault::Reader => SandboxError::ExecutionFailed,
             },
         )?;
         Ok(SandboxOutput {

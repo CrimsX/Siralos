@@ -83,6 +83,11 @@ windows-sys = { version = "=0.61.2", features = [
     "Wdk_Storage_FileSystem",
 ] }
 
+[[example]]
+name = "process_helper_probe"
+path = "examples/process_helper_probe.rs"
+harness = false
+
 [features]
 # Harness-only feature for the differential harness's HostCredential test helper
 # (`from_bytes_for_test` with `#[cfg(any(test, feature = "differential-harness"))]`).

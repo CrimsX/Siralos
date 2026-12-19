@@ -599,7 +599,9 @@ fn run_supervised(
         CancellationToken::new().signal(),
     )
     .map_err(|fault| match fault {
-        SuperviseFault::Pipes | SuperviseFault::Wait => {
+        SuperviseFault::Pipes
+        | SuperviseFault::Wait
+        | SuperviseFault::Reader => {
             build_io("the build process could not be supervised")
         }
     })?;

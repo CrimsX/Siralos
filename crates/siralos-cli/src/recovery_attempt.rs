@@ -260,7 +260,9 @@ impl ChildLauncher for ProcessLauncher {
             CancellationToken::new().signal(),
         )
         .map_err(|fault| match fault {
-            SuperviseFault::Pipes | SuperviseFault::Wait => refusal(
+            SuperviseFault::Pipes
+            | SuperviseFault::Wait
+            | SuperviseFault::Reader => refusal(
                 RefusalCode::AttemptChildFailed,
                 "the child attempt could not be supervised",
             ),
