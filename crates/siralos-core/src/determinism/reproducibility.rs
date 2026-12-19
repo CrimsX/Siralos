@@ -54,18 +54,19 @@ fn optional_f64(value: &Option<f64>) -> Value {
     }
 }
 
-/// Digest one provider input identity (`ProviderInputIdentity` v1);
-/// parameters are sorted by name before binding.
-pub fn compute_provider_input_identity_digest(
-    provider: &ProviderInputIdentity,
-) -> Result<String, String> {
-    let mut parameters = provider.parameters.clone();
-    parameters.sort_by(|left, right| left.0.cmp(&right.0));
-    let parameter_values: Vec<Value> = parameters
+fn sort_provider_parameters(provider: &mut ProviderInputIdentity) {
+    provider.parameters.sort_by(|left, right| {
+        left.0.cmp(&right.0).then_with(|| left.1.cmp(&right.1))
+    });
+}
+
+fn provider_input_payload(provider: &ProviderInputIdentity) -> Value {
+    let parameter_values: Vec<Value> = provider
+        .parameters
         .iter()
         .map(|(name, value)| json!({"name": name, "value": value}))
         .collect();
-    let payload = json!({
+    json!({
         "providerRoute": optional_str(&provider.provider_route),
         "modelIdentity": optional_str(&provider.model_identity),
         "reasoningMode": optional_str(&provider.reasoning_mode),
@@ -73,8 +74,35 @@ pub fn compute_provider_input_identity_digest(
         "topP": optional_f64(&provider.top_p),
         "seed": optional_u64(&provider.seed),
         "parameters": parameter_values,
-    });
+    })
+}
+
+fn provider_input_identity_digest_for_normalized(
+    provider: &ProviderInputIdentity,
+) -> Result<String, String> {
+    let payload = provider_input_payload(provider);
     digest_artifact_payload("ProviderInputIdentity", 1, &payload)
+}
+
+fn source_revision_payload(revisions: &[SourceRevision]) -> Value {
+    Value::Array(
+        revisions
+            .iter()
+            .map(|revision| {
+                json!({"path": revision.path, "revision": revision.revision})
+            })
+            .collect(),
+    )
+}
+
+/// Digest one provider input identity (`ProviderInputIdentity` v1);
+/// parameters are sorted by name before binding.
+pub fn compute_provider_input_identity_digest(
+    provider: &ProviderInputIdentity,
+) -> Result<String, String> {
+    let mut normalized = provider.clone();
+    sort_provider_parameters(&mut normalized);
+    provider_input_identity_digest_for_normalized(&normalized)
 }
 
 /// Clock policy: system time or a fixed test value.
@@ -171,44 +199,38 @@ pub struct ReproducibilityManifest {
     pub digest: String,
 }
 
-fn optional_str_field(value: &Option<String>) -> Value {
-    match value {
-        Some(text) => json!(text),
-        None => Value::Null,
-    }
-}
-
 /// Create the reproducibility manifest: source revisions are sorted by
 /// path; the provider identity is digested separately and its digest
 /// enters the binding payload (`ReproducibilityManifest` v1).
 pub fn create_reproducibility_manifest(
     mut input: ReproducibilityManifestInput,
 ) -> Result<ReproducibilityManifest, String> {
-    input
-        .source_revision_set
-        .sort_by(|left, right| left.path.cmp(&right.path));
+    input.source_revision_set.sort_by(|left, right| {
+        left.path
+            .cmp(&right.path)
+            .then_with(|| left.revision.cmp(&right.revision))
+    });
+    if let Some(provider) = input.provider_input.as_mut() {
+        sort_provider_parameters(provider);
+    }
     let provider_input_digest = match &input.provider_input {
         Some(provider) => {
-            Some(compute_provider_input_identity_digest(provider)?)
+            Some(provider_input_identity_digest_for_normalized(provider)?)
         }
         None => None,
     };
-    let revision_values: Vec<Value> = input
-        .source_revision_set
-        .iter()
-        .map(|revision| json!({"path": revision.path, "revision": revision.revision}))
-        .collect();
+    let revision_values = source_revision_payload(&input.source_revision_set);
     let payload = json!({
         "taskId": input.task_id,
-        "executionInputDigest": optional_str_field(&input.execution_input_digest),
-        "environmentDigest": optional_str_field(&input.environment_digest),
-        "taskContractDigest": optional_str_field(&input.task_contract_digest),
-        "taskPlanDigest": optional_str_field(&input.task_plan_digest),
-        "guidanceDigest": optional_str_field(&input.guidance_digest),
-        "toolSurfaceDigest": optional_str_field(&input.tool_surface_digest),
-        "capabilityDigest": optional_str_field(&input.capability_digest),
+        "executionInputDigest": optional_str(&input.execution_input_digest),
+        "environmentDigest": optional_str(&input.environment_digest),
+        "taskContractDigest": optional_str(&input.task_contract_digest),
+        "taskPlanDigest": optional_str(&input.task_plan_digest),
+        "guidanceDigest": optional_str(&input.guidance_digest),
+        "toolSurfaceDigest": optional_str(&input.tool_surface_digest),
+        "capabilityDigest": optional_str(&input.capability_digest),
         "sourceRevisionSet": revision_values,
-        "validationProfile": optional_str_field(&input.validation_profile),
+        "validationProfile": optional_str(&input.validation_profile),
         "providerInputDigest": match &provider_input_digest {
             Some(digest) => json!(digest),
             None => Value::Null,
@@ -241,44 +263,25 @@ pub(crate) const REPRODUCIBILITY_SECTIONS: [&str; 12] = [
 ];
 
 fn provider_to_json(provider: Option<&ProviderInputIdentity>) -> Value {
-    match provider {
-        None => Value::Null,
-        Some(p) => json!({
-            "providerRoute": p.provider_route,
-            "modelIdentity": p.model_identity,
-            "reasoningMode": p.reasoning_mode,
-            "temperature": p.temperature,
-            "topP": p.top_p,
-            "seed": p.seed,
-            "parameters": p.parameters.iter()
-                .map(|(name, value)| json!({"name": name, "value": value}))
-                .collect::<Vec<_>>(),
-        }),
-    }
+    provider.map_or(Value::Null, provider_input_payload)
 }
 fn reproducibility_sections(
     manifest: &ReproducibilityManifest,
 ) -> BTreeMap<&'static str, Value> {
     let input = &manifest.inputs;
     [
-        ("executionInput", optional_str_field(&input.execution_input_digest)),
-        ("environment", optional_str_field(&input.environment_digest)),
-        ("taskContract", optional_str_field(&input.task_contract_digest)),
-        ("taskPlan", optional_str_field(&input.task_plan_digest)),
-        ("guidance", optional_str_field(&input.guidance_digest)),
-        ("toolSurface", optional_str_field(&input.tool_surface_digest)),
-        ("capability", optional_str_field(&input.capability_digest)),
+        ("executionInput", optional_str(&input.execution_input_digest)),
+        ("environment", optional_str(&input.environment_digest)),
+        ("taskContract", optional_str(&input.task_contract_digest)),
+        ("taskPlan", optional_str(&input.task_plan_digest)),
+        ("guidance", optional_str(&input.guidance_digest)),
+        ("toolSurface", optional_str(&input.tool_surface_digest)),
+        ("capability", optional_str(&input.capability_digest)),
         (
             "sourceRevisions",
-            Value::Array(
-                input
-                    .source_revision_set
-                    .iter()
-                    .map(|r| json!({"path": r.path, "revision": r.revision}))
-                    .collect(),
-            ),
+            source_revision_payload(&input.source_revision_set),
         ),
-        ("validationProfile", optional_str_field(&input.validation_profile)),
+        ("validationProfile", optional_str(&input.validation_profile)),
         ("providerInput", provider_to_json(input.provider_input.as_ref())),
         ("clockPolicy", input.clock_policy.to_json()),
         ("rngPolicy", input.rng_policy.to_json()),
@@ -408,5 +411,159 @@ mod tests {
         let delta = compute_reproducibility_delta(&base, &result);
         assert_eq!(delta.changed, vec!["clockPolicy"]);
         assert!(!delta.unchanged_content);
+    }
+
+    fn provider_fixture(
+        parameters: Vec<(&str, &str)>,
+    ) -> ProviderInputIdentity {
+        ProviderInputIdentity {
+            provider_route: Some("fake".to_owned()),
+            model_identity: Some("det-v1".to_owned()),
+            reasoning_mode: Some("standard".to_owned()),
+            temperature: Some(0.5),
+            top_p: Some(1.0),
+            seed: Some(42),
+            parameters: parameters
+                .into_iter()
+                .map(|(name, value)| (name.to_owned(), value.to_owned()))
+                .collect(),
+        }
+    }
+
+    fn manifest_fixture(
+        parameters: Vec<(&str, &str)>,
+        revisions: Vec<(&str, &str)>,
+    ) -> ReproducibilityManifestInput {
+        ReproducibilityManifestInput {
+            task_id: "t1".to_owned(),
+            source_revision_set: revisions
+                .into_iter()
+                .map(|(path, revision)| SourceRevision {
+                    path: path.to_owned(),
+                    revision: revision.to_owned(),
+                })
+                .collect(),
+            provider_input: Some(provider_fixture(parameters)),
+            clock_policy: ClockPolicy::Fixed(5),
+            rng_policy: RngPolicy::Seeded(7),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn reordered_parameters_and_revisions_share_digest_and_delta() {
+        let base = create_reproducibility_manifest(manifest_fixture(
+            vec![("beta", "2"), ("alpha", "1")],
+            vec![("res://b.gd", "rev_b"), ("res://a.gd", "rev_a")],
+        ))
+        .expect("base");
+        let reordered = create_reproducibility_manifest(manifest_fixture(
+            vec![("alpha", "1"), ("beta", "2")],
+            vec![("res://a.gd", "rev_a"), ("res://b.gd", "rev_b")],
+        ))
+        .expect("reordered");
+        assert_eq!(base.digest, reordered.digest);
+        assert_eq!(
+            base.inputs.provider_input.as_ref().expect("provider").parameters,
+            vec![
+                ("alpha".to_owned(), "1".to_owned()),
+                ("beta".to_owned(), "2".to_owned()),
+            ]
+        );
+        assert_eq!(
+            reordered
+                .inputs
+                .provider_input
+                .as_ref()
+                .expect("provider")
+                .parameters,
+            vec![
+                ("alpha".to_owned(), "1".to_owned()),
+                ("beta".to_owned(), "2".to_owned()),
+            ]
+        );
+        assert_eq!(
+            base.inputs.source_revision_set,
+            reordered.inputs.source_revision_set
+        );
+        let delta = compute_reproducibility_delta(&base, &reordered);
+        assert!(delta.unchanged_content);
+        assert!(delta.changed.is_empty());
+        assert_eq!(
+            delta.unchanged,
+            REPRODUCIBILITY_SECTIONS
+                .iter()
+                .map(|section| (*section).to_owned())
+                .collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn changed_parameter_values_and_floats_change_digest_and_delta() {
+        let base = create_reproducibility_manifest(manifest_fixture(
+            vec![("alpha", "1"), ("beta", "2")],
+            vec![("res://a.gd", "rev_a")],
+        ))
+        .expect("base");
+
+        let changed_value = manifest_fixture(
+            vec![("alpha", "1"), ("beta", "changed")],
+            vec![("res://a.gd", "rev_a")],
+        );
+        let mut changed_temperature = changed_value.clone();
+        changed_temperature
+            .provider_input
+            .as_mut()
+            .expect("provider")
+            .temperature = Some(0.75);
+        let mut changed_top_p = changed_value.clone();
+        changed_top_p.provider_input.as_mut().expect("provider").top_p =
+            Some(0.9);
+
+        for (label, input) in [
+            ("parameter value", changed_value.clone()),
+            ("temperature", changed_temperature),
+            ("top_p", changed_top_p),
+        ] {
+            let result = create_reproducibility_manifest(input)
+                .expect("changed manifest");
+            assert_ne!(
+                base.digest, result.digest,
+                "{label} must change the manifest digest"
+            );
+            let delta = compute_reproducibility_delta(&base, &result);
+            assert!(!delta.unchanged_content, "{label} must change delta");
+            assert_eq!(delta.changed, vec!["providerInput"], "{label}");
+            assert!(!delta.unchanged.contains(&"providerInput".to_owned()));
+        }
+    }
+
+    #[test]
+    fn duplicate_parameter_names_and_revision_paths_normalize_by_value() {
+        let base = create_reproducibility_manifest(manifest_fixture(
+            vec![("dup", "a"), ("dup", "b")],
+            vec![("res://same.gd", "rev_a"), ("res://same.gd", "rev_b")],
+        ))
+        .expect("base");
+        let reordered = create_reproducibility_manifest(manifest_fixture(
+            vec![("dup", "b"), ("dup", "a")],
+            vec![("res://same.gd", "rev_b"), ("res://same.gd", "rev_a")],
+        ))
+        .expect("reordered");
+        assert_eq!(base.digest, reordered.digest);
+        assert_eq!(
+            base.inputs.provider_input.as_ref().expect("provider").parameters,
+            vec![
+                ("dup".to_owned(), "a".to_owned()),
+                ("dup".to_owned(), "b".to_owned()),
+            ]
+        );
+        assert_eq!(
+            base.inputs.source_revision_set,
+            reordered.inputs.source_revision_set
+        );
+        let delta = compute_reproducibility_delta(&base, &reordered);
+        assert!(delta.unchanged_content);
+        assert!(delta.changed.is_empty());
     }
 }

@@ -13,7 +13,7 @@
 
 use crate::identity::{CanonicalValue, canonicalize, sha256_hex};
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 
 /// Opaque revision handle prefix (`rev_`).
 pub(crate) const WORKSPACE_REVISION_HANDLE_PREFIX: &str = "rev_";
@@ -110,11 +110,11 @@ pub struct WorkspaceRevisionRegistry {
     max_entries: usize,
     /// path -> current valid handle.
     by_path: BTreeMap<String, String>,
-    /// handle -> full identity (insertion-ordered for deterministic
+    /// handle -> full identity (deterministic handle order for
     /// `revision_for_state` scans).
-    identities: Vec<(String, WorkspaceRevisionIdentity)>,
-    /// FIFO eviction order (handles).
-    order: Vec<String>,
+    identities: BTreeMap<String, WorkspaceRevisionIdentity>,
+    /// FIFO eviction order (unique handles, first-issued first).
+    order: VecDeque<String>,
     observed: Vec<ObservedWorkspaceRead>,
     clock: u64,
 }
@@ -136,8 +136,8 @@ impl WorkspaceRevisionRegistry {
             workspace_fingerprint: options.workspace_fingerprint,
             max_entries,
             by_path: BTreeMap::new(),
-            identities: Vec::new(),
-            order: Vec::new(),
+            identities: BTreeMap::new(),
+            order: VecDeque::new(),
             observed: Vec::new(),
             clock: 0,
         })
@@ -147,9 +147,7 @@ impl WorkspaceRevisionRegistry {
         &self,
         handle: &str,
     ) -> Option<&WorkspaceRevisionIdentity> {
-        self.identities.iter().find_map(|(candidate, identity)| {
-            (candidate == handle).then_some(identity)
-        })
+        self.identities.get(handle)
     }
 
     /// Issue (or return the existing) handle for one exact file state.
@@ -171,8 +169,10 @@ impl WorkspaceRevisionRegistry {
             path: path.to_owned(),
             sha256: sha256.to_owned(),
         };
-        self.identities.push((handle.clone(), identity));
-        self.order.push(handle.clone());
+        if !self.identities.contains_key(&handle) {
+            self.identities.insert(handle.clone(), identity);
+            self.order.push_back(handle.clone());
+        }
         self.by_path.insert(path.to_owned(), handle.clone());
         self.evict_if_needed();
         handle
@@ -251,18 +251,12 @@ impl WorkspaceRevisionRegistry {
 
     fn evict_if_needed(&mut self) {
         while self.identities.len() > self.max_entries {
-            let Some(oldest) = self.order.first().cloned() else {
+            let Some(oldest) = self.order.pop_front() else {
                 break;
             };
-            self.order.remove(0);
-            let position = self
-                .identities
-                .iter()
-                .position(|(handle, _)| *handle == oldest);
-            let Some(position) = position else {
+            let Some(identity) = self.identities.remove(&oldest) else {
                 continue;
             };
-            let (_, identity) = self.identities.remove(position);
             if self
                 .by_path
                 .get(&identity.path)
@@ -397,5 +391,107 @@ mod tests {
         assert_eq!(reads.len(), 64);
         assert_eq!(reads[0].at_ms, 7);
         assert_eq!(reads[63].at_ms, 70);
+    }
+
+    fn registry_with_max_entries(
+        max_entries: Option<usize>,
+    ) -> WorkspaceRevisionRegistry {
+        WorkspaceRevisionRegistry::new(WorkspaceRevisionRegistryOptions {
+            workspace_fingerprint: "ws-A".to_owned(),
+            max_entries,
+        })
+        .expect("registry construction succeeds")
+    }
+
+    #[test]
+    fn reissuing_a_handle_at_limit_one_keeps_the_current_binding() {
+        let mut registry = registry_with_max_entries(Some(1));
+        let a_hash = sha256("a");
+        let b_hash = sha256("b");
+        let a = registry.issue("player.gd", &a_hash);
+        let b = registry.issue("player.gd", &b_hash);
+        assert_eq!(registry.size(), 1);
+        assert!(registry.resolve(&a).is_none());
+        assert_eq!(
+            registry.resolve(&b).map(|identity| identity.sha256.as_str()),
+            Some(b_hash.as_str())
+        );
+
+        let a_again = registry.issue("player.gd", &a_hash);
+        assert_eq!(a_again, a);
+        assert_eq!(registry.size(), 1);
+        assert_eq!(
+            registry.resolve(&a).map(|identity| identity.sha256.as_str()),
+            Some(a_hash.as_str())
+        );
+        assert!(registry.resolve(&b).is_none());
+        assert_eq!(registry.current_revision("player.gd"), Some(a.as_str()));
+    }
+
+    #[test]
+    fn reissuing_a_handle_at_limit_two_retains_both_identities_until_eviction()
+    {
+        let mut registry = registry_with_max_entries(Some(2));
+        let a_hash = sha256("a");
+        let b_hash = sha256("b");
+        let c_hash = sha256("c");
+        let a = registry.issue("player.gd", &a_hash);
+        let b = registry.issue("player.gd", &b_hash);
+        let a_again = registry.issue("player.gd", &a_hash);
+        assert_eq!(a_again, a);
+        assert_eq!(registry.size(), 2);
+        assert_eq!(
+            registry.resolve(&a).map(|identity| identity.sha256.as_str()),
+            Some(a_hash.as_str())
+        );
+        assert_eq!(
+            registry.resolve(&b).map(|identity| identity.sha256.as_str()),
+            Some(b_hash.as_str())
+        );
+        assert_eq!(registry.current_revision("player.gd"), Some(a.as_str()));
+
+        let c = registry.issue("player.gd", &c_hash);
+        assert_eq!(registry.size(), 2);
+        assert!(
+            registry.resolve(&a).is_none(),
+            "the oldest identity (A) is the one evicted"
+        );
+        assert_eq!(
+            registry.resolve(&b).map(|identity| identity.sha256.as_str()),
+            Some(b_hash.as_str())
+        );
+        assert_eq!(
+            registry.resolve(&c).map(|identity| identity.sha256.as_str()),
+            Some(c_hash.as_str())
+        );
+        assert_eq!(registry.current_revision("player.gd"), Some(c.as_str()));
+    }
+
+    #[test]
+    fn reissuing_a_handle_at_the_default_limit_does_not_duplicate_identity() {
+        let mut registry = registry_with_max_entries(None);
+        let a_hash = sha256("a");
+        let b_hash = sha256("b");
+        let a = registry.issue("player.gd", &a_hash);
+        let b = registry.issue("player.gd", &b_hash);
+        assert_eq!(registry.issue("player.gd", &a_hash), a);
+        assert_eq!(registry.size(), 2);
+        assert!(registry.resolve(&a).is_some());
+        assert!(registry.resolve(&b).is_some());
+        assert_eq!(registry.current_revision("player.gd"), Some(a.as_str()));
+
+        let limit = super::DEFAULT_REVISION_REGISTRY_LIMIT;
+        for index in 0..(limit - 2) {
+            registry.issue("player.gd", &sha256(&format!("state-{index}")));
+        }
+        assert_eq!(registry.size(), limit);
+        assert!(registry.resolve(&a).is_some());
+        registry.issue("player.gd", &sha256("overflow"));
+        assert_eq!(registry.size(), limit);
+        assert!(
+            registry.resolve(&a).is_none(),
+            "exactly the oldest identity is evicted on overflow"
+        );
+        assert!(registry.resolve(&b).is_some());
     }
 }

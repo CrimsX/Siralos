@@ -8,15 +8,13 @@
 //!
 //! Domain-neutral: no domain-specific Tool names or capabilities are hard-coded.
 
-use crate::identity::CanonicalValue;
-use crate::identity::sha256_hex;
+use crate::identity::{canonical_json_value, sha256_hex};
 use crate::provider::ToolDefinition;
 use crate::tool::capability::CapabilityId;
 use crate::tool::permission::{
     PermissionDecision, PermissionPolicy, evaluate_permission,
 };
 use crate::tool::registry::RegisteredToolInfo;
-use std::collections::BTreeMap;
 
 /// One visibility state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -181,35 +179,23 @@ pub fn project_tools(input: ToolProjectionInput<'_>) -> ToolProjection {
         .iter()
         .filter(|t| t.visibility != Visibility::Hidden)
         .collect();
-    // Fingerprint: SHA-256(canonical JSON([{name,description,inputSchema}] visible in order))
-    // Canonical JSON: sorted keys, preserved array order, JSON escaping via json_escape.
-    // We use CanonicalValue → sha256_hex via siralos-core identity (domain-neutral).
-    // InputSchema is a JSON value — convert via helper.
-    let fingerprint = if visible.is_empty() {
-        sha256_hex("[]".as_bytes())
-    } else {
-        let array: Vec<CanonicalValue> = visible
+    // Fingerprint: SHA-256(canonical JSON([{name,description,inputSchema}]
+    // visible in registry order)) using the authoritative canonical JSON
+    // number semantics for schema values.
+    let fingerprint_payload = serde_json::Value::Array(
+        visible
             .iter()
             .map(|tool| {
-                let mut m = BTreeMap::new();
-                m.insert(
-                    "description".to_owned(),
-                    CanonicalValue::Str(tool.description.clone()),
-                );
-                m.insert(
-                    "inputSchema".to_owned(),
-                    value_to_canonical(&tool.input_schema),
-                );
-                m.insert(
-                    "name".to_owned(),
-                    CanonicalValue::Str(tool.name.clone()),
-                );
-                CanonicalValue::Object(m)
+                serde_json::json!({
+                    "name": &tool.name,
+                    "description": &tool.description,
+                    "inputSchema": &tool.input_schema,
+                })
             })
-            .collect();
-        let canonical = CanonicalValue::Array(array).to_canonical();
-        sha256_hex(canonical.as_bytes())
-    };
+            .collect(),
+    );
+    let fingerprint =
+        sha256_hex(canonical_json_value(&fingerprint_payload).as_bytes());
     let counts = ToolCounts {
         available: projected
             .iter()
@@ -252,37 +238,6 @@ fn permission_visibility(
         PermissionDecision::Allow => Visibility::Available,
         PermissionDecision::Ask { .. } => Visibility::Gated,
         PermissionDecision::Deny { .. } => Visibility::Hidden,
-    }
-}
-
-fn value_to_canonical(value: &serde_json::Value) -> CanonicalValue {
-    match value {
-        serde_json::Value::Null => CanonicalValue::Null,
-        serde_json::Value::Bool(b) => CanonicalValue::Bool(*b),
-        serde_json::Value::Number(n) => {
-            // Preserve number representation as string via canonical form.
-            // CanonicalValue currently holds U64; for non-integer numbers
-            // we fallback to string representation (still deterministic).
-            if let Some(u) = n.as_u64() {
-                CanonicalValue::U64(u)
-            } else if let Some(i) = n.as_i64() {
-                // Negative integers → use string as fallback (rare in tool schemas).
-                CanonicalValue::Str(i.to_string())
-            } else {
-                CanonicalValue::Str(n.to_string())
-            }
-        }
-        serde_json::Value::String(s) => CanonicalValue::Str(s.clone()),
-        serde_json::Value::Array(arr) => {
-            CanonicalValue::Array(arr.iter().map(value_to_canonical).collect())
-        }
-        serde_json::Value::Object(map) => {
-            let mut bmap = BTreeMap::new();
-            for (k, v) in map {
-                bmap.insert(k.clone(), value_to_canonical(v));
-            }
-            CanonicalValue::Object(bmap)
-        }
     }
 }
 
@@ -413,5 +368,54 @@ mod tests {
         // Request order preserves registration order
         assert_eq!(proj.request_tools[0].name, "b.tool");
         assert_eq!(proj.request_tools[1].name, "a.tool");
+    }
+
+    fn schema_fingerprint(
+        name: &str,
+        description: &str,
+        input_schema: serde_json::Value,
+    ) -> String {
+        let tools = vec![RegisteredToolInfo {
+            definition: ToolDefinition {
+                name: name.to_owned(),
+                description: description.to_owned(),
+                input_schema,
+            },
+            capability: CapabilityId::parse(name).unwrap(),
+        }];
+        let policy = policy_allow(name);
+        project_tools(ToolProjectionInput {
+            registered_tools: &tools,
+            policy: &policy,
+            allowed_tool_names: None,
+            mode: ProjectionMode::Generic,
+        })
+        .fingerprint
+    }
+
+    #[test]
+    fn fingerprint_uses_canonical_json_for_negative_and_fractional_numbers() {
+        let fingerprint = schema_fingerprint(
+            "negative.number",
+            "n",
+            json!({"minimum": -1, "multipleOf": 1.5}),
+        );
+        assert_eq!(
+            fingerprint,
+            "700681dab94b0072358490a7198808fa61fea353283c9fde529cb6d47923d27e"
+        );
+    }
+
+    #[test]
+    fn fingerprint_uses_javascript_number_semantics_for_large_u64() {
+        let fingerprint = schema_fingerprint(
+            "large.number",
+            "n",
+            json!({"const": 9_007_199_254_740_993_u64}),
+        );
+        assert_eq!(
+            fingerprint,
+            "14cdf7f51b47c682592814fc390436d79ab8ed9a2e0085f20d185324cd926fe6"
+        );
     }
 }

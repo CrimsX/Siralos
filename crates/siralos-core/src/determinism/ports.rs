@@ -64,11 +64,12 @@ pub trait RandomSource {
     fn next_token(&mut self) -> String;
 }
 
-/// Canonical code-unit comparison (locale-independent; byte order on
-/// UTF-8 equals code-unit order).
+/// Canonical JavaScript string comparison by UTF-16 code-unit order
+/// (locale-independent; UTF-8 byte order is not code-unit order for
+/// astral characters).
 #[must_use]
 pub fn compare_code_units(left: &str, right: &str) -> Ordering {
-    left.cmp(right)
+    crate::js_string::cmp(left, right)
 }
 
 /// Stable sort by a string key: Rust `sort_by` is stable, which
@@ -99,7 +100,7 @@ pub fn normalize_keyed_results<T: IdKeyed + Clone>(results: &[T]) -> Vec<T> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Clock, FixedClock, compare_code_units};
+    use super::{Clock, FixedClock, compare_code_units, stable_sort_by_key};
     use std::cmp::Ordering;
 
     #[test]
@@ -107,6 +108,23 @@ mod tests {
         assert_eq!(compare_code_units("a", "b"), Ordering::Less);
         assert_eq!(compare_code_units("b", "a"), Ordering::Greater);
         assert_eq!(compare_code_units("a", "a"), Ordering::Equal);
+    }
+
+    #[test]
+    fn code_unit_comparison_orders_astral_before_high_bmp() {
+        let astral = "a\u{1f600}";
+        let high_bmp = "a\u{ffff}";
+        assert_eq!(compare_code_units(astral, high_bmp), Ordering::Less);
+        assert_eq!(compare_code_units(high_bmp, astral), Ordering::Greater);
+        assert_eq!(
+            astral.as_bytes().cmp(high_bmp.as_bytes()),
+            Ordering::Greater,
+            "the regression is visible only when UTF-8 byte order disagrees"
+        );
+        let sorted = stable_sort_by_key(&[high_bmp, astral], |value| {
+            (*value).to_owned()
+        });
+        assert_eq!(sorted, vec![astral, high_bmp]);
     }
 
     #[test]

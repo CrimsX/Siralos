@@ -21,6 +21,7 @@ pub mod visibility;
 #[cfg(test)]
 mod adversarial;
 
+use crate::identity::{CanonicalValue, canonicalize, sha256_hex};
 use crate::provider::{ConversationItem, ToolDefinition, ToolExecutionResult};
 use crate::tool::permission::PermissionPolicy;
 use crate::tool::registry::RegisteredToolInfo;
@@ -36,6 +37,7 @@ use pressure::{
 use segments::{
     ContextProjection, SegmentInput, project_segments, serialize_prefix,
 };
+use std::collections::BTreeMap;
 use trim::trim_conversation_preserving_pairs;
 use visibility::{
     ProjectionMode, ToolProjection, ToolProjectionInput, project_tools,
@@ -330,16 +332,19 @@ impl ProjectionService {
     ) -> ToolExecutionResult {
         match result {
             ToolExecutionResult::Success { output, summary } => {
-                // Cache key: toolName:sha256(canonical string of output+summary)
+                // Cache key: toolName:sha256(output+summary):sha256(
+                // canonical projector options plus cache-key schema/version).
                 let canonical = format!(
                     "{}:{}",
                     serde_json::to_string(output).unwrap_or_default(),
                     summary
                 );
+                let options_digest = evidence_projector_cache_digest(options);
                 let key = format!(
-                    "{}:{}",
+                    "{}:{}:{}",
                     tool_name,
-                    crate::identity::sha256_hex(canonical.as_bytes())
+                    sha256_hex(canonical.as_bytes()),
+                    options_digest
                 );
                 if let Some(cached) = self.cache.get(&key) {
                     return ToolExecutionResult::Success {
@@ -413,5 +418,194 @@ fn empty_tool_projection() -> ToolProjection {
         counts: visibility::ToolCounts { available: 0, gated: 0, hidden: 0 },
         request_tools: Vec::new(),
         approved_names: Vec::new(),
+    }
+}
+
+const EVIDENCE_CACHE_KEY_SCHEMA: &str =
+    "siralos:evidence-projection-cache-key";
+const EVIDENCE_CACHE_KEY_VERSION: u64 = 1;
+
+fn evidence_projector_cache_digest(
+    options: &EvidenceProjectorOptions,
+) -> String {
+    let numeric_budget = |value: usize| {
+        CanonicalValue::U64(u64::try_from(value).unwrap_or(u64::MAX))
+    };
+    let payload = CanonicalValue::Object(BTreeMap::from([
+        (
+            "schema".to_owned(),
+            CanonicalValue::Str(EVIDENCE_CACHE_KEY_SCHEMA.to_owned()),
+        ),
+        (
+            "version".to_owned(),
+            CanonicalValue::U64(EVIDENCE_CACHE_KEY_VERSION),
+        ),
+        (
+            "secrets".to_owned(),
+            CanonicalValue::Array(
+                options
+                    .secrets
+                    .iter()
+                    .cloned()
+                    .map(CanonicalValue::Str)
+                    .collect(),
+            ),
+        ),
+        ("maxTotalBytes".to_owned(), numeric_budget(options.max_total_bytes)),
+        ("maxLineBytes".to_owned(), numeric_budget(options.max_line_bytes)),
+    ]));
+    sha256_hex(canonicalize(&payload).as_bytes())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        ContextCapacity, EvidenceProjectorOptions, PressureLimits,
+        ProjectionInput, ProjectionMode, ProjectionService,
+    };
+    use crate::provider::{ConversationItem, ToolExecutionResult};
+    use crate::tool::permission::PermissionPolicy;
+    use serde_json::json;
+
+    fn project_summary(
+        service: &mut ProjectionService,
+        result: &ToolExecutionResult,
+        options: EvidenceProjectorOptions,
+    ) -> String {
+        let messages = [ConversationItem::ToolResult {
+            call_id: "call-1".to_owned(),
+            tool_name: "workspace.read".to_owned(),
+            result: result.clone(),
+        }];
+        let policy = PermissionPolicy::default();
+        let projected = service.project(ProjectionInput {
+            mode: ProjectionMode::Generic,
+            messages: &messages,
+            registered_tools: &[],
+            provider_tool_calling: true,
+            capacity: ContextCapacity::default(),
+            pressure_limits: PressureLimits::default(),
+            segments: Vec::new(),
+            evidence_options: options,
+            allowed_tool_names: None,
+            policy: &policy,
+            task_revision: Some(7),
+        });
+        match projected.messages.first().expect("projected message") {
+            ConversationItem::ToolResult {
+                result: ToolExecutionResult::Success { summary, .. },
+                ..
+            } => summary.clone(),
+            other => {
+                panic!("expected projected success result, got {other:?}")
+            }
+        }
+    }
+
+    #[test]
+    fn evidence_cache_reprojects_when_secrets_change_in_the_same_revision() {
+        let result = ToolExecutionResult::Success {
+            output: json!({"value": "same"}),
+            summary: "alpha-token beta-token".to_owned(),
+        };
+        let mut service = ProjectionService::new();
+        let first = project_summary(
+            &mut service,
+            &result,
+            EvidenceProjectorOptions::default(),
+        );
+        assert_eq!(first, "alpha-token beta-token");
+
+        let second = project_summary(
+            &mut service,
+            &result,
+            EvidenceProjectorOptions {
+                secrets: vec!["alpha-token".to_owned()],
+                ..EvidenceProjectorOptions::default()
+            },
+        );
+        assert!(!second.contains("alpha-token"));
+        assert!(second.contains("[REDACTED]"));
+        assert!(second.contains("beta-token"));
+
+        let third = project_summary(
+            &mut service,
+            &result,
+            EvidenceProjectorOptions {
+                secrets: vec!["beta-token".to_owned()],
+                ..EvidenceProjectorOptions::default()
+            },
+        );
+        assert!(third.contains("alpha-token"));
+        assert!(!third.contains("beta-token"));
+        assert!(third.contains("[REDACTED]"));
+    }
+
+    #[test]
+    fn evidence_cache_reprojects_when_total_budget_tightens_in_the_same_revision()
+     {
+        let summary = "0123456789abcdefghijklmnopqrstuvwxyz".to_owned();
+        let result = ToolExecutionResult::Success {
+            output: json!({"value": "same"}),
+            summary: summary.clone(),
+        };
+        let mut service = ProjectionService::new();
+        let first = project_summary(
+            &mut service,
+            &result,
+            EvidenceProjectorOptions {
+                secrets: Vec::new(),
+                max_total_bytes: 64,
+                max_line_bytes: 128,
+            },
+        );
+        assert_eq!(first, summary);
+
+        let second = project_summary(
+            &mut service,
+            &result,
+            EvidenceProjectorOptions {
+                secrets: Vec::new(),
+                max_total_bytes: 24,
+                max_line_bytes: 128,
+            },
+        );
+        assert_ne!(second, first);
+        assert!(second.contains("[truncated]"));
+        assert!(second.len() <= 24);
+    }
+
+    #[test]
+    fn evidence_cache_reprojects_when_line_budget_tightens_in_the_same_revision()
+     {
+        let summary = "abcdefghijklmnopqrstuvwxyz012345".to_owned();
+        let result = ToolExecutionResult::Success {
+            output: json!({"value": "same"}),
+            summary: summary.clone(),
+        };
+        let mut service = ProjectionService::new();
+        let first = project_summary(
+            &mut service,
+            &result,
+            EvidenceProjectorOptions {
+                secrets: Vec::new(),
+                max_total_bytes: 256,
+                max_line_bytes: 64,
+            },
+        );
+        assert_eq!(first, summary);
+
+        let second = project_summary(
+            &mut service,
+            &result,
+            EvidenceProjectorOptions {
+                secrets: Vec::new(),
+                max_total_bytes: 256,
+                max_line_bytes: 8,
+            },
+        );
+        assert_ne!(second, first);
+        assert!(second.contains('\n'));
+        assert!(second.lines().all(|line| line.len() <= 8));
     }
 }

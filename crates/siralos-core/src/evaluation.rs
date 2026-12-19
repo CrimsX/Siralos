@@ -219,6 +219,22 @@ pub fn compare_runs(
     }
     let corpus_id = runs[0].corpus_id.clone();
     let corpus_digest = runs[0].corpus_digest.clone();
+    for (index, run) in runs.iter().enumerate().skip(1) {
+        if run.corpus_id != corpus_id {
+            return Err(ComparisonError {
+                message: format!(
+                    "A comparison requires every run to share the same corpus id; run {index} used a different corpus id."
+                ),
+            });
+        }
+        if run.corpus_digest != corpus_digest {
+            return Err(ComparisonError {
+                message: format!(
+                    "A comparison requires every run to share the same corpus digest; run {index} used a different corpus digest."
+                ),
+            });
+        }
+    }
     let mut rows: Vec<ComparisonRow> = runs
         .iter()
         .map(|run| ComparisonRow {
@@ -441,5 +457,35 @@ mod tests {
         let refused =
             compare_runs(&oversized).expect_err("over the run bound");
         assert!(refused.to_string().contains("at most"), "{}", refused);
+    }
+
+    #[test]
+    fn comparison_rejects_runs_with_a_different_corpus_id() {
+        let first = run("deterministic-fake", None);
+        let mut different = run("replay", Some("model-a"));
+        assert_eq!(different.cases_run, first.cases_run);
+        assert_eq!(different.cases_passed, first.cases_passed);
+        different.corpus_id = "another-corpus".to_owned();
+        let error = compare_runs(&[first, different])
+            .expect_err("mismatched corpus id must be refused");
+        assert_eq!(
+            error.message,
+            "A comparison requires every run to share the same corpus id; run 1 used a different corpus id."
+        );
+    }
+
+    #[test]
+    fn comparison_rejects_runs_with_a_different_corpus_digest() {
+        let first = run("deterministic-fake", None);
+        let mut different = run("replay", Some("model-a"));
+        assert_eq!(different.cases_run, first.cases_run);
+        assert_eq!(different.cases_passed, first.cases_passed);
+        different.corpus_digest = "fedcba9876543210".to_owned();
+        let error = compare_runs(&[first, different])
+            .expect_err("mismatched corpus digest must be refused");
+        assert_eq!(
+            error.message,
+            "A comparison requires every run to share the same corpus digest; run 1 used a different corpus digest."
+        );
     }
 }

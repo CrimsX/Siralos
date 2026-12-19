@@ -904,7 +904,7 @@ impl ResearchEvidenceStore {
             truncated,
         };
         state.total_bytes += entry.byte_length;
-        state.entries.push(entry);
+        state.entries.push(entry.clone());
         while state.entries.len() > RESEARCH_LIMITS.max_retained_evidence_views
             || state.total_bytes > self.max_evidence_bytes
         {
@@ -914,7 +914,9 @@ impl ResearchEvidenceStore {
             state.entries.remove(0);
             state.total_bytes -= dropped.byte_length;
         }
-        state.entries.last().expect("just pushed").clone()
+        // The new evidence record is returned to the caller even when the
+        // retention budget cannot keep it; eviction may leave the ring empty.
+        entry
     }
 
     /// snapshots.
@@ -1232,4 +1234,164 @@ fn civil_from_days(days_since_epoch: i64) -> (i64, u32, u32) {
     let month = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
     let year = if month <= 2 { year + 1 } else { year };
     (year, month, day)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        ResearchContentType, ResearchDocument, ResearchProvenance,
+        ResearchSection, ResearchService, ResearchServiceOptions,
+        ResearchSourceKind, ResearchSourceRef, ResearchTaskBinding,
+        default_research_bounds,
+    };
+    use crate::tool::permission::PermissionPolicy;
+    use std::sync::Arc;
+
+    fn task() -> ResearchTaskBinding {
+        ResearchTaskBinding {
+            task_id: "task-1".to_owned(),
+            task_contract_revision: 1,
+        }
+    }
+
+    fn document(excerpt: &str) -> ResearchDocument {
+        let source = ResearchSourceRef {
+            kind: ResearchSourceKind::Fake,
+            id: "fixture".to_owned(),
+            label: "Fixture".to_owned(),
+        };
+        ResearchDocument {
+            id: "doc-1".to_owned(),
+            source: source.clone(),
+            title: None,
+            fetched_at_ms: 1,
+            content_type: ResearchContentType::TextPlain,
+            sections: vec![ResearchSection {
+                heading: None,
+                text: excerpt.to_owned(),
+                byte_length: excerpt.len(),
+            }],
+            links: Vec::new(),
+            provenance: ResearchProvenance {
+                source,
+                requested_ref: None,
+                resolved_revision: Some("rev-1".to_owned()),
+                requested_version: None,
+                used_version: None,
+                fallback: false,
+                fallback_reason: None,
+                fetched_at_ms: 1,
+                resource: "fixture".to_owned(),
+            },
+            truncated: false,
+            truncation_reason: None,
+            byte_length: excerpt.len(),
+            content_digest: String::new(),
+            raw_artifact_digest: None,
+        }
+    }
+
+    fn service(max_evidence_bytes: Option<usize>) -> ResearchService {
+        ResearchService::new(ResearchServiceOptions {
+            policy: PermissionPolicy::default(),
+            sources: Vec::new(),
+            current_task: Arc::new(|| None::<ResearchTaskBinding>),
+            bounds: default_research_bounds(),
+            max_evidence_bytes,
+        })
+    }
+
+    #[test]
+    fn zero_evidence_budget_returns_the_evidence_without_retaining_it() {
+        let service = service(Some(0));
+        let first =
+            service.evidence_store.record(&document("abcd"), "req-1", &task());
+        assert_eq!(first.evidence_id, "ev-research-1");
+        assert_eq!(first.excerpt, "abcd");
+        assert_eq!(first.byte_length, 4);
+        assert!(service.latest_evidence().is_empty());
+
+        let second =
+            service.evidence_store.record(&document("efgh"), "req-2", &task());
+        assert_eq!(second.evidence_id, "ev-research-2");
+        assert_eq!(second.excerpt, "efgh");
+        assert!(service.latest_evidence().is_empty());
+    }
+
+    #[test]
+    fn evidence_budget_below_one_excerpt_retains_only_entries_that_fit() {
+        let service = service(Some(3));
+        let oversized =
+            service.evidence_store.record(&document("abcd"), "req-1", &task());
+        assert_eq!(oversized.excerpt, "abcd");
+        assert_eq!(oversized.byte_length, 4);
+        assert!(service.latest_evidence().is_empty());
+
+        let fitting =
+            service.evidence_store.record(&document("ef"), "req-2", &task());
+        assert_eq!(fitting.excerpt, "ef");
+        let retained = service.latest_evidence();
+        assert_eq!(retained.len(), 1);
+        assert_eq!(retained[0].evidence_id, "ev-research-2");
+        assert_eq!(retained[0].excerpt, "ef");
+    }
+
+    #[test]
+    fn evidence_budget_between_two_excerpts_keeps_the_newest() {
+        let service = service(Some(6));
+        let first =
+            service.evidence_store.record(&document("aaaa"), "req-1", &task());
+        assert_eq!(first.evidence_id, "ev-research-1");
+        assert_eq!(service.latest_evidence().len(), 1);
+
+        let second =
+            service.evidence_store.record(&document("bbbb"), "req-2", &task());
+        assert_eq!(second.evidence_id, "ev-research-2");
+        let retained = service.latest_evidence();
+        assert_eq!(retained.len(), 1);
+        assert_eq!(retained[0].evidence_id, "ev-research-2");
+        assert_eq!(retained[0].excerpt, "bbbb");
+
+        service.evidence_store.record(&document("cc"), "req-3", &task());
+        let retained = service.latest_evidence();
+        assert_eq!(
+            retained
+                .iter()
+                .map(|entry| entry.excerpt.as_str())
+                .collect::<Vec<_>>(),
+            vec!["bbbb", "cc"]
+        );
+    }
+
+    #[test]
+    fn evidence_budget_evicts_oldest_excerpts_in_fifo_order() {
+        let service = service(Some(10));
+        for index in 0..3 {
+            let excerpt =
+                format!("{}", (b'a' + index as u8) as char).repeat(4);
+            service.evidence_store.record(
+                &document(&excerpt),
+                &format!("req-{index}"),
+                &task(),
+            );
+        }
+        assert_eq!(
+            service
+                .latest_evidence()
+                .iter()
+                .map(|entry| entry.evidence_id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["ev-research-2", "ev-research-3"]
+        );
+
+        service.evidence_store.record(&document("dddd"), "req-3", &task());
+        assert_eq!(
+            service
+                .latest_evidence()
+                .iter()
+                .map(|entry| entry.evidence_id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["ev-research-3", "ev-research-4"]
+        );
+    }
 }

@@ -7,6 +7,7 @@
 //! trust, approval, authorization, or provenance.
 
 use super::{CanonicalValue, canonicalize, sha256_hex};
+use crate::js_string;
 use std::collections::BTreeMap;
 
 /// The only digest algorithm in the single-digest architecture.
@@ -300,7 +301,7 @@ pub fn digest_item_list(
             .to_owned();
         entries.push((id, canonicalize(item)));
     }
-    entries.sort_by(|left, right| left.0.cmp(&right.0));
+    entries.sort_by(|left, right| js_string::cmp(&left.0, &right.0));
     let array = CanonicalValue::Array(
         entries
             .into_iter()
@@ -543,5 +544,45 @@ mod tests {
             digest_item_list(&list_c).expect("digests")
         );
         assert!(canonical_values_equal(&list_a[0], &list_a[0]));
+    }
+
+    #[test]
+    fn item_list_digest_sorts_ids_in_javascript_code_unit_order() {
+        let astral_id = "a\u{1f600}";
+        let high_bmp_id = "a\u{ffff}";
+        assert!(
+            astral_id.as_bytes() > high_bmp_id.as_bytes(),
+            "the regression is visible only when UTF-8 byte order disagrees"
+        );
+        let astral = id_item(astral_id, "astral");
+        let high_bmp = id_item(high_bmp_id, "bmp");
+        let digest = digest_item_list(&[high_bmp.clone(), astral.clone()])
+            .expect("digests");
+        let expected_order = CanonicalValue::Array(vec![
+            CanonicalValue::Object(BTreeMap::from([
+                ("id".to_owned(), CanonicalValue::Str(astral_id.to_owned())),
+                (
+                    "value".to_owned(),
+                    CanonicalValue::Str(crate::identity::canonicalize(
+                        &astral,
+                    )),
+                ),
+            ])),
+            CanonicalValue::Object(BTreeMap::from([
+                ("id".to_owned(), CanonicalValue::Str(high_bmp_id.to_owned())),
+                (
+                    "value".to_owned(),
+                    CanonicalValue::Str(crate::identity::canonicalize(
+                        &high_bmp,
+                    )),
+                ),
+            ])),
+        ]);
+        assert_eq!(
+            digest,
+            crate::identity::sha256_hex(
+                crate::identity::canonicalize(&expected_order).as_bytes()
+            )
+        );
     }
 }

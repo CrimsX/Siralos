@@ -229,11 +229,17 @@ pub struct RunOutcomeInput {
 }
 
 /// Create a validated run outcome. A `failure` disposition requires a
-/// typed kind, and `cleanup_failed` is rejected as a terminal kind — it
-/// is the independent cleanup status only.
+/// typed kind and non-failures forbid one; `cleanup_failed` is rejected
+/// as a terminal kind for every status — it is the independent cleanup
+/// status only.
 pub fn create_run_outcome(
     input: RunOutcomeInput,
 ) -> Result<RunOutcome, super::RuntimeError> {
+    if input.failure_kind == Some(RuntimeFailureKind::CleanupFailed) {
+        return Err(super::runtime_error(
+            "cleanup_failed is an independent cleanup status, never a terminal execution disposition.",
+        ));
+    }
     if input.status == RunTerminalStatus::Failure
         && input.failure_kind.is_none()
     {
@@ -241,11 +247,11 @@ pub fn create_run_outcome(
             "A failure outcome requires a typed failure kind.",
         ));
     }
-    if input.status == RunTerminalStatus::Failure
-        && input.failure_kind == Some(RuntimeFailureKind::CleanupFailed)
+    if input.status != RunTerminalStatus::Failure
+        && input.failure_kind.is_some()
     {
         return Err(super::runtime_error(
-            "cleanup_failed is an independent cleanup status, never a terminal execution disposition.",
+            "A non-failure outcome must not carry a typed failure kind.",
         ));
     }
     Ok(RunOutcome {
@@ -797,6 +803,81 @@ mod tests {
         assert!(
             render_run_outcome(&create_run_outcome(no_exit).expect("valid"))
                 .contains("exit=n/a")
+        );
+    }
+
+    fn outcome_base() -> RunOutcomeInput {
+        RunOutcomeInput {
+            run_id: "r1".to_owned(),
+            status: RunTerminalStatus::Success,
+            failure_kind: None,
+            exit_code: Some(0),
+            timing: RunTiming::default(),
+            resource_summary: ResourceSummary::default(),
+            artifact_refs: Vec::new(),
+            evidence_refs: Vec::new(),
+            cleanup_status: None,
+        }
+    }
+
+    #[test]
+    fn outcomes_reject_failure_kinds_for_every_non_failure_status() {
+        for (status, kind) in [
+            (RunTerminalStatus::Success, RuntimeFailureKind::ProcessCrashed),
+            (RunTerminalStatus::Cancelled, RuntimeFailureKind::Cancelled),
+            (
+                RunTerminalStatus::ResourceLimit,
+                RuntimeFailureKind::OutputLimit,
+            ),
+            (
+                RunTerminalStatus::Uncertain,
+                RuntimeFailureKind::EnvironmentUnavailable,
+            ),
+        ] {
+            let mut input = outcome_base();
+            input.status = status;
+            input.failure_kind = Some(kind);
+            assert_eq!(
+                create_run_outcome(input),
+                Err(runtime_error(
+                    "A non-failure outcome must not carry a typed failure kind."
+                )),
+                "{status:?} must reject a failure kind"
+            );
+        }
+    }
+
+    #[test]
+    fn outcomes_reject_cleanup_failed_as_a_kind_for_every_status() {
+        for status in [
+            RunTerminalStatus::Success,
+            RunTerminalStatus::Failure,
+            RunTerminalStatus::Cancelled,
+            RunTerminalStatus::ResourceLimit,
+            RunTerminalStatus::Uncertain,
+        ] {
+            let mut input = outcome_base();
+            input.status = status;
+            input.failure_kind = Some(RuntimeFailureKind::CleanupFailed);
+            assert_eq!(
+                create_run_outcome(input),
+                Err(runtime_error(
+                    "cleanup_failed is an independent cleanup status, never a terminal execution disposition."
+                )),
+                "{status:?} must reject cleanup_failed as a kind"
+            );
+        }
+    }
+
+    #[test]
+    fn outcomes_require_a_failure_kind_for_failure_status() {
+        let mut input = outcome_base();
+        input.status = RunTerminalStatus::Failure;
+        assert_eq!(
+            create_run_outcome(input),
+            Err(runtime_error(
+                "A failure outcome requires a typed failure kind."
+            ))
         );
     }
 }
