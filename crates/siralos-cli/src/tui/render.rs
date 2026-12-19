@@ -226,6 +226,34 @@ pub fn draw_with_pane(
     if area.width == 0 || area.height == 0 {
         return;
     }
+    let rendered = render_surface(state, pane, area);
+    frame.buffer_mut().merge(&rendered.buffer);
+    if let Some((x, y)) = rendered.cursor {
+        frame.set_cursor_position((x, y));
+    }
+}
+
+/// The result of the canonical TUI frame render.
+struct RenderedSurface {
+    /// Every cell of the frame, painted by the single shared widget body.
+    buffer: Buffer,
+    /// Where the input cursor belongs, when it is visible.
+    cursor: Option<(u16, u16)>,
+}
+
+/// The one canonical TUI frame body: every widget is painted into a buffer
+/// exactly once. The live `Frame` path merges this buffer and the headless
+/// helpers return it, so the two paths cannot drift apart again.
+fn render_surface(
+    state: &TuiState,
+    pane: Option<&ContextPaneData>,
+    area: Rect,
+) -> RenderedSurface {
+    let mut buf = Buffer::empty(area);
+    if area.width == 0 || area.height == 0 {
+        return RenderedSurface { buffer: buf, cursor: None };
+    }
+    let mut cursor = None;
     // Transcript/input/status layout (owner 2026-10-17: no top header bar;
     // provider/model moved into the bottom row).
     // Owner QoL: the `working` indicator owns a row ONLY while the model
@@ -324,7 +352,7 @@ pub fn draw_with_pane(
     let transcript = Paragraph::new(Text::from(expanded))
         .block(Block::default().borders(Borders::NONE))
         .style(Style::default().fg(Color::White));
-    frame.render_widget(transcript, transcript_area);
+    transcript.render(transcript_area, &mut buf);
 
     // Command palette (I2/P4/I3): popup above input, rounded, prefix-highlighted,
     // with arrow-key selection (reversed style) and full vocabulary.
@@ -452,7 +480,7 @@ pub fn draw_with_pane(
             let palette_y = input_area.y.saturating_sub(palette_height);
             let palette_area =
                 Rect::new(palette_x, palette_y, palette_width, palette_height);
-            frame.render_widget(ratatui::widgets::Clear, palette_area);
+            ratatui::widgets::Clear.render(palette_area, &mut buf);
             let block = Block::default()
                 .borders(Borders::ALL)
                 .border_type(BorderType::Rounded)
@@ -464,10 +492,10 @@ pub fn draw_with_pane(
                 )
                 .style(Style::default().bg(Color::Black).fg(Color::Cyan));
             let inner = block.inner(palette_area);
-            frame.render_widget(block, palette_area);
+            block.render(palette_area, &mut buf);
             let para = Paragraph::new(Text::from(palette_lines))
                 .style(Style::default().bg(Color::Black).fg(Color::White));
-            frame.render_widget(para, inner);
+            para.render(inner, &mut buf);
         }
     }
 
@@ -477,13 +505,13 @@ pub fn draw_with_pane(
     let input_text = format!("> {safe_input}");
     let input = Paragraph::new(input_text.as_str())
         .style(Style::default().fg(Color::Yellow));
-    frame.render_widget(input, input_area);
+    input.render(input_area, &mut buf);
     // The `working` state is a STATIC row above the input, in the banner
     // colour, pulsing once a second -- never text in the conversation.
     if let Some(start) = state.busy_since {
         let indicator = Paragraph::new(working_line(start.elapsed()))
             .style(Style::default().fg(Color::Cyan));
-        frame.render_widget(indicator, busy_area);
+        indicator.render(busy_area, &mut buf);
     }
     // Cursor at end of input (after `> ` prefix + input length). Clamp to area.
     // When a modal or any add-form is open, hide the cursor behind
@@ -503,7 +531,7 @@ pub fn draw_with_pane(
             .saturating_add(2)
             .saturating_add(input_width)
             .min(input_area.x + input_area.width.saturating_sub(1));
-        frame.set_cursor_position((cursor_x, input_area.y));
+        cursor = Some((cursor_x, input_area.y));
     }
 
     // Context pane (T3): bordered block with the counters, ring, and tool
@@ -517,7 +545,7 @@ pub fn draw_with_pane(
             .title(" Context ")
             .style(Style::default().fg(Color::Green));
         let inner = pane_block.inner(pane_rect);
-        frame.render_widget(pane_block, pane_rect);
+        pane_block.render(pane_rect, &mut buf);
         let inner_width = inner.width as usize;
         let pane_lines = context_pane_lines(pane_data, inner_width);
         // Show the head of the pane content (counters first); bounded by
@@ -529,14 +557,14 @@ pub fn draw_with_pane(
             .collect();
         let paragraph = Paragraph::new(Text::from(text))
             .style(Style::default().fg(Color::White));
-        frame.render_widget(paragraph, inner);
+        paragraph.render(inner, &mut buf);
     }
 
     // Status strip (owner want 2026-10-20): the always-visible
     // component summary row sits directly under the input; it owns
     // no frame real estate at all when nothing projects (above).
     if let Some(strip_line) = &strip {
-        frame.render_widget(Paragraph::new(strip_line.clone()), strip_area);
+        Paragraph::new(strip_line.clone()).render(strip_area, &mut buf);
     }
 
     // Bottom row (owner 2026-10-18): provider/model left, usage metrics
@@ -549,7 +577,7 @@ pub fn draw_with_pane(
             state.model.as_deref(),
             &state.metrics,
         );
-        frame.render_widget(Paragraph::new(bottom), status_area);
+        Paragraph::new(bottom).render(status_area, &mut buf);
     }
 
     // Provider picker (H6) — rounded popup " providers ", up/down + Enter/Esc.
@@ -589,7 +617,7 @@ pub fn draw_with_pane(
         let picker_y = input_area.y.saturating_sub(picker_height);
         let picker_area =
             Rect::new(picker_x, picker_y, picker_width, picker_height);
-        frame.render_widget(ratatui::widgets::Clear, picker_area);
+        ratatui::widgets::Clear.render(picker_area, &mut buf);
         let block = Block::default()
             .borders(Borders::ALL)
             .border_type(BorderType::Rounded)
@@ -601,10 +629,10 @@ pub fn draw_with_pane(
             )
             .style(Style::default().bg(Color::Black).fg(Color::Cyan));
         let inner = block.inner(picker_area);
-        frame.render_widget(block, picker_area);
+        block.render(picker_area, &mut buf);
         let para = Paragraph::new(Text::from(picker_lines))
             .style(Style::default().bg(Color::Black).fg(Color::White));
-        frame.render_widget(para, inner);
+        para.render(inner, &mut buf);
     }
 
     // `/model` switch picker — rounded popup " switch model ", same
@@ -618,7 +646,7 @@ pub fn draw_with_pane(
         let picker_y = input_area.y.saturating_sub(picker_height);
         let picker_area =
             Rect::new(picker_x, picker_y, picker_width, picker_height);
-        frame.render_widget(ratatui::widgets::Clear, picker_area);
+        ratatui::widgets::Clear.render(picker_area, &mut buf);
         let block = Block::default()
             .borders(Borders::ALL)
             .border_type(BorderType::Rounded)
@@ -630,10 +658,10 @@ pub fn draw_with_pane(
             )
             .style(Style::default().bg(Color::Black).fg(Color::Cyan));
         let inner = block.inner(picker_area);
-        frame.render_widget(block, picker_area);
+        block.render(picker_area, &mut buf);
         let para = Paragraph::new(Text::from(picker_lines))
             .style(Style::default().bg(Color::Black).fg(Color::White));
-        frame.render_widget(para, inner);
+        para.render(inner, &mut buf);
     }
 
     // Provider add-flow form (C1) — rounded modal title " add provider " with current field highlighted.
@@ -641,9 +669,9 @@ pub fn draw_with_pane(
     if let Some(form) = &state.provider_add_form {
         let backdrop = Block::default()
             .style(Style::default().bg(Color::DarkGray).fg(Color::White));
-        frame.render_widget(backdrop, backdrop_area);
+        backdrop.render(backdrop_area, &mut buf);
         let modal_area = centered_rect(75, 75, backdrop_area);
-        frame.render_widget(ratatui::widgets::Clear, modal_area);
+        ratatui::widgets::Clear.render(modal_area, &mut buf);
         let modal_block = Block::default()
             .borders(Borders::ALL)
             .border_type(BorderType::Rounded)
@@ -655,12 +683,12 @@ pub fn draw_with_pane(
             )
             .style(Style::default().bg(Color::Black).fg(Color::Cyan));
         let inner = modal_block.inner(modal_area);
-        frame.render_widget(modal_block, modal_area);
+        modal_block.render(modal_area, &mut buf);
         let lines = provider_add_form_lines(form);
         let paragraph = Paragraph::new(Text::from(lines))
             .style(Style::default().fg(Color::White).bg(Color::Black))
             .wrap(ratatui::widgets::Wrap { trim: false });
-        frame.render_widget(paragraph, inner);
+        paragraph.render(inner, &mut buf);
     }
 
     // UI spec add/edit form (ADR 0039 P4): same modal discipline as
@@ -670,9 +698,9 @@ pub fn draw_with_pane(
     if let Some(form) = &state.ui_spec_form {
         let backdrop = Block::default()
             .style(Style::default().bg(Color::DarkGray).fg(Color::White));
-        frame.render_widget(backdrop, backdrop_area);
+        backdrop.render(backdrop_area, &mut buf);
         let modal_area = centered_rect(75, 75, backdrop_area);
-        frame.render_widget(ratatui::widgets::Clear, modal_area);
+        ratatui::widgets::Clear.render(modal_area, &mut buf);
         let title = match &form.editing {
             Some(id) => format!(
                 " edit UI component {} ",
@@ -691,12 +719,12 @@ pub fn draw_with_pane(
             )
             .style(Style::default().bg(Color::Black).fg(Color::Cyan));
         let inner = modal_block.inner(modal_area);
-        frame.render_widget(modal_block, modal_area);
+        modal_block.render(modal_area, &mut buf);
         let lines = ui_spec_form_lines(form);
         let paragraph = Paragraph::new(Text::from(lines))
             .style(Style::default().fg(Color::White).bg(Color::Black))
             .wrap(ratatui::widgets::Wrap { trim: false });
-        frame.render_widget(paragraph, inner);
+        paragraph.render(inner, &mut buf);
     }
 
     // Modal overlay (T2): dimmed backdrop + centered modal with the sanitized
@@ -709,19 +737,19 @@ pub fn draw_with_pane(
         // (transcript + pane, ON).
         let backdrop = Block::default()
             .style(Style::default().bg(Color::DarkGray).fg(Color::White));
-        frame.render_widget(backdrop, backdrop_area);
+        backdrop.render(backdrop_area, &mut buf);
         // An approval is a one-time decision over a complete target: keep the
         // historical frame when it fits, otherwise expand to the decision.
         let (modal_area, fits) = approval_modal_layout(modal, backdrop_area);
         // Clear underneath for determinism
-        frame.render_widget(ratatui::widgets::Clear, modal_area);
+        ratatui::widgets::Clear.render(modal_area, &mut buf);
         let modal_block = Block::default()
             .borders(Borders::ALL)
             .border_type(BorderType::Rounded)
             .title(" Approval required (y/n, Esc deny) ")
             .style(Style::default().bg(Color::Black).fg(Color::Yellow));
         let inner = modal_block.inner(modal_area);
-        frame.render_widget(modal_block, modal_area);
+        modal_block.render(modal_area, &mut buf);
         state.approval_fits.set(fits);
         let lines: Vec<Line<'_>> = if fits {
             modal
@@ -735,8 +763,9 @@ pub fn draw_with_pane(
         let paragraph = Paragraph::new(Text::from(lines))
             .style(Style::default().fg(Color::White).bg(Color::Black))
             .wrap(ratatui::widgets::Wrap { trim: false });
-        frame.render_widget(paragraph, inner);
+        paragraph.render(inner, &mut buf);
     }
+    RenderedSurface { buffer: buf, cursor }
 }
 
 pub(super) fn provider_add_form_lines(
@@ -1124,398 +1153,5 @@ pub fn render_to_buffer_with_pane(
     width: u16,
     height: u16,
 ) -> Buffer {
-    let area = Rect::new(0, 0, width, height);
-    let mut buf = Buffer::empty(area);
-    // We need a Frame backed by TestBackend-style buffer. Easiest is to use
-    // ratatui's TestBackend directly in tests; this helper is for direct
-    // buffer rendering without a backend. We emulate via `Buffer` + manual
-    // layout using the same logic as `draw_with_pane` but writing into `buf`
-    // directly. To keep determinism identical to `draw_with_pane`, we reuse
-    // the widget rendering via `Widget::render`.
-    // Owner QoL: the `working` indicator owns a row ONLY while the model
-    // works, so idle frames stay byte-identical to the pinned ones.
-    // The turn timer IS the busy signal now that the bottom bar no longer
-    // carries a `working` word.
-    let busy_rows = u16::from(state.busy_since.is_some());
-    // The status strip, mirrored from [`draw_with_pane`]: one optional
-    // row of component content between the input and the metrics row.
-    let strip_marker = state
-        .staged_panels_at
-        .and_then(|staged| status_stale_marker(staged.elapsed()));
-    let strip = compose_status_strip(
-        state.panels.as_ref(),
-        area.width,
-        strip_marker.as_deref(),
-    );
-    let strip_rows = u16::from(strip.is_some());
-    let (
-        transcript_area,
-        busy_area,
-        input_area,
-        strip_area,
-        status_area,
-        pane_area,
-    ) = match pane {
-        None => {
-            // I5 OFF: transcript spans full width, no gap (Min(0) fill)
-            let chunks = Layout::default()
-                .direction(Direction::Vertical)
-                .constraints([
-                    Constraint::Min(0),
-                    Constraint::Length(busy_rows),
-                    Constraint::Length(1),
-                    Constraint::Length(strip_rows),
-                    Constraint::Length(1),
-                ])
-                .split(area);
-            (chunks[0], chunks[1], chunks[2], chunks[3], chunks[4], None)
-        }
-        Some(_) => {
-            // I5 ON: transcript Min(0) + pane Length(40) fills width, no gap
-            let outer = Layout::default()
-                .direction(Direction::Vertical)
-                .constraints([
-                    Constraint::Min(0),
-                    Constraint::Length(strip_rows),
-                    Constraint::Length(1),
-                ])
-                .split(area);
-            let cols = Layout::default()
-                .direction(Direction::Horizontal)
-                .constraints([
-                    Constraint::Min(0),
-                    Constraint::Length(CONTEXT_PANE_WIDTH),
-                ])
-                .split(outer[0]);
-            let rows = Layout::default()
-                .direction(Direction::Vertical)
-                .constraints([
-                    Constraint::Min(0),
-                    Constraint::Length(busy_rows),
-                    Constraint::Length(1),
-                ])
-                .split(cols[0]);
-            (rows[0], rows[1], rows[2], outer[1], outer[2], Some(cols[1]))
-        }
-    };
-
-    let h = transcript_area.height as usize;
-    // The same rows the `Frame` path builds, and the same bounded work: see
-    // [`visible_transcript_rows`].
-    let wrapped =
-        transcript_frame_rows(state, transcript_area.width as usize, h);
-    let expanded: Vec<Line<'_>> = wrapped
-        .iter()
-        .map(|(row, style)| Line::from(row.as_str()).style(*style))
-        .collect();
-    let transcript = Paragraph::new(Text::from(expanded))
-        .block(Block::default().borders(Borders::NONE))
-        .style(Style::default().fg(Color::White));
-    transcript.render(transcript_area, &mut buf);
-
-    // Palette (I2/P4/I3) — buffer path, same as Frame path: full vocabulary, selection highlight, scroll indicator
-    if let Some(catalog) = &state.palette {
-        if !catalog.is_empty() || state.input.starts_with('/') {
-            let available_height = (area.height.saturating_sub(2)) as usize;
-            let mut palette_lines: Vec<Line<'_>> = Vec::new();
-            if catalog.is_empty() {
-                palette_lines.push(
-                    Line::from("no matches")
-                        .style(Style::default().fg(Color::DarkGray)),
-                );
-            } else {
-                let inner_available = available_height.saturating_sub(2);
-                let total = catalog.len();
-                let needs_scroll = total > inner_available;
-                let visible_capacity = if needs_scroll {
-                    inner_available.saturating_sub(1).max(1)
-                } else {
-                    inner_available.max(1)
-                };
-                let mut window_start = 0usize;
-                if let Some(selected) = state.palette_selected {
-                    if selected < total && selected >= visible_capacity {
-                        window_start =
-                            selected.saturating_sub(visible_capacity - 1);
-                        if window_start + visible_capacity > total {
-                            window_start =
-                                total.saturating_sub(visible_capacity);
-                        }
-                    }
-                }
-                let window_end = (window_start + visible_capacity).min(total);
-                let prefix_lower = state.input.to_ascii_lowercase();
-                for (idx, (name, desc)) in
-                    catalog[window_start..window_end].iter().enumerate()
-                {
-                    let actual_idx = window_start + idx;
-                    let is_selected = state
-                        .palette_selected
-                        .is_some_and(|s| s == actual_idx);
-                    if is_selected {
-                        let line = format!("{name} — {desc}");
-                        palette_lines.push(
-                            Line::from(line).style(
-                                Style::default()
-                                    .fg(Color::Yellow)
-                                    .bg(Color::Black)
-                                    .add_modifier(
-                                        ratatui::style::Modifier::REVERSED
-                                            | ratatui::style::Modifier::BOLD,
-                                    ),
-                            ),
-                        );
-                    } else {
-                        let name_lower = name.to_ascii_lowercase();
-                        if !prefix_lower.is_empty()
-                            && name_lower.starts_with(&prefix_lower)
-                            && prefix_lower.len() <= name.len()
-                        {
-                            let (pre, rest) =
-                                name.split_at(prefix_lower.len());
-                            palette_lines.push(Line::from(vec![
-                                Span::styled(
-                                    pre.to_owned(),
-                                    Style::default()
-                                        .fg(Color::Yellow)
-                                        .add_modifier(
-                                            ratatui::style::Modifier::BOLD,
-                                        ),
-                                ),
-                                Span::styled(
-                                    rest.to_owned(),
-                                    Style::default().fg(Color::White),
-                                ),
-                                Span::styled(
-                                    format!(" — {desc}"),
-                                    Style::default().fg(Color::White),
-                                ),
-                            ]));
-                        } else {
-                            palette_lines.push(
-                                Line::from(format!("{name} — {desc}"))
-                                    .style(Style::default().fg(Color::White)),
-                            );
-                        }
-                    }
-                }
-                if needs_scroll {
-                    let remaining = total.saturating_sub(visible_capacity);
-                    let indicator = if window_start > 0 && window_end < total {
-                        format!(
-                            "↑ {} more · ↓ {} more",
-                            window_start,
-                            total - window_end
-                        )
-                    } else if window_end < total {
-                        format!("+{remaining} more ↓")
-                    } else {
-                        format!("↑ {window_start} more")
-                    };
-                    palette_lines.push(
-                        Line::from(indicator)
-                            .style(Style::default().fg(Color::DarkGray)),
-                    );
-                }
-            }
-            let palette_height = (palette_lines.len() as u16 + 2)
-                .min(area.height.saturating_sub(2))
-                .max(3);
-            let palette_width = 50u16.min(transcript_area.width);
-            let palette_x = input_area.x;
-            let palette_y = input_area.y.saturating_sub(palette_height);
-            let palette_area =
-                Rect::new(palette_x, palette_y, palette_width, palette_height);
-            ratatui::widgets::Clear.render(palette_area, &mut buf);
-            let block = Block::default()
-                .borders(Borders::ALL)
-                .border_type(BorderType::Rounded)
-                .title(" commands ")
-                .title_style(
-                    Style::default()
-                        .fg(Color::Cyan)
-                        .add_modifier(ratatui::style::Modifier::BOLD),
-                )
-                .style(Style::default().bg(Color::Black).fg(Color::Cyan));
-            let inner = block.inner(palette_area);
-            block.render(palette_area, &mut buf);
-            let para = Paragraph::new(Text::from(palette_lines))
-                .style(Style::default().bg(Color::Black).fg(Color::White));
-            para.render(inner, &mut buf);
-        }
-    }
-
-    let safe_input = crate::sanitize::sanitize_for_display(&state.input);
-    let input_text = format!("> {safe_input}");
-    let input = Paragraph::new(input_text.as_str())
-        .style(Style::default().fg(Color::Yellow));
-    input.render(input_area, &mut buf);
-    if let Some(start) = state.busy_since {
-        Paragraph::new(working_line(start.elapsed()))
-            .style(Style::default().fg(Color::Cyan))
-            .render(busy_area, &mut buf);
-    }
-
-    if let (Some(pane_data), Some(pane_rect)) = (pane, pane_area) {
-        let pane_block = Block::default()
-            .borders(Borders::ALL)
-            .border_type(BorderType::Rounded)
-            .title(" Context ")
-            .style(Style::default().fg(Color::Green));
-        let inner = pane_block.inner(pane_rect);
-        pane_block.render(pane_rect, &mut buf);
-        let inner_width = inner.width as usize;
-        let pane_lines = context_pane_lines(pane_data, inner_width);
-        let visible_count = (inner.height as usize).min(pane_lines.len());
-        let text: Vec<Line<'_>> = pane_lines[..visible_count]
-            .iter()
-            .map(|s| Line::from(s.as_str()))
-            .collect();
-        let paragraph = Paragraph::new(Text::from(text))
-            .style(Style::default().fg(Color::White));
-        paragraph.render(inner, &mut buf);
-    }
-
-    // Status strip — same row the Frame path paints.
-    if let Some(strip_line) = &strip {
-        Paragraph::new(strip_line.clone()).render(strip_area, &mut buf);
-    }
-
-    // Bottom row — same single row the Frame path composes.
-    {
-        let bottom = compose_bottom_row(
-            status_area.width,
-            state.provider.as_deref(),
-            state.model.as_deref(),
-            &state.metrics,
-        );
-        Paragraph::new(bottom).render(status_area, &mut buf);
-    }
-
-    // Provider picker (H6) — same as Frame path.
-    if let Some(picker) = &state.provider_picker {
-        let picker_lines: Vec<Line<'_>> = if picker.entries.is_empty() {
-            vec![
-                Line::from("no providers configured")
-                    .style(Style::default().fg(Color::DarkGray)),
-            ]
-        } else {
-            picker
-                .entries
-                .iter()
-                .enumerate()
-                .map(|(idx, entry)| {
-                    let is_selected = idx == picker.selected;
-                    let text = format!(
-                        "{} | {} | {}",
-                        entry.name, entry.host, entry.model
-                    );
-                    if is_selected {
-                        Line::from(text).style(
-                            Style::default()
-                                .fg(Color::Yellow)
-                                .add_modifier(ratatui::style::Modifier::BOLD),
-                        )
-                    } else {
-                        Line::from(text)
-                            .style(Style::default().fg(Color::White))
-                    }
-                })
-                .collect()
-        };
-        let picker_height = (picker_lines.len() as u16 + 2).min(10);
-        let picker_width = 50u16.min(transcript_area.width);
-        let picker_x = input_area.x;
-        let picker_y = input_area.y.saturating_sub(picker_height);
-        let picker_area =
-            Rect::new(picker_x, picker_y, picker_width, picker_height);
-        ratatui::widgets::Clear.render(picker_area, &mut buf);
-        let block = Block::default()
-            .borders(Borders::ALL)
-            .border_type(BorderType::Rounded)
-            .title(" providers ")
-            .title_style(
-                Style::default()
-                    .fg(Color::Cyan)
-                    .add_modifier(ratatui::style::Modifier::BOLD),
-            )
-            .style(Style::default().bg(Color::Black).fg(Color::Cyan));
-        let inner = block.inner(picker_area);
-        block.render(picker_area, &mut buf);
-        let para = Paragraph::new(Text::from(picker_lines))
-            .style(Style::default().bg(Color::Black).fg(Color::White));
-        para.render(inner, &mut buf);
-    }
-
-    // Provider add-flow form (C1) — buffer path.
-    // I1: modal grows to accommodate the D3 description lines.
-    if let Some(form) = &state.provider_add_form {
-        let backdrop_area = match pane_area {
-            None => transcript_area,
-            Some(pane_rect) => {
-                body_union(transcript_area, input_area, pane_rect)
-            }
-        };
-        let backdrop = Block::default()
-            .style(Style::default().bg(Color::DarkGray).fg(Color::White));
-        backdrop.render(backdrop_area, &mut buf);
-        let modal_area = centered_rect(75, 75, backdrop_area);
-        ratatui::widgets::Clear.render(modal_area, &mut buf);
-        let modal_block = Block::default()
-            .borders(Borders::ALL)
-            .border_type(BorderType::Rounded)
-            .title(" add provider ")
-            .title_style(
-                Style::default()
-                    .fg(Color::Cyan)
-                    .add_modifier(ratatui::style::Modifier::BOLD),
-            )
-            .style(Style::default().bg(Color::Black).fg(Color::Cyan));
-        let inner = modal_block.inner(modal_area);
-        modal_block.render(modal_area, &mut buf);
-        let lines = provider_add_form_lines(form);
-        let paragraph = Paragraph::new(Text::from(lines))
-            .style(Style::default().fg(Color::White).bg(Color::Black))
-            .wrap(ratatui::widgets::Wrap { trim: false });
-        paragraph.render(inner, &mut buf);
-    }
-
-    if let Some(modal) =
-        state.pending_approval.as_ref().and_then(|a| a.modal())
-    {
-        let backdrop_area = match pane_area {
-            None => transcript_area,
-            Some(pane_rect) => {
-                body_union(transcript_area, input_area, pane_rect)
-            }
-        };
-        let backdrop = Block::default()
-            .style(Style::default().bg(Color::DarkGray).fg(Color::White));
-        backdrop.render(backdrop_area, &mut buf);
-        let (modal_area, fits) = approval_modal_layout(modal, backdrop_area);
-        ratatui::widgets::Clear.render(modal_area, &mut buf);
-        let modal_block = Block::default()
-            .borders(Borders::ALL)
-            .border_type(BorderType::Rounded)
-            .title(" Approval required (y/n, Esc deny) ")
-            .style(Style::default().bg(Color::Black).fg(Color::Yellow));
-        let inner = modal_block.inner(modal_area);
-        modal_block.render(modal_area, &mut buf);
-        state.approval_fits.set(fits);
-        let lines: Vec<Line<'_>> = if fits {
-            modal
-                .lines
-                .iter()
-                .map(|line| Line::from(safe_approval_message(line)))
-                .collect()
-        } else {
-            vec![Line::from(APPROVAL_RESIZE_HINT)]
-        };
-        let paragraph = Paragraph::new(Text::from(lines))
-            .style(Style::default().fg(Color::White).bg(Color::Black))
-            .wrap(ratatui::widgets::Wrap { trim: false });
-        paragraph.render(inner, &mut buf);
-    }
-
-    buf
+    render_surface(state, pane, Rect::new(0, 0, width, height)).buffer
 }

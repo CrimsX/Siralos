@@ -265,15 +265,6 @@ pub fn handle_key(
                 if key.kind != crossterm::event::KeyEventKind::Press {
                     return false;
                 }
-                let current = form.input.clone();
-                let trimmed = current.trim().to_owned();
-                let field = form.field;
-                let field_value = if field == ProviderAddField::ApiKey {
-                    current.clone()
-                } else {
-                    trimmed.clone()
-                };
-                // Validate current field and advance or error.
                 // Picker interception for Protocol field: Enter selects highlighted protocol.
                 if form.field == ProviderAddField::ApiProtocol
                     && form.protocol_picker.is_some()
@@ -302,181 +293,7 @@ pub fn handle_key(
                     }
                     return false;
                 }
-                let validation: Result<(), String> = match field {
-                    ProviderAddField::DisplayName => {
-                        if trimmed.is_empty() {
-                            Ok(())
-                        } else {
-                            validate_provider_name(&trimmed)
-                        }
-                    }
-                    ProviderAddField::Url => {
-                        if trimmed.is_empty() {
-                            Ok(())
-                        } else {
-                            validate_endpoint_value(&trimmed)
-                        }
-                    }
-                    ProviderAddField::ApiKey => {
-                        // Verbatim credential: no validation — field is an interface, not a validator.
-                        Ok(())
-                    }
-                    ProviderAddField::ApiProtocol => {
-                        // When picker is present, validation is bypassed (picker selection handled above).
-                        // Free-text fallback validated against closed set.
-                        validate_api_protocol(&trimmed)
-                    }
-                    ProviderAddField::Model => validate_model_name(&trimmed),
-                    ProviderAddField::ModelDisplayName => {
-                        // Optional: empty skips the display name.
-                        if trimmed.is_empty() {
-                            Ok(())
-                        } else {
-                            validate_model_display_name(&trimmed)
-                        }
-                    }
-                };
-                if let Err(msg) = validation {
-                    form.error = Some(msg);
-                    return false;
-                }
-                form.error = None;
-                match field {
-                    ProviderAddField::DisplayName => {
-                        let provider_opt = if trimmed.is_empty() {
-                            None
-                        } else {
-                            Some(trimmed)
-                        };
-                        form.provider = provider_opt;
-                        form.field = ProviderAddField::Url;
-                        form.input.clear();
-                    }
-                    ProviderAddField::Url => {
-                        let endpoint_opt = if trimmed.is_empty() {
-                            None
-                        } else {
-                            Some(trimmed)
-                        };
-                        form.endpoint = endpoint_opt.clone();
-                        // O1 derivation prefill: if display name still empty and url non-empty, prefill derived name
-                        if form.provider.is_none() {
-                            if let Some(ep) = endpoint_opt.as_deref() {
-                                if !ep.is_empty() {
-                                    let derived = derive_provider_name(ep);
-                                    if !derived.is_empty() {
-                                        form.provider = Some(derived);
-                                    }
-                                }
-                            }
-                        }
-                        form.field = ProviderAddField::ApiKey;
-                        form.input.clear();
-                    }
-                    ProviderAddField::ApiKey => {
-                        let credential_opt =
-                            normalize_credential_input(&field_value);
-                        form.credential_env = credential_opt;
-                        form.field = ProviderAddField::ApiProtocol;
-                        // Open protocol picker with pre-selected item
-                        open_protocol_picker(form);
-                        // Model discovery is deferred until the protocol is
-                        // selected; the route shape is part of the probe.
-                        form.fetching_models = false;
-                    }
-                    ProviderAddField::ApiProtocol => {
-                        form.protocol = Some(trimmed);
-                        form.protocol_picker = None;
-                        form.field = ProviderAddField::Model;
-                        if form
-                            .endpoint
-                            .as_deref()
-                            .is_some_and(|endpoint| !endpoint.is_empty())
-                        {
-                            form.fetching_models = true;
-                            form.fetch_note = None;
-                            form.model_picker = None;
-                        }
-                        // When entering Model field, if picker already populated (fetch completed while on prior fields),
-                        // it will render inline; otherwise free text.
-                        form.input.clear();
-                    }
-                    ProviderAddField::Model => {
-                        form.model = Some(trimmed);
-                        form.field = ProviderAddField::ModelDisplayName;
-                        form.input.clear();
-                    }
-                    ProviderAddField::ModelDisplayName => {
-                        let display_opt = if trimmed.is_empty() {
-                            None
-                        } else {
-                            Some(trimmed.clone())
-                        };
-                        form.model_display_name = display_opt;
-                        // O1 completion check: display name empty AND url empty -> error
-                        if form.provider.is_none() {
-                            let endpoint_empty = form
-                                .endpoint
-                                .as_deref()
-                                .map(|s| s.is_empty())
-                                .unwrap_or(true);
-                            if endpoint_empty {
-                                form.error = Some(
-                                    "a display name is required - enter one or provide a url so one can be derived"
-                                        .to_owned(),
-                                );
-                                return false;
-                            }
-                        }
-                        // Validate that prior fields were collected.
-                        // The api key is optional: an empty key completes with
-                        // `credential_env: None` (public endpoint, no credential).
-                        if let (Some(provider), Some(model)) =
-                            (form.provider.clone(), form.model.clone())
-                        {
-                            let named_provider = provider.to_ascii_lowercase();
-                            let is_named = matches!(
-                                named_provider.as_str(),
-                                "openai" | "anthropic"
-                            );
-                            let protocol = if named_provider == "openai" {
-                                "openai-completions".to_owned()
-                            } else if named_provider == "anthropic" {
-                                "anthropic-messages".to_owned()
-                            } else {
-                                form.protocol.clone().unwrap_or_else(|| {
-                                    "openai-completions".to_owned()
-                                })
-                            };
-                            form.completed = Some(ProviderAddData {
-                                provider: if is_named {
-                                    named_provider
-                                } else {
-                                    provider
-                                },
-                                model,
-                                credential_env: form.credential_env.clone(),
-                                // Named adapters own fixed routes; a custom
-                                // endpoint/protocol would be rejected by the
-                                // registry and break the next compose.
-                                endpoint: if is_named {
-                                    None
-                                } else {
-                                    form.endpoint.clone()
-                                },
-                                protocol,
-                                model_display_name: form
-                                    .model_display_name
-                                    .clone(),
-                            });
-                        } else {
-                            form.error = Some(
-                                "Internal error: missing prior fields"
-                                    .to_owned(),
-                            );
-                        }
-                    }
-                }
+                advance_provider_form(form);
                 return false;
             }
             KeyCode::Backspace => {
@@ -623,7 +440,6 @@ pub fn handle_key(
                     return false;
                 }
                 // Down: validate current, if valid advance to next (same as Enter).
-                // If protocol picker is open, Down already handled navigation above; validation step only for free-text fallback.
                 if form.field == ProviderAddField::ApiProtocol
                     && form.protocol_picker.is_some()
                 {
@@ -631,153 +447,7 @@ pub fn handle_key(
                     // To advance, user must press Enter to select; free-text path requires Esc first.
                     return false;
                 }
-                let current = form.input.clone();
-                let trimmed = current.trim().to_owned();
-                let field = form.field;
-                let field_value = if field == ProviderAddField::ApiKey {
-                    current.clone()
-                } else {
-                    trimmed.clone()
-                };
-                let validation: Result<(), String> = match field {
-                    ProviderAddField::DisplayName => {
-                        if trimmed.is_empty() {
-                            Ok(())
-                        } else {
-                            validate_provider_name(&trimmed)
-                        }
-                    }
-                    ProviderAddField::Url => {
-                        if trimmed.is_empty() {
-                            Ok(())
-                        } else {
-                            validate_endpoint_value(&trimmed)
-                        }
-                    }
-                    ProviderAddField::ApiKey => {
-                        // Verbatim credential: no validation.
-                        Ok(())
-                    }
-                    ProviderAddField::ApiProtocol => {
-                        validate_api_protocol(&trimmed)
-                    }
-                    ProviderAddField::Model => validate_model_name(&trimmed),
-                    ProviderAddField::ModelDisplayName => {
-                        // Optional: empty skips the display name.
-                        if trimmed.is_empty() {
-                            Ok(())
-                        } else {
-                            validate_model_display_name(&trimmed)
-                        }
-                    }
-                };
-                if let Err(msg) = validation {
-                    form.error = Some(msg);
-                    return false;
-                }
-                form.error = None;
-                match field {
-                    ProviderAddField::DisplayName => {
-                        let provider_opt = if trimmed.is_empty() {
-                            None
-                        } else {
-                            Some(trimmed)
-                        };
-                        form.provider = provider_opt;
-                        form.field = ProviderAddField::Url;
-                        form.input.clear();
-                    }
-                    ProviderAddField::Url => {
-                        let endpoint_opt = if trimmed.is_empty() {
-                            None
-                        } else {
-                            Some(trimmed)
-                        };
-                        form.endpoint = endpoint_opt.clone();
-                        // O1 derivation prefill: if display name still empty and url non-empty, prefill derived name
-                        if form.provider.is_none() {
-                            if let Some(ep) = endpoint_opt.as_deref() {
-                                if !ep.is_empty() {
-                                    let derived = derive_provider_name(ep);
-                                    if !derived.is_empty() {
-                                        form.provider = Some(derived);
-                                    }
-                                }
-                            }
-                        }
-                        form.field = ProviderAddField::ApiKey;
-                        form.input.clear();
-                    }
-                    ProviderAddField::ApiKey => {
-                        let credential_opt =
-                            normalize_credential_input(&field_value);
-                        form.credential_env = credential_opt;
-                        form.field = ProviderAddField::ApiProtocol;
-                        open_protocol_picker(form);
-                        // Model discovery is deferred until the protocol is
-                        // selected; the route shape is part of the probe.
-                        form.fetching_models = false;
-                    }
-                    ProviderAddField::ApiProtocol => {
-                        form.protocol = Some(trimmed);
-                        form.protocol_picker = None;
-                        form.field = ProviderAddField::Model;
-                        form.input.clear();
-                    }
-                    ProviderAddField::Model => {
-                        form.model = Some(trimmed);
-                        form.field = ProviderAddField::ModelDisplayName;
-                        form.input.clear();
-                    }
-                    ProviderAddField::ModelDisplayName => {
-                        let display_opt = if trimmed.is_empty() {
-                            None
-                        } else {
-                            Some(trimmed.clone())
-                        };
-                        form.model_display_name = display_opt;
-                        // O1 completion check: display name empty AND url empty -> error
-                        if form.provider.is_none() {
-                            let endpoint_empty = form
-                                .endpoint
-                                .as_deref()
-                                .map(|s| s.is_empty())
-                                .unwrap_or(true);
-                            if endpoint_empty {
-                                form.error = Some(
-                                    "a display name is required - enter one or provide a url so one can be derived"
-                                        .to_owned(),
-                                );
-                                return false;
-                            }
-                        }
-                        if let (Some(provider), Some(model)) =
-                            (form.provider.clone(), form.model.clone())
-                        {
-                            let protocol =
-                                form.protocol.clone().unwrap_or_else(|| {
-                                    "openai-completions".to_owned()
-                                });
-                            form.completed = Some(ProviderAddData {
-                                provider,
-                                model,
-                                // K1: the api key is optional — None for a
-                                // public endpoint (no credential written).
-                                credential_env: form.credential_env.clone(),
-                                endpoint: form.endpoint.clone(),
-                                protocol,
-                                model_display_name: form
-                                    .model_display_name
-                                    .clone(),
-                            });
-                        } else {
-                            form.error = Some(
-                                "Internal error: missing prior fields"
-                                    .to_owned(),
-                            );
-                        }
-                    }
-                }
+                advance_provider_form(form);
                 return false;
             }
             KeyCode::Char(ch) => {
@@ -1190,5 +860,172 @@ pub fn handle_key(
             false
         }
         _ => false,
+    }
+}
+
+/// Validate the provider add form's current field and advance it — or
+/// complete the form on its last field. Enter and Down share this one
+/// field-advance so both reach the same validation and the same named-
+/// provider normalization.
+fn advance_provider_form(form: &mut ProviderAddForm) {
+    let current = form.input.clone();
+    let trimmed = current.trim().to_owned();
+    let field = form.field;
+    let field_value = if field == ProviderAddField::ApiKey {
+        current
+    } else {
+        trimmed.clone()
+    };
+    let validation: Result<(), String> = match field {
+        ProviderAddField::DisplayName => {
+            if trimmed.is_empty() {
+                Ok(())
+            } else {
+                validate_provider_name(&trimmed)
+            }
+        }
+        ProviderAddField::Url => {
+            if trimmed.is_empty() {
+                Ok(())
+            } else {
+                validate_endpoint_value(&trimmed)
+            }
+        }
+        ProviderAddField::ApiKey => {
+            // Verbatim credential: no validation — field is an interface, not a validator.
+            Ok(())
+        }
+        ProviderAddField::ApiProtocol => validate_api_protocol(&trimmed),
+        ProviderAddField::Model => validate_model_name(&trimmed),
+        ProviderAddField::ModelDisplayName => {
+            // Optional: empty skips the display name.
+            if trimmed.is_empty() {
+                Ok(())
+            } else {
+                validate_model_display_name(&trimmed)
+            }
+        }
+    };
+    if let Err(message) = validation {
+        form.error = Some(message);
+        return;
+    }
+    form.error = None;
+    match field {
+        ProviderAddField::DisplayName => {
+            let provider_opt =
+                if trimmed.is_empty() { None } else { Some(trimmed) };
+            form.provider = provider_opt;
+            form.field = ProviderAddField::Url;
+            form.input.clear();
+        }
+        ProviderAddField::Url => {
+            let endpoint_opt =
+                if trimmed.is_empty() { None } else { Some(trimmed) };
+            form.endpoint = endpoint_opt.clone();
+            // O1 derivation prefill: if display name still empty and url non-empty, prefill derived name
+            if form.provider.is_none() {
+                if let Some(ep) = endpoint_opt.as_deref() {
+                    if !ep.is_empty() {
+                        let derived = derive_provider_name(ep);
+                        if !derived.is_empty() {
+                            form.provider = Some(derived);
+                        }
+                    }
+                }
+            }
+            form.field = ProviderAddField::ApiKey;
+            form.input.clear();
+        }
+        ProviderAddField::ApiKey => {
+            let credential_opt = normalize_credential_input(&field_value);
+            form.credential_env = credential_opt;
+            form.field = ProviderAddField::ApiProtocol;
+            // Open protocol picker with pre-selected item
+            open_protocol_picker(form);
+            // Model discovery is deferred until the protocol is
+            // selected; the route shape is part of the probe.
+            form.fetching_models = false;
+        }
+        ProviderAddField::ApiProtocol => {
+            form.protocol = Some(trimmed);
+            form.protocol_picker = None;
+            form.field = ProviderAddField::Model;
+            if form
+                .endpoint
+                .as_deref()
+                .is_some_and(|endpoint| !endpoint.is_empty())
+            {
+                form.fetching_models = true;
+                form.fetch_note = None;
+                form.model_picker = None;
+            }
+            // When entering Model field, if picker already populated (fetch completed while on prior fields),
+            // it will render inline; otherwise free text.
+            form.input.clear();
+        }
+        ProviderAddField::Model => {
+            form.model = Some(trimmed);
+            form.field = ProviderAddField::ModelDisplayName;
+            form.input.clear();
+        }
+        ProviderAddField::ModelDisplayName => {
+            let display_opt =
+                if trimmed.is_empty() { None } else { Some(trimmed.clone()) };
+            form.model_display_name = display_opt;
+            // O1 completion check: display name empty AND url empty -> error
+            if form.provider.is_none() {
+                let endpoint_empty = form
+                    .endpoint
+                    .as_deref()
+                    .map(|s| s.is_empty())
+                    .unwrap_or(true);
+                if endpoint_empty {
+                    form.error = Some(
+                        "a display name is required - enter one or provide a url so one can be derived"
+                            .to_owned(),
+                    );
+                    return;
+                }
+            }
+            complete_provider_form(form);
+        }
+    }
+}
+
+/// Complete the provider add form from its validated fields.
+///
+/// Named adapters own fixed routes: their provider id is normalized and any
+/// endpoint or protocol override collected for model discovery is dropped,
+/// because the provider registry rejects those overrides and the next
+/// composition would fail. Generic providers keep the collected route.
+fn complete_provider_form(form: &mut ProviderAddForm) {
+    if let (Some(provider), Some(model)) =
+        (form.provider.clone(), form.model.clone())
+    {
+        let named_provider = provider.to_ascii_lowercase();
+        let is_named =
+            matches!(named_provider.as_str(), "openai" | "anthropic");
+        let protocol = if named_provider == "openai" {
+            "openai-completions".to_owned()
+        } else if named_provider == "anthropic" {
+            "anthropic-messages".to_owned()
+        } else {
+            form.protocol
+                .clone()
+                .unwrap_or_else(|| "openai-completions".to_owned())
+        };
+        form.completed = Some(ProviderAddData {
+            provider: if is_named { named_provider } else { provider },
+            model,
+            credential_env: form.credential_env.clone(),
+            // Named adapters own fixed routes; a custom endpoint/protocol
+            // would be rejected by the registry and break the next compose.
+            endpoint: if is_named { None } else { form.endpoint.clone() },
+            protocol,
+            model_display_name: form.model_display_name.clone(),
+        });
+    } else {
+        form.error = Some("Internal error: missing prior fields".to_owned());
     }
 }

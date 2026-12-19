@@ -12,7 +12,7 @@ use ratatui::{
     backend::TestBackend,
     layout::{Constraint, Direction, Layout},
     style::{Color, Modifier, Style},
-    text::Span,
+    text::{Line, Span},
     widgets::{Block, Borders, Paragraph},
 };
 
@@ -239,13 +239,47 @@ fn render_tab_bar(
             spans.push(Span::raw(label));
         }
     }
-    let text: String =
-        spans.iter().map(|span| span.content.as_ref()).collect();
+    let line = Line::from(truncate_spans_to_width(spans, width));
     frame.render_widget(
-        Paragraph::new(truncate_to_width(&text, width))
-            .style(Style::default().fg(Color::Yellow)),
+        Paragraph::new(line).style(Style::default().fg(Color::Yellow)),
         area,
     );
+}
+
+/// Truncate styled spans to `max_cells` terminal cells on a grapheme
+/// boundary while keeping the style of every cell that remains. A span
+/// crossing the boundary keeps its own style for its retained prefix.
+fn truncate_spans_to_width(
+    spans: Vec<Span<'static>>,
+    max_cells: usize,
+) -> Vec<Span<'static>> {
+    let mut kept = Vec::new();
+    let mut used = 0usize;
+    for span in spans {
+        if used >= max_cells {
+            break;
+        }
+        let span_width = span.width();
+        if used + span_width <= max_cells {
+            used += span_width;
+            kept.push(span);
+            continue;
+        }
+        let mut content = String::new();
+        for grapheme in span.styled_graphemes(Style::default()) {
+            let width = display_width(grapheme.symbol);
+            if used + width > max_cells {
+                break;
+            }
+            content.push_str(grapheme.symbol);
+            used += width;
+        }
+        if !content.is_empty() {
+            kept.push(Span::styled(content, span.style));
+        }
+        break;
+    }
+    kept
 }
 
 fn render_content(

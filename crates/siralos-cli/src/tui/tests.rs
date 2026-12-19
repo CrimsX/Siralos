@@ -3807,6 +3807,9 @@ fn up_down_navigation_follows_new_order() {
     handle_key(&mut state, t108_key(crossterm::event::KeyCode::Down), 10);
     let form = state.provider_add_form.as_ref().unwrap();
     assert_eq!(form.field, ProviderAddField::Model);
+    // Down now takes the same field-advance as Enter, including the deferred
+    // model probe; settle it before navigating back.
+    settle_model_fetch(&mut state);
     // Up from Model goes to ApiProtocol
     handle_key(&mut state, t108_key(crossterm::event::KeyCode::Up), 10);
     assert_eq!(
@@ -5243,4 +5246,583 @@ fn ui_form_driving_advances_and_cancels_through_keys() {
     // Esc cancels the whole form.
     assert!(!handle_key(&mut state, press(KeyCode::Esc), 24));
     assert!(state.ui_spec_form.is_none());
+}
+
+// Provider-add flow: Down and Enter share one field-advance/completion path.
+// A URL-derived or explicitly named openai/anthropic provider saves its owned
+// fixed route (no endpoint/protocol override) so the next composition can
+// build a HostProvider from the persisted trusted configuration.
+
+fn tui_test_down(state: &mut TuiState) {
+    handle_key(state, t108_key(crossterm::event::KeyCode::Down), 10);
+}
+
+/// Drive the six-field provider add form to completion with Down as the
+/// field-advance key everywhere (Esc only closes the protocol picker so a
+/// free-text protocol can be typed, exactly as the form's fallback requires).
+fn complete_provider_add_form_with_down(
+    state: &mut TuiState,
+    explicit_provider: Option<&str>,
+    url: &str,
+    credential: &str,
+    protocol: &str,
+    model: &str,
+    model_display_name: &str,
+) {
+    open_provider_add_form(state);
+    if let Some(provider) = explicit_provider {
+        t108_type(state, provider);
+    }
+    tui_test_down(state); // display name -> url
+    t108_type(state, url);
+    tui_test_down(state); // url -> api key (derives a name when none was typed)
+    t108_type(state, credential);
+    tui_test_down(state); // api key -> api protocol (opens the protocol picker)
+    handle_key(state, t108_key(crossterm::event::KeyCode::Esc), 10);
+    t108_type(state, protocol);
+    tui_test_down(state); // api protocol -> model
+    settle_model_fetch(state);
+    t108_type(state, model);
+    tui_test_down(state); // model -> model display name
+    t108_type(state, model_display_name);
+    tui_test_down(state); // model display name -> completed
+}
+
+fn temp_provider_config_dir(label: &str) -> std::path::PathBuf {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("clock")
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!(
+        "siralos-tui-provider-{label}-{}-{nonce}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    std::fs::create_dir_all(&dir).expect("provider config temp directory");
+    dir
+}
+
+/// Persist the completed form data the way the TUI loop writes the trusted
+/// configuration, reload it through the real loader, and prove the route
+/// constructs the named HostProvider the next session composes.
+fn assert_completed_named_provider_persists(
+    data: &ProviderAddData,
+    expected_provider: &str,
+    expected_protocol: siralos_core::composition::Protocol,
+    expect_openai: bool,
+) {
+    use siralos_adapters::provider::{HostCredential, HostProvider};
+    assert_eq!(data.provider, expected_provider);
+    assert_eq!(data.endpoint, None, "owned named routes drop the endpoint");
+    assert_eq!(data.protocol, expected_protocol.as_str());
+
+    let dir = temp_provider_config_dir(expected_provider);
+    let path = dir.join("config.json");
+    crate::interactive::write_provider_config(
+        &path,
+        &data.provider,
+        &data.model,
+        data.credential_env.as_deref(),
+        data.endpoint.as_deref(),
+        Some(data.protocol.as_str()),
+        data.model_display_name.as_deref(),
+    )
+    .expect("persist the completed provider route");
+    let stored = siralos_adapters::config::load_user_config(&path)
+        .expect("persisted config reloads");
+    assert_eq!(stored.provider.provider.as_deref(), Some(expected_provider));
+    assert_eq!(stored.provider.endpoint, None);
+    assert_eq!(stored.provider.protocol, expected_protocol);
+    assert_eq!(
+        stored.provider.model_display_name.as_deref(),
+        data.model_display_name.as_deref()
+    );
+
+    let credential = stored
+        .provider
+        .credential
+        .as_deref()
+        .and_then(|raw| HostCredential::from_credential_str(raw).ok());
+    assert!(credential.is_some(), "the literal test key resolves");
+    let host = HostProvider::from_provider_str_with_protocol(
+        stored.provider.provider.as_deref().expect("provider persisted"),
+        stored.provider.model.clone(),
+        credential,
+        stored.provider.endpoint.clone(),
+        stored.provider.protocol,
+    )
+    .expect("the persisted named provider constructs a HostProvider");
+    if expect_openai {
+        assert!(matches!(host, HostProvider::OpenAi(_)));
+    } else {
+        assert!(matches!(host, HostProvider::Anthropic(_)));
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn down_only_flow_normalizes_url_derived_openai_and_anthropic() {
+    use siralos_core::composition::Protocol;
+    for (
+        url,
+        expected_provider,
+        expected_protocol,
+        expect_openai,
+        nondefault_protocol,
+    ) in [
+        (
+            "https://api.openai.com/v1",
+            "openai",
+            Protocol::OpenAiCompletions,
+            true,
+            "openai-responses",
+        ),
+        (
+            "https://api.anthropic.com/v1",
+            "anthropic",
+            Protocol::AnthropicMessages,
+            false,
+            "openai-completions",
+        ),
+    ] {
+        let mut state = TuiState::new();
+        complete_provider_add_form_with_down(
+            &mut state,
+            None,
+            url,
+            "key:down-derived-test",
+            nondefault_protocol,
+            "example-model",
+            "Down Derived Display",
+        );
+        let data = state
+            .provider_add_form
+            .as_ref()
+            .and_then(|form| form.completed.clone())
+            .expect("form completed through Down");
+        assert_eq!(data.provider, expected_provider);
+        assert_eq!(
+            data.model_display_name.as_deref(),
+            Some("Down Derived Display")
+        );
+        assert_completed_named_provider_persists(
+            &data,
+            expected_provider,
+            expected_protocol,
+            expect_openai,
+        );
+    }
+}
+
+#[test]
+fn down_completion_normalizes_explicit_named_providers_with_overrides() {
+    use siralos_core::composition::Protocol;
+    for (provider, protocol, expected, expect_openai, display) in [
+        (
+            "openai",
+            "openai-responses",
+            Protocol::OpenAiCompletions,
+            true,
+            "Explicit OpenAI Display",
+        ),
+        (
+            "anthropic",
+            "openai-completions",
+            Protocol::AnthropicMessages,
+            false,
+            "Explicit Anthropic Display",
+        ),
+    ] {
+        let mut state = TuiState::new();
+        complete_provider_add_form_with_down(
+            &mut state,
+            Some(provider),
+            "https://gateway.example.com/v1",
+            "key:down-explicit-test",
+            protocol,
+            "example-model",
+            display,
+        );
+        let data = state
+            .provider_add_form
+            .as_ref()
+            .and_then(|form| form.completed.clone())
+            .expect("form completed through Down");
+        assert_eq!(data.provider, provider);
+        assert_eq!(data.model_display_name.as_deref(), Some(display));
+        assert_completed_named_provider_persists(
+            &data,
+            provider,
+            expected,
+            expect_openai,
+        );
+    }
+}
+
+#[test]
+fn down_completion_lowercases_a_mixed_case_named_provider_state() {
+    let mut form = ProviderAddForm::new();
+    form.provider = Some("OpenAI".to_owned());
+    form.endpoint = Some("https://api.openai.com/v1".to_owned());
+    form.protocol = Some("openai-responses".to_owned());
+    form.model = Some("gpt-4o".to_owned());
+    form.model_display_name = Some("Mixed Case Display".to_owned());
+    form.field = ProviderAddField::ModelDisplayName;
+    form.input = "Mixed Case Display".to_owned();
+    let mut state = TuiState::new();
+    state.provider_add_form = Some(form);
+    tui_test_down(&mut state);
+    let completed = state
+        .provider_add_form
+        .as_ref()
+        .and_then(|form| form.completed.clone())
+        .expect("completed");
+    assert_eq!(completed.provider, "openai");
+    assert_eq!(completed.endpoint, None);
+    assert_eq!(completed.protocol, "openai-completions");
+    assert_eq!(
+        completed.model_display_name.as_deref(),
+        Some("Mixed Case Display")
+    );
+}
+
+// Canonical renderer equivalence: the live Frame path and the headless
+// render_to_buffer_with_pane helper are two projections of the one buffer
+// render body, so every overlay paints the exact same cells and styles.
+
+fn equivalence_state() -> TuiState {
+    let mut state = TuiState::new();
+    state.transcript_lines = vec![
+        "Siralos received: hello".to_owned(),
+        "Context projection (mode generic)".to_owned(),
+    ];
+    state.input = "draft".to_owned();
+    state.status = "ready".to_owned();
+    state.provider = Some("example-vendor".to_owned());
+    state.model = Some("example/model-a".to_owned());
+    state
+}
+
+fn live_frame_buffer(
+    state: &TuiState,
+    pane: Option<&ContextPaneData>,
+    width: u16,
+    height: u16,
+) -> Buffer {
+    let backend = TestBackend::new(width, height);
+    let mut terminal = Terminal::new(backend).expect("terminal");
+    terminal.draw(|frame| draw_with_pane(state, pane, frame)).expect("draw");
+    terminal.backend().buffer().clone()
+}
+
+fn assert_live_headless_equivalent(
+    label: &str,
+    state: &TuiState,
+    pane: Option<&ContextPaneData>,
+    width: u16,
+    height: u16,
+) -> String {
+    let live = live_frame_buffer(state, pane, width, height);
+    let headless = render_to_buffer_with_pane(state, pane, width, height);
+    assert_eq!(
+        live, headless,
+        "{label}: live draw and headless render must paint the same cells"
+    );
+    live.content().iter().map(|cell| cell.symbol()).collect()
+}
+
+#[test]
+fn live_and_headless_agree_for_idle_shell() {
+    let state = equivalence_state();
+    let text =
+        assert_live_headless_equivalent("idle shell", &state, None, 80, 24);
+    assert!(text.contains("Siralos received: hello"), "{text:?}");
+    assert!(text.contains("> draft"), "{text:?}");
+    assert_eq!(
+        live_frame_buffer(&state, None, 80, 24),
+        render_to_buffer(&state, 80, 24)
+    );
+}
+
+#[test]
+fn live_and_headless_agree_for_model_switch_picker() {
+    let mut state = equivalence_state();
+    open_model_switch_picker(
+        &mut state,
+        vec!["example/model-a".to_owned(), "example/model-b".to_owned()],
+    );
+    state
+        .model_switch_picker
+        .as_mut()
+        .expect("model switch picker")
+        .selected = 1;
+    let text = assert_live_headless_equivalent(
+        "model switch picker",
+        &state,
+        None,
+        80,
+        24,
+    );
+    assert!(text.contains("switch model"), "{text:?}");
+    assert!(text.contains("example/model-b"), "{text:?}");
+}
+
+#[test]
+fn live_and_headless_agree_for_ui_spec_form() {
+    let mut state = equivalence_state();
+    state.ui_spec_form = Some(UiSpecForm::new_add());
+    let text =
+        assert_live_headless_equivalent("ui spec form", &state, None, 80, 24);
+    assert!(text.contains("add UI component"), "{text:?}");
+}
+
+#[test]
+fn live_and_headless_agree_for_provider_picker() {
+    let mut state = equivalence_state();
+    open_provider_picker(
+        &mut state,
+        vec![ProviderEntry {
+            name: "openai".to_owned(),
+            host: "api.openai.com".to_owned(),
+            model: "gpt-4o".to_owned(),
+        }],
+    );
+    let text = assert_live_headless_equivalent(
+        "provider picker",
+        &state,
+        None,
+        80,
+        24,
+    );
+    assert!(text.contains("providers"), "{text:?}");
+    assert!(text.contains("openai | api.openai.com | gpt-4o"), "{text:?}");
+}
+
+#[test]
+fn live_and_headless_agree_for_provider_add_form() {
+    let mut state = equivalence_state();
+    open_provider_add_form(&mut state);
+    let text = assert_live_headless_equivalent(
+        "provider add form",
+        &state,
+        None,
+        80,
+        24,
+    );
+    assert!(text.contains("add provider"), "{text:?}");
+    assert!(text.contains("display name"), "{text:?}");
+}
+
+#[test]
+fn live_and_headless_agree_for_approval_modal() {
+    let mut state = equivalence_state();
+    state.pending_approval = Some(PendingApproval::ToolApproval {
+        modal: ApprovalModal::new(vec![
+            "Approve applying 1 change to src/app.ts?".to_owned(),
+            "  + export const greeting = \"hello\";".to_owned(),
+        ]),
+        exchange_id: 0,
+    });
+    let text = assert_live_headless_equivalent(
+        "approval modal",
+        &state,
+        None,
+        80,
+        24,
+    );
+    assert!(text.contains("Approval required (y/n, Esc deny)"), "{text:?}");
+    assert!(text.contains("Approve applying 1 change"), "{text:?}");
+
+    // The expanded decision geometry (ten content lines) also agrees, and
+    // the too-small frame agrees on the resize hint.
+    let mut expanded = equivalence_state();
+    let lines: Vec<String> = (1..=10)
+        .map(|index| format!("line {index} of the proposed file"))
+        .collect();
+    expanded.pending_approval = Some(PendingApproval::ToolApproval {
+        modal: ApprovalModal::new(lines),
+        exchange_id: 1,
+    });
+    let text = assert_live_headless_equivalent(
+        "expanded approval modal",
+        &expanded,
+        None,
+        80,
+        24,
+    );
+    assert!(text.contains("line 10 of the proposed file"), "{text:?}");
+    let text = assert_live_headless_equivalent(
+        "approval resize hint",
+        &expanded,
+        None,
+        40,
+        8,
+    );
+    assert!(text.contains("Resize to show"), "{text:?}");
+    assert!(text.contains("decision; y is disabled; Esc denies."), "{text:?}");
+}
+
+#[test]
+fn live_and_headless_agree_with_pane_off_and_on() {
+    let state = equivalence_state();
+    let off = live_frame_buffer(&state, None, 80, 24);
+    assert_eq!(off, render_to_buffer(&state, 80, 24));
+    let pane = ContextPaneData {
+        lines: vec![
+            "Context 100/1000 tok (10%)".to_owned(),
+            "tick 0".to_owned(),
+        ],
+    };
+    let on = live_frame_buffer(&state, Some(&pane), 80, 24);
+    assert_eq!(on, render_to_buffer_with_pane(&state, Some(&pane), 80, 24));
+    let on_text: String =
+        on.content().iter().map(|cell| cell.symbol()).collect();
+    assert!(on_text.contains("Context"), "{on_text:?}");
+    assert!(on_text.contains("tick 0"), "{on_text:?}");
+    assert_ne!(off, on, "the pane must paint its own columns");
+}
+
+#[test]
+fn live_and_headless_agree_while_busy() {
+    let mut state = equivalence_state();
+    // Freshly busy: the first pulse phase lasts a full second, so both
+    // sequential renders see the same working indicator.
+    state.busy_since = Some(std::time::Instant::now());
+    let text =
+        assert_live_headless_equivalent("busy shell", &state, None, 80, 24);
+    assert!(text.contains("working."), "{text:?}");
+}
+
+#[test]
+fn live_and_headless_agree_with_the_status_strip() {
+    let mut state = equivalence_state();
+    state.panels =
+        Some(status_fixture_panels(&[("clock", vec!["within window"])]));
+    state.staged_panels_at =
+        Some(std::time::Instant::now() - std::time::Duration::from_secs(130));
+    let text =
+        assert_live_headless_equivalent("status strip", &state, None, 80, 24);
+    assert!(text.contains("within window"), "{text:?}");
+    assert!(text.contains("staged 2m ago"), "{text:?}");
+}
+
+#[test]
+fn live_and_headless_agree_for_the_palette() {
+    let mut state = equivalence_state();
+    state.input = "/pro".to_owned();
+    state.update_palette();
+    state.palette_selected = Some(0);
+    let text =
+        assert_live_headless_equivalent("palette", &state, None, 80, 24);
+    assert!(text.contains("commands"), "{text:?}");
+    assert!(text.contains("/provider"), "{text:?}");
+}
+
+#[test]
+fn live_and_headless_agree_for_timestamped_transcript_rows() {
+    let mut state = equivalence_state();
+    state.transcript = vec![TranscriptEntry {
+        text: "stamped answer".to_owned(),
+        timestamp: Some("2026-12-19 17:00:00 +00:00".to_owned()),
+    }];
+    state.transcript_lines = vec!["stamped answer".to_owned()];
+    let text = assert_live_headless_equivalent(
+        "timestamped transcript",
+        &state,
+        None,
+        80,
+        24,
+    );
+    assert!(text.contains("stamped answer"), "{text:?}");
+    assert!(text.contains("2026-12-19 17:00:00 +00:00"), "{text:?}");
+}
+
+// Panels tab bar: the selected tab keeps its REVERSED modifier through the
+// span-aware width truncation, while unselected tabs stay unstyled.
+
+fn panels_tab_row(buffer: &Buffer, width: u16) -> String {
+    let mut row = String::new();
+    for x in 0..width {
+        let cell = buffer.cell((x, 1)).expect("tab-bar cell");
+        row.push_str(cell.symbol());
+    }
+    row
+}
+
+fn assert_tab_cells_reversed(
+    buffer: &Buffer,
+    row: &str,
+    label: &str,
+    selected: bool,
+) {
+    let start = row.find(label).expect("tab label in the row");
+    for offset in 0..label.len() {
+        let cell = buffer
+            .cell((u16::try_from(start + offset).expect("cell x"), 1))
+            .expect("tab label cell");
+        let reversed = cell
+            .style()
+            .add_modifier
+            .contains(ratatui::style::Modifier::REVERSED);
+        assert_eq!(
+            reversed, selected,
+            "tab {label:?} cell {offset} reversed={reversed}, expected {selected}"
+        );
+    }
+}
+
+#[test]
+fn panels_selected_tab_is_reversed_and_other_tabs_are_not() {
+    for selected in [0usize, 1] {
+        let mut panels = fixture_panels();
+        panels.selected = selected;
+        let buffer = super::panels::render_panels_to_buffer(
+            Some(&panels),
+            None,
+            "ready",
+            80,
+            24,
+        );
+        let row = panels_tab_row(&buffer, 80);
+        let titles = panels.tab_titles();
+        for (index, title) in titles.iter().enumerate() {
+            let label = format!("[{title}]");
+            assert_tab_cells_reversed(
+                &buffer,
+                &row,
+                &label,
+                index == selected,
+            );
+        }
+    }
+}
+
+#[test]
+fn panels_selected_tab_keeps_reversed_style_when_truncated() {
+    let panels = fixture_panels();
+    let buffer = super::panels::render_panels_to_buffer(
+        Some(&panels),
+        None,
+        "ready",
+        12,
+        24,
+    );
+    let row = panels_tab_row(&buffer, 12);
+    assert!(row.contains("[mod-"), "{row:?}");
+    let label = &row[1..12];
+    assert!(!label.is_empty());
+    for (offset, _) in label.char_indices() {
+        let cell = buffer
+            .cell((1 + u16::try_from(offset).expect("cell x"), 1))
+            .expect("selected truncated tab cell");
+        assert!(
+            cell.style()
+                .add_modifier
+                .contains(ratatui::style::Modifier::REVERSED),
+            "truncated selected tab cell {offset} lost REVERSED: {:?}",
+            cell.style()
+        );
+    }
 }
