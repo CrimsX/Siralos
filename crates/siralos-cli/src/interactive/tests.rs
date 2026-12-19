@@ -2112,6 +2112,17 @@ fn context_before_prompt_is_truthful_and_tools_have_no_stale_projection() {
 }
 
 #[test]
+fn stdio_refuses_self_rebuild_and_keeps_the_session_open() {
+    let root = temporary_directory("stdio-self-rebuild");
+    let output = run("/self-rebuild\n/exit\n", &root, None);
+    assert!(
+        output.contains("self-rebuild is available only in the terminal TUI"),
+        "{output}"
+    );
+    assert!(!output.contains("self-rebuild ok"), "{output}");
+    let _ = remove_dir_all(root);
+}
+#[test]
 fn stdio_reload_uses_the_session_owned_decision() {
     // One reload path: the stdio loop must call the same session-owned
     // `reload` the TUI worker calls. Re-deriving the decision in the
@@ -4288,7 +4299,7 @@ fn slash_command_catalog_lists_provider_model_evolve() {
     assert!(names.contains(&"/undo --last"));
     assert!(names.contains(&"/skill <name> <task>"));
     assert!(names.contains(&"/cost"));
-    assert_eq!(names.len(), 25);
+    assert_eq!(names.len(), 26);
 }
 
 #[test]

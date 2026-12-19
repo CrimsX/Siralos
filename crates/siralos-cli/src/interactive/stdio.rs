@@ -558,6 +558,17 @@ where
                 .map_err(InteractiveError::Io)?;
         }
         SlashCommand::Exit => return Ok(true),
+        SlashCommand::SelfRebuild => {
+            // The rebuild closes and replaces the terminal TUI; the line
+            // frontend has no terminal state to restore and no alternate
+            // screen to leave, so it refuses and stays open.
+            writer
+                .borrow_mut()
+                .write_all(
+                    b"self-rebuild is available only in the terminal TUI; this session stays open\n",
+                )
+                .map_err(InteractiveError::Io)?;
+        }
         SlashCommand::UiList => {
             let rendered =
                 sanitize_for_display(&render_ui_list_text(workspace_root));

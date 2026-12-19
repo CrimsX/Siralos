@@ -91,14 +91,47 @@ use record::{
     is_plain_file_name, is_safe_run_id, is_sha256_hex,
 };
 
-use effects::JournalWriteFault;
 use journal::{
     Journal, JournalSlot, MAX_IMAGE_BYTES, MAX_JOURNAL_BYTES, image_file_name,
     image_path, images_dir, journal_path,
 };
 
-pub use effects::{ActivateSeam, FileFacts, FileState, HostSeam};
+pub use effects::{
+    ActivateSeam, FileFacts, FileState, HostSeam, JournalWriteFault,
+};
 pub use journal::entry_key;
+
+/// The executable path that opens the result of a successful activation of
+/// `installation`.
+///
+/// A launcher-owned installation opens its new content-addressed image.
+/// When the running executable is an image below the keyed images root, its
+/// own path identifies the installation key; an entry with an installation
+/// journal identifies the key by its canonical entry path. A legacy entry
+/// without a journal is itself the switched entry path. `None` only when the
+/// candidate digest is not a SHA-256 or the installation path has no file
+/// name.
+#[must_use]
+pub fn activated_executable_path(
+    state_dir: &Path,
+    installation: &Path,
+    candidate_digest: &str,
+) -> Option<PathBuf> {
+    if !is_sha256_hex(candidate_digest) {
+        return None;
+    }
+    if let Some(key) = launcher_image_key(state_dir, installation) {
+        return Some(image_path(state_dir, &key, candidate_digest));
+    }
+    let key = entry_key(installation)?;
+    if journal_path(state_dir, &key).is_file() {
+        // A launcher-owned entry: activation committed the candidate digest
+        // into the journal's current slot, and the content-addressed image
+        // is the exact executable to open.
+        return Some(image_path(state_dir, &key, candidate_digest));
+    }
+    Some(installation.to_path_buf())
+}
 
 /// The candidate could not be read or does not match the build receipt.
 pub const SELF_ACTIVATE_DIGEST_MISMATCH: &str =

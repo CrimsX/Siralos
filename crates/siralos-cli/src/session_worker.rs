@@ -112,6 +112,10 @@ pub enum WorkerCommand {
     ScopedPermissionsCheck,
     /// Stop: flush the recordings exactly once and exit the loop.
     Shutdown,
+    /// Save the current settled conversation thread snapshot before a
+    /// self-rebuild restart (path-free notices answer as Reports, then
+    /// `TurnFinished`). The session stays idle; nothing is cleared.
+    FlushThread,
 }
 
 /// An event from the worker to the UI.
@@ -526,6 +530,13 @@ pub trait WorkerSession {
     /// while it waits wants them: the worker's session belongs to the TUI, so
     /// the WORKER turns them on, and stdio's session must not get them.
     fn enable_progress_ticks(&mut self);
+    /// Persist the current settled conversation thread snapshot for a
+    /// pending restart, with the live provider route. Returns path-free
+    /// save notices (the same shape as after a settled turn). The default
+    /// is a no-op for sessions that own no thread store.
+    fn flush_thread_snapshot(&mut self) -> Vec<String> {
+        Vec::new()
+    }
 }
 
 /// The narrow source the shared drain reads (C2 step 3b).
@@ -1008,6 +1019,20 @@ fn run_worker_loop_with_stop<S: WorkerSession>(
                     session.scoped_replacement_refusal().unwrap_or_default();
                 let _ = events.send(WorkerEvent::Report(report));
             }
+            WorkerCommand::FlushThread => {
+                let notices = session.flush_thread_snapshot();
+                // One answer event carries every path-free save notice: the
+                // frontend waits for it and appends it to the message printed
+                // on the restored terminal, so a refused snapshot cannot
+                // vanish with the alternate screen.
+                let report = if notices.is_empty() {
+                    String::new()
+                } else {
+                    format!("{}\n", notices.join("\n"))
+                };
+                let _ = events.send(WorkerEvent::Report(report));
+                let _ = events.send(WorkerEvent::TurnFinished);
+            }
             WorkerCommand::SetModel(model) => {
                 match session.set_model(&model) {
                     // No report of its own: the frontend owns the profile
@@ -1150,6 +1175,7 @@ impl WorkerHandle {
             | WorkerCommand::Rebuild
             | WorkerCommand::Reload
             | WorkerCommand::ModelsFetch
+            | WorkerCommand::FlushThread
             | WorkerCommand::Shutdown => None,
         };
         if string_len.is_some_and(|length| length > MAX_COMMAND_STRING_BYTES) {
@@ -2524,6 +2550,8 @@ mod loop_tests {
         polls: usize,
         /// Path-free conversation-thread notices the next settled turn emits.
         thread_notices: Vec<String>,
+        /// Path-free notices `flush_thread_snapshot` answers with.
+        thread_flush_notices: Vec<String>,
     }
 
     impl WorkerSession for FakeSession {
@@ -2640,6 +2668,9 @@ mod loop_tests {
         }
         fn take_thread_notices(&mut self) -> Vec<String> {
             std::mem::take(&mut self.thread_notices)
+        }
+        fn flush_thread_snapshot(&mut self) -> Vec<String> {
+            std::mem::take(&mut self.thread_flush_notices)
         }
         fn fetch_models(
             &mut self,
@@ -2802,6 +2833,32 @@ mod loop_tests {
         assert_eq!(session.settled, 1);
     }
 
+    #[test]
+    fn flush_thread_command_saves_without_settling_a_turn() {
+        let mut session = FakeSession {
+            thread_flush_notices: vec!["siralos: flush notice".to_owned()],
+            ..FakeSession::default()
+        };
+        let cancel = CancelFlag::new();
+        let events =
+            run(vec![WorkerCommand::FlushThread], &mut session, &cancel);
+        assert!(events.contains(&WorkerEvent::Report(
+            "siralos: flush notice\n".to_owned()
+        )));
+        let report_at = events
+            .iter()
+            .position(|event| matches!(event, WorkerEvent::Report(_)))
+            .expect("report");
+        let finished_at = events
+            .iter()
+            .position(|event| matches!(event, WorkerEvent::TurnFinished))
+            .expect("finished");
+        assert!(
+            report_at < finished_at,
+            "notices precede the ack: {events:?}"
+        );
+        assert_eq!(session.settled, 0, "a flush is not a settled turn");
+    }
     #[test]
     fn a_skill_command_reaches_the_session_and_finishes_the_turn() {
         let mut session = FakeSession::default();

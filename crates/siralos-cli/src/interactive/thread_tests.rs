@@ -149,6 +149,26 @@ fn new_command_is_in_the_shared_vocabulary_and_takes_no_arguments() {
 }
 
 #[test]
+fn self_rebuild_command_is_in_the_shared_vocabulary_and_takes_no_arguments() {
+    assert_eq!(
+        super::parse_slash_command("/self-rebuild"),
+        SlashCommand::SelfRebuild
+    );
+    assert!(!super::is_unknown_slash_command("/self-rebuild"));
+    assert!(
+        super::slash_command_catalog()
+            .iter()
+            .any(|(name, _)| *name == "/self-rebuild")
+    );
+    assert!(matches!(
+        super::parse_slash_command("/self-rebuild extra"),
+        SlashCommand::Prompt("/self-rebuild extra")
+    ));
+    assert!(super::is_unknown_slash_command("/self-rebuild extra"));
+    assert_eq!(super::parse_slash_command("/rebuild"), SlashCommand::Rebuild);
+}
+
+#[test]
 fn auto_resume_sends_prior_typed_history_with_fresh_system_tools_and_policy() {
     let scratch = Scratch::new("auto-resume");
     let (first_provider, first_requests) = text_provider("first answer");
@@ -255,6 +275,60 @@ fn auto_resume_sends_prior_typed_history_with_fresh_system_tools_and_policy() {
     assert!(tool_names.contains(&"read"), "tools: {tool_names:?}");
 }
 
+#[test]
+fn self_rebuild_flush_saves_the_thread_and_the_dropped_session_releases_its_claim()
+ {
+    let scratch = Scratch::new("self-rebuild-thread");
+    let (provider, _) = text_provider("first answer");
+    let (thread_id, thread_file, claim_file) =
+        compose_unscoped(&scratch, provider, |mut session| {
+            WorkerSession::send_prompt(&mut session, "first prompt")
+                .expect("prompt");
+            drain(&mut session);
+            WorkerSession::turn_settled(&mut session);
+            let id = session
+                .threads
+                .as_ref()
+                .expect("threads")
+                .thread_id()
+                .to_owned();
+            let directory = authority_dir(&scratch);
+            let claim = directory.join(format!("{id}.claim"));
+            assert!(
+                claim.exists(),
+                "the active thread is claimed while the session lives"
+            );
+            assert!(
+                WorkerSession::flush_thread_snapshot(&mut session).is_empty(),
+                "the flush before a restart saves with no notices"
+            );
+            let thread_file = directory.join(format!("{id}.json"));
+            (id, thread_file, claim)
+        });
+    assert!(
+        !claim_file.exists(),
+        "dropping the session released its own claim"
+    );
+    let saved = fs::read_to_string(&thread_file).expect("saved thread");
+    assert!(
+        saved.contains("first prompt") && saved.contains("first answer"),
+        "{saved}"
+    );
+    // The next unscoped session resumes the same thread with no automatic request.
+    let (provider, requests) = text_provider("second answer");
+    compose_unscoped(&scratch, provider, |session| {
+        assert_eq!(
+            session.threads.as_ref().expect("threads").thread_id(),
+            thread_id.as_str()
+        );
+        assert_eq!(session.application.history().len(), 2);
+        assert_eq!(session.restored_transcript[0], "You: first prompt");
+        assert!(
+            requests.borrow().is_empty(),
+            "resume sends no automatic request"
+        );
+    });
+}
 #[test]
 fn resumed_tool_history_is_provider_data_and_is_never_reexecuted() {
     let scratch = Scratch::new("tool-history");

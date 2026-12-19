@@ -14,6 +14,23 @@ is implemented and gated today, and the number does not change any of it.
 
 ### Added
 
+- **TUI rebuild-and-restart** (owner decision 2026-12-17/18).
+  The TUI's `/self-rebuild` command (idle only; in the command catalog and
+  `--help`; TUI only, `--stdio` refuses and stays open) rebuilds the running
+  Siralos with the same build as `siralos self build`, activates a passing
+  candidate with the same activation as `siralos self activate` (launcher
+  journal generation + 1 with current=candidate and rollback=old current, or
+  the legacy rename-aside swap), saves the conversation thread and releases
+  its claim, restores the terminal, and opens the new build in the same
+  terminal with the original arguments and inherited stdio (the old process
+  waits and exits with its status). A failed build never attempts activation:
+  it prints the path-free step/code report, leaves the durable failure record
+  for the existing last-failure context segment, and reopens the last
+  generation - the binary that was already running. A refused activation is
+  treated the same way with the typed code. Unscoped threads auto-resume
+  across the restart; no scoped-session persistence change; no live switch;
+  desktop rebuild is deferred.
+
 - **Durable conversation threads** (owner decision 2026-12-17,
   [ADR 0047](docs/adr/0047-conversation-thread-persistence.md)). Ordinary
   unscoped TUI and `--stdio` sessions now persist the exact provider-visible

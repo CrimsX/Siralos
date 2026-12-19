@@ -190,6 +190,16 @@ unit is tokens because no pricing table exists. `cached` is a subset of the
 prompt rather than a separate counter. Both frontends read the same
 accumulated metrics, so the report and the footer cannot disagree.
 
+The TUI command list also has `/self-rebuild` (TUI only, while the session is
+idle): it rebuilds Siralos with the same build as `siralos self build`,
+activates the new build with the same activation as `siralos self activate`,
+closes the current session cleanly (restoring the terminal), and opens the
+new build in the same terminal with the original arguments. A failed build or
+a refused activation prints the path-free typed failure and reopens the last
+generation - the Siralos that was already running - in that terminal. The
+active conversation thread carries across the restart. Desktop rebuild is
+deferred.
+
 ### Conversation threads
 
 Ordinary unscoped TUI and `--stdio` sessions keep the exact provider-visible

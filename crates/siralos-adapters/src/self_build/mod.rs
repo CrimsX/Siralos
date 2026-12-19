@@ -206,6 +206,13 @@ impl SelfBuildSuccess {
         &self.candidate_digest
     }
 
+    /// The stage root this build wrote, so the caller can activate exactly
+    /// this candidate. The path is never part of any summary or receipt.
+    #[must_use]
+    pub fn stage_root(&self) -> &Path {
+        &self.stage_root
+    }
+
     /// The version the candidate reported for `--version`.
     #[must_use]
     pub fn version(&self) -> &str {

@@ -470,13 +470,24 @@ impl crate::session_worker::WorkerSession for SessionComposition<'_> {
             // released with the turn; no handle outlives the decision.
             host.settle_unspent();
         }
+        let notices = self.flush_thread_snapshot();
+        self.pending_thread_notices.extend(notices);
+    }
+
+    fn flush_thread_snapshot(&mut self) -> Vec<String> {
+        // The same snapshot a settled turn saves, reusable before the
+        // session is closed for a self-rebuild restart. It rebinds the
+        // snapshot to the live provider route, so a `/reload` followed by
+        // a restart still resumes the same conversation.
+        let mut notices = Vec::new();
         if let Some(threads) = self.threads.as_mut() {
             let outcome = threads.save_snapshot(
                 self.application.history(),
                 thread_clock_millis(),
             );
-            self.pending_thread_notices.extend(outcome.notices);
+            notices.extend(outcome.notices);
         }
+        notices
     }
 
     fn take_thread_notices(&mut self) -> Vec<String> {

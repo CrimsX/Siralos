@@ -232,25 +232,54 @@ impl TerminalGuard {
         self.mouse_captured = enabled;
         Ok(())
     }
+
+    /// Restore the terminal immediately and report failure instead of
+    /// swallowing it in `Drop`. Used before a `/self-rebuild` handoff prints
+    /// on the normal screen: the message must survive a teardown failure.
+    /// Idempotent; every step is attempted even if an earlier one fails so
+    /// raw mode and the alternate screen are both released.
+    pub fn restore(&mut self) -> io::Result<()> {
+        use crossterm::event::DisableMouseCapture;
+        if self.restored {
+            return Ok(());
+        }
+        let mut first_error: Option<io::Error> = None;
+        if self.mouse_captured {
+            match crossterm::execute!(io::stdout(), DisableMouseCapture) {
+                Ok(()) => self.mouse_captured = false,
+                Err(error) => {
+                    if first_error.is_none() {
+                        first_error = Some(error);
+                    }
+                }
+            }
+        }
+        if let Err(error) = crossterm::terminal::disable_raw_mode() {
+            if first_error.is_none() {
+                first_error = Some(error);
+            }
+        }
+        if let Err(error) = crossterm::execute!(
+            io::stdout(),
+            crossterm::terminal::LeaveAlternateScreen
+        ) {
+            if first_error.is_none() {
+                first_error = Some(error);
+            }
+        }
+        self.restored = true;
+        match first_error {
+            Some(error) => Err(error),
+            None => Ok(()),
+        }
+    }
 }
 
 impl Drop for TerminalGuard {
     fn drop(&mut self) {
-        use crossterm::event::DisableMouseCapture;
-        if self.restored {
-            return;
-        }
-        // Reverse of `enter`: mouse capture off FIRST, so no exit path —
-        // not even a panic unwind — leaves the terminal captured.
-        if self.mouse_captured {
-            let _ = crossterm::execute!(io::stdout(), DisableMouseCapture);
-            self.mouse_captured = false;
-        }
-        let _ = crossterm::terminal::disable_raw_mode();
-        let _ = crossterm::execute!(
-            io::stdout(),
-            crossterm::terminal::LeaveAlternateScreen
-        );
-        self.restored = true;
+        // Reverse of `enter`: mouse capture off FIRST, then raw mode, then
+        // the alternate screen. Errors are swallowed on the drop path;
+        // `restore` is the reporting form used before a self-rebuild handoff.
+        let _ = self.restore();
     }
 }

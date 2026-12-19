@@ -131,6 +131,12 @@ claim (`schema`, `kind`, `thread_id`, `owner_pid`, `nonce`; kind
   never evicted; if only protected files remain over quota, the save is refused
   with a path-free notice.
 
+A `/self-rebuild` restart saves the active conversation snapshot with the live
+provider route before the worker stops (the `FlushThread` command), releases
+the claim on shutdown, and the replacement process auto-resumes the same
+thread as any unscoped session. Scoped sessions refuse `/self-rebuild` and
+still never read or save threads.
+
 ## `/new` and scope
 
 `/new` is processed only while idle. It clears the host-owned conversation state

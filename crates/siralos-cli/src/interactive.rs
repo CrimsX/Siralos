@@ -96,6 +96,7 @@ mod modules;
 #[cfg(windows)]
 mod permissions;
 mod profile;
+mod self_rebuild;
 mod session;
 mod stdio;
 mod tui_loop;
@@ -228,6 +229,11 @@ pub fn run_lock() -> Result<(), String> {
         resolve_workspace_root(&current).map_err(|error| error.to_string())?;
     profile::lock_workspace_at(&root, None)
 }
+pub use self_rebuild::{
+    Activated, ActivationFailed, BuildFailed, Built, HostBackend, Phase,
+    RebuildBackend, RebuildInput, RelaunchPlan, attempt, execute_relaunch,
+};
+pub use tui_loop::TuiRunOutcome;
 #[cfg(test)]
 use tui_loop::deliver_tool_approval_verdict;
 #[cfg(test)]
@@ -260,6 +266,7 @@ pub fn run_permissions_tui(
         scope,
         approval_audit_root,
     )
+    .map(|_| ())
 }
 #[cfg(test)]
 use tui_loop::stage_status_tick_if_due;

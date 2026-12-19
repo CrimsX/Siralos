@@ -540,6 +540,22 @@ later session needs must appear here or in a commit.
   and scoped threads, thread pickers, `/threads`, `/resume`, titles, search,
   delete, and export are deferred.
 
+- **Terminal rebuild-and-restart (owner decision 2026-12-17/18).** The owner
+  fixed the TUI self-rebuild semantics: `/self-rebuild` (TUI only, idle only)
+  builds the running Siralos with the same build as `siralos self build`,
+  activates the candidate with the same shared activation as
+  `siralos self activate` (launcher journal generation + 1 or the legacy
+  rename-aside swap), saves the conversation thread and releases its claim,
+  closes the current session cleanly (terminal restored), and opens the new
+  build in the same terminal with the original arguments and inherited stdio.
+  A failed build (no activation attempt) or a refused activation prints the
+  path-free typed failure, keeps the failure record for the next session's
+  context segment, and opens the last generation - the binary that was already
+  running. Conversation continuity is the existing unscoped thread auto-resume
+  (ADR 0047); no scoped-session persistence change and no live switch. Desktop
+  rebuild is deferred pending a redesign; the shared vocabulary stays
+  compiled. `/rebuild` remains the module-declaration command.
+
 - **Declarative module application (owner-directed 2026-10-20,
   [ADR 0040](docs/adr/0040-declarative-module-application.md)).**
   `[modules.<id>]` is the sole desired-state table. The product applies it at

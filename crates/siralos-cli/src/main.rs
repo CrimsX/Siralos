@@ -106,7 +106,16 @@ fn main() -> ExitCode {
                 match siralos_cli::interactive::run_interactive_tui_stdio(
                     approval_audit_root,
                 ) {
-                    Ok(()) => ExitCode::SUCCESS,
+                    Ok(siralos_cli::interactive::TuiRunOutcome::Closed) => {
+                        ExitCode::SUCCESS
+                    }
+                    Ok(siralos_cli::interactive::TuiRunOutcome::Relaunch(
+                        plan,
+                    )) => {
+                        let code =
+                            siralos_cli::interactive::execute_relaunch(&plan);
+                        std::process::exit(code);
+                    }
                     Err(error) => {
                         eprintln!(
                             "siralos: {}",
@@ -727,6 +736,7 @@ fn print_usage() -> ExitCode {
          With no arguments, start the interactive terminal session.\n\
          Interactive command: /skill <name> <task> loads one selected skill for the next turn (also accepted by --stdio and --print).\n\
          Interactive command: /new clears the current conversation and starts a new thread (unscoped TUI and --stdio; processed only while idle).\n\
+         Interactive command: /self-rebuild (TUI only, while idle) builds Siralos with the same build as `siralos self build`, activates the new build, closes this session, and opens it in the same terminal; a failed build or refused activation reopens the last generation (the Siralos that was running) with the conversation carried over.\n\
          Ordinary unscoped TUI/--stdio sessions resume their active conversation thread at startup; scoped, --permissions, --desktop, --print, headless, evaluation, harness, and health-probe runs never read or save threads.\n\
          \n\
          User state directory: (hidden)"

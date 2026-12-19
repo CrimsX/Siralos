@@ -43,6 +43,94 @@ optional `--stage` for the initial image. The flags are distinct:
 selects the target executable, and `rollback` accepts only
 `--installation`.
 
+## `/self-rebuild`: close this session and open the result
+
+`/self-rebuild` is the terminal TUI's rebuild-and-restart command (owner
+decision 2026-12-17/18). It is listed in the TUI command catalog and in
+`--help`; `/rebuild` keeps its existing meaning (apply module declarations)
+and the two never alias. The command is TUI only: the `--stdio` frontend
+answers with a refusal and stays open, and the desktop app has no rebuild
+command (desktop rebuild is deferred pending a redesign). It is available in
+ordinary unscoped sessions only: a scoped `/permissions` session refuses it,
+because scoped sessions never persist a thread (ADR 0047).
+
+The command runs only while the session is idle: no active model turn, no
+unrevealed streaming text, and no trusted input modal waiting for the user.
+Otherwise it prints the path-free line `self-rebuild is unavailable while a
+turn is active` and the session stays open.
+
+While the blocking attempt runs the loop shows `self-rebuild: building the
+new Siralos...`, then `self-rebuild: activating the new Siralos...` after the
+build passed.
+
+1. **Build.** The frontend calls the same self-build adapter entry point as
+   `siralos self build` (no build logic is duplicated): a stage under the
+   trusted state directory, the pinned toolchain, the locked offline release
+   build, the candidate fingerprint and health check, the durable
+   last-failure record plus last-failure.log, and the context segment.
+2. **Build failed.** Activation is never attempted. A path-free message names
+   the failing step, the typed code and the detail and says the new Siralos
+   failed to build. The thread snapshot is saved and its claim released via
+   the worker join, the TUI tears down cleanly (terminal restored), the
+   message is printed on the normal screen, and the last generation - the
+   executable that was running before the rebuild - is opened in the same
+   terminal with the original arguments and inherited
+   stdin/stdout/stderr/environment/working directory; the old process waits
+   for it and exits with its status. The failure record is already written,
+   so the last-generation session receives the existing bounded
+   self-build-failure context segment.
+3. **Build passed.** The frontend calls the same shared activation function
+   as `siralos self activate` with the explicit build stage: a launcher-owned
+   installation publishes the candidate image, health-checks it at its final
+   path, and commits one journal compare-and-swap with generation + 1,
+   `current = candidate` and `rollback = old current`; a legacy entry runs the
+   existing rename-aside swap and installation-record path. No check is
+   weakened and a candidate is never activated unless the build passed.
+4. **Activation refused or failed** (digest, health, version, journal CAS
+   conflict, write failure, and every other typed refusal). Treated like a
+   failed rebuild: the typed refusal is printed, the new build is never called
+   active, a last-failure record with step `activation` is written, and the
+   last-generation executable is opened after the same thread save, claim
+   release and terminal teardown. A legacy rename-aside refusal can happen
+   after the first rename (for example `SELF_ACTIVATE_RECORD_FAILED` after the
+   candidate was installed): the previous image then remains at the run-tied
+   `<installed>.rollback-<run-id>` name, and that file - not the candidate
+   which may now sit at the installation path - is the last generation opened.
+5. **Activated.** The executable to open is the new content-addressed image
+   for a launcher-owned installation (its path is derived from the
+   installation key - read from the running image path or the launcher
+   entry's journal - and the candidate digest) and the switched entry path
+   for a legacy installation. After the thread save, claim release and
+   terminal teardown the path-free outcome message is printed, the executable
+   is opened in that same terminal with the original arguments and inherited
+   stdio/environment/working directory; only once the replacement process
+   actually started is `siralos: new build is now running` printed (so a
+   failed spawn never leaves that claim behind), the old process waits for it
+   and exits with its status. A launcher entry waiting on the old image
+   therefore propagates the same status.
+
+Conversation continuity uses ADR 0047 unchanged. Before shutdown the frontend
+sends a `FlushThread` worker command, which saves the same snapshot a settled
+turn saves (rebound to the live provider route); joining the worker then
+drops the `ThreadSession` and releases its claim. The flush answer's path-free
+save notices, when there are any, are appended to the outcome message printed
+after the terminal is restored, so a refused snapshot is not lost with the
+alternate screen. The new process is an
+ordinary unscoped TUI session and auto-resumes the active thread; the
+transcript is restored read-only with fresh authority. There is no scoped
+session persistence change, no new persistence, and no live switch: the old
+loop breaks after one attempt, discards queued input, and never touches the
+terminal again. The handoff starts exactly one replacement process and does
+not retry or loop.
+
+Terminal teardown on this path is an explicit, fallible
+`TerminalGuard::restore`; if it fails, a path-free warning line is appended to
+the same message so the outcome is not lost. Limits: desktop rebuild is
+deferred; the command requires an unscoped terminal TUI and an idle session;
+the old process is replaced once, and a build or activation failure always
+reopens the exact executable that was running (a legacy refusal after the
+first rename uses the run-tied rollback file that holds that previous image).
+
 ## Launcher-owned layout and journal
 
 A launcher-owned installation keeps all of its state under one keyed root:
@@ -554,6 +642,22 @@ and never legacy, launcher-owned recovery without the current image,
 install/migration/repair/idempotence/running-entry refusal, image collection
 with truthful delete failures and non-regular leftovers, and the unchanged
 legacy rename-aside path.
+
+The `/self-rebuild` decisions are pinned by hermetic fake build/activation
+seams in `crates/siralos-cli/src/interactive/self_rebuild.rs` (idle guard before
+`begin_turn`, direct-dispatch busy refusal, build failure without activation,
+original-argument and last-generation relaunch including the run-tied legacy
+rollback file, new-image resolution for launcher-owned and legacy
+installations, activation refusal, delayed running claim, thread
+flush/claim release, a source-order check for flush -> join -> restore ->
+return, and the `--help` listing), by the `--stdio` refusal test, by the thread
+tests for flush-before-drop and auto-resume, and by real-process relaunch
+tests in `crates/siralos-cli/tests/self_rebuild.rs` (arguments, environment,
+all three stdio streams, exit status). The same integration file drives the
+real `HostBackend` activation through the shared adapter with only the binary
+health-check result injected: a real legacy rename-aside swap and a real
+launcher journal generation + 1 commit. Every child uses `CREATE_NO_WINDOW` on
+Windows and no test spawns a compiler.
 
 The real-binary integration tests in `crates/siralos-cli/tests/launcher.rs`
 run temporary entries and use the Cargo-built `siralos-test-helper` helper
