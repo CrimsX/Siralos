@@ -39,8 +39,8 @@ pub(super) struct FrameRows<'a> {
 ///
 /// This exists because the previous shape cloned and wrapped the WHOLE
 /// transcript every frame, so a frame cost grew with the session -- measured at
-/// 5 ms with 24 lines and 21 ms with 1200 in an unoptimized build -- which no
-/// per-character reveal can afford. The work here is bounded by the viewport
+/// 5 ms with 24 lines and 21 ms with 1200 in an unoptimized build -- which
+/// per-character streaming could not afford. The work here is bounded by the viewport
 /// plus whatever the reader scrolled past it, and the rows are the same ones the
 /// whole-transcript version produced (the tests pin that equivalence).
 pub(super) fn visible_transcript_rows(

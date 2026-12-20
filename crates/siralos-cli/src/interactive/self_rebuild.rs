@@ -46,10 +46,10 @@ pub(super) const SCOPED_REFUSAL: &str =
 
 /// Why `/self-rebuild` cannot run from this TUI state right now.
 ///
-/// `None` means idle: no active model turn, no unrevealed streaming text and
-/// no trusted input modal waiting for the user. Scoped sessions are refused
-/// because they never read or save a conversation thread (ADR 0047), so the
-/// restart could not carry this conversation.
+/// `None` means idle: no active model turn and no trusted input modal
+/// waiting for the user. Scoped sessions are refused because they never read
+/// or save a conversation thread (ADR 0047), so the restart could not carry
+/// this conversation.
 #[must_use]
 pub(super) fn idle_refusal(
     state: &TuiState,
@@ -59,7 +59,6 @@ pub(super) fn idle_refusal(
         return Some(SCOPED_REFUSAL);
     }
     if state.busy_since.is_some()
-        || state.reveal_pending()
         || super::tui_loop::awaiting_user_input_state(state)
     {
         return Some(BUSY_REFUSAL);
@@ -860,15 +859,19 @@ mod tests {
     }
 
     #[test]
-    fn idle_guard_refuses_a_busy_turn_unrevealed_text_and_a_scoped_session() {
+    fn idle_guard_refuses_a_busy_turn_waiting_input_and_a_scoped_session() {
         let mut state = TuiState::new();
         assert_eq!(idle_refusal(&state, false), None);
         state.busy_since = Some(std::time::Instant::now());
         assert_eq!(idle_refusal(&state, false), Some(BUSY_REFUSAL));
         state.busy_since = None;
-        state.stream_buffer.push_str("partial");
+        // Streamed text is applied to the transcript immediately now, so an
+        // unfinished answer tail is not a pending-reveal blocker.
+        state.push_stream_text("partial");
+        assert_eq!(idle_refusal(&state, false), None);
+        state.begin_outside_path_prompt(0);
         assert_eq!(idle_refusal(&state, false), Some(BUSY_REFUSAL));
-        state.stream_buffer.clear();
+        state.cancel_outside_path();
         assert_eq!(idle_refusal(&state, true), Some(SCOPED_REFUSAL));
         assert_eq!(idle_refusal(&state, false), None);
     }
@@ -916,12 +919,6 @@ mod tests {
         )
         .expect("dispatch");
         assert!(!exit, "the session stays open");
-        {
-            let mut guard = state.borrow_mut();
-            while guard.reveal_pending() {
-                guard.reveal_char();
-            }
-        }
         let transcript = state.borrow().transcript_lines.join("\n");
         assert!(
             transcript.contains("unavailable while a turn is active"),

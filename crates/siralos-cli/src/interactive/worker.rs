@@ -12,9 +12,9 @@ use super::{
 /// How long a relay waits for the worker before it runs the frontend's tick.
 ///
 /// This IS the point of the worker boundary: with the session on the other
-/// thread the frontend owns its clock, so the reveal, the pulse, the thinking
-/// expansion and the interrupt key keep their cadence while the model is
-/// silent. It is the same interval the sink's redraw throttle uses.
+/// thread the frontend owns its clock, so the pulse, the thinking expansion
+/// and the interrupt key keep their cadence while the model is silent. It is
+/// the same interval the shared automatic redraw throttle uses.
 const WORKER_WAIT: std::time::Duration = crate::tui::REDRAW_INTERVAL;
 
 /// Ceiling on how long a COMMAND relay waits for its answer.
@@ -25,9 +25,6 @@ const WORKER_WAIT: std::time::Duration = crate::tui::REDRAW_INTERVAL;
 /// deliberately excluded: the turn is the user's own request in flight.
 const WORKER_ANSWER_DEADLINE: std::time::Duration =
     std::time::Duration::from_secs(300);
-
-/// Consecutive empty zero-timeout polls before the relay stops hot-spinning.
-const ZERO_TIMEOUT_IDLE_LIMIT: usize = 64;
 
 /// Shared worker-vanished notice: the exact user-facing sentence in
 /// one definition. Sink-write sites append the newline; error
@@ -131,9 +128,6 @@ pub(super) fn pump_worker(
         }
         Until::TurnFinished | Until::Drain => None,
     };
-    // Consecutive zero-timeout idles (owed text, no paint loop advancing it)
-    // before the relay stops hot-spinning on an empty channel.
-    let mut zero_timeout_idles = 0usize;
     let mut stop;
     loop {
         if let Some(limit) = answer_deadline {
@@ -144,36 +138,19 @@ pub(super) fn pump_worker(
             }
         }
         // A drain never waits: an empty channel is the END of its work, not a
-        // tick to sit through. Neither does a turn while the reader is still
-        // owed text: the tick is where the next frame is requested, one
-        // character per frame, so matching the model's speed means painting it
-        // as soon as the previous one is done rather than on a timer. (A
-        // handled key's typing pause suppresses that paint in the shared
-        // throttle until the pause expires.) A caller that never advances the
-        // reveal (a test, a stalled paint loop) falls back to a real wait
-        // instead of spinning on the channel.
+        // tick to sit through. Every waiting relay bounds its wait to one
+        // WORKER_WAIT tick, so progress (input poll + throttled draw) runs on
+        // every event and every idle tick. Streamed text is applied
+        // immediately; there is no reveal backlog to spin on.
         let timeout = match until {
             Until::Drain => std::time::Duration::ZERO,
-            _ if state.borrow().reveal_pending()
-                && zero_timeout_idles < ZERO_TIMEOUT_IDLE_LIMIT =>
-            {
-                std::time::Duration::ZERO
-            }
             _ => WORKER_WAIT,
         };
         let event = match worker.wait(timeout) {
-            WorkerWait::Event(event) => {
-                zero_timeout_idles = 0;
-                event
-            }
+            WorkerWait::Event(event) => event,
             WorkerWait::Idle => {
                 if until == Until::Drain {
                     break;
-                }
-                if timeout.is_zero() {
-                    zero_timeout_idles = zero_timeout_idles.saturating_add(1);
-                } else {
-                    zero_timeout_idles = 0;
                 }
                 // Nothing arrived: this is the tick, not a stall.
                 if progress() {

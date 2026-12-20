@@ -146,7 +146,7 @@ impl ScriptedTui {
         let mut reasoning = move |text: &str| {
             state.borrow_mut().reasoning.push_str(text);
         };
-        let exit = super::dispatch_tui_command(
+        super::dispatch_tui_command(
             command,
             workspace_root,
             &test_config(workspace_root),
@@ -158,9 +158,7 @@ impl ScriptedTui {
             &mut progress,
             &mut reasoning,
         )
-        .expect("dispatch");
-        settle_reveal(&self.state);
-        exit
+        .expect("dispatch")
     }
 
     /// Simulate a worker that VANISHED: the far end of the channel closes,
@@ -175,19 +173,9 @@ impl ScriptedTui {
         self.worker.events = decoy;
     }
 
-    /// The transcript as one string, after the reveal has been released.
+    /// The transcript as one string (streamed text applies immediately).
     fn transcript(&self) -> String {
-        settle_reveal(&self.state);
         self.state.borrow().transcript_lines.join("\n")
-    }
-}
-
-/// Release the whole backlog, one character at a time -- exactly what the
-/// paint path does, just without a terminal to paint into.
-fn settle_reveal(state: &Rc<RefCell<TuiState>>) {
-    let mut guard = state.borrow_mut();
-    while guard.reveal_pending() {
-        guard.reveal_char();
     }
 }
 
@@ -264,7 +252,6 @@ fn ready_startup_notices_land_in_transcript_sanitized() {
     let pane = Rc::new(RefCell::new(None));
     let _worker = super::await_worker_ready(scripted.source, &state, &pane)
         .expect("ready with notices");
-    settle_reveal(&state);
     let transcript = state.borrow().transcript_lines.join("\n");
     assert!(transcript.contains("mutation tools disabled"));
     assert!(transcript.contains("plain"));
@@ -488,8 +475,8 @@ fn a_turn_runs_in_the_worker_and_the_frontend_renders_it() {
         crate::session_worker::WorkerEvent::Session(
             ToolLoopEvent::TextDelta { text: "hi".to_owned() },
         ),
-        // The end-of-answer event is what closes the line: the reveal keeps
-        // an unfinished line in its growing tail by design (S3c).
+        // The end-of-answer event writes the newline that commits the
+        // unfinished line still visible in stream_tail.
         crate::session_worker::WorkerEvent::Session(
             ToolLoopEvent::ResponseCompleted,
         ),
@@ -540,25 +527,23 @@ fn the_frontend_keeps_ticking_while_the_worker_is_silent() {
 }
 
 #[test]
-fn a_stall_paints_frames_and_never_stops_the_text() {
-    // C4 evidence pack, first number: how many frames does the frontend paint
-    // while a turn is STALLED? The worker here is silent for 300 ms (the same
-    // silence a blocked provider read produces -- the frontend cannot tell
-    // them apart, which is the point of putting the session on the other
-    // thread), and the progress closure is the live one's shape: release one
-    // character, then paint the production draw path.
-    //
-    // The numbers are printed because the pack is a measurement, not a claim;
-    // the assertions are the floors a stalled turn must clear.
+fn a_stalled_turn_repaints_on_a_bounded_clock_while_text_is_already_applied() {
+    // C4 evidence pack, first number, restated for the coalesced renderer: a
+    // silent provider still gets automatic ticks while the turn runs, and
+    // those ticks are bounded by the one RedrawThrottle. Streamed text is
+    // applied to the transcript immediately, before any frame is painted.
     use std::time::{Duration, Instant};
     let silence = Duration::from_millis(300);
     let root = temporary_directory("stall-frames");
     let mut tui = ScriptedTui::new();
-    // Enough owed text that the FRAME rate, not the backlog, is the limit.
-    tui.sink
-        .write_all(format!("{}\n", "word ".repeat(400)).as_bytes())
-        .expect("sink");
-    let owed = tui.state.borrow().stream_buffer.len();
+    let answer = format!("{}\n", "word ".repeat(400));
+    tui.sink.write_all(answer.as_bytes()).expect("sink");
+    assert_eq!(
+        tui.state.borrow().transcript_lines.last().map(String::as_str),
+        Some(answer.trim_end_matches('\n')),
+        "the whole line is in the transcript immediately, without a frame"
+    );
+    assert!(tui.state.borrow().stream_tail.is_empty());
 
     let backend = ratatui::backend::TestBackend::new(100, 30);
     let mut terminal = ratatui::Terminal::new(backend).expect("terminal");
@@ -569,34 +554,26 @@ fn a_stall_paints_frames_and_never_stops_the_text() {
     });
 
     let state = Rc::clone(&tui.state);
+    let throttle = Rc::new(RefCell::new(crate::tui::RedrawThrottle::new()));
     let mut frames = 0usize;
-    let mut released = 0usize;
+    let mut ticks = 0usize;
     let started = Instant::now();
     {
+        let throttle = Rc::clone(&throttle);
         let mut progress = || {
-            // What is released is what has LEFT the answer buffer for the
-            // reader: the tail grows one character per frame until its newline
-            // completes the line and the tail is pushed into the transcript.
-            let revealed = |state: &crate::tui::TuiState| -> usize {
-                state.stream_tail.len()
-                    + state
-                        .transcript_lines
-                        .iter()
-                        .map(String::len)
-                        .sum::<usize>()
-            };
-            let before = revealed(&state.borrow());
-            state.borrow_mut().reveal_char();
-            let after = revealed(&state.borrow());
-            if after != before {
-                released += 1;
+            ticks += 1;
+            if throttle.borrow_mut().request(Instant::now()) {
+                terminal
+                    .draw(|frame| {
+                        crate::tui::draw_with_pane(
+                            &state.borrow(),
+                            None,
+                            frame,
+                        )
+                    })
+                    .expect("frame");
+                frames += 1;
             }
-            terminal
-                .draw(|frame| {
-                    crate::tui::draw_with_pane(&state.borrow(), None, frame)
-                })
-                .expect("frame");
-            frames += 1;
             false
         };
         let mut reasoning = |_text: &str| {};
@@ -615,19 +592,23 @@ fn a_stall_paints_frames_and_never_stops_the_text() {
     let elapsed = started.elapsed();
     let fps = frames as f64 / elapsed.as_secs_f64();
     println!(
-        "stall {silence:?}: {frames} frames ({fps:.0} fps), {released} characters released, {owed} owed at the start, {elapsed:?} wall"
+        "stall {silence:?}: {frames} frames ({fps:.0} fps), {ticks} progress ticks, {elapsed:?} wall"
+    );
+    assert!(ticks >= 1, "a stalled turn must keep ticking, ticks={ticks}");
+    assert!(frames >= 1, "a stalled turn must paint on its own clock");
+    assert!(
+        fps <= 65.0,
+        "the shared throttle bounds automatic paints: {frames} frames in {elapsed:?} ({fps:.0} fps)"
     );
     assert!(
-        frames >= 20,
-        "a stalled turn must keep painting, painted {frames}"
+        ticks <= 100,
+        "a silent turn waits on events, not busy-spins: {ticks} ticks in {elapsed:?}"
     );
-    assert_eq!(
-        released, frames,
-        "and every frame released exactly one character"
-    );
+    let painted = terminal.backend().buffer().clone();
+    let text: String = painted.content().iter().map(|c| c.symbol()).collect();
     assert!(
-        tui.state.borrow().reveal_pending(),
-        "the backlog outlives the stall (nothing was dropped to keep up)"
+        text.contains("word word"),
+        "the painted frame shows the answer text"
     );
     let _ = remove_dir_all(root);
 }
@@ -1063,18 +1044,19 @@ fn frame_rows(
 
 #[test]
 fn the_ui_paints_on_its_own_tick_with_no_provider_events() {
-    // C3's acceptance: the frame must advance while the worker is SILENT.
-    // Nothing but the frontend's own clock drives it any more, and the
-    // paint below is the PRODUCTION draw path over a TestBackend -- what
-    // the loop does on a tick, with no event to react to.
+    // C3's acceptance: the frame must repaint while the worker is SILENT.
+    // Streamed text is already in the state; the frontend's own throttled
+    // clock is what paints it without a provider event.
     let root = temporary_directory("ui-own-tick");
     let mut tui = ScriptedTui::new();
-    // A whole answer arrives at once and lands in the reveal buffer: the
-    // sink hands text to the reveal, not to the transcript, so an
-    // unfinished answer is on screen only because a frame released it.
-    tui.sink
-        .write_all(format!("{}\n", "a".repeat(600)).as_bytes())
-        .expect("sink");
+    let answer = format!("{}\n", "a".repeat(600));
+    tui.sink.write_all(answer.as_bytes()).expect("sink");
+    assert_eq!(
+        tui.state.borrow().transcript_lines.last().map(String::as_str),
+        Some(answer.trim_end_matches('\n')),
+        "the whole answer is in the transcript immediately"
+    );
+    assert!(tui.state.borrow().stream_tail.is_empty());
 
     let backend = ratatui::backend::TestBackend::new(80, 24);
     let mut terminal = ratatui::Terminal::new(backend).expect("terminal");
@@ -1085,32 +1067,31 @@ fn the_ui_paints_on_its_own_tick_with_no_provider_events() {
         let _ = events.send(crate::session_worker::WorkerEvent::TurnFinished);
     });
 
-    let mut released: Vec<usize> = Vec::new();
+    let state = Rc::clone(&tui.state);
+    let throttle = Rc::new(RefCell::new(crate::tui::RedrawThrottle::new()));
+    let mut frames = 0usize;
+    let mut first_paint: Option<String> = None;
     {
         // The closures borrow the terminal and the sample log, so they live
         // in their own scope: the frame is read back once the relay is done
         // and nothing borrows it any more.
-        let state = Rc::clone(&tui.state);
+        let throttle = Rc::clone(&throttle);
         let mut progress = || {
-            {
-                let mut guard = state.borrow_mut();
-                // One character per painted frame: the C3 acceptance is that
-                // the frame -- not a provider event -- is what releases it.
-                guard.reveal_char();
-                released.push(
-                    guard.stream_tail.len()
-                        + guard
-                            .transcript_lines
-                            .iter()
-                            .map(String::len)
-                            .sum::<usize>(),
-                );
+            if throttle.borrow_mut().request(std::time::Instant::now()) {
+                terminal
+                    .draw(|frame| {
+                        crate::tui::draw_with_pane(
+                            &state.borrow(),
+                            None,
+                            frame,
+                        );
+                    })
+                    .expect("frame");
+                frames += 1;
+                if first_paint.is_none() {
+                    first_paint = Some(frame_rows(&terminal).join("\n"));
+                }
             }
-            terminal
-                .draw(|frame| {
-                    crate::tui::draw_with_pane(&state.borrow(), None, frame);
-                })
-                .expect("frame");
             false
         };
         let mut reasoning = |_text: &str| {};
@@ -1128,22 +1109,18 @@ fn the_ui_paints_on_its_own_tick_with_no_provider_events() {
     }
 
     assert!(
-        released.len() >= 2,
-        "the frontend ticked on its own clock while the worker was silent, frames={released:?}"
+        frames >= 2,
+        "the frontend ticked on its own clock while the worker was silent, frames={frames}"
     );
+    let first = first_paint.expect("at least one frame painted");
     assert!(
-        released[0] > 0,
-        "the first frame already released answer text, frames={released:?}"
+        first.contains("aaaa"),
+        "the first painted frame already carries the applied answer, got:\n{first}"
     );
-    assert!(
-        *released.last().expect("a frame") > released[0],
-        "the answer ADVANCED on the clock alone, frames={released:?}"
-    );
-    // And the frame itself carries it: the paint, not just the buffer.
     let painted = frame_rows(&terminal).join("\n");
     assert!(
         painted.contains("aaaa"),
-        "the painted frame shows the released answer, got:\n{painted}"
+        "the painted frame shows the answer, got:\n{painted}"
     );
     let _ = remove_dir_all(root);
 }
@@ -1577,45 +1554,92 @@ fn rebuild_applies_modules_but_not_profile_changes() {
 }
 
 #[test]
-fn the_idle_poll_keeps_the_character_cadence_while_text_is_owed() {
-    // A frame releases ONE character, so the IDLE path must not wait the
-    // 50 ms idle interval while a backlog exists: the leftover of a turn
-    // would drain at twenty characters a second. The live loop needs a
-    // terminal, so this is a source check -- the same idiom
-    // compose_session_before_guard_no_terminal_needed uses. A key handled
-    // inside the typing pause is the exception: the idle poll is the
-    // ordinary one until the pause expires (the pure predicate and deadline
-    // are tested in tui/tests.rs).
+fn the_idle_poll_is_always_the_50ms_interval_and_never_a_reveal_busy_loop() {
+    // The live loop needs a terminal, so this is a source check -- the same
+    // idiom compose_session_before_guard_no_terminal_needed uses. After the
+    // coalesced-renderer switch there is no reveal backlog to poll for: the
+    // main loop always waits the ordinary TUI_IDLE_POLL and the shared
+    // throttle decides how often automatic frames are painted.
     let src = std::fs::read_to_string(
         std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("src/interactive/tui_loop.rs"),
     )
     .expect("read the TUI loop source");
-    let poll = src
-        .find("let idle_poll = crate::tui::paint_interval_typing(")
-        .expect("the idle poll consults the reveal and the typing pause");
-    let after = &src[poll..];
-    let body = &after[..after.find(';').expect("a statement")];
     assert!(
-        body.contains("paint_interval_typing")
-            && body.contains("reveal_pending()")
-            && body.contains("typing_pause_active")
-            && body.contains("TUI_IDLE_POLL"),
-        "the idle wait is unthrottled while text is owed, the idle interval otherwise (typing pause excepted): {body}"
+        src.contains("crossterm::event::poll(crate::tui::TUI_IDLE_POLL)"),
+        "the main loop always polls with TUI_IDLE_POLL"
+    );
+    assert!(
+        src.contains("crossterm::event::poll(crate::tui::TUI_DRAIN_POLL)"),
+        "only the inner event drain stays zero-timeout"
+    );
+    for removed in [
+        "paint_interval",
+        "reveal_pending",
+        "typing_since",
+        "TYPING_PAUSE",
+        "typing_pause",
+    ] {
+        assert!(
+            !src.contains(removed),
+            "the removed reveal/typing-pause rule remains in the loop: {removed}"
+        );
+    }
+    assert!(
+        !src.contains("let idle_poll"),
+        "the idle wait must not vary with a reveal backlog"
     );
 }
 
 #[test]
-fn both_key_handlers_record_typing_and_automatic_redraws_consult_it() {
-    // The two handled-key sites share one timestamp: the active-turn
-    // progress closure and the main idle loop. The automatic redraw throttle
-    // consults it so a handled key suppresses automatic reveal frames
-    // without changing any key semantics.
+fn the_worker_pump_waits_for_events_and_never_spins_while_text_is_owed() {
+    // Drain stays zero-timeout; every waiting relay bounds its wait to one
+    // WORKER_WAIT tick and runs progress on every event and idle tick. The
+    // reveal-driven zero-timeout spin and its idle counter are gone.
+    let src = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("src/interactive/worker.rs"),
+    )
+    .expect("read the worker source");
+    assert!(src.contains("Until::Drain => std::time::Duration::ZERO"));
+    assert!(src.contains("_ => WORKER_WAIT"));
+    for removed in
+        ["zero_timeout_idles", "ZERO_TIMEOUT_IDLE_LIMIT", "reveal_pending"]
+    {
+        assert!(
+            !src.contains(removed),
+            "the removed reveal spin remains in the worker pump: {removed}"
+        );
+    }
+    assert!(
+        src.matches("if progress()").count() >= 2,
+        "progress runs on every event and every idle tick"
+    );
+}
+
+#[test]
+fn the_live_loop_uses_one_shared_throttle_and_echoes_keys_immediately() {
+    // ONE RedrawThrottle instance is shared with the sink hook and the
+    // reasoning hook. Automatic paints go through it; a handled key press
+    // still paints its echo with draw_now immediately after the coalesced
+    // drain, in both the active-turn progress closure and the main loop.
     let src = std::fs::read_to_string(
         std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("src/interactive/tui_loop.rs"),
     )
     .expect("read the TUI loop source");
+    assert_eq!(
+        src.matches("RedrawThrottle::new()").count(),
+        1,
+        "the live loop owns ONE shared redraw throttle"
+    );
+    assert!(
+        src.contains(
+            "let hook: Rc<dyn Fn()> = Rc::new(draw_throttled.clone());"
+        ) && src.contains("sink.set_redraw(hook);"),
+        "the sink hook is the shared throttle closure"
+    );
+    assert!(!src.contains("reveal_char"));
     let throttle = src
         .find("let draw_throttled = {")
         .expect("the automatic redraw throttle exists");
@@ -1624,39 +1648,38 @@ fn both_key_handlers_record_typing_and_automatic_redraws_consult_it() {
         .find("\n        };\n")
         .expect("the automatic redraw throttle block ends");
     assert!(
-        throttle[..throttle_end].contains("automatic_redraw_due("),
-        "the automatic redraw throttle consults the typing pause"
+        throttle[..throttle_end].contains(".request(Instant::now())"),
+        "automatic draws go through the coalescing throttle"
     );
-
-    let progress_key = src
-        .find("handled_key = true;")
-        .expect("the active-turn progress closure handles keys");
-    let progress = &src[progress_key..];
-    let progress_end = progress
-        .find("apply_turn_key(")
-        .expect("the handled key reaches the turn-key router");
     assert!(
-        progress[..progress_end].contains("typing_since.set(Some("),
-        "the active-turn key handler records the typing pause"
+        src.contains(
+            "redraw_throttle.borrow_mut().mark_drawn(Instant::now())"
+        ),
+        "direct draws (key echo, initial frame) reset the automatic clock"
     );
-
-    let main_key = src
-        .find("crossterm::event::Event::Key(key) => {")
-        .expect("the main idle loop handles keys");
-    let main = &src[main_key..];
-    let main_end = main
-        .find("!= crossterm::event::KeyEventKind::Press")
-        .expect("the main loop ignores non-press events");
-    assert!(
-        main[..main_end].contains("typing_since.set(Some("),
-        "the main-loop key handler records the typing pause"
-    );
-
     assert_eq!(
-        src.matches("typing_since.set(Some(").count(),
-        2,
-        "only the two handled-key sites record the typing pause"
+        src.matches("handled_key = true;").count(),
+        4,
+        "both key sites, a changed wheel scroll and a resize record handled input"
     );
+    let echo_sites: Vec<usize> =
+        src.match_indices("if handled_key {").map(|(at, _)| at).collect();
+    assert_eq!(echo_sites.len(), 2, "both loops give a handled key its echo");
+    for at in echo_sites {
+        let after = &src[at..];
+        let branch = after
+            .find("} else {")
+            .expect("the handled-key draw has two branches");
+        assert!(
+            after[..branch].contains("draw_now();"),
+            "a handled key paints its echo immediately with draw_now"
+        );
+        let otherwise = after[branch + "} else {".len()..].trim_start();
+        assert!(
+            otherwise.starts_with("draw_throttled();"),
+            "every other automatic draw goes through the throttle"
+        );
+    }
 }
 
 #[test]
@@ -6023,7 +6046,6 @@ fn tui_modal_provider_removal_yes_removes_without_panic() {
         tui_state.borrow().pending_approval.is_none(),
         "modal must close after the decision"
     );
-    settle_reveal(&tui_state);
     assert!(
         tui_state.borrow().transcript_lines.iter().any(|line| line.contains(
             "provider removed from ~/.siralos/config.json - restart the session to apply"
@@ -6073,7 +6095,6 @@ fn tui_modal_provider_removal_no_and_esc_cancel() {
             tui_state.borrow().pending_approval.is_none(),
             "modal must close after cancellation"
         );
-        settle_reveal(&tui_state);
         assert!(
             tui_state
                 .borrow()
@@ -6159,7 +6180,6 @@ fn tui_provider_removal_approve_outcome_reports_the_commit() {
         outcome.removal_committed,
         "only a committed typed outcome may trigger the reload"
     );
-    settle_reveal(&tui_state);
     assert!(
         tui_state.borrow().transcript_lines.iter().any(|line| line.contains(
             "provider removed from ~/.siralos/config.json - restart the session to apply"

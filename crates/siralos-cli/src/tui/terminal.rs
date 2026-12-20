@@ -1,10 +1,7 @@
 //! Terminal ownership: the sanitized [`TuiSink`] transcript sink,
 //! [`TerminalGuard`], and the TTY/launch heuristics.
 
-use super::{
-    MAX_STREAM_BYTES, REDRAW_INTERVAL, Rc, RefCell, TuiState, Write, io,
-    paint_interval,
-};
+use super::{MAX_STREAM_BYTES, Rc, RefCell, TuiState, Write, io};
 
 /// Pure predicate for the launch decision (decision 105, testable without a real TTY).
 ///
@@ -33,11 +30,12 @@ pub fn stdout_is_tty() -> bool {
     std::io::stdout().is_terminal()
 }
 
-/// Sink that appends sanitized lines verbatim to a shared [`TuiState`].
+/// Sink that appends sanitized streamed text verbatim to a shared [`TuiState`].
 ///
-/// The session's existing sanitizer boundary produces sanitized lines upstream;
-/// this sink adds nothing unsanitized — it splits on newlines and pushes each
-/// segment verbatim via [`TuiState::push_line`].
+/// The session's existing sanitizer boundary produces sanitized text upstream;
+/// this sink adds nothing unsanitized — decoded text is applied immediately:
+/// complete lines go through [`TuiState::push_line`] and the unfinished line
+/// stays in [`TuiState::stream_tail`].
 pub struct TuiSink {
     state: Rc<RefCell<TuiState>>,
     /// The live loop's redraw hook (S2 chunk 4): a streamed delta lands in
@@ -45,8 +43,6 @@ pub struct TuiSink {
     /// streaming VISIBLE instead of arriving in one frame at the end.
     /// `None` in headless tests.
     redraw: Option<Rc<dyn Fn()>>,
-    /// Last time the hook ran, for throttling a fast stream.
-    last_redraw: std::cell::Cell<Option<std::time::Instant>>,
     /// Defense-in-depth terminal sanitizer for callers that write directly
     /// through the sink rather than through the session's relay.
     sanitizer: crate::sanitize::TerminalSanitizer,
@@ -59,7 +55,6 @@ impl TuiSink {
         Self {
             state,
             redraw: None,
-            last_redraw: std::cell::Cell::new(None),
             sanitizer: crate::sanitize::TerminalSanitizer::new(),
             pending_utf8: Vec::new(),
         }
@@ -70,26 +65,13 @@ impl TuiSink {
         self.redraw = Some(redraw);
     }
 
-    /// Ask for a frame, at most once per [`REDRAW_INTERVAL`].
-    fn redraw_due(&self) {
-        let Some(hook) = self.redraw.as_ref() else {
-            return;
-        };
-        let now = std::time::Instant::now();
-        // While the reader is owed text the frame cadence IS the character
-        // cadence (see `paint_interval`); the live hook itself suppresses
-        // automatic redraws inside a handled key's typing pause, and the
-        // ordinary interval applies once nothing is owed.
-        let interval = paint_interval(
-            self.state.borrow().reveal_pending(),
-            REDRAW_INTERVAL,
-        );
-        let due = match self.last_redraw.get() {
-            None => true,
-            Some(last) => now.duration_since(last) >= interval,
-        };
-        if due {
-            self.last_redraw.set(Some(now));
+    /// Ask the installed hook for a frame.
+    ///
+    /// The live hook is the loop's shared `RedrawThrottle` request; the sink
+    /// keeps no clock of its own, so sink, reasoning and tick draws coalesce
+    /// through ONE throttle.
+    fn request_redraw(&self) {
+        if let Some(hook) = self.redraw.as_ref() {
             hook();
         }
     }
@@ -119,47 +101,25 @@ impl Write for TuiSink {
             }
         };
         let text = self.sanitizer.push(&decoded);
+        let over_bound = take < bytes.len();
         {
             let mut state = self.state.borrow_mut();
-            // S3c: hand the text to the REVEAL rather than the transcript, so a
-            // line the provider sends whole still appears a character at a
-            // time, and an unfinished line is visible as it grows. The
-            // CHARACTER is released by the paint (one per frame), never here:
-            // this only buffers and asks for the frame that will release it.
-            if take < bytes.len() {
+            if over_bound {
                 state.status =
                     "response truncated at the TUI stream bound".to_owned();
             }
-            let remaining =
-                MAX_STREAM_BYTES.saturating_sub(state.stream_buffer.len());
-            if remaining == 0 && !text.is_empty() {
-                state.status =
-                    "response truncated at the TUI stream bound".to_owned();
-                drop(state);
-                self.redraw_due();
-                return Err(io::Error::new(
-                    io::ErrorKind::WriteZero,
-                    "TUI stream byte bound reached",
-                ));
-            }
-            if text.len() <= remaining {
-                state.stream_buffer.push_str(&text);
-            } else {
-                let accepted = siralos_core::language::truncate_utf8_bytes(
-                    &text, remaining,
-                );
-                state.stream_buffer.push_str(&accepted);
-                state.status =
-                    "response truncated at the TUI stream bound".to_owned();
-                drop(state);
-                self.redraw_due();
-                return Err(io::Error::new(
-                    io::ErrorKind::WriteZero,
-                    "TUI stream byte bound reached",
-                ));
-            }
+            // Apply immediately: complete lines commit through `push_line`,
+            // the unfinished line stays in `stream_tail`. This only requests
+            // a frame; the shared loop throttle coalesces the repaint.
+            state.push_stream_text(&text);
         }
-        self.redraw_due();
+        self.request_redraw();
+        if over_bound {
+            return Err(io::Error::new(
+                io::ErrorKind::WriteZero,
+                "TUI stream byte bound reached",
+            ));
+        }
         Ok(take)
     }
 

@@ -2,12 +2,11 @@
 //! transcript/input/scroll state, and modal-opening transitions.
 
 use super::{
-    ApprovalModal, MAX_INPUT_BYTES, MAX_REASONING_BUFFER_BYTES,
-    MAX_STREAM_BYTES, MAX_TRANSCRIPT_LINE_BYTES, MAX_TRANSCRIPT_LINES,
-    ModelPicker, ObservedWriteToken, ProviderAddForm, ProviderEntry,
-    ProviderPicker, REASONING_BYTES, REASONING_ROWS, SIRALOS_BANNER,
-    SIRALOS_GREETING, SessionMetrics, THINKING_TAIL_CHARS,
-    safe_form_message_for_credential,
+    ApprovalModal, MAX_INPUT_BYTES, MAX_STREAM_BYTES,
+    MAX_TRANSCRIPT_LINE_BYTES, MAX_TRANSCRIPT_LINES, ModelPicker,
+    ObservedWriteToken, ProviderAddForm, ProviderEntry, ProviderPicker,
+    REASONING_BYTES, REASONING_ROWS, SIRALOS_BANNER, SIRALOS_GREETING,
+    SessionMetrics, THINKING_TAIL_CHARS, safe_form_message_for_credential,
 };
 
 /// One transcript entry — a sanitized line plus an optional local stamp.
@@ -139,8 +138,7 @@ pub struct PendingOutsidePath {
 
 /// Pure render model for the TUI shell.
 ///
-/// `Eq` is deliberately absent: the reveal debt (S3c) is a float, and `f64`
-/// has no total equality. `PartialEq` is what the tests compare with.
+/// `Eq` is deliberately absent; `PartialEq` is what the tests compare with.
 #[derive(Clone, PartialEq)]
 pub struct TuiState {
     /// Transcript entries — bounded ring, oldest dropped when full. Each entry
@@ -240,8 +238,8 @@ pub struct TuiState {
     /// Thinking is what the model produced FIRST and the answer is what it
     /// produced FROM it, so the block sits above the answer. Appending it
     /// after the transcript instead -- where it used to live -- put it below
-    /// every answer line the reveal had already committed, which is the
-    /// inversion the owner reported.
+    /// every answer line the streaming renderer had already committed, which
+    /// is the inversion the owner reported.
     pub reasoning_anchor: usize,
     /// The anchor the CURRENT turn takes when its thinking arrives (S3d).
     ///
@@ -252,16 +250,9 @@ pub struct TuiState {
     pub pending_reasoning_anchor: Option<usize>,
     /// When the current turn started, for the pulsing `working` line.
     pub busy_since: Option<std::time::Instant>,
-    /// Answer text received but not yet revealed (S3c).
-    pub stream_buffer: String,
-    /// Byte cursor into `stream_buffer`; avoids shifting the remaining buffer
-    /// once per revealed scalar.
-    stream_cursor: usize,
-    /// The revealed text of the INCOMPLETE line, rendered as a growing row
-    /// so a long answer appears left to right instead of popping in whole.
+    /// The incomplete line of streamed answer text, rendered as the last
+    /// transcript row. Complete lines have already gone through `push_line`.
     pub stream_tail: String,
-    /// How much of `reasoning` has been revealed.
-    pub reasoning_shown: usize,
     /// Monotonic turn identity used to reset turn-scoped output sanitizers.
     pub turn_epoch: u64,
     /// Panels view active (ADR 0039): the frame shows the UI panel
@@ -317,7 +308,7 @@ impl std::fmt::Debug for TuiState {
             .field("endpoint", &self.endpoint.as_ref().map(|_| "[PROJECTED]"))
             .field("credential_display", &self.credential_display)
             .field("status", &self.status)
-            .field("stream_buffer_len", &self.stream_buffer.len())
+            .field("stream_tail_len", &self.stream_tail.len())
             .field("reasoning_len", &self.reasoning.len())
             .finish_non_exhaustive()
     }
@@ -363,10 +354,7 @@ impl Default for TuiState {
             reasoning_anchor: 0,
             pending_reasoning_anchor: None,
             busy_since: None,
-            stream_buffer: String::new(),
-            stream_cursor: 0,
             stream_tail: String::new(),
-            reasoning_shown: 0,
             turn_epoch: 0,
             panels_view: false,
             panels: None,
@@ -411,9 +399,10 @@ impl TuiState {
     /// The anchor is the transcript as it stands AFTER the submitted prompt,
     /// and the turn's first streamed thinking takes it. Anchoring at the turn's
     /// start -- rather than at that first delta -- is what keeps the block
-    /// above the answer's FIRST line: the reveal commits answer lines into the
-    /// transcript while it runs, so a later anchor would leave the earliest of
-    /// them above the block, which is the inversion the owner reported.
+    /// above the answer's FIRST line: streamed answer lines are committed into
+    /// the transcript while the turn runs, so a later anchor would leave the
+    /// earliest of them above the block, which is the inversion the owner
+    /// reported.
     pub fn begin_turn(&mut self, now: std::time::Instant) {
         self.turn_epoch = self.turn_epoch.wrapping_add(1);
         self.busy_since = Some(now);
@@ -458,10 +447,7 @@ impl TuiState {
         self.reasoning_anchor = 0;
         self.pending_reasoning_anchor = None;
         self.busy_since = None;
-        self.stream_buffer.clear();
-        self.stream_cursor = 0;
         self.stream_tail.clear();
-        self.reasoning_shown = 0;
         self.turn_epoch = self.turn_epoch.wrapping_add(1);
         self.panels_view = false;
         self.panels = None;
@@ -519,98 +505,52 @@ impl TuiState {
         self.turn_epoch
     }
 
-    /// Release the next character owed to the reader, if any (S3c).
+    /// Apply decoded, sanitized streamed answer text to the transcript now.
     ///
-    /// ONE character per call, by construction: the text is rendered a
-    /// character at a time, so the character rate IS the frame rate. The paint
-    /// path is the only caller -- one call, one painted frame, one character --
-    /// which is why there is no timer, no rate budget and no catch-up here. The
-    /// painters own the cadence ([`paint_interval`](super::limits::paint_interval)); this owns the ORDER.
-    ///
-    /// S3d: the THINKING is released first, because the block renders above the
-    /// answer -- a reader meets the model's output in the order the model
-    /// produced it. That costs the answer nothing in practice: the reveal is
-    /// limited by the frame cost, several times faster than a reasoning stream,
-    /// so it has already drained the thinking by the time answer text arrives.
-    pub fn reveal_char(&mut self) {
-        if self.reasoning_shown < self.reasoning.len() {
-            let ch = self.reasoning[self.reasoning_shown..]
-                .chars()
-                .next()
-                .expect("an index below the length starts a character");
-            self.reasoning_shown += ch.len_utf8();
-            return;
-        }
-        if self.stream_cursor > self.stream_buffer.len() {
-            self.stream_cursor = 0;
-        }
-        if let Some(ch) =
-            self.stream_buffer[self.stream_cursor..].chars().next()
-        {
-            self.stream_cursor += ch.len_utf8();
-            if self.stream_cursor >= self.stream_buffer.len() {
-                self.stream_buffer.clear();
-                self.stream_cursor = 0;
-            } else if self.stream_cursor > 64 * 1024 {
-                // Split rather than `drain`: draining shifts the entire
-                // remaining buffer for every character after the threshold.
-                let remainder =
-                    self.stream_buffer.split_off(self.stream_cursor);
-                self.stream_buffer = remainder;
-                self.stream_cursor = 0;
-            }
+    /// Complete lines go through [`TuiState::push_line`] in the same call (the
+    /// transcript ring and line bounds unchanged); the incomplete remainder
+    /// stays in [`TuiState::stream_tail`] and renders as the growing last row.
+    /// A newline commits whatever is in the tail, including an empty line.
+    /// When the incomplete line would exceed [`MAX_STREAM_BYTES`], it is cut on
+    /// a character boundary and ends with the truncation marker; the rest of
+    /// that line is ignored until the next newline.
+    pub fn push_stream_text(&mut self, text: &str) {
+        for ch in text.chars() {
             if ch == '\n' {
                 let line = std::mem::take(&mut self.stream_tail);
                 self.push_line(line);
             } else {
-                const TAIL_MARKER: &str = "...[truncated]";
-                if self.stream_tail.len() >= MAX_STREAM_BYTES {
-                    if !self.stream_tail.ends_with(TAIL_MARKER) {
-                        let mut keep = MAX_STREAM_BYTES - TAIL_MARKER.len();
-                        while keep > 0
-                            && !self.stream_tail.is_char_boundary(keep)
-                        {
-                            keep -= 1;
-                        }
-                        self.stream_tail.truncate(keep);
-                        self.stream_tail.push_str(TAIL_MARKER);
-                    }
-                } else if ch.len_utf8()
-                    <= MAX_STREAM_BYTES - self.stream_tail.len()
-                {
-                    self.stream_tail.push(ch);
-                } else if !self.stream_tail.ends_with(TAIL_MARKER) {
-                    let mut keep = MAX_STREAM_BYTES - TAIL_MARKER.len();
-                    while keep > 0 && !self.stream_tail.is_char_boundary(keep)
-                    {
-                        keep -= 1;
-                    }
-                    self.stream_tail.truncate(keep);
-                    self.stream_tail.push_str(TAIL_MARKER);
-                }
+                self.push_stream_char(ch);
             }
         }
     }
 
-    /// Whether the reader is still owed text.
-    ///
-    /// The character cadence applies only while something is pending; an idle
-    /// UI keeps the ordinary frame cadence.
-    #[must_use]
-    pub fn reveal_pending(&self) -> bool {
-        !self.stream_buffer.is_empty()
-            || self.reasoning_shown < self.reasoning.len()
+    fn push_stream_char(&mut self, ch: char) {
+        const TAIL_MARKER: &str = "...[truncated]";
+        if self.stream_tail.len() >= MAX_STREAM_BYTES
+            || ch.len_utf8() > MAX_STREAM_BYTES - self.stream_tail.len()
+        {
+            if !self.stream_tail.ends_with(TAIL_MARKER) {
+                let mut keep = MAX_STREAM_BYTES - TAIL_MARKER.len();
+                while keep > 0 && !self.stream_tail.is_char_boundary(keep) {
+                    keep -= 1;
+                }
+                self.stream_tail.truncate(keep);
+                self.stream_tail.push_str(TAIL_MARKER);
+                self.status =
+                    "response truncated at the TUI stream bound".to_owned();
+            }
+        } else {
+            self.stream_tail.push(ch);
+        }
     }
 
-    /// Append streamed thinking, bounded to [`REASONING_BYTES`] of ALREADY
-    /// REVEALED text.
+    /// Append streamed thinking immediately, keeping the newest
+    /// [`REASONING_BYTES`] on a character boundary.
     ///
-    /// The bound keeps a long trace from growing the state without end. What the
-    /// reader is still owed is NEVER dropped: with a per-character reveal a fast
-    /// trace can be thousands of characters ahead, and trimming that away would
-    /// skip text the reader never saw (and jump the visible text forward). The
-    /// buffer therefore exceeds the bound while a backlog exists and settles
-    /// back to it once the reveal has caught up.
+    /// The bound keeps a long trace from growing the state without end; the
+    /// newest text is the most relevant, so older bytes are dropped whole
+    /// characters at a time once the buffer overflows.
     pub fn push_reasoning(&mut self, text: &str) {
         if let Some(at) = self.pending_reasoning_anchor.take() {
             // The turn's thinking has arrived: take the anchor the turn opened
@@ -618,32 +558,17 @@ impl TuiState {
             // then and a stale index must never point past the end.
             self.reasoning_anchor = at.min(self.effective_transcript_len());
         }
-        let remaining =
-            MAX_REASONING_BUFFER_BYTES.saturating_sub(self.reasoning.len());
-        if text.len() <= remaining {
-            self.reasoning.push_str(text);
-        } else {
-            self.reasoning.push_str(
-                &siralos_core::language::truncate_utf8_bytes(text, remaining),
-            );
-            self.status =
-                "reasoning truncated at the TUI buffer bound".to_owned();
+        self.reasoning.push_str(text);
+        if self.reasoning.len() > REASONING_BYTES {
+            let excess = self.reasoning.len() - REASONING_BYTES;
+            let boundary = self
+                .reasoning
+                .char_indices()
+                .map(|(index, _)| index)
+                .find(|index| *index >= excess)
+                .unwrap_or(self.reasoning.len());
+            self.reasoning.drain(..boundary);
         }
-        let excess = self.reasoning.len().saturating_sub(REASONING_BYTES);
-        let droppable = excess.min(self.reasoning_shown);
-        if droppable == 0 {
-            return;
-        }
-        // The reveal offset is a byte index into THIS buffer, so the cut has to
-        // land on a character boundary or the next slice panics.
-        let boundary = self
-            .reasoning
-            .char_indices()
-            .map(|(index, _)| index)
-            .find(|index| *index >= droppable)
-            .unwrap_or(self.reasoning.len());
-        self.reasoning.drain(..boundary);
-        self.reasoning_shown = self.reasoning_shown.saturating_sub(boundary);
     }
     /// The thinking block as transcript rows (S3b).
     ///
@@ -653,15 +578,10 @@ impl TuiState {
     /// conversation off screen.
     #[must_use]
     pub fn reasoning_block_lines(&self) -> Vec<String> {
-        // Only what has been REVEALED renders (S3c): thinking grows left to
-        // right like the answer, whatever chunk the provider sent -- so the
-        // emptiness test is on the revealed slice, not the raw buffer.
-        let shown = self.reasoning_shown.min(self.reasoning.len());
-        let visible = &self.reasoning[..shown];
-        if visible.trim().is_empty() {
+        if self.reasoning.trim().is_empty() {
             return Vec::new();
         }
-        let lines: Vec<&str> = visible.lines().collect();
+        let lines: Vec<&str> = self.reasoning.lines().collect();
         if !self.reasoning_expanded {
             // Show a LIVE tail, not only a line count: a count changes when
             // a line COMPLETES, which made the block look like it arrived

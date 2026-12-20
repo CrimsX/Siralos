@@ -158,36 +158,20 @@ fn status_line_renders_no_status_text() {
     }
 }
 
-/// Release the whole backlog the way the paint path does -- one character
-/// per frame -- without a terminal to paint into.
-///
-/// The sink only BUFFERS now: a character is released by the frame that
-/// shows it, so a test that wants text in the transcript paints.
-fn paint_until_settled(state: &Rc<RefCell<TuiState>>) {
-    let mut guard = state.borrow_mut();
-    while guard.reveal_pending() {
-        guard.reveal_char();
-    }
-}
-
 #[test]
 fn tui_sink_appends_sanitized_lines_verbatim() {
     let state = Rc::new(RefCell::new(TuiState::new()));
     let mut sink = TuiSink::new(state.clone());
     // Simulate sanitized lines as the session would write them.
     sink.write_all(b"hello world\n").expect("write");
-    paint_until_settled(&state);
     sink.write_all(b"second line\n").expect("write");
-    paint_until_settled(&state);
     let transcript = state.borrow().transcript_lines.clone();
     assert_eq!(transcript, vec!["hello world", "second line"]);
     // The sink is a defense-in-depth output boundary even when a caller
     // bypasses the session relay.
     sink.write_all(b"raw \x1b[31mred\x1b[0m\n").expect("write");
-    paint_until_settled(&state);
     assert_eq!(state.borrow().transcript_lines[2], "raw red");
     sink.write_all(b"already sanitized ^@\n").expect("write");
-    paint_until_settled(&state);
     assert_eq!(state.borrow().transcript_lines[3], "already sanitized ^@");
 }
 
@@ -198,12 +182,6 @@ fn tui_sink_respects_transcript_bound() {
     for i in 0..(MAX_TRANSCRIPT_LINES + 50) {
         let line = format!("line {i}\n");
         sink.write_all(line.as_bytes()).expect("write");
-        // S3c: the reveal is one character per PAINT, so a test that wants
-        // the line in the transcript drains it the way the paint path does.
-        let mut guard = state.borrow_mut();
-        while guard.reveal_pending() {
-            guard.reveal_char();
-        }
     }
     let transcript = state.borrow().transcript_lines.clone();
     assert_eq!(transcript.len(), MAX_TRANSCRIPT_LINES);
@@ -236,11 +214,38 @@ fn sink_caps_a_single_caller_buffer_before_decoding() {
     assert_eq!(error.kind(), std::io::ErrorKind::WriteZero, "{error}");
     let state = state.borrow();
     assert!(state.status.contains("truncated"), "{}", state.status);
-    assert!(state.stream_buffer.len() <= MAX_STREAM_BYTES);
+    assert!(state.stream_tail.len() <= MAX_STREAM_BYTES);
     assert!(
-        !state.stream_buffer.is_empty(),
+        !state.stream_tail.is_empty(),
         "the accepted prefix is still shown"
     );
+}
+
+#[test]
+fn an_oversized_incomplete_line_gets_the_marker_and_recovers_at_newline() {
+    let state = Rc::new(RefCell::new(TuiState::new()));
+    let mut sink = TuiSink::new(Rc::clone(&state));
+    let chunk = vec![b'x'; MAX_STREAM_BYTES];
+    sink.write_all(&chunk).expect("a chunk at the bound is accepted whole");
+    assert_eq!(state.borrow().stream_tail.len(), MAX_STREAM_BYTES);
+    // One more byte overflows the incomplete line: it is cut on a character
+    // boundary and carries the truncation marker.
+    sink.write_all(b"x").expect("the overflow byte is accepted");
+    {
+        let state = state.borrow();
+        let tail = &state.stream_tail;
+        assert!(tail.len() <= MAX_STREAM_BYTES);
+        assert!(tail.ends_with("...[truncated]"));
+        assert_eq!(state.status, "response truncated at the TUI stream bound");
+    }
+    // The next newline commits the bounded line (through push_line's own
+    // line bound) and opens a fresh tail.
+    sink.write_all(b"\nnext").expect("newline");
+    let state = state.borrow();
+    assert_eq!(state.transcript_lines.len(), 1);
+    assert!(state.transcript_lines[0].ends_with("... (line truncated)"));
+    assert!(state.transcript_lines[0].len() <= MAX_TRANSCRIPT_LINE_BYTES);
+    assert_eq!(state.stream_tail, "next");
 }
 
 #[test]
@@ -528,7 +533,7 @@ mod t4_frame_snapshot_tests {
         state.status = "working".to_owned();
         state.busy_since = Some(std::time::Instant::now());
         state.reasoning = "old thinking".to_owned();
-        state.stream_buffer.push_str("old answer text");
+        state.stream_tail.push_str("old answer text");
         state.mouse_capture = true;
         state.begin_fresh_conversation();
         assert!(state.transcript.is_empty());
@@ -537,7 +542,7 @@ mod t4_frame_snapshot_tests {
         assert_eq!(state.status, "ready");
         assert!(state.busy_since.is_none());
         assert!(state.reasoning.is_empty());
-        assert!(state.stream_buffer.is_empty());
+        assert!(state.stream_tail.is_empty());
         assert_eq!(state.prompt_history, vec!["old prompt"]);
         assert!(state.mouse_capture, "terminal preference survives");
     }
@@ -1222,214 +1227,139 @@ fn single_scroll_clamped_and_single_step() {
 }
 
 #[test]
-fn the_reveal_releases_one_character_per_call() {
-    // The owner's rule: the text renders a character at a time, so one
-    // call releases exactly ONE character -- never a chunk, and never a
-    // burst to catch up.
-    let mut state = TuiState::new();
-    assert!(!state.reveal_pending(), "nothing owed, nothing to release");
-    state.stream_buffer = "hi\n".to_owned();
-    state.reveal_char();
-    assert_eq!(state.stream_tail, "h");
-    state.reveal_char();
-    assert_eq!(state.stream_tail, "hi");
-    assert!(
-        !state.transcript_lines.iter().any(|line| line == "hi"),
-        "the line is complete only when its newline is released"
-    );
-    state.reveal_char();
-    assert!(
-        state.transcript_lines.iter().any(|line| line == "hi"),
-        "the newline is the character that completes the row"
-    );
-    assert!(state.stream_tail.is_empty());
-    assert!(!state.reveal_pending(), "the answer is fully revealed");
-
-    // The thinking takes over, a character at a time, once the answer is
-    // out -- the order is the reveal's, the cadence is the painter's.
-    state.reasoning = "why".to_owned();
-    assert!(state.reveal_pending());
-    state.reveal_char();
-    assert_eq!(state.reasoning_shown, 1);
-    state.reveal_char();
-    state.reveal_char();
-    assert_eq!(state.reasoning_shown, 3);
-    assert!(!state.reveal_pending());
-}
-
-#[test]
-fn the_painters_are_unthrottled_while_text_is_owed() {
-    // One character per painted frame, and the owner's next ask is that the
-    // text track the SPEED the model produces it: so while anything is
-    // owed, a painter waits NOTHING (the frame cost is the limiter), and
-    // once nothing is owed the ordinary cadence is back and an idle UI
-    // stops spinning. This is the pure interval; the live loop layers the
-    // typing pause on top through the helpers tested below.
-    use std::time::Duration;
-    assert_eq!(paint_interval(true, REDRAW_INTERVAL), Duration::ZERO);
-    assert_eq!(paint_interval(true, TUI_IDLE_POLL), Duration::ZERO);
-    assert_eq!(paint_interval(false, REDRAW_INTERVAL), REDRAW_INTERVAL);
-    assert_eq!(paint_interval(false, TUI_IDLE_POLL), TUI_IDLE_POLL);
-}
-
-#[test]
-fn typing_pause_is_active_before_its_deadline_and_inactive_at_or_after() {
-    use std::time::{Duration, Instant};
-    let pressed = Instant::now();
-    assert!(!typing_pause_active(None, pressed), "no key: never paused");
-    assert!(typing_pause_active(Some(pressed), pressed));
-    assert_eq!(
-        typing_pause_deadline(pressed) - pressed,
-        TYPING_PAUSE,
-        "the pause is the documented grace period"
-    );
-    assert!(typing_pause_active(
-        Some(pressed),
-        typing_pause_deadline(pressed) - Duration::from_millis(1)
-    ));
-    assert!(
-        !typing_pause_active(Some(pressed), typing_pause_deadline(pressed)),
-        "the deadline itself ends the pause"
-    );
-    assert!(!typing_pause_active(
-        Some(pressed),
-        typing_pause_deadline(pressed) + Duration::from_millis(1)
-    ));
-}
-
-#[test]
-fn typing_pause_uses_the_ordinary_idle_poll_while_text_is_owed() {
-    use std::time::Duration;
-    assert_eq!(
-        paint_interval_typing(true, false, TUI_IDLE_POLL),
-        Duration::ZERO,
-        "without typing, owed text keeps the zero-timeout idle poll"
-    );
-    assert_eq!(
-        paint_interval_typing(true, true, TUI_IDLE_POLL),
-        TUI_IDLE_POLL,
-        "a handled key pauses the zero-timeout reveal poll"
-    );
-    assert_eq!(
-        paint_interval_typing(false, true, TUI_IDLE_POLL),
-        TUI_IDLE_POLL
-    );
-    assert_eq!(
-        paint_interval_typing(true, false, REDRAW_INTERVAL),
-        Duration::ZERO
-    );
-    assert_eq!(
-        paint_interval_typing(true, true, REDRAW_INTERVAL),
-        REDRAW_INTERVAL
-    );
-    assert_eq!(
-        paint_interval_typing(false, false, REDRAW_INTERVAL),
-        REDRAW_INTERVAL
-    );
-}
-
-#[test]
-fn automatic_redraws_are_suppressed_while_typing_and_resume_after_the_pause() {
-    use std::time::{Duration, Instant};
-    let draw_at = Instant::now();
-    // No key handled: unchanged -- zero while text is owed, the ordinary
-    // interval when nothing is owed.
-    assert!(automatic_redraw_due(None, None, draw_at, true));
-    assert!(automatic_redraw_due(Some(draw_at), None, draw_at, true));
-    assert!(!automatic_redraw_due(
-        Some(draw_at),
-        None,
-        draw_at + Duration::from_millis(1),
-        false
-    ));
-
-    // A handled key suppresses the automatic reveal for the whole pause.
-    assert!(!automatic_redraw_due(None, Some(draw_at), draw_at, true));
-    assert!(!automatic_redraw_due(
-        Some(draw_at),
-        Some(draw_at),
-        typing_pause_deadline(draw_at) - Duration::from_millis(1),
-        true
-    ));
-
-    // At the deadline the existing cadence is back: zero while owed ...
-    let resumed = typing_pause_deadline(draw_at);
-    assert!(automatic_redraw_due(Some(draw_at), Some(draw_at), resumed, true));
-    // ... and the ordinary interval when nothing is owed.
-    assert!(!automatic_redraw_due(
-        Some(resumed),
-        Some(draw_at),
-        resumed + Duration::from_millis(1),
-        false
-    ));
-    assert!(automatic_redraw_due(
-        Some(resumed),
-        Some(draw_at),
-        resumed + REDRAW_INTERVAL,
-        false
-    ));
-}
-
-#[test]
-fn a_typing_pause_keeps_the_whole_backlog_and_the_one_character_step() {
-    use std::time::{Duration, Instant};
-    let mut state = TuiState::new();
-    let thinking = "thinking first";
-    let answer = "the answer stays whole\n";
-    state.push_reasoning(thinking);
-    state.stream_buffer.push_str(answer);
-    let owed = thinking.chars().count() + answer.chars().count();
-
-    let key = Instant::now();
-    // The echo frame a handled key always gets: exactly ONE character.
-    state.reveal_char();
-    assert_eq!(state.reasoning_shown, 1);
-
-    // While the pause is active no automatic frame is due and the buffers
-    // are untouched: the backlog is exactly one character shorter.
-    let mut now = key;
-    while now < typing_pause_deadline(key) {
-        assert!(!automatic_redraw_due(
-            Some(key),
-            Some(key),
-            now,
-            state.reveal_pending()
-        ));
-        now += Duration::from_millis(10);
+fn streamed_answer_text_applies_immediately_in_chunks() {
+    // The owner-approved replacement for the one-character reveal: whatever
+    // the provider sends lands in the transcript now. A complete line is
+    // committed in the same call; the unfinished line is visible in
+    // stream_tail; a newline still commits an empty line.
+    let state = Rc::new(RefCell::new(TuiState::new()));
+    let mut sink = TuiSink::new(Rc::clone(&state));
+    sink.write_all(b"hel").expect("write");
+    assert_eq!(state.borrow().stream_tail, "hel");
+    assert!(state.borrow().transcript.is_empty());
+    sink.write_all(b"lo\nwor").expect("write");
+    {
+        let state = state.borrow();
+        assert_eq!(state.transcript_lines, vec!["hello"]);
+        assert_eq!(state.stream_tail, "wor");
     }
-    assert_eq!(state.reasoning, thinking, "thinking is never dropped");
-    assert_eq!(state.reasoning_shown, 1);
-    assert_eq!(state.stream_buffer, answer, "answer is never dropped");
-    assert!(state.stream_tail.is_empty());
+    sink.write_all(b"ld\n\n").expect("write");
+    {
+        let state = state.borrow();
+        assert_eq!(state.transcript_lines, vec!["hello", "world", ""]);
+        assert!(state.stream_tail.is_empty());
+    }
+}
 
-    // After the pause the automatic reveal resumes one character per
-    // painted frame until the whole backlog is out.
-    let mut frames = 1usize;
-    now = typing_pause_deadline(key);
-    while state.reveal_pending() {
-        assert!(automatic_redraw_due(
-            Some(key),
-            Some(key),
-            now,
-            state.reveal_pending()
-        ));
-        state.reveal_char();
+#[test]
+fn the_redraw_throttle_is_leading_then_trailing_once_per_window() {
+    use std::time::{Duration, Instant};
+    let t0 = Instant::now();
+    let ms = |n: u64| t0 + Duration::from_millis(n);
+    let mut throttle = RedrawThrottle::new();
+    assert!(throttle.request(t0), "a quiet throttle draws at once (leading)");
+    assert!(!throttle.pending());
+    assert!(!throttle.request(ms(1)));
+    assert!(throttle.pending(), "the coalesced state is remembered");
+    for offset in 2..16 {
+        assert!(
+            !throttle.request(ms(offset)),
+            "inside the window a request must not paint: {offset} ms"
+        );
+    }
+    assert!(
+        throttle.request(ms(16)),
+        "the first request at the window boundary is the trailing draw"
+    );
+    assert!(!throttle.pending());
+    assert!(!throttle.request(ms(31)));
+    assert!(throttle.request(ms(32)));
+    // A long quiet period is not made to wait: the next request is leading.
+    assert!(throttle.request(ms(10_000)));
+    assert!(!throttle.request(ms(10_001)));
+    // A frame painted outside the request path (a handled-key echo) resets
+    // the clock just the same: the next automatic frame waits its window.
+    throttle.mark_drawn(ms(10_010));
+    assert!(!throttle.pending());
+    assert!(!throttle.request(ms(10_011)));
+    assert!(throttle.request(ms(10_026)));
+}
+
+#[test]
+fn a_burst_of_text_coalesces_to_at_most_one_automatic_frame_per_window() {
+    use std::time::{Duration, Instant};
+    let start = Instant::now();
+    let mut state = TuiState::new();
+    let mut throttle = RedrawThrottle::new();
+    let mut frames = 0usize;
+    let mut painted = 0usize;
+    // One thousand one-millisecond ticks over a simulated second: every byte
+    // is applied at once, but only one frame per REDRAW_INTERVAL window may
+    // be granted.
+    for i in 0..=1000u64 {
+        state.push_stream_text("x");
+        if throttle.request(start + Duration::from_millis(i)) {
+            frames += 1;
+            painted = state.stream_tail.len();
+        }
+    }
+    assert_eq!(
+        state.stream_tail.len(),
+        1001,
+        "every accepted byte is applied"
+    );
+    assert!(painted < 1001, "the latest state awaits the trailing window");
+    assert!(throttle.pending());
+    assert!(throttle.request(start + Duration::from_millis(1008)));
+    frames += 1;
+    painted = state.stream_tail.len();
+    assert_eq!(painted, 1001, "the trailing frame paints the latest state");
+    assert!(
+        (60..=64).contains(&frames),
+        "at most ~60 automatic paints per second, got {frames}"
+    );
+}
+
+#[test]
+fn a_large_text_burst_does_not_queue_a_frame_per_character() {
+    use std::time::Instant;
+    let start = Instant::now();
+    let mut state = TuiState::new();
+    let mut throttle = RedrawThrottle::new();
+    let mut frames = 0usize;
+    // Ten thousand deltas all arriving at the same instant: one leading
+    // frame, then one trailing frame when the window closes. The answer
+    // text itself is complete in the state immediately.
+    for _ in 0..10_000 {
+        state.push_stream_text("abcdefghij");
+        if throttle.request(start) {
+            frames += 1;
+        }
+    }
+    assert_eq!(
+        frames, 1,
+        "a large burst queues one leading frame, not per char"
+    );
+    if throttle.request(start + REDRAW_INTERVAL) {
         frames += 1;
-        now += Duration::from_millis(1);
     }
-    assert_eq!(
-        frames, owed,
-        "the echo frame plus one frame per remaining character"
-    );
-    assert!(
-        state
-            .transcript
-            .iter()
-            .any(|entry| entry.text == "the answer stays whole"),
-        "the whole answer reached the transcript"
-    );
-    assert_eq!(state.reasoning_shown, thinking.len());
-    assert!(!state.reveal_pending());
+    assert_eq!(frames, 2, "one trailing frame paints the final state");
+    assert_eq!(state.stream_tail.len(), 100_000);
+}
+
+#[test]
+fn the_throttle_is_also_reset_by_a_direct_handled_key_echo_frame() {
+    // `draw_now` calls mark_drawn; a handled key's echo must not be followed
+    // by an automatic frame from the old clock. This is the pure contract the
+    // loop relies on (the loop's key path is source-checked in
+    // interactive/tests.rs).
+    use std::time::{Duration, Instant};
+    let t0 = Instant::now();
+    let mut throttle = RedrawThrottle::new();
+    assert!(throttle.request(t0));
+    throttle.mark_drawn(t0 + Duration::from_millis(8));
+    assert!(!throttle.request(t0 + Duration::from_millis(20)));
+    assert!(throttle.request(t0 + Duration::from_millis(24)));
 }
 
 #[test]
@@ -1500,12 +1430,7 @@ fn thinking_block_is_absent_collapsed_and_expands_in_place() {
         "a route that never reasons renders nothing"
     );
     state.reasoning = "one\ntwo\nthree".to_owned();
-    // S3c: nothing renders until it is revealed, then it grows.
-    assert!(
-        state.reasoning_block_lines().is_empty(),
-        "unrevealed thinking is not shown yet"
-    );
-    state.reasoning_shown = state.reasoning.len();
+    // Reasoning is applied immediately: the current buffer renders now.
     let collapsed = state.reasoning_block_lines();
     assert_eq!(collapsed.len(), 1, "collapsed thinking is ONE row");
     assert!(collapsed[0].contains("3 lines"));
@@ -1513,13 +1438,11 @@ fn thinking_block_is_absent_collapsed_and_expands_in_place() {
     // The collapsed row previews the NEWEST text, so thinking streams
     // visibly instead of updating once per completed line.
     state.reasoning = "one\ntwo\nstreaming now".to_owned();
-    state.reasoning_shown = state.reasoning.len();
     assert!(
         state.reasoning_block_lines()[0].contains("streaming now"),
         "the collapsed row shows the newest thinking text"
     );
     state.reasoning = "one\ntwo\nthree".to_owned();
-    state.reasoning_shown = state.reasoning.len();
     let right = crossterm::event::KeyEvent::new(
         crossterm::event::KeyCode::Right,
         crossterm::event::KeyModifiers::NONE,
@@ -1563,10 +1486,7 @@ fn thinking_renders_above_the_models_output() {
     state.push_line("> what is 2+2".to_owned());
     state.begin_turn(std::time::Instant::now());
     state.push_reasoning("weighing the options");
-    state.stream_buffer.push_str("the answer is four\nand it is exact\n");
-    while state.reveal_pending() {
-        state.reveal_char();
-    }
+    state.push_stream_text("the answer is four\nand it is exact\n");
     let rows = frame_rows(&state, 60, 12);
     let prompt = rows
         .iter()
@@ -1599,20 +1519,14 @@ fn the_block_stays_with_the_turn_that_produced_it() {
     let run = |state: &mut TuiState, prompt: &str, answer: &str| {
         state.push_line(prompt.to_owned());
         state.begin_turn(std::time::Instant::now());
-        state.stream_buffer.push_str(answer);
-        while state.reveal_pending() {
-            state.reveal_char();
-        }
+        state.push_stream_text(answer);
         state.end_turn();
     };
     let mut state = TuiState::new();
     state.push_line("> first".to_owned());
     state.begin_turn(std::time::Instant::now());
     state.push_reasoning("turn one thinking");
-    state.stream_buffer.push_str("turn one answer\n");
-    while state.reveal_pending() {
-        state.reveal_char();
-    }
+    state.push_stream_text("turn one answer\n");
     state.end_turn();
     let rows = frame_rows(&state, 80, 16);
     let block = rows
@@ -1648,10 +1562,7 @@ fn the_block_stays_with_the_turn_that_produced_it() {
     state.push_line("> third".to_owned());
     state.begin_turn(std::time::Instant::now());
     state.push_reasoning("turn three thinking");
-    state.stream_buffer.push_str("turn three answer\n");
-    while state.reveal_pending() {
-        state.reveal_char();
-    }
+    state.push_stream_text("turn three answer\n");
     state.end_turn();
     let rows = frame_rows(&state, 80, 16);
     let block = rows
@@ -1671,68 +1582,63 @@ fn the_block_stays_with_the_turn_that_produced_it() {
 }
 
 #[test]
-fn thinking_is_released_before_the_answer_it_sits_above() {
-    // S3d: the block renders above the answer, so the reveal releases it
-    // FIRST -- the reader meets the model's output in the order the model
-    // produced it. Both buffers are owed here, so the priority is the only
-    // thing that can decide which character comes out.
+fn thinking_and_answer_are_visible_immediately_without_a_reveal_queue() {
     let mut state = TuiState::new();
     state.push_reasoning("why");
-    state.stream_buffer.push_str("hi");
-    state.reveal_char();
-    assert_eq!(state.reasoning_shown, 1, "the thinking goes first");
-    assert!(state.stream_tail.is_empty(), "the answer has not started");
-    state.reveal_char();
-    state.reveal_char();
-    assert_eq!(state.reasoning_shown, 3, "one character per call");
-    state.reveal_char();
-    assert_eq!(state.stream_tail, "h", "then the answer it explains");
+    state.push_stream_text("hi");
+    assert_eq!(state.reasoning, "why");
+    assert!(
+        state.reasoning_block_lines()[0].contains("why"),
+        "the current reasoning renders directly"
+    );
+    assert_eq!(state.stream_tail, "hi");
 }
 
 #[test]
-fn sink_requests_a_coalesced_redraw_after_it_changes_the_transcript() {
-    // S2 chunk 4: without this hook a streamed answer arrives in one
-    // frame at the end of the turn -- the deltas landed in the
-    // transcript, but nothing painted them.
+fn the_sink_hook_requests_frames_through_the_shared_throttle() {
+    // Without this hook a streamed answer would land in the state but no
+    // frame would be requested. Every write asks; the shared throttle, not
+    // the sink, decides when that becomes a paint.
     use std::cell::Cell;
     use std::io::Write as _;
+    use std::time::Instant;
     let state = Rc::new(RefCell::new(TuiState::new()));
     let mut sink = TuiSink::new(Rc::clone(&state));
+    let now = Rc::new(Cell::new(Instant::now()));
+    let throttle = Rc::new(RefCell::new(RedrawThrottle::new()));
     let frames = Rc::new(Cell::new(0usize));
     {
+        let now = Rc::clone(&now);
+        let throttle = Rc::clone(&throttle);
         let frames = Rc::clone(&frames);
-        sink.set_redraw(Rc::new(move || frames.set(frames.get() + 1)));
+        sink.set_redraw(Rc::new(move || {
+            if throttle.borrow_mut().request(now.get()) {
+                frames.set(frames.get() + 1);
+            }
+        }));
     }
     sink.write_all(b"streamed line\n").expect("write");
-    assert_eq!(frames.get(), 1, "a new line asks for a frame");
-    paint_until_settled(&state);
-    assert!(
-        state
-            .borrow()
-            .transcript
-            .iter()
-            .any(|entry| entry.text == "streamed line"),
-        "the line lands in the transcript once the frame releases it"
-    );
-    // While text is OWED the request is deliberately NOT coalesced: one
-    // painted frame releases one character, so the stream needs a frame per
-    // character to be shown at the speed the model produces it.
+    assert_eq!(frames.get(), 1, "the first request paints immediately");
+    assert_eq!(state.borrow().transcript_lines, vec!["streamed line"]);
+    // Inside the throttle window the hook runs again but no frame is
+    // painted: the latest state is already applied and the trailing window
+    // will catch up.
     sink.write_all(b"second line\n").expect("write");
+    assert_eq!(frames.get(), 1, "a delta inside the window coalesces");
+    assert_eq!(state.borrow().transcript_lines.len(), 2);
+    now.set(now.get() + REDRAW_INTERVAL);
+    sink.write_all(b"third line\n").expect("write");
     assert_eq!(
         frames.get(),
         2,
-        "a delta that is still owed asks for its own frame"
+        "the trailing request paints the latest state"
     );
-    // Once nothing is owed, the ordinary redraw interval coalesces again.
-    paint_until_settled(&state);
-    sink.write_all(b"third line\n").expect("write");
-    paint_until_settled(&state);
-    let coalesced = frames.get();
-    sink.write_all(b"fourth line\n").expect("write");
-    assert_eq!(
-        frames.get(),
-        coalesced + 1,
-        "one more frame for the next owed character"
+    assert!(
+        state
+            .borrow()
+            .transcript_lines
+            .iter()
+            .any(|line| line == "third line")
     );
 }
 
@@ -4805,119 +4711,57 @@ fn a_long_session_does_not_make_a_frame_expensive() {
 }
 
 #[test]
-fn an_idle_frame_is_byte_identical_and_releases_nothing() {
-    // C4 evidence pack, third number: the idle path must not disturb the
-    // frame. The loop now sweeps the worker channel on EVERY frame and the
-    // painters are open while text is owed, so the property that keeps the
-    // pinned tui-render subject valid is: with nothing owed, a frame is the
-    // same bytes and a release does nothing.
+fn an_idle_frame_is_byte_identical_with_no_reveal_state() {
+    // The pinned tui-render subject is unchanged: with no streamed text the
+    // frame is byte-identical, and there is no reveal state left to mutate.
     let mut state = TuiState::new();
     state.push_line("> hello".to_owned());
     state.status = "example-vendor / example-model".to_owned();
-    assert!(!state.reveal_pending(), "nothing is owed");
     let first = render_to_buffer(&state, 100, 30);
-    // An idle release is a no-op, however often the loop sweeps.
-    for _ in 0..64 {
-        state.reveal_char();
-    }
-    assert!(!state.reveal_pending(), "still nothing owed");
     assert!(state.stream_tail.is_empty());
     let second = render_to_buffer(&state, 100, 30);
     assert_eq!(first, second, "an idle frame is byte-identical");
 }
 
 #[test]
-fn a_backlog_drains_at_the_frame_rate() {
-    // "Are you able to match the speed the model produces it?": with no
-    // artificial cadence the only limiter is the frame cost, so a backlog
-    // drains one character per painted frame, as fast as frames can be
-    // painted. The measured rate is printed -- this build is unoptimized
-    // (the dev flow runs \`cargo run\`), and a release build is several
-    // times cheaper -- and the floor is generous enough for a slow machine.
-    use std::time::Instant;
+fn a_large_answer_is_applied_immediately_without_a_reveal_queue() {
     let mut state = TuiState::new();
-    state.reasoning = "thinking. ".repeat(25); // 250 characters owed
-    let owed = state.reasoning.len();
-    let backend = ratatui::backend::TestBackend::new(100, 30);
-    let mut terminal = ratatui::Terminal::new(backend).expect("terminal");
-    let start = Instant::now();
-    let mut frames = 0usize;
-    while state.reveal_pending() {
-        state.reveal_char();
-        terminal
-            .draw(|frame| draw_with_pane(&state, None, frame))
-            .expect("frame");
-        frames += 1;
-    }
-    let elapsed = start.elapsed();
-    let rate = owed as f64 / elapsed.as_secs_f64();
-    // The same reveal through the WIDGET path only (no terminal, no diff):
-    // it separates our own layout cost from the backend's, which is what
-    // decides whether a higher ceiling is ours to raise or the build's.
-    let widgets = {
-        let start = Instant::now();
-        let samples = 20u32;
-        for _ in 0..samples {
-            let _ = render_to_buffer(&state, 100, 30);
-        }
-        start.elapsed() / samples
-    };
-    println!(
-        "{frames} frames for {owed} characters: {rate:.0} characters/s ({:?} per frame); widgets alone {widgets:?} -> {:.0} characters/s",
-        elapsed / frames as u32,
-        1.0 / widgets.as_secs_f64()
-    );
-    assert_eq!(frames, owed, "one character per frame, always");
-    assert!(
-        rate > 100.0,
-        "the frame cost is the only limiter; measured {rate:.0} characters/s"
-    );
+    let reasoning = "thinking. ".repeat(25);
+    state.push_reasoning(&reasoning);
+    assert_eq!(state.reasoning, reasoning, "thinking is visible at once");
+    assert!(state.reasoning_block_lines()[0].contains("thinking."));
+    let answer = format!("{}\n", "word ".repeat(400));
+    state.push_stream_text(&answer);
+    let expected = answer.trim_end_matches('\n');
+    assert_eq!(state.transcript_lines, vec![expected.to_owned()]);
+    assert!(state.stream_tail.is_empty(), "the newline committed the line");
 }
 
 #[test]
-fn a_fast_trace_is_never_dropped_before_it_is_shown() {
-    // push_reasoning bounds what is RETAINED, never what the reader is
-    // still owed: with a per-character reveal a fast trace can be thousands
-    // of characters ahead, and trimming that away would skip text nobody
-    // saw and jump the visible row forward.
+fn reasoning_is_trimmed_to_the_newest_reasoning_bytes_immediately() {
     let mut state = TuiState::new();
     state.push_reasoning(&"z".repeat(REASONING_BYTES * 2));
-    assert_eq!(
-        state.reasoning.len(),
-        REASONING_BYTES * 2,
-        "nothing revealed yet means nothing may be dropped"
-    );
-    assert_eq!(state.reasoning_shown, 0);
-
-    // Once text HAS been shown, the bound applies to it: the buffer settles
-    // back to REASONING_BYTES and the reveal offset is rebased onto a
-    // character boundary.
-    state.reasoning_shown = state.reasoning.len();
+    assert_eq!(state.reasoning.len(), REASONING_BYTES, "trimmed immediately");
+    assert!(state.reasoning.bytes().all(|byte| byte == b'z'));
     state.push_reasoning("more");
-    assert!(
-        state.reasoning.len() <= REASONING_BYTES,
-        "revealed text is trimmed to the bound, got {}",
-        state.reasoning.len()
-    );
-    // The rebase must leave a usable offset: revealing from it cannot panic.
-    state.reveal_char();
-    assert!(state.reasoning_shown <= state.reasoning.len());
+    assert!(state.reasoning.len() <= REASONING_BYTES);
+    assert!(state.reasoning.ends_with("more"), "the newest text remains");
+    assert!(state.reasoning_block_lines()[0].contains("more"));
 }
 
 #[test]
-fn a_multibyte_trace_is_revealed_and_trimmed_on_character_boundaries() {
-    // The reveal offset is a BYTE index, so dropping a prefix has to land on
-    // a character boundary or the next slice panics.
+fn a_multibyte_trace_is_trimmed_on_character_boundaries() {
     let mut state = TuiState::new();
     state.push_reasoning(&"é".repeat(REASONING_BYTES));
-    for _ in 0..64 {
-        state.reveal_char();
-    }
-    assert_eq!(state.reasoning_shown, 128, "two bytes per character");
-    state.reasoning_shown = state.reasoning.len();
-    state.push_reasoning("�");
-    assert!(state.reasoning.is_char_boundary(state.reasoning_shown));
-    state.reveal_char();
+    assert_eq!(state.reasoning.len(), REASONING_BYTES);
+    assert!(state.reasoning.chars().all(|ch| ch == 'é'));
+    // One more ASCII byte makes the excess land inside a two-byte character:
+    // the cut advances to the next boundary, never panics and never splits.
+    state.push_reasoning("x");
+    assert!(state.reasoning.len() <= REASONING_BYTES);
+    assert!(state.reasoning.ends_with('x'));
+    assert!(std::str::from_utf8(state.reasoning.as_bytes()).is_ok());
+    assert!(state.reasoning.chars().all(|ch| ch == 'é' || ch == 'x'));
 }
 
 // UI panels view (ADR 0039): host rendering over fixture snapshots.

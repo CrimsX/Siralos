@@ -454,6 +454,22 @@ is implemented and gated today, and the number does not change any of it.
 
 ### Changed
 
+- **The TUI applies streamed text immediately with coalesced repaints**
+  (owner-approved, 2026-12-19). The one-character-per-painted-frame reveal
+  rule is replaced by a Claude Code-style coalesced renderer. Decoded,
+  sanitized answer text is applied to the transcript as it arrives: complete
+  lines commit on every newline and the incomplete line stays in
+  `stream_tail`, still bounded by `MAX_STREAM_BYTES` with its truncation
+  marker and status. Reasoning is applied immediately and trimmed to the
+  newest `REASONING_BYTES` on a character boundary. One shared 16 ms
+  leading-plus-trailing `RedrawThrottle` coalesces the sink, reasoning and
+  loop-tick repaints to about 60 automatic frames a second: the first frame
+  after a quiet period paints at once, bursts collapse to the latest state,
+  and the last state is painted when the window closes. A handled key still
+  paints its echo immediately. The reveal buffers/cursor, the typing pause,
+  and the owed-text zero-timeout spin are removed; the idle loop always waits
+  its normal 50 ms poll.
+
 - **`siralos self install` requires `--entry <path>`** (owner-approved,
   2026-12-18). Omitting the flag is now a path-free usage error at argument
   parsing (exit 2) instead of defaulting the entry to the running executable,

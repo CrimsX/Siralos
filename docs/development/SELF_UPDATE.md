@@ -55,10 +55,10 @@ command (desktop rebuild is deferred pending a redesign). It is available in
 ordinary unscoped sessions only: a scoped `/permissions` session refuses it,
 because scoped sessions never persist a thread (ADR 0047).
 
-The command runs only while the session is idle: no active model turn, no
-unrevealed streaming text, and no trusted input modal waiting for the user.
-Otherwise it prints the path-free line `self-rebuild is unavailable while a
-turn is active` and the session stays open.
+The command runs only while the session is idle: no active model turn and no
+trusted input modal waiting for the user. Otherwise it prints the path-free
+line `self-rebuild is unavailable while a turn is active` and the session stays
+open.
 
 While the blocking attempt runs the loop shows `self-rebuild: building the
 new Siralos...`, then `self-rebuild: activating the new Siralos...` after the

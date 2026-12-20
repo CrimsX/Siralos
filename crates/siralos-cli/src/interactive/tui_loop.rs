@@ -1009,7 +1009,7 @@ fn run_interactive_tui_inner(
     mut scope: Option<SessionScope>,
     approval_audit_root: Option<std::path::PathBuf>,
 ) -> Result<TuiRunOutcome, InteractiveError> {
-    use std::cell::{Cell, RefCell};
+    use std::cell::RefCell;
     use std::rc::Rc;
     use std::time::Instant;
 
@@ -1094,11 +1094,13 @@ fn run_interactive_tui_inner(
         }
         let mut sink = TuiSink::new(tui_state.clone());
 
-        // One shared typing timestamp: every handled key press (the
-        // active-turn progress closure and the main idle loop) records it, and
-        // every automatic reveal path consults it so typing echo is not queued
-        // behind automatic reveal frames (TYPING_PAUSE).
-        let typing_since: Rc<Cell<Option<Instant>>> = Rc::new(Cell::new(None));
+        // ONE shared coalescing clock for every automatic frame: the sink
+        // hook, the reasoning hook and the loop ticks all ask this throttle.
+        // The first request after a quiet period draws at once (leading);
+        // bursts inside REDRAW_INTERVAL collapse, and the next request at or
+        // after the window draws the latest state (trailing).
+        let redraw_throttle =
+            Rc::new(RefCell::new(crate::tui::RedrawThrottle::new()));
 
         // One place that paints a frame, callable from the loop and from the
         // sink. It never blocks: a frame already in progress is skipped. The
@@ -1111,12 +1113,12 @@ fn run_interactive_tui_inner(
             let tui_state = Rc::clone(&tui_state);
             let pane_cache = Rc::clone(&pane_cache);
             let draw_error = Rc::clone(&draw_error);
+            let redraw_throttle = Rc::clone(&redraw_throttle);
             move || {
-                // S3c: every paint releases exactly ONE character of the text the
-                // reader is owed (owner ruling: the text renders a character at a
-                // time), so the reveal and the frame are the same event -- the
-                // cadence at which frames are painted IS the character rate.
-                tui_state.borrow_mut().reveal_char();
+                // A direct frame (the initial paint, a handled key's echo, an
+                // explicit command redraw) resets the automatic clock so the
+                // next automatic frame still waits out REDRAW_INTERVAL.
+                redraw_throttle.borrow_mut().mark_drawn(Instant::now());
                 if let Ok(mut terminal) = terminal.try_borrow_mut() {
                     // A frame already in progress is skipped, but a REAL failure
                     // (a dead terminal) is kept and reported once, instead of
@@ -1143,29 +1145,16 @@ fn run_interactive_tui_inner(
                 }
             }
         };
-        // Each painted frame releases ONE character (the reveal and the frame
-        // are the same event), so while the reader is owed text this throttle is
-        // OPEN -- except for the short typing pause: a handled key suppresses
-        // the automatic reveal frames so typing echo is not queued behind them.
-        // After the pause the text tracks the model at whatever rate frames can
-        // be painted, which is what "match the speed the model produces it"
-        // means. Once nothing is owed the ordinary redraw interval applies
-        // again. A key press still draws its echo frame immediately.
+        // The ONE automatic repaint path: streamed text is already in the
+        // transcript, so this only coalesces how often the frame is painted.
+        // A handled key does not come through here: it echoes at once via
+        // `draw_now` after the input queue has been drained.
         let draw_throttled = {
             let draw_now = draw_now.clone();
-            let tui_state = Rc::clone(&tui_state);
-            let typing_since = Rc::clone(&typing_since);
-            let last = Rc::new(Cell::new(None::<Instant>));
+            let redraw_throttle = Rc::clone(&redraw_throttle);
             move || {
-                let now = Instant::now();
-                let owed = tui_state.borrow().reveal_pending();
-                if crate::tui::automatic_redraw_due(
-                    last.get(),
-                    typing_since.get(),
-                    now,
-                    owed,
-                ) {
-                    last.set(Some(now));
+                let due = redraw_throttle.borrow_mut().request(Instant::now());
+                if due {
                     draw_now();
                 }
             }
@@ -1208,7 +1197,6 @@ fn run_interactive_tui_inner(
             let interrupt = Rc::clone(&interrupt);
             let draw_now = draw_now.clone();
             let draw_throttled = draw_throttled.clone();
-            let typing_since = Rc::clone(&typing_since);
             let progress_error = Rc::clone(&progress_error);
             move || -> bool {
                 use crossterm::event::Event;
@@ -1233,7 +1221,6 @@ fn run_interactive_tui_inner(
                                 continue;
                             }
                             handled_key = true;
-                            typing_since.set(Some(Instant::now()));
                             if crate::tui::apply_turn_key(
                                 &mut tui_state.borrow_mut(),
                                 key,
@@ -1252,6 +1239,7 @@ fn run_interactive_tui_inner(
                     }
                 }
                 if handled_key {
+                    // One echo frame after the whole pending input drain.
                     draw_now();
                 } else {
                     draw_throttled();
@@ -1272,22 +1260,11 @@ fn run_interactive_tui_inner(
         let mut pending_submits: VecDeque<String> = VecDeque::new();
         loop {
             let mut should_exit_outer = false;
-            // Outer bounded idle poll — single wait for idle redraw; inner drain is
-            // ZERO. The wait is the idle interval, EXCEPT while the reader is still
-            // owed text: a frame releases one character, so painting on a timer
-            // would both drain a leftover backlog slowly and cap the text below the
-            // rate the model produces it. While a handled key is still inside the
-            // typing pause the ordinary idle poll applies instead, so automatic
-            // reveal frames do not compete with the echo frame the key asks for.
-            let idle_poll = crate::tui::paint_interval_typing(
-                tui_state.borrow().reveal_pending(),
-                crate::tui::typing_pause_active(
-                    typing_since.get(),
-                    Instant::now(),
-                ),
-                crate::tui::TUI_IDLE_POLL,
-            );
-            let has_event = crossterm::event::poll(idle_poll)
+            let mut handled_key = false;
+            // Outer bounded idle poll — always the same 50 ms wait. Streamed
+            // text is already applied; the shared throttle, not a shorter
+            // poll, coalesces the automatic frame and never busy-loops.
+            let has_event = crossterm::event::poll(crate::tui::TUI_IDLE_POLL)
                 .map_err(InteractiveError::Io)?;
             if has_event {
                 // Drain all already-queued events with ZERO timeout (never waits).
@@ -1299,7 +1276,7 @@ fn run_interactive_tui_inner(
                             if key.kind
                                 == crossterm::event::KeyEventKind::Press
                             {
-                                typing_since.set(Some(Instant::now()));
+                                handled_key = true;
                             }
                             if key.kind
                                 != crossterm::event::KeyEventKind::Press
@@ -1499,10 +1476,16 @@ fn run_interactive_tui_inner(
                                 .height
                                 .saturating_sub(3);
                             if handle_tui_mouse(&tui_state, mouse, viewport) {
-                                // Changed: the loop-bottom draw is the redraw.
+                                // A wheel scroll is handled input too: echo it
+                                // at once like a handled key (loop-bottom
+                                // draw).
+                                handled_key = true;
                             }
                         }
-                        crossterm::event::Event::Resize(_, _) => {}
+                        crossterm::event::Event::Resize(_, _) => {
+                            // A resize repaints at once like handled input.
+                            handled_key = true;
+                        }
                         crossterm::event::Event::Paste(text)
                             if tui_state
                                 .borrow()
@@ -1739,14 +1722,6 @@ fn run_interactive_tui_inner(
             // arrives -- the "press Enter" and "looks frozen" reports.
             if !pending_submits.is_empty() {
                 draw_now();
-            }
-            if !pending_submits.is_empty()
-                && tui_state.borrow().reveal_pending()
-            {
-                // Do not start the next turn while the previous turn still owns
-                // unrevealed stream/reasoning bytes. This keeps the per-turn
-                // buffer boundary and thinking anchor truthful.
-                continue;
             }
             let next_input =
                 take_queued_prompt(&tui_state, &mut pending_submits);
@@ -2014,10 +1989,15 @@ fn run_interactive_tui_inner(
                     "terminal draw failed: {message}"
                 ))));
             }
-            // One draw at loop bottom — every drained batch or idle tick (P1:
-            // immediate after drain). The pane is whatever the worker last pushed
-            // (decision 167 D1), so there is nothing to rebuild here.
-            draw_now();
+            // Loop-bottom paint: a handled key echoes at once (one frame after
+            // the whole drain); every other automatic repaint goes through the
+            // one coalescing throttle. The pane is whatever the worker last
+            // pushed (decision 167 D1), so there is nothing to rebuild here.
+            if handled_key {
+                draw_now();
+            } else {
+                draw_throttled();
+            }
         }
 
         // C2 step 4: stop the worker and WAIT after EVERY fallible UI operation

@@ -176,10 +176,9 @@ npm run siralos            # debug build
 npm run siralos:release    # release build
 ```
 
-The terminal frontend reveals text one character per painted frame, so the build
-sets its ceiling: an unoptimized debug build sustains roughly 650 characters a
-second and a release build roughly 2800 (measured; decision 173). Use the release
-path when a fast model should be tracked exactly.
+The terminal frontend applies streamed text as it arrives, in chunks, and
+coalesces repaints through one 16 ms leading-and-trailing throttle (at most
+about 60 automatic frames a second); a handled key still echoes at once.
 
 `F2` toggles the declarative UI panels: a tab bar plus 2x2 split of
 host-rendered data views over the same terminal (`[` and `]` switch tabs,

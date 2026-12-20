@@ -1072,11 +1072,7 @@ fn tui_new_command_clears_the_transcript_and_restored_lines_are_sanitized() {
         scripted.commands.try_recv().ok(),
         Some(crate::session_worker::WorkerCommand::NewConversation)
     );
-    let mut guard = state.borrow_mut();
-    while guard.reveal_pending() {
-        guard.reveal_char();
-    }
-    let transcript = guard.transcript_lines.join("\n");
+    let transcript = state.borrow().transcript_lines.join("\n");
     assert!(!transcript.contains("old transcript"));
     assert!(!transcript.contains("You: restored"));
     assert!(

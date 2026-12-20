@@ -11,16 +11,6 @@ pub const TUI_DRAIN_POLL: Duration = Duration::ZERO;
 /// Bounded idle poll for status/pane redraw when idle (P1 — raised 15ms → 50ms).
 pub const TUI_IDLE_POLL: Duration = Duration::from_millis(50);
 
-/// How long automatic reveal yields after a handled key press.
-///
-/// A key press still paints its echo frame immediately (one character, as
-/// always). Within this window the automatic reveal paths -- the sink and
-/// reasoning redraw hook, and the idle loop's zero-timeout poll -- do not
-/// ask for frames, so typing echo is not queued behind automatic reveal
-/// output. Once the pause expires the ordinary reveal cadence resumes with
-/// the whole buffered stream intact.
-pub const TYPING_PAUSE: Duration = Duration::from_millis(150);
-
 /// How often the idle loop restages the panels snapshot that feeds
 /// the status strip (ADR 0039 amendment 2026-10-20). One offline
 /// `PanelsReport` per period; skipped entirely while a turn runs.
@@ -48,14 +38,64 @@ pub const APPROVAL_TRUNCATION_MARKER: &str = "... (truncated)";
 /// PageUp/PageDown keep their 10-row step; the wheel is the fine control.
 pub const MOUSE_WHEEL_STEP: u16 = 3;
 
-/// Minimum gap between sink-requested redraws while a stream is arriving.
+/// Minimum gap between automatic redraws (about 60 frames a second).
 ///
-/// The reveal releases `rate * interval` characters per frame, so this IS
-/// the text's step size: at 33 ms a 240 char/s reveal moved ~8 characters a
-/// frame and read as "display, stop, display" on a slow provider. 16 ms
-/// (60 fps) halves the step, and the last delta of a turn is always painted
-/// because the loop's own draw runs after the drain.
+/// Streamed text is applied to the transcript immediately; this interval
+/// only bounds how often the frame is repainted. One shared
+/// [`RedrawThrottle`] gives leading and trailing semantics: the first
+/// request after a quiet period paints at once, bursts inside the window
+/// collapse to the latest state, and the last state is painted when the
+/// window closes.
 pub const REDRAW_INTERVAL: Duration = Duration::from_millis(16);
+
+/// A leading-plus-trailing automatic redraw clock.
+///
+/// The live loop shares ONE instance between the sink hook, the reasoning
+/// hook and its own ticks. [`request`](Self::request) answers whether an
+/// automatic frame is due at `now`: the first call after a quiet period is
+/// granted immediately (leading), calls inside [`REDRAW_INTERVAL`] are
+/// coalesced, and the first call at or after the window is granted again
+/// (trailing) so the latest state is always painted.
+#[derive(Debug, Clone, Default)]
+pub struct RedrawThrottle {
+    last_draw: Option<Instant>,
+    pending: bool,
+}
+
+impl RedrawThrottle {
+    /// A throttle that has not drawn yet: its first request is granted.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self { last_draw: None, pending: false }
+    }
+
+    /// Ask for an automatic frame at `now`; `true` means paint it now.
+    pub fn request(&mut self, now: Instant) -> bool {
+        if self.last_draw.is_some_and(|last| {
+            now.saturating_duration_since(last) < REDRAW_INTERVAL
+        }) {
+            self.pending = true;
+            return false;
+        }
+        self.last_draw = Some(now);
+        self.pending = false;
+        true
+    }
+
+    /// Record a frame painted outside the request path (the initial frame,
+    /// a handled key's echo, an explicit command redraw), so the next
+    /// automatic frame still waits out [`REDRAW_INTERVAL`].
+    pub fn mark_drawn(&mut self, now: Instant) {
+        self.last_draw = Some(now);
+        self.pending = false;
+    }
+
+    /// Whether a request was coalesced and has not been painted yet.
+    #[must_use]
+    pub const fn pending(&self) -> bool {
+        self.pending
+    }
+}
 
 /// How much streamed thinking the TUI keeps (the tail), so a long reasoning
 /// trace cannot grow the state without bound.
@@ -68,82 +108,9 @@ pub const REASONING_ROWS: usize = 8;
 pub const THINKING_TAIL_CHARS: usize = 60;
 /// Maximum bytes accepted in the main prompt or provider-add form input.
 pub const MAX_INPUT_BYTES: usize = 64 * 1024;
-/// Maximum buffered answer bytes retained by the TUI sink.
+/// Maximum streamed answer bytes accepted from one sink write, and the
+/// bound of the current incomplete line (`stream_tail`).
 pub const MAX_STREAM_BYTES: usize = 1024 * 1024;
-/// Maximum unrevealed reasoning bytes retained before a visible bound.
-pub const MAX_REASONING_BUFFER_BYTES: usize = 64 * 1024;
-
-/// How long a painter waits before it paints the next frame.
-///
-/// While the reveal owes the reader text it waits NOTHING: the reveal renders a
-/// character at a time (owner ruling), so matching the speed the model produces
-/// means painting one frame per character as fast as frames can be painted.
-/// The frame cost is then the only limiter -- measured at 2.2 ms in the
-/// unoptimized build the dev flow runs (`cargo run`), which is a ceiling of
-/// roughly 450 characters a second, several times higher than a reasoning
-/// stream. Once nothing is owed, `idle` applies again, so a quiet UI does not
-/// spin. A handled key press is the one exception and pauses the automatic
-/// reveal redraws for [`TYPING_PAUSE`]; the live loop applies that through
-/// [`paint_interval_typing`].
-#[must_use]
-pub const fn paint_interval(owed: bool, idle: Duration) -> Duration {
-    if owed { Duration::ZERO } else { idle }
-}
-
-/// When the typing pause begun by a key handled at `last_key` ends.
-#[must_use]
-pub fn typing_pause_deadline(last_key: Instant) -> Instant {
-    last_key + TYPING_PAUSE
-}
-
-/// Whether a key handled at `last_key` still suppresses the automatic reveal.
-///
-/// `None` means no key has been handled, so the reveal is never paused.
-#[must_use]
-pub fn typing_pause_active(last_key: Option<Instant>, now: Instant) -> bool {
-    last_key.is_some_and(|last| now < typing_pause_deadline(last))
-}
-
-/// [`paint_interval`] with the typing pause applied.
-///
-/// While a handled key is still within [`TYPING_PAUSE`], owed text waits
-/// `idle` instead of zero: the echo frame has just been painted and
-/// automatic reveal must not compete with the next keystroke. Outside the
-/// pause this is exactly [`paint_interval`].
-#[must_use]
-pub const fn paint_interval_typing(
-    owed: bool,
-    typing_paused: bool,
-    idle: Duration,
-) -> Duration {
-    if typing_paused { idle } else { paint_interval(owed, idle) }
-}
-
-/// Whether an automatic (sink-requested) redraw is due at `now`.
-///
-/// A handled key inside [`TYPING_PAUSE`] suppresses the automatic reveal
-/// entirely, whatever is owed; after the deadline the ordinary cadence is
-/// back: `paint_interval(owed, REDRAW_INTERVAL)` since `last_draw`, and the
-/// first request is always due.
-#[must_use]
-pub fn automatic_redraw_due(
-    last_draw: Option<Instant>,
-    last_key: Option<Instant>,
-    now: Instant,
-    owed: bool,
-) -> bool {
-    if typing_pause_active(last_key, now) {
-        return false;
-    }
-    match last_draw {
-        None => true,
-        Some(last) => {
-            now.saturating_duration_since(last)
-                >= paint_interval(owed, REDRAW_INTERVAL)
-        }
-    }
-}
-
 /// Toggle result line when mouse capture turns on: states the result and
 /// the copy trade (capture steals click-drag selection) with the way back.
 pub const MOUSE_CAPTURE_ON_MESSAGE: &str = "mouse capture on - the wheel scrolls the transcript directly; /mouse again hands the mouse back to the terminal";
