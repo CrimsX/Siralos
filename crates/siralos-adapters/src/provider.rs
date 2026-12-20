@@ -66,13 +66,12 @@ pub(crate) use record::{
 };
 pub(crate) use redaction::{StreamingSecretRedactor, redact_sensitive};
 
-// Crate-internal seams kept at their historical `crate::provider::` paths
-// even though no caller outside their home module reaches them through
-// this module root today.
-#[allow(unused_imports)]
+// Test-only seams kept at their historical `crate::provider::` paths for
+// the unit suites; production callers use the defining modules directly.
+#[cfg(test)]
 pub(crate) use record::record_evidence_outcome;
-#[allow(unused_imports)]
-pub(crate) use redaction::{redact_body_with_secret, redact_provider_event};
+#[cfg(test)]
+pub(crate) use redaction::redact_body_with_secret;
 
 // Redaction-suite helpers reach the private redaction and pipeline seams
 // through this module root, so the suite's `super::` paths stay stable.

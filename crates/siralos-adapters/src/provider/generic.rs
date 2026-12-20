@@ -250,7 +250,7 @@ impl GenericProvider {
             &endpoint,
             credential.as_ref(),
             self.live_protocol(),
-            Some(self.provider.as_str()),
+            credential.as_ref().map(|_| self.provider.as_str()),
         )
     }
 
@@ -279,7 +279,7 @@ impl GenericProvider {
                     &endpoint,
                     credential.as_ref(),
                     protocol,
-                    Some(provider.as_str()),
+                    credential.as_ref().map(|_| provider.as_str()),
                 )
             }
         })
@@ -1647,11 +1647,11 @@ fn fetch_models_for_protocol(
         String::from_utf8_lossy(c.as_bytes()).to_string()
     });
     let mut req = client.get(&url).header("Content-Type", "application/json");
+    let uses_anthropic_auth = auth_provider
+        .map(provider_uses_anthropic_auth)
+        .unwrap_or(protocol == Protocol::AnthropicMessages);
     if let Some(cred) = cred_str {
-        if auth_provider.is_some_and(provider_uses_anthropic_auth)
-            || (auth_provider.is_none()
-                && protocol == Protocol::AnthropicMessages)
-        {
+        if uses_anthropic_auth {
             req = req.header("x-api-key", cred).header(
                 "anthropic-version",
                 crate::provider::ANTHROPIC_VERSION,
@@ -1659,6 +1659,12 @@ fn fetch_models_for_protocol(
         } else {
             req = req.header("Authorization", format!("Bearer {cred}"));
         }
+    } else if auth_provider.is_some_and(provider_uses_anthropic_auth) {
+        // The Anthropic model-listing wrapper sends its protocol version
+        // even without a credential; a generic route without one sends no
+        // auth-related header.
+        req = req
+            .header("anthropic-version", crate::provider::ANTHROPIC_VERSION);
     }
     let response = req.send().map_err(|_err| {
         crate::provider::redact_sensitive(
@@ -1854,48 +1860,12 @@ pub fn fetch_models_anthropic(
     endpoint: &str,
     credential: Option<&HostCredential>,
 ) -> Result<Vec<String>, String> {
-    let url = models_url(endpoint);
-    let client = reqwest::blocking::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(std::time::Duration::from_secs(5))
-        .connect_timeout(std::time::Duration::from_secs(3))
-        .build()
-        .map_err(|err| format!("client build failed: {err}"))?;
-    let secret =
-        credential.map(|c| String::from_utf8_lossy(c.as_bytes()).to_string());
-    let mut req = client
-        .get(&url)
-        .header("Content-Type", "application/json")
-        .header("anthropic-version", crate::provider::ANTHROPIC_VERSION);
-    if let Some(credential) = credential {
-        req = req.header(
-            "x-api-key",
-            String::from_utf8_lossy(credential.as_bytes()).to_string(),
-        );
-    }
-    let response = req.send().map_err(|_err| {
-        crate::provider::redact_sensitive(
-            "request failed: transport unavailable",
-            secret.as_deref(),
-        )
-    })?;
-    let status = response.status();
-    // Status-only: the transport's read error text is never reported.
-    let text =
-        crate::provider::bounded_body_text_raw(response, secret.as_deref())
-            .map_err(|_err| "response read failed".to_owned())?;
-    if !status.is_success() {
-        return Err(http_error_message_with_secret(
-            status.as_u16(),
-            &url,
-            &text,
-            secret.as_deref(),
-        ));
-    }
-    let value: Value = serde_json::from_str(&text).map_err(|_err| {
-        "unrecognized response shape: JSON parse failed".to_owned()
-    })?;
-    parse_models_shape_with_secret(&value, secret.as_deref())
+    fetch_models_for_protocol(
+        endpoint,
+        credential,
+        Protocol::AnthropicMessages,
+        Some("anthropic"),
+    )
 }
 
 /// Fetch an Anthropic model listing while polling a cancellation flag.
@@ -1904,11 +1874,13 @@ pub fn fetch_models_anthropic_cancellable(
     credential: Option<&HostCredential>,
     cancelled: std::sync::Arc<std::sync::atomic::AtomicBool>,
 ) -> Result<Vec<String>, String> {
-    run_model_listing_probe(cancelled, || {
-        let endpoint = endpoint.to_owned();
-        let credential = credential.cloned();
-        move || fetch_models_anthropic(&endpoint, credential.as_ref())
-    })
+    fetch_models_for_protocol_cancellable(
+        endpoint,
+        credential,
+        Protocol::AnthropicMessages,
+        Some("anthropic"),
+        cancelled,
+    )
 }
 
 /// Parse the OpenAI models response shape `{data: [{id: "..."}]}` into ids.
@@ -3110,6 +3082,47 @@ mod tests {
             !err.contains("sk-secret-123"),
             "credential must not leak in error: {err:?}"
         );
+    }
+
+    #[test]
+    fn anthropic_model_listing_sends_anthropic_auth_headers() {
+        let server = serve(Fixture {
+            status: 200,
+            body: r#"{"data":[{"id":"claude-test"}]}"#.to_owned(),
+        });
+        let credential =
+            HostCredential::from_bytes_for_test(b"sk-ant-secret".to_vec());
+        let ids =
+            super::fetch_models_anthropic(&server.base_url, Some(&credential))
+                .expect("anthropic model listing");
+        assert_eq!(ids, vec!["claude-test".to_owned()]);
+        let recorded = server.recorded();
+        assert_eq!(recorded.request_line, "GET /models HTTP/1.1");
+        assert_eq!(recorded.header("x-api-key"), Some("sk-ant-secret"));
+        assert_eq!(
+            recorded.header("anthropic-version"),
+            Some(crate::provider::ANTHROPIC_VERSION)
+        );
+        assert_eq!(recorded.header("authorization"), None);
+    }
+
+    #[test]
+    fn anthropic_model_listing_without_credential_keeps_version_header() {
+        let server = serve(Fixture {
+            status: 200,
+            body: r#"{"data":[{"id":"claude-test"}]}"#.to_owned(),
+        });
+        let ids = super::fetch_models_anthropic(&server.base_url, None)
+            .expect("anthropic model listing without credential");
+        assert_eq!(ids, vec!["claude-test".to_owned()]);
+        let recorded = server.recorded();
+        assert_eq!(recorded.request_line, "GET /models HTTP/1.1");
+        assert_eq!(
+            recorded.header("anthropic-version"),
+            Some(crate::provider::ANTHROPIC_VERSION)
+        );
+        assert_eq!(recorded.header("x-api-key"), None);
+        assert_eq!(recorded.header("authorization"), None);
     }
 
     #[test]

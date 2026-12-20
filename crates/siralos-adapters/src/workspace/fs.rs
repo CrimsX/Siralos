@@ -107,6 +107,36 @@ pub fn is_link_or_reparse(metadata: &std::fs::Metadata) -> bool {
     }
 }
 
+/// `ERROR_STOPPED_ON_SYMLINK` (Win32 error 681).
+#[cfg(windows)]
+const WINDOWS_STOPPED_ON_SYMLINK: i32 = 681;
+
+/// `ELOOP` on the platforms where `libc` is a dependency.
+#[cfg(unix)]
+const UNIX_ELOOP: i32 = libc::ELOOP;
+
+/// Return whether an open failed because traversal stopped at a symbolic
+/// link or reparse point.
+///
+/// Windows reports `ERROR_STOPPED_ON_SYMLINK`; Unix reports `ELOOP`.
+/// Other platforms have no such classification. The caller keeps its own
+/// refusal wording and outcome type.
+pub(crate) fn is_link_refusal(error: &std::io::Error) -> bool {
+    #[cfg(windows)]
+    {
+        error.raw_os_error() == Some(WINDOWS_STOPPED_ON_SYMLINK)
+    }
+    #[cfg(unix)]
+    {
+        error.raw_os_error() == Some(UNIX_ELOOP)
+    }
+    #[cfg(not(any(windows, unix)))]
+    {
+        let _ = error;
+        false
+    }
+}
+
 /// Return whether a workspace-relative path is protected from the
 /// model-facing workspace inspection surfaces.
 ///
@@ -684,5 +714,33 @@ mod tests {
             BoundedFileRead::NotReadable,
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn link_refusal_classifier_maps_platform_error_codes() {
+        #[cfg(windows)]
+        {
+            assert!(super::is_link_refusal(
+                &std::io::Error::from_raw_os_error(681)
+            ));
+            assert!(!super::is_link_refusal(
+                &std::io::Error::from_raw_os_error(5)
+            ));
+        }
+        #[cfg(unix)]
+        {
+            assert!(super::is_link_refusal(
+                &std::io::Error::from_raw_os_error(libc::ELOOP)
+            ));
+            assert!(!super::is_link_refusal(
+                &std::io::Error::from_raw_os_error(libc::ENOENT)
+            ));
+        }
+        #[cfg(not(any(windows, unix)))]
+        {
+            assert!(!super::is_link_refusal(&std::io::Error::other(
+                "unclassified"
+            )));
+        }
     }
 }

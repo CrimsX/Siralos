@@ -777,11 +777,10 @@ impl Tool for ScopedListTool {
 /// Map one walk/open failure onto the listing surface.
 #[cfg(windows)]
 fn list_open_refusal(error: &std::io::Error) -> String {
-    match error.raw_os_error() {
-        // ERROR_STOPPED_ON_SYMLINK
-        Some(681) => "Path crosses a link or reparse point.".to_owned(),
-        _ => "Cannot open directory handle-relative.".to_owned(),
+    if crate::workspace::fs::is_link_refusal(error) {
+        return "Path crosses a link or reparse point.".to_owned();
     }
+    "Cannot open directory handle-relative.".to_owned()
 }
 
 /// The `workspace.search` Tool adapter.

@@ -1,8 +1,12 @@
 //! Shared HTTP chat pipeline for the model-endpoint clients.
 //!
 //! Owns the bounded response-body read and the send, read and error-
-//! mapping region the openai, anthropic and generic `call_*` paths run
-//! once each request is built.
+//! mapping region the OpenAI and Anthropic `call_*` paths share once
+//! each request is built. The generic provider's whole-body and
+//! completions paths do not call `run_chat_pipeline`: they keep their own
+//! send/read/error mapping, with the whole-body path using
+//! `bounded_body_text_raw` and the completions path formatting its async
+//! bounded read through the shared `bounded_body_text_from_bytes`.
 
 use super::constants::{CANCELLED_AFTER_HTTP_RESPONSE, MAX_RESPONSE_BYTES};
 use super::record::{ReplayHooks, record_outcome, record_outcome_with_secret};

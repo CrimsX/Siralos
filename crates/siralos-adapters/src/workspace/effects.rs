@@ -1,13 +1,17 @@
-//! Fail-closed mutation-preparation boundary (R4, ADR 0005).
+//! Fail-closed legacy mutation-preparation boundary (R4, ADR 0005).
 //!
-//! The reference reports every provider-accessible workspace mutation
-//! effect as `unavailable` before any write, approval, or checkpoint,
-//! because no identity-bound commit primitive exists. The Rust
-//! candidate preserves that observable truth: preparation performs no
+//! The legacy provider-accessible `workspace.create_file`,
+//! `workspace.edit_file`, and `workspace.delete_file` entry points report
+//! `unavailable` before any write, approval, or checkpoint. That outcome
+//! is pinned by the frozen differential records, a ported-parity decision
+//! rather than an absent commit primitive: the default `write`/`edit`
+//! tools mutate through their own approval, checkpoint, and atomic commit
+//! path, and the Windows scoped Edit route uses handle-bound primitives.
+//! This module stays fail-closed for parity: preparation performs no
 //! filesystem operation, validates no input beyond the cancellation
 //! check, and returns the typed unavailable disposition; application
-//! is equally unavailable. No new write capability is introduced
-//! without a mechanically justified accepted decision.
+//! is equally unavailable. Its refusal strings are frozen oracle text
+//! and are kept verbatim.
 
 /// The provider-accessible mutation tool surface.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -62,9 +66,9 @@ pub enum ApplicationOutcome {
     },
 }
 
-/// Prepare a provider-accessible mutation. The reference always
-/// refuses before any write, approval, or checkpoint, and so does the
-/// Rust candidate; the input payload is deliberately not inspected.
+/// Prepare a legacy provider-accessible mutation. This entry point always
+/// refuses before any write, approval, or checkpoint, matching the frozen
+/// oracle; the input payload is deliberately not inspected.
 pub fn prepare_mutation(
     tool: MutationTool,
     cancelled: bool,
@@ -81,8 +85,8 @@ pub fn prepare_mutation(
     }
 }
 
-/// Apply a prepared mutation. Always unavailable at R4; no workspace
-/// bytes change and no checkpoint is created.
+/// Apply a prepared legacy mutation. Always unavailable for parity; no
+/// workspace bytes change and no checkpoint is created.
 pub fn apply_mutation(tool: MutationTool) -> ApplicationOutcome {
     ApplicationOutcome::Unavailable {
         tool,

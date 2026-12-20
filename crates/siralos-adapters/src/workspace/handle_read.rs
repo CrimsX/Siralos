@@ -44,17 +44,10 @@ use siralos_core::workspace::path::WorkspaceRelativePath;
 use crate::workspace::authorize_read;
 use crate::workspace::fs::{
     BoundedReadOutcome, DEFAULT_EXCLUDED_DIRECTORIES, is_link_or_reparse,
-    is_model_protected_workspace_path, read_complete_bounded,
+    is_link_refusal, is_model_protected_workspace_path, read_complete_bounded,
 };
 use crate::workspace::list::excluded_component;
 use crate::workspace::read::{ReadInput, ReadOutcome, project_read_bytes};
-
-/// `ERROR_STOPPED_ON_SYMLINK` (Win32 error 681).
-#[cfg(windows)]
-const WINDOWS_STOPPED_ON_SYMLINK: i32 = 681;
-/// `ELOOP` on the platforms where `libc` is a dependency.
-#[cfg(unix)]
-const UNIX_ELOOP: i32 = libc::ELOOP;
 
 /// Read one exact file through a handle-relative walk.
 ///
@@ -270,21 +263,5 @@ fn open_refusal(error: &io::Error) -> ReadOutcome {
     }
     ReadOutcome::Failed {
         message: "Cannot open file handle-relative.".to_owned(),
-    }
-}
-
-fn is_link_refusal(error: &io::Error) -> bool {
-    #[cfg(windows)]
-    {
-        error.raw_os_error() == Some(WINDOWS_STOPPED_ON_SYMLINK)
-    }
-    #[cfg(unix)]
-    {
-        error.raw_os_error() == Some(UNIX_ELOOP)
-    }
-    #[cfg(not(any(windows, unix)))]
-    {
-        let _ = error;
-        false
     }
 }

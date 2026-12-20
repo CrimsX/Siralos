@@ -1,12 +1,12 @@
-//! One-time outside-folder read proof (Phase 2a; tests only, Windows x86-64).
+//! One-time outside-folder read for the Windows scoped session.
 //!
-//! The fixture opens and retains the trusted external parent by path, then
+//! The adapter opens and retains the trusted external parent by path, then
 //! opens the leaf relative to that parent handle with no-follow. Both handles
 //! withhold delete sharing. It verifies the opened object through the same
 //! handle, derives the real name and full path from the held handles, applies
 //! the existing excluded/protected-path rules to that exact UTF-8 full path,
 //! checks it is outside the original workspace, and keeps the leaf handle.
-//! Before reading, the fixture checks that the retained leaf still resolves to
+//! Before reading, the adapter checks that the retained leaf still resolves to
 //! the displayed path; ancestor-rename behavior was observed only on the
 //! tested Windows host. The model receives only a fresh opaque identifier; no
 //! ambient pathname is accepted from the model.
@@ -16,9 +16,9 @@
 //! the identifier, the tool result carries the identifier, and the denial
 //! messages carry neither. The Host ledger binds the tool name, canonical
 //! input, and task revision; the one pending slot binds that same request to
-//! the retained handle, the identifier, and the fixture-local policy revision.
+//! the retained handle, the identifier, and the Host-local policy revision.
 //! Approval preparation is observational; the slot is consumed before any
-//! content read. A decline settles the slot inside the fixture resolver before
+//! content read. A decline settles the slot inside the Host resolver before
 //! the verdict returns, and the dispatch lifecycle settles any request left
 //! unspent after a refusal or cancellation.
 //!
@@ -60,7 +60,7 @@ use crate::workspace::read::{ReadInput, ReadMode, project_read_bytes};
 
 use super::workspace_tools::map_read_outcome;
 
-/// The fixture capability the approval policy addresses.
+/// The capability the approval policy addresses.
 const CAPABILITY: &str = "outside.read";
 /// The prepare-only capability; it only asks the trusted UI for a path.
 const REQUEST_CAPABILITY: &str = "outside.request";
@@ -89,7 +89,7 @@ pub type OutsidePathResolver = Rc<dyn Fn(&str) -> Option<String>>;
 /// Why trusted preparation refused to create a resource.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PrepareRefusal {
-    /// A request is already pending; the fixture keeps one slot.
+    /// A request is already pending; the Host keeps one slot.
     RequestPending,
     /// The supplied name is not one validated normal component.
     InvalidName,
@@ -157,7 +157,7 @@ struct PreparedRead {
     /// The handle-derived absolute path used by preparation, preview, and
     /// execution.
     trusted_path: PathBuf,
-    /// The fixture-local policy revision this request was prepared under.
+    /// The Host-local policy revision this request was prepared under.
     policy_revision: u64,
     /// Metadata size used by the trusted preview.
     size: u64,

@@ -91,7 +91,7 @@ use crate::workspace::checkpoint_lifecycle::{
 };
 use crate::workspace::fs::{
     BoundedReadOutcome, DEFAULT_EXCLUDED_DIRECTORIES,
-    is_case_insensitive_platform, is_link_or_reparse,
+    is_case_insensitive_platform, is_link_or_reparse, is_link_refusal,
     is_model_protected_workspace_path, read_complete_bounded,
 };
 use crate::workspace::handle_mutation::{
@@ -1177,15 +1177,12 @@ fn reopen_leaf(parent: &Dir, leaf: &str) -> Result<File, String> {
         .map_err(|_| "The prepared target can no longer be opened.".to_owned())
 }
 
-/// `ERROR_STOPPED_ON_SYMLINK` (Win32 error 681).
-const WINDOWS_STOPPED_ON_SYMLINK: i32 = 681;
-
 /// Map one walk or open failure onto the preparation surface.
 ///
 /// A link or reparse point on the scoped path is a refusal; anything else is
 /// a bounded failure. Neither message carries a path or an OS error string.
 fn open_refusal(error: &io::Error) -> ToolExecutionResult {
-    if error.raw_os_error() == Some(WINDOWS_STOPPED_ON_SYMLINK) {
+    if is_link_refusal(error) {
         return ToolExecutionResult::Denied {
             message: "Path crosses a link or reparse point.".to_owned(),
         };

@@ -15,7 +15,9 @@
 //! workspace path) is a machine identity, so differential records
 //! report fingerprint validity rather than the fingerprint itself.
 
-use crate::workspace::fs::{BoundedFileRead, read_complete_file_bounded};
+use crate::workspace::fs::{
+    BoundedFileRead, is_link_or_reparse, read_complete_file_bounded,
+};
 
 use siralos_core::identity::sha256_hex;
 use siralos_core::workspace::checkpoint::{
@@ -39,19 +41,6 @@ pub const MAX_TOOL_NAME_LENGTH: usize = 256;
 pub const MAX_CREATED_AT_LENGTH: usize = 64;
 /// Default checkpoint count bound for bounded enumeration.
 pub const DEFAULT_MAX_CHECKPOINTS: usize = 100;
-
-#[cfg(windows)]
-fn is_link_or_reparse(metadata: &std::fs::Metadata) -> bool {
-    use std::os::windows::fs::MetadataExt;
-    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0000_0400;
-    metadata.file_type().is_symlink()
-        || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
-}
-
-#[cfg(not(windows))]
-fn is_link_or_reparse(metadata: &std::fs::Metadata) -> bool {
-    metadata.file_type().is_symlink()
-}
 
 fn validate_checkpoint_directory(
     path: &Path,

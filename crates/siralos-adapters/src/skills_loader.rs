@@ -8,11 +8,13 @@
 //! as a bounded complete stream before parsing. The loaded set is
 //! validated as a [`SkillCatalog`]. No writes, no registry.
 
-use std::fs::{Metadata, OpenOptions};
+use std::fs::OpenOptions;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use siralos_core::skills::{MAX_SKILL_CATALOG, SkillCatalog, SkillDefinition};
+
+use crate::workspace::fs::is_link_or_reparse;
 
 /// Maximum number of directory entries considered in one workspace
 /// catalog. The same bound is also the maximum number of skills.
@@ -26,18 +28,6 @@ enum SkillFileRead {
     Complete(Vec<u8>),
     TooLarge,
     Unreadable,
-}
-
-#[cfg(windows)]
-fn is_reparse_point(metadata: &Metadata) -> bool {
-    use std::os::windows::fs::MetadataExt;
-    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0000_0400;
-    metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
-}
-
-#[cfg(not(windows))]
-fn is_reparse_point(_metadata: &Metadata) -> bool {
-    false
 }
 
 fn has_markdown_extension(path: &Path) -> bool {
@@ -75,10 +65,7 @@ fn read_skill_file(path: &Path) -> SkillFileRead {
         Ok(metadata) => metadata,
         Err(_) => return SkillFileRead::Unreadable,
     };
-    if is_reparse_point(&metadata)
-        || metadata.file_type().is_symlink()
-        || !metadata.is_file()
-    {
+    if is_link_or_reparse(&metadata) || !metadata.is_file() {
         return SkillFileRead::Unreadable;
     }
     if metadata.len() > MAX_SKILL_CONTENT_BYTES as u64 {
@@ -260,10 +247,7 @@ fn load_skill_paths(
         }
         Err(_) => return Err(failure("skill catalog is unreadable")),
     };
-    if is_reparse_point(&siralos_metadata)
-        || siralos_metadata.file_type().is_symlink()
-        || !siralos_metadata.is_dir()
-    {
+    if is_link_or_reparse(&siralos_metadata) || !siralos_metadata.is_dir() {
         return Err(failure(
             "skill catalog directory must be a real directory",
         ));
@@ -277,10 +261,7 @@ fn load_skill_paths(
         }
         Err(_) => return Err(failure("skill catalog is unreadable")),
     };
-    if is_reparse_point(&skills_metadata)
-        || skills_metadata.file_type().is_symlink()
-        || !skills_metadata.is_dir()
-    {
+    if is_link_or_reparse(&skills_metadata) || !skills_metadata.is_dir() {
         return Err(failure(
             "skill catalog directory must be a real directory",
         ));

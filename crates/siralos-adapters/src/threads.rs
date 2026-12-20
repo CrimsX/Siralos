@@ -58,7 +58,9 @@ use siralos_core::tool::{HistorySeedError, validate_history_seed};
 use crate::atomic::{AtomicWriteFailure, stage_atomic};
 use crate::credential_shape::body_credential_shape;
 use crate::workspace::checkpoint::fingerprint_of;
-use crate::workspace::fs::{BoundedFileRead, read_complete_file_bounded};
+use crate::workspace::fs::{
+    BoundedFileRead, is_link_or_reparse, read_complete_file_bounded,
+};
 
 /// Schema version written into every thread, pointer, and claim document.
 pub const THREAD_SCHEMA_VERSION: u64 = 1;
@@ -305,20 +307,6 @@ fn fresh_nonce() -> String {
 
 fn fresh_thread_id() -> String {
     format!("th_{}", fresh_nonce())
-}
-
-fn is_link_or_reparse(metadata: &fs::Metadata) -> bool {
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0000_0400;
-        metadata.file_type().is_symlink()
-            || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
-    }
-    #[cfg(not(windows))]
-    {
-        metadata.file_type().is_symlink()
-    }
 }
 
 /// Resolve an absolute or relative path without creating anything, refusing
