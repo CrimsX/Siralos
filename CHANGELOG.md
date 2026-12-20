@@ -415,6 +415,22 @@ is implemented and gated today, and the number does not change any of it.
 
 ### Removed
 
+- **Legacy rename-aside self-update retired** (owner-approved, 2026-12-20).
+  `siralos self activate` and `siralos self rollback` now refuse a plain entry
+  without a launcher installation journal with the typed, bounded, path-free
+  `SELF_ACTIVATE_INSTALLATION_UNMANAGED` / `SELF_ROLLBACK_INSTALLATION_UNMANAGED`
+  failures, whose fixed detail tells the user to migrate once with `siralos
+self install --entry <path>`. No staging, swap, restore, or installation
+  record path runs. The legacy `record.rs` module, its `InstallationRecord` /
+  `InstallationStatus` API, the legacy activation/rollback error codes, and
+  the record-writer seam are removed, and legacy tests are replaced by
+  refusal and migration coverage. Old `installation-<key>.json` files are
+  never read or written and are left untouched on disk. One-time `self install
+--entry` migration, launcher-owned content-addressed install/activate/
+  rollback, automatic launcher rollback, and `/self-rebuild` on launcher-owned
+  entries keep working; `/self-rebuild` on an unmanaged entry refuses and
+  reopens the running executable.
+
 - **Dead types and a test-only launcher helper are deleted** (owner-approved,
   2026-12-18). The unconstructed `projection/calibration.rs` module and its
   five types (`CalibrationSample`, `SegmentBytes`, `PerModelCalibration`,

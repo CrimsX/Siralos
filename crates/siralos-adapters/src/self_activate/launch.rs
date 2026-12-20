@@ -26,11 +26,11 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use super::effects::{ActivateSeam, FileState, JournalWriteFault};
+use super::fields::is_sha256_hex;
 use super::journal::{
     Journal, JournalSlot, MAX_IMAGE_BYTES, MAX_JOURNAL_BYTES, image_path,
     journal_path,
 };
-use super::record::is_sha256_hex;
 
 /// The installation state directory or entry key could not be resolved.
 pub const SELF_LAUNCH_STATE_UNAVAILABLE: &str =

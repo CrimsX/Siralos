@@ -4,10 +4,10 @@
 //! The build is the same adapter call as `siralos self build` (stage under
 //! the trusted state directory, pinned toolchain, locked offline release
 //! build, candidate health check, durable failure record). The activation is
-//! the same shared adapter call as `siralos self activate` (launcher journal
-//! compare-and-swap or the legacy rename-aside swap). This module only
-//! sequences those two steps, derives the path-free terminal message and the
-//! executable to open, and hands both to the terminal loop.
+//! the same shared adapter call as `siralos self activate` (the launcher
+//! journal compare-and-swap). This module only sequences those two steps,
+//! derives the path-free terminal message and the executable to open, and
+//! hands both to the terminal loop.
 //!
 //! The terminal loop closes the session (flush the conversation thread,
 //! release its claim, stop the worker, restore the terminal) before anything
@@ -20,10 +20,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use siralos_adapters::self_activate::{
-    ActivateRequest, ActivateSeam, HostSeam as ActivateHostSeam,
-    SELF_ACTIVATE_INSTALLED_DIGEST_MISMATCH,
-    SELF_ACTIVATE_INSTALLED_HEALTH_FAILED, SELF_ACTIVATE_RECORD_FAILED,
-    SELF_ACTIVATE_RESTORE_FAILED, SELF_ACTIVATE_SWAP_FAILED, activate,
+    ActivateRequest, ActivateSeam, HostSeam as ActivateHostSeam, activate,
     activated_executable_path,
 };
 use siralos_adapters::self_build::{
@@ -316,7 +313,8 @@ impl RelaunchPlan {
 /// names the typed activation refusal for a refused activation, and never
 /// claims the new build is active in either case. On a passing build and a
 /// successful activation the executable to open is the new content-addressed
-/// image of a launcher-owned installation or the switched legacy entry path.
+/// image of the launcher-owned installation. If that image path cannot be
+/// resolved, the running executable is reopened without claiming the new build.
 pub fn attempt(
     input: &RebuildInput,
     args: &[OsString],
@@ -344,9 +342,8 @@ pub fn attempt(
                 &built,
                 &failed,
             );
-            let executable = failed_activation_executable(input, &failed);
             return RelaunchPlan {
-                executable,
+                executable: input.installation.clone(),
                 args: args.to_vec(),
                 message: failed_activation_message(&failed),
                 running_claim: None,
@@ -400,39 +397,6 @@ pub(super) fn failed_activation_message(failed: &ActivationFailed) -> String {
     )
 }
 
-/// The executable that is still the last generation after an activation
-/// refusal.
-///
-/// Launcher-owned installations never rename images: a refusal leaves the
-/// journal untouched, so `installation` is still the running binary. A legacy
-/// rename-aside activation can refuse after the first rename (a record write
-/// or the installed health check failed): the previous image then sits at the
-/// run-tied rollback name `<installed>.rollback-<run-id>` while the candidate
-/// may occupy the installation path. When that rollback file exists it is the
-/// binary the user was running and is the one to open; otherwise the
-/// installation path still holds it.
-fn failed_activation_executable(
-    input: &RebuildInput,
-    failed: &ActivationFailed,
-) -> PathBuf {
-    let post_swap = matches!(
-        failed.code.as_str(),
-        SELF_ACTIVATE_SWAP_FAILED
-            | SELF_ACTIVATE_RECORD_FAILED
-            | SELF_ACTIVATE_RESTORE_FAILED
-            | SELF_ACTIVATE_INSTALLED_HEALTH_FAILED
-            | SELF_ACTIVATE_INSTALLED_DIGEST_MISMATCH
-    );
-    if post_swap && let Some(file_name) = input.installation.file_name() {
-        let mut rollback_name = file_name.to_os_string();
-        rollback_name.push(format!(".rollback-{}", failed.run_id));
-        let rollback = input.installation.with_file_name(rollback_name);
-        if rollback.is_file() {
-            return rollback;
-        }
-    }
-    input.installation.clone()
-}
 /// The path-free terminal message for a passing build and activation.
 #[must_use]
 pub(super) fn activated_message(activated: &Activated) -> String {
@@ -702,8 +666,8 @@ mod tests {
     }
 
     #[test]
-    fn a_passing_build_activates_and_opens_the_switched_legacy_entry() {
-        let scratch = Scratch::new("legacy-ok");
+    fn an_unresolved_successful_activation_reopens_the_running_executable() {
+        let scratch = Scratch::new("unresolved");
         let installation = scratch.installation();
         let mut backend =
             FakeBackend::new(Ok(built(&scratch.root)), Ok(activated()));
@@ -723,18 +687,10 @@ mod tests {
         );
         assert_eq!(plan.executable(), installation.as_path());
         assert_eq!(plan.args(), args.as_slice());
-        assert!(
-            plan.running_claim().is_some_and(
-                |claim| claim.contains("new build is now running")
-            ),
-            "the running claim is delayed until after spawn: {:?}",
-            plan.running_claim()
-        );
-        assert!(
-            plan.message().contains("self-rebuild ok"),
-            "{}",
-            plan.message()
-        );
+        assert!(!plan.message().contains("self-rebuild ok"));
+        assert!(plan.message().contains("could not be resolved"));
+        assert!(plan.message().contains("opening the last generation"));
+        assert!(plan.running_claim().is_none());
     }
 
     #[test]
@@ -946,23 +902,24 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_legacy_activation_reopens_the_run_tied_rollback_image_not_the_candidate()
+    fn a_refused_activation_on_an_unmanaged_entry_reopens_the_running_executable()
      {
-        let scratch = Scratch::new("legacy-partial");
+        use siralos_adapters::self_activate::SELF_ACTIVATE_INSTALLATION_UNMANAGED;
+        let scratch = Scratch::new("unmanaged-refused");
         let installation = scratch.installation();
-        std::fs::write(&installation, b"the candidate was installed")
-            .expect("candidate");
         let rollback = installation.with_file_name(format!(
             "siralos{}.rollback-run-77",
             std::env::consts::EXE_SUFFIX
         ));
-        std::fs::write(&rollback, b"the last generation").expect("rollback");
+        std::fs::write(&rollback, b"stale legacy rollback name")
+            .expect("stale rollback file");
+        let detail = "the entry is not launcher-managed; migrate it once with `siralos self install --entry <path>`";
         let mut backend = FakeBackend::new(
             Ok(built(&scratch.root)),
             Err(ActivationFailed {
                 run_id: "run-77".to_owned(),
-                code: "SELF_ACTIVATE_RECORD_FAILED".to_owned(),
-                detail: "the candidate is installed and healthy but the installation record could not be updated".to_owned(),
+                code: SELF_ACTIVATE_INSTALLATION_UNMANAGED.to_owned(),
+                detail: detail.to_owned(),
             }),
         );
         let plan = attempt(
@@ -973,38 +930,25 @@ mod tests {
         );
         assert_eq!(
             plan.executable(),
-            rollback.as_path(),
-            "the previous image at the run-tied rollback name is the last generation"
+            installation.as_path(),
+            "a refusal never takes a legacy rollback-named file"
         );
+        assert!(plan.message().contains(SELF_ACTIVATE_INSTALLATION_UNMANAGED));
+        assert!(plan.message().contains(detail));
         assert!(plan.message().contains("the new build is not active"));
+        assert!(!plan.message().contains("new build is now running"));
         assert!(plan.running_claim().is_none());
-    }
-
-    #[test]
-    fn an_early_activation_refusal_does_not_take_a_rollback_named_file_for_the_last_generation()
-     {
-        let scratch = Scratch::new("legacy-rollback-exists");
-        let installation = scratch.installation();
-        let rollback = installation.with_file_name(format!(
-            "siralos{}.rollback-run-77",
-            std::env::consts::EXE_SUFFIX
-        ));
-        std::fs::write(&rollback, b"not ours").expect("foreign rollback name");
-        let mut backend = FakeBackend::new(
-            Ok(built(&scratch.root)),
-            Err(ActivationFailed {
-                run_id: "run-77".to_owned(),
-                code: "SELF_ACTIVATE_ROLLBACK_EXISTS".to_owned(),
-                detail: "the failed image name is already in use".to_owned(),
-            }),
+        assert_eq!(
+            std::fs::read(&rollback).expect("stale rollback file"),
+            b"stale legacy rollback name"
         );
-        let plan = attempt(
-            &input(&scratch.root, &installation),
-            &args(&[]),
-            &mut backend,
-            &mut |_| {},
-        );
-        assert_eq!(plan.executable(), installation.as_path());
+        let record = siralos_adapters::self_failure::read_last_failure(
+            &scratch.root.join("state"),
+        )
+        .expect("record readable")
+        .expect("record exists");
+        assert_eq!(record.step(), "activation");
+        assert_eq!(record.code(), SELF_ACTIVATE_INSTALLATION_UNMANAGED);
     }
 
     #[test]

@@ -1,21 +1,21 @@
-//! The external-effects seam for self activation and rollback.
+//! The external-effects seam for launcher-owned self-update operations.
 //!
 //! The orchestrator decides every ordering and refusal; this seam performs the
 //! file and process effects it needs. [HostSeam] is the production
 //! implementation: it uses `std::fs` for regular files and the existing
 //! [crate::self_build::HostSeam] health check for one binary. A test can
-//! substitute its own seam to fail a health check, a rename, or a record write
-//! without touching a real installation.
+//! substitute its own seam to fail a health check, a rename, or a copy without
+//! touching a real installation.
 //!
-//! Every move refuses an existing destination atomically, so a swap never
-//! replaces a newer object. On Windows [HostSeam] calls the audited no-replace
-//! native rename (`NtSetInformationFile` with `ReplaceIfExists = false`) on a
-//! retained source handle and a retained parent-directory handle. On Unix it
-//! publishes an exclusive hard link (which fails atomically when the
-//! destination exists) and then unlinks the source; a process killed inside
-//! that two-step move can leave both names, each holding the complete bytes.
-//! The measurement behind the swap discipline is recorded in [super] and in
-//! `docs/development/SELF_UPDATE.md`.
+//! Image publication moves a unique temporary file into its content-addressed
+//! destination with a no-replace rename, so an existing image is never
+//! overwritten. On Windows [HostSeam] calls the audited no-replace native
+//! rename (`NtSetInformationFile` with `ReplaceIfExists = false`) on a retained
+//! source handle and a retained parent-directory handle. On Unix it publishes an
+//! exclusive hard link (which fails atomically when the destination exists)
+//! and then unlinks the source; a process killed inside that two-step move can
+//! leave both names, each holding the complete bytes. The launcher entry is
+//! installed through its own atomic replacement primitive in [HostSeam].
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{ErrorKind, Read, Write};
@@ -140,15 +140,6 @@ pub trait ActivateSeam {
         destination: &Path,
         max_bytes: usize,
     ) -> Result<FileFacts, SeamFault>;
-
-    /// Atomically replace one small state file with the exact bytes.
-    ///
-    /// # Errors
-    ///
-    /// Returns a [SeamFault] when the parent cannot be created or the atomic
-    /// replacement fails.
-    fn write_atomic(&self, path: &Path, bytes: &[u8])
-    -> Result<(), SeamFault>;
 
     /// Replace one small state file only when its bytes still match
     /// `expected`, or create it only when absent when `expected` is None.
@@ -474,28 +465,6 @@ impl ActivateSeam for HostSeam {
             return Err(fault("copy"));
         }
         Ok(FileFacts::new(total, hasher.finish()))
-    }
-
-    fn write_atomic(
-        &self,
-        path: &Path,
-        bytes: &[u8],
-    ) -> Result<(), SeamFault> {
-        let parent = path.parent().ok_or_else(|| fault("write"))?;
-        let name = path
-            .file_name()
-            .and_then(std::ffi::OsStr::to_str)
-            .ok_or_else(|| fault("write"))?;
-        fs::create_dir_all(parent).map_err(|_| fault("write"))?;
-        let staged = stage_atomic(
-            parent,
-            name,
-            ".installation-record",
-            bytes,
-            Some(0o600),
-        )
-        .map_err(|_| fault("write"))?;
-        staged.commit().map_err(|_| fault("write"))
     }
 
     fn commit_journal(

@@ -14,8 +14,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde_json::{Value, json};
 use siralos_adapters::self_activate::{
-    ActivateRequest, HostSeam, InstallRequest, RollbackRequest, activate,
-    install_launcher, rollback,
+    ActivateRequest, HostSeam, InstallRequest, RollbackRequest,
+    SELF_ACTIVATE_INSTALLATION_UNMANAGED,
+    SELF_ROLLBACK_INSTALLATION_UNMANAGED, activate, install_launcher,
+    rollback,
 };
 use siralos_core::identity::sha256_hex;
 
@@ -256,6 +258,104 @@ fn launcher_forwards_arguments_environment_stdio_and_exit_codes_without_mutating
         std::fs::metadata(launcher_source()).expect("launcher").len()
     );
     let _ = std::fs::remove_dir_all(&inner);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn self_activate_and_rollback_refuse_a_plain_entry_with_migration_instruction()
+{
+    let root = scratch("unmanaged-cli");
+    let home = root.join("home");
+    std::fs::create_dir_all(&home).expect("home");
+    let bin = root.join("bin");
+    std::fs::create_dir_all(&bin).expect("bin");
+    let entry = bin.join(format!("siralos{}", std::env::consts::EXE_SUFFIX));
+    let entry_bytes = b"plain legacy entry bytes";
+    std::fs::write(&entry, entry_bytes).expect("plain entry");
+    let state = state_dir(&home);
+    let key = entry_key(&entry);
+    let retired = state.join("self").join(format!("installation-{key}.json"));
+    std::fs::create_dir_all(retired.parent().expect("retired parent"))
+        .expect("state self dir");
+    let retired_bytes = b"retired installation record sentinel";
+    std::fs::write(&retired, retired_bytes).expect("retired record");
+    let stale_rollback = entry.with_file_name(format!(
+        "siralos{}.rollback-run-old",
+        std::env::consts::EXE_SUFFIX
+    ));
+    let stale_bytes = b"old rename-aside rollback bytes";
+    std::fs::write(&stale_rollback, stale_bytes).expect("stale rollback file");
+    let siralos = PathBuf::from(env!("CARGO_BIN_EXE_siralos"));
+    for (subcommand, expected_code) in [
+        ("activate", SELF_ACTIVATE_INSTALLATION_UNMANAGED),
+        ("rollback", SELF_ROLLBACK_INSTALLATION_UNMANAGED),
+    ] {
+        let mut command = child_command(&siralos);
+        home_env(&mut command, &home);
+        let output = command
+            .arg("self")
+            .arg(subcommand)
+            .arg("--installation")
+            .arg(&entry)
+            .output()
+            .expect("run self command");
+        let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+        let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+        assert_eq!(
+            output.status.code(),
+            Some(1),
+            "stdout: {stdout} stderr: {stderr}"
+        );
+        assert!(stdout.contains(expected_code), "{stdout}");
+        assert!(
+            stdout.contains("the entry is not launcher-managed; migrate it once with `siralos self install --entry <path>`"),
+            "{stdout}"
+        );
+        let trimmed = stdout.trim_end_matches(['\r', '\n']);
+        assert_eq!(trimmed.lines().count(), 1, "{stdout}");
+        assert!(trimmed.len() <= 1024, "{}", trimmed.len());
+        for path in [&root, &entry] {
+            let text = path.to_string_lossy();
+            assert!(!stdout.contains(text.as_ref()), "{stdout}");
+            assert!(!stderr.contains(text.as_ref()), "{stderr}");
+        }
+        assert!(!stdout.contains("rename-aside"), "{stdout}");
+        assert_eq!(std::fs::read(&entry).expect("entry"), entry_bytes);
+        assert_eq!(std::fs::read(&retired).expect("retired"), retired_bytes);
+        assert_eq!(
+            std::fs::read(&stale_rollback).expect("stale rollback"),
+            stale_bytes
+        );
+        assert!(!state.join("self").join("installations").exists());
+        let mut names: Vec<String> = std::fs::read_dir(&bin)
+            .expect("bin")
+            .map(|entry| {
+                entry
+                    .expect("entry")
+                    .file_name()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect();
+        names.sort();
+        let mut expected = vec![
+            entry
+                .file_name()
+                .expect("entry name")
+                .to_string_lossy()
+                .into_owned(),
+            stale_rollback
+                .file_name()
+                .expect("stale name")
+                .to_string_lossy()
+                .into_owned(),
+        ];
+        expected.sort();
+        assert_eq!(
+            names, expected,
+            "only the entry and pre-existing old rollback file remain"
+        );
+    }
     let _ = std::fs::remove_dir_all(&root);
 }
 
@@ -794,6 +894,19 @@ fn self_install_without_entry_is_a_path_free_usage_error() {
         stdout.contains("--entry <path>, required; there is no default entry"),
         "{stdout}"
     );
+    assert!(
+        stdout.contains(
+            "A plain entry without an installation journal is refused"
+        ),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains(
+            "migrate once using `siralos self install --entry <path>`"
+        ),
+        "{stdout}"
+    );
+    assert!(!stdout.contains("rename-aside"), "{stdout}");
     let _ = std::fs::remove_dir_all(&root);
 }
 
@@ -831,7 +944,7 @@ fn windows_gc_skips_a_running_image_and_removes_it_on_a_later_activation() {
         &HostSeam,
     )
     .expect("activated with running unreferenced image");
-    let cleanup = success.cleanup().expect("cleanup");
+    let cleanup = success.cleanup();
     assert_eq!(cleanup.failed(), 1, "running image delete refused on Windows");
     assert!(extra_path.exists());
     assert!(
@@ -857,7 +970,7 @@ fn windows_gc_skips_a_running_image_and_removes_it_on_a_later_activation() {
         &HostSeam,
     )
     .expect("next activation");
-    let cleanup = success.cleanup().expect("cleanup");
+    let cleanup = success.cleanup();
     assert_eq!(cleanup.failed(), 0);
     assert!(
         !extra_path.exists(),

@@ -1,8 +1,8 @@
 //! The opt-in `self activate` and `self rollback` presentation.
 //!
 //! Each command prints exactly one bounded, path-free line. The adapter owns
-//! the ordering, refusals, state record, and swap; this module only turns the
-//! arguments into a request and the result into a line.
+//! the ordering, refusals, journal, and content-addressed images; this module
+//! only turns the arguments into a request and the result into a line.
 
 use std::io::Write;
 use std::path::Path;

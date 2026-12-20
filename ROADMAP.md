@@ -544,8 +544,8 @@ later session needs must appear here or in a commit.
   fixed the TUI self-rebuild semantics: `/self-rebuild` (TUI only, idle only)
   builds the running Siralos with the same build as `siralos self build`,
   activates the candidate with the same shared activation as
-  `siralos self activate` (launcher journal generation + 1 or the legacy
-  rename-aside swap), saves the conversation thread and releases its claim,
+  `siralos self activate` (launcher journal compare-and-swap generation + 1),
+  saves the conversation thread and releases its claim,
   closes the current session cleanly (terminal restored), and opens the new
   build in the same terminal with the original arguments and inherited stdio.
   A failed build (no activation attempt) or a refused activation prints the
@@ -555,6 +555,21 @@ later session needs must appear here or in a commit.
   (ADR 0047); no scoped-session persistence change and no live switch. Desktop
   rebuild is deferred pending a redesign; the shared vocabulary stays
   compiled. `/rebuild` remains the module-declaration command.
+
+- **Legacy rename-aside self-update retired (owner decision 2026-12-20).**
+  Plain entries without a launcher installation journal are no longer
+  activation or rollback targets: `siralos self activate` and
+  `siralos self rollback` refuse them with
+  `SELF_ACTIVATE_INSTALLATION_UNMANAGED` /
+  `SELF_ROLLBACK_INSTALLATION_UNMANAGED` and a fixed, bounded, path-free
+  instruction to migrate once via `siralos self install --entry <path>`. No
+  rename-aside staging, swap, restore, or legacy installation-record
+  read/write remains; old `installation-<key>.json` files are left untouched.
+  One-time `self install --entry` migration, launcher-owned journal and
+  content-addressed install/activate/rollback, automatic launcher rollback,
+  and `/self-rebuild` on launcher-owned entries remain unchanged;
+  `/self-rebuild` on an unmanaged entry refuses and reopens the running
+  executable.
 
 - **Declarative module application (owner-directed 2026-10-20,
   [ADR 0040](docs/adr/0040-declarative-module-application.md)).**
@@ -1761,8 +1776,9 @@ bb0e9c62…`. A flipped input byte refuses with `BUILD_INPUT_DRIFT` and leaves
    build path and the shared activation, saves and releases the thread, closes
    the terminal cleanly, and opens the new build in the same terminal with the
    original arguments; a failed build or refused activation prints the
-   path-free message and opens the last generation (including the run-tied
-   legacy rollback image), and desktop rebuild stays deferred. Run the
+   path-free message and opens the last generation (the running executable;
+   a refused activation leaves the journal untouched and no legacy rollback
+   file is consulted), and desktop rebuild stays deferred. Run the
    integrated acceptance checks before retiring superseded paths.
 
    **Product-path installation-update proof (Windows, 2026-12-18, HEAD
@@ -1832,7 +1848,9 @@ bb0e9c62…`. A flipped input byte refuses with `BUILD_INPUT_DRIFT` and leaves
    recorded rollback image, restores it by the same move discipline and
    health-checks the result. A per-installation record keyed by the canonical
    installation path is written before the first rename and updated at every
-   step, and every update is checked.
+   step, and every update is checked. This legacy rename-aside path was later
+   retired by the owner decision of 2026-12-20; only launcher-owned journal
+   activation and rollback remain.
 
    **Launcher-based self-update (2026-12-16).** The owner chose a stable
    launcher as the answer to the activation crash window, reversing the earlier
@@ -1864,9 +1882,10 @@ bb0e9c62…`. A flipped input byte refuses with `BUILD_INPUT_DRIFT` and leaves
    the flag is a path-free usage error at argument parsing. Activation and
    install garbage-collect images the journal no longer references, skipping images
    that are running on Windows and retrying later, and report delete failures
-   truthfully. Legacy plain-binary entries keep the earlier rename-aside swap
-   and record until migrated once; a process killed between those two renames
-   leaves the entry absent and the record at `pending` until restored by hand.
+   truthfully. Legacy plain-binary entries used to keep the earlier
+   rename-aside swap and record until migrated once; the owner retired that
+   path on 2026-12-20, so unmanaged entries are now refused typed with the
+   migration instruction and old record files are left untouched.
    Journal commits use the existing atomic check-then-rename compare-and-swap
    under a process-local mutex: thread races are closed and tested, but two
    processes activating the same installation at once are not serialized (an OS
@@ -1894,8 +1913,9 @@ bb0e9c62…`. A flipped input byte refuses with `BUILD_INPUT_DRIFT` and leaves
    typed path-free refusals with fixed details, a CAS conflict is not retried
    against a changed journal, a write failure spawns nothing, and the consumed
    rollback slot prevents a loop. Explicit `self rollback` shares the one
-   rollback operation with unchanged behavior and output; legacy rename-aside
-   entries stay explicit-only until migrated with `self install`; journal
+   rollback operation with unchanged behavior and output; unmanaged plain
+   entries are refused typed with the migration instruction (owner decision
+   2026-12-20); journal
    schema stays 1 and the no-OS-lock cross-process CAS residual stands.
 
    **Durable conversation threads (2026-12-17, ADR 0047).** The owner approved

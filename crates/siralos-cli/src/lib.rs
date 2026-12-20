@@ -362,10 +362,12 @@ impl SelfFailureArgs {
 
 /// Arguments of the opt-in `self activate` invocation.
 ///
-/// The command activates a successful self-built candidate over the running
-/// executable, or over the executable named by `--installation`. It never
-/// renames over a file: the old image is moved aside to a run-tied rollback
-/// name and the staged candidate is renamed into the absent path.
+/// The command activates a successful self-built candidate over a
+/// launcher-owned installation, the running executable or the executable
+/// named by `--installation`: the candidate image is published
+/// content-addressed, health-checked at its final path, and committed through
+/// one installation journal compare-and-swap. A plain entry without a journal
+/// is refused with a typed migration instruction.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SelfActivateArgs {
     stage: Option<PathBuf>,
@@ -389,8 +391,10 @@ impl SelfActivateArgs {
 
 /// Arguments of the opt-in `self rollback` invocation.
 ///
-/// The command restores the recorded rollback image over the running
-/// executable, or over the executable named by `--installation`.
+/// The command restores the recorded rollback image for a launcher-owned
+/// installation, the running executable or the executable named by
+/// `--installation`, through one journal compare-and-swap. A plain entry
+/// without a journal is refused with a typed migration instruction.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SelfRollbackArgs {
     installation: Option<PathBuf>,

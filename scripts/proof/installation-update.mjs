@@ -1539,7 +1539,7 @@ async function runProof() {
     );
     citeExistingTest(
       "crates/siralos-cli/src/interactive/self_rebuild.rs",
-      "a_failed_legacy_activation_reopens_the_run_tied_rollback_image_not_the_candidate",
+      "a_refused_activation_on_an_unmanaged_entry_reopens_the_running_executable",
     );
     citeExistingTest(
       "crates/siralos-cli/src/interactive/self_rebuild.rs",

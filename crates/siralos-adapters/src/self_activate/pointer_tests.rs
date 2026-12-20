@@ -29,16 +29,20 @@ use super::launch::{
 };
 use super::{
     ActivateRequest, InstallRequest, PublishError, PublishOutcome,
-    RollbackRequest, SELF_ACTIVATE_DIGEST_MISMATCH,
-    SELF_ACTIVATE_HEALTH_FAILED, SELF_ACTIVATE_IMAGE_FAILED,
-    SELF_ACTIVATE_IMAGE_INVALID, SELF_ACTIVATE_JOURNAL_CONFLICT,
-    SELF_ACTIVATE_JOURNAL_FAILED, SELF_ACTIVATE_STATE_INVALID,
-    SELF_ACTIVATE_VERSION_MISMATCH, SELF_INSTALL_ENTRY_FAILED,
-    SELF_INSTALL_ENTRY_RUNNING, SELF_INSTALL_STATE_INVALID,
-    SELF_ROLLBACK_DIGEST_MISMATCH, SELF_ROLLBACK_HEALTH_FAILED,
-    SELF_ROLLBACK_JOURNAL_CONFLICT, SELF_ROLLBACK_JOURNAL_FAILED,
-    SELF_ROLLBACK_MISSING, SELF_ROLLBACK_STATE_INVALID, activate,
-    install_launcher, publish_image, rollback,
+    RollbackRequest, SELF_ACTIVATE_CANDIDATE_INVALID,
+    SELF_ACTIVATE_DIGEST_MISMATCH, SELF_ACTIVATE_HEALTH_FAILED,
+    SELF_ACTIVATE_IMAGE_FAILED, SELF_ACTIVATE_IMAGE_INVALID,
+    SELF_ACTIVATE_INSTALLATION_INVALID, SELF_ACTIVATE_JOURNAL_CONFLICT,
+    SELF_ACTIVATE_JOURNAL_FAILED, SELF_ACTIVATE_RECEIPT_INVALID,
+    SELF_ACTIVATE_STAGE_INVALID, SELF_ACTIVATE_STAGE_NOT_FOUND,
+    SELF_ACTIVATE_STATE_INVALID, SELF_ACTIVATE_VERSION_MISMATCH,
+    SELF_INSTALL_ENTRY_FAILED, SELF_INSTALL_ENTRY_RUNNING,
+    SELF_INSTALL_STATE_INVALID, SELF_ROLLBACK_DIGEST_MISMATCH,
+    SELF_ROLLBACK_HEALTH_FAILED, SELF_ROLLBACK_IMAGE_INVALID,
+    SELF_ROLLBACK_INSTALLATION_INVALID, SELF_ROLLBACK_JOURNAL_CONFLICT,
+    SELF_ROLLBACK_JOURNAL_FAILED, SELF_ROLLBACK_MISSING,
+    SELF_ROLLBACK_STATE_INVALID, activate, install_launcher, publish_image,
+    rollback,
 };
 use crate::atomic::stage_atomic;
 use crate::self_build::{HealthReport, SeamFault, candidate_path};
@@ -160,14 +164,6 @@ impl ActivateSeam for TestSeam {
         HostSeam.copy_new(source, destination, max_bytes)
     }
 
-    fn write_atomic(
-        &self,
-        path: &Path,
-        bytes: &[u8],
-    ) -> Result<(), SeamFault> {
-        HostSeam.write_atomic(path, bytes)
-    }
-
     fn commit_journal(
         &self,
         path: &Path,
@@ -269,15 +265,14 @@ fn scratch(label: &str) -> PathBuf {
     root
 }
 
-fn write_stage(
-    root: &Path,
+fn write_stage_at(
+    stage: &Path,
     candidate: &[u8],
     run_id: &str,
     version: &str,
     digest_override: Option<&str>,
 ) -> PathBuf {
-    let stage = root.join("stage");
-    let candidate_file = candidate_path(&stage);
+    let candidate_file = candidate_path(stage);
     std::fs::create_dir_all(candidate_file.parent().expect("parent"))
         .expect("stage dirs");
     std::fs::write(&candidate_file, candidate).expect("candidate");
@@ -295,7 +290,23 @@ fn write_stage(
         serde_json::to_vec(&receipt).expect("receipt"),
     )
     .expect("receipt write");
-    stage
+    stage.to_path_buf()
+}
+
+fn write_stage(
+    root: &Path,
+    candidate: &[u8],
+    run_id: &str,
+    version: &str,
+    digest_override: Option<&str>,
+) -> PathBuf {
+    write_stage_at(
+        &root.join("stage"),
+        candidate,
+        run_id,
+        version,
+        digest_override,
+    )
 }
 
 struct Setup {
@@ -317,13 +328,17 @@ fn fresh_setup(label: &str) -> Setup {
     Setup { root, entry, state, key, seam: TestSeam::new() }
 }
 
+fn retired_record_path(setup: &Setup) -> PathBuf {
+    setup.state.join("self").join(format!("installation-{}.json", setup.key))
+}
+
 fn initial_image(setup: &Setup, bytes: &[u8]) -> PathBuf {
     let stage = write_stage(&setup.root, bytes, "run-initial", VERSION, None);
     let launcher = setup.root.join("siralos-launcher.bin");
     std::fs::write(&launcher, b"launcher-bytes").expect("launcher");
     // install_launcher refuses an entry that already equals the launcher
-    // without a journal; a fresh install starts from the legacy bytes.
-    std::fs::write(&setup.entry, bytes).expect("legacy entry");
+    // without a journal; a fresh install starts from a plain entry.
+    std::fs::write(&setup.entry, bytes).expect("plain entry");
     setup.seam.script_health(vec![health_ok(VERSION)]);
     let request = InstallRequest::new(&setup.entry, &launcher, &setup.state)
         .with_stage(&stage)
@@ -675,7 +690,7 @@ fn pointer_activation_commits_a_new_generation_without_touching_the_entry() {
     assert_eq!(success.candidate_digest(), sha256_hex(candidate));
     assert_eq!(success.previous_digest(), sha256_hex(old));
     assert_eq!(success.rollback_image(), image_file_name(&sha256_hex(old)));
-    let cleanup = success.cleanup().expect("cleanup reported");
+    let cleanup = success.cleanup();
     assert_eq!(cleanup.removed(), 0);
     assert_eq!(cleanup.failed(), 0);
     assert!(cleanup.complete());
@@ -690,9 +705,7 @@ fn pointer_activation_commits_a_new_generation_without_touching_the_entry() {
         health_calls.last().expect("health"),
         &image_path(&setup.state, &setup.key, &sha256_hex(candidate))
     );
-    assert!(
-        !super::installation_record_path(&setup.state, &setup.key).exists()
-    );
+    assert!(!retired_record_path(&setup).exists());
     let _ = std::fs::remove_dir_all(&setup.root);
 }
 
@@ -818,7 +831,6 @@ fn pointer_rollback_restores_the_recorded_image_and_refuses_missing_or_unhealthy
     let success =
         rollback(&rollback_request, &setup.seam).expect("rolled back");
     assert_eq!(success.restored_digest(), sha256_hex(old));
-    assert!(success.failed_image().is_none());
     let journal = decode_journal(&setup);
     assert_eq!(journal.generation, 3);
     assert_eq!(journal.current.digest, sha256_hex(old));
@@ -912,36 +924,6 @@ fn pointer_rollback_restores_the_recorded_image_and_refuses_missing_or_unhealthy
 }
 
 #[test]
-fn legacy_entries_without_a_journal_keep_the_rename_aside_path() {
-    let setup = fresh_setup("legacy");
-    std::fs::write(&setup.entry, b"legacy-image").expect("legacy entry");
-    let candidate = b"candidate-image-bytes";
-    let stage =
-        write_stage(&setup.root, candidate, "build-run-cand", VERSION, None);
-    setup.seam.script_health(vec![health_ok(VERSION), health_ok(VERSION)]);
-    let success = activate(&activate_request(&setup, &stage), &setup.seam)
-        .expect("legacy activation");
-    assert_eq!(success.candidate_digest(), sha256_hex(candidate));
-    assert!(success.cleanup().is_none());
-    assert_eq!(std::fs::read(&setup.entry).expect("entry"), candidate);
-    assert_eq!(
-        std::fs::read(
-            setup
-                .entry
-                .with_file_name(image_file_name(&sha256_hex(b"legacy-image")))
-        )
-        .ok(),
-        None,
-        "legacy path uses run-tied names beside the entry, not images/"
-    );
-    assert!(!setup.state.join("self").join("installations").exists());
-    assert!(
-        super::installation_record_path(&setup.state, &setup.key).exists()
-    );
-    let _ = std::fs::remove_dir_all(&setup.root);
-}
-
-#[test]
 fn garbage_collection_keeps_referenced_images_and_reports_failures_truthfully()
 {
     let setup = fresh_setup("gc");
@@ -964,7 +946,7 @@ fn garbage_collection_keeps_referenced_images_and_reports_failures_truthfully()
     setup.seam.script_health(vec![health_ok(VERSION)]);
     let success = activate(&activate_request(&setup, &stage), &setup.seam)
         .expect("activated");
-    let cleanup = success.cleanup().expect("cleanup");
+    let cleanup = success.cleanup();
     assert_eq!(cleanup.removed(), 1);
     assert_eq!(cleanup.failed(), 1);
     assert!(cleanup.complete());
@@ -989,7 +971,7 @@ fn garbage_collection_keeps_referenced_images_and_reports_failures_truthfully()
     setup.seam.script_health(vec![health_ok(VERSION)]);
     let success = activate(&activate_request(&setup, &stage), &setup.seam)
         .expect("activated next");
-    let cleanup = success.cleanup().expect("cleanup");
+    let cleanup = success.cleanup();
     assert_eq!(cleanup.failed(), 0);
     assert_eq!(cleanup.removed(), 2, "failed image plus superseded rollback");
     assert!(
@@ -1022,7 +1004,7 @@ fn garbage_collection_keeps_referenced_images_and_reports_failures_truthfully()
     setup.seam.script_health(vec![health_ok(VERSION)]);
     let success = activate(&activate_request(&setup, &stage), &setup.seam)
         .expect("activated with non-regular leftovers");
-    let cleanup = success.cleanup().expect("cleanup");
+    let cleanup = success.cleanup();
     assert!(cleanup.complete());
     assert_eq!(cleanup.failed(), 1, "non-regular unreferenced entry reported");
     assert_eq!(
@@ -1052,7 +1034,7 @@ fn garbage_collection_keeps_referenced_images_and_reports_failures_truthfully()
     setup.seam.script_health(vec![health_ok(VERSION)]);
     let success = activate(&activate_request(&setup, &stage), &setup.seam)
         .expect("activated third");
-    let cleanup = success.cleanup().expect("cleanup");
+    let cleanup = success.cleanup();
     assert!(!cleanup.complete());
     assert!(success.summary_line().contains("cleanup could not be checked"));
     let _ = std::fs::remove_dir_all(&setup.root);
@@ -1162,6 +1144,11 @@ fn launcher_recovery_commits_rollback_without_needing_the_current_image() {
 fn install_migrates_a_legacy_entry_creates_the_journal_and_collects_images() {
     let setup = fresh_setup("install");
     std::fs::write(&setup.entry, b"legacy-image").expect("legacy entry");
+    let retired = retired_record_path(&setup);
+    std::fs::create_dir_all(retired.parent().expect("retired parent"))
+        .expect("retired record dir");
+    let retired_bytes = b"retired installation record sentinel";
+    std::fs::write(&retired, retired_bytes).expect("retired record");
     let launcher = setup.root.join("siralos-launcher.bin");
     std::fs::write(&launcher, b"launcher-binary").expect("launcher");
     let digest = sha256_hex(b"legacy-image");
@@ -1194,8 +1181,10 @@ fn install_migrates_a_legacy_entry_creates_the_journal_and_collects_images() {
     assert_eq!(journal.current.digest, digest);
     assert_eq!(journal.current.run_id, "run-install");
     assert!(journal.rollback.is_none());
-    assert!(
-        !super::installation_record_path(&setup.state, &setup.key).exists()
+    assert_eq!(
+        std::fs::read(&retired).expect("retired record untouched"),
+        retired_bytes,
+        "migration never reads, writes, or deletes the retired record file"
     );
     let journal_before = std::fs::read(journal_path(&setup.state, &setup.key))
         .expect("journal");
@@ -1209,6 +1198,10 @@ fn install_migrates_a_legacy_entry_creates_the_journal_and_collects_images() {
         std::fs::read(journal_path(&setup.state, &setup.key))
             .expect("journal"),
         journal_before
+    );
+    assert_eq!(
+        std::fs::read(&retired).expect("retired record still untouched"),
+        retired_bytes
     );
     let _ = std::fs::remove_dir_all(&setup.root);
 }
@@ -1416,7 +1409,7 @@ fn two_concurrent_journal_commits_have_one_winner_and_one_typed_loser() {
 }
 
 #[test]
-fn activation_and_rollback_from_an_image_path_use_the_journal_never_legacy() {
+fn activation_and_rollback_from_an_image_path_use_the_journal() {
     let setup = fresh_setup("image-origin");
     let old = b"old-image-bytes";
     let old_image = initial_image(&setup, old);
@@ -1439,9 +1432,7 @@ fn activation_and_rollback_from_an_image_path_use_the_journal_never_legacy() {
     assert_eq!(journal.rollback.expect("rollback").digest, old_digest);
     assert_eq!(std::fs::read(&old_image).expect("old image"), old);
     assert_eq!(std::fs::read(&setup.entry).expect("entry"), entry_before);
-    assert!(
-        !super::installation_record_path(&setup.state, &setup.key).exists()
-    );
+    assert!(!retired_record_path(&setup).exists());
     let candidate_image =
         image_path(&setup.state, &setup.key, &sha256_hex(candidate));
     setup.seam.script_health(vec![health_ok(VERSION)]);
@@ -1485,5 +1476,213 @@ fn activation_and_rollback_from_an_image_path_use_the_journal_never_legacy() {
         .expect_err("missing journal rollback refused");
     assert_eq!(failure.code(), SELF_ROLLBACK_STATE_INVALID);
     assert_eq!(std::fs::read(&orphan).expect("orphan"), b"orphan-image");
+    let _ = std::fs::remove_dir_all(&setup.root);
+}
+
+#[test]
+fn default_activation_uses_the_latest_successful_stage_and_refuses_when_none_exists()
+ {
+    let setup = fresh_setup("default-stage");
+    let old = b"old-image-bytes";
+    initial_image(&setup, old);
+    let candidate = b"default-stage-candidate";
+    let stage = setup.state.join("self").join("build-run-default");
+    write_stage_at(&stage, candidate, "build-run-default", VERSION, None);
+    let invalid = setup.state.join("self").join("build-run-invalid");
+    std::fs::create_dir_all(&invalid).expect("invalid stage dir");
+    std::fs::write(invalid.join("self-build.json"), b"not json")
+        .expect("invalid receipt");
+    setup.seam.script_health(vec![health_ok(VERSION)]);
+    let request = ActivateRequest::new(&setup.entry, &setup.state)
+        .with_run_id("run-default");
+    let success = activate(&request, &setup.seam).expect("default activation");
+    assert_eq!(success.candidate_digest(), sha256_hex(candidate));
+    assert_eq!(success.previous_digest(), sha256_hex(old));
+    let journal = decode_journal(&setup);
+    assert_eq!(journal.generation, 2);
+    assert_eq!(journal.current.digest, sha256_hex(candidate));
+    assert_eq!(journal.rollback.expect("rollback").digest, sha256_hex(old));
+    let _ = std::fs::remove_dir_all(&setup.root);
+
+    let setup = fresh_setup("no-stage");
+    initial_image(&setup, old);
+    let journal_before = std::fs::read(journal_path(&setup.state, &setup.key))
+        .expect("journal");
+    let request = ActivateRequest::new(&setup.entry, &setup.state)
+        .with_run_id("run-no-stage");
+    let failure =
+        activate(&request, &setup.seam).expect_err("no successful stage");
+    assert_eq!(failure.code(), SELF_ACTIVATE_STAGE_NOT_FOUND);
+    assert_eq!(
+        std::fs::read(journal_path(&setup.state, &setup.key))
+            .expect("journal"),
+        journal_before
+    );
+    let _ = std::fs::remove_dir_all(&setup.root);
+}
+
+#[test]
+fn activation_refuses_invalid_stage_receipt_and_candidate_before_any_journal_change()
+ {
+    let setup = fresh_setup("activation-input-errors");
+    let old = b"old-image-bytes";
+    initial_image(&setup, old);
+    let journal_before = std::fs::read(journal_path(&setup.state, &setup.key))
+        .expect("journal");
+    let missing_stage = setup.root.join("missing-stage");
+    let request = ActivateRequest::new(&setup.entry, &setup.state)
+        .with_stage(&missing_stage)
+        .with_run_id("run-missing-stage");
+    let failure =
+        activate(&request, &setup.seam).expect_err("missing stage dir");
+    assert_eq!(failure.code(), SELF_ACTIVATE_STAGE_INVALID);
+    assert_eq!(
+        std::fs::read(journal_path(&setup.state, &setup.key))
+            .expect("journal"),
+        journal_before
+    );
+
+    let candidate = b"candidate-image-bytes";
+    let stage = write_stage(
+        &setup.root,
+        candidate,
+        "build-run-bad-receipt",
+        VERSION,
+        None,
+    );
+    std::fs::write(stage.join("self-build.json"), b"not json")
+        .expect("broken receipt");
+    let request = ActivateRequest::new(&setup.entry, &setup.state)
+        .with_stage(&stage)
+        .with_run_id("run-bad-receipt");
+    let failure =
+        activate(&request, &setup.seam).expect_err("invalid receipt");
+    assert_eq!(failure.code(), SELF_ACTIVATE_RECEIPT_INVALID);
+    assert_eq!(
+        std::fs::read(journal_path(&setup.state, &setup.key))
+            .expect("journal"),
+        journal_before
+    );
+
+    let stage = write_stage(
+        &setup.root,
+        candidate,
+        "build-run-no-candidate",
+        VERSION,
+        None,
+    );
+    std::fs::remove_file(candidate_path(&stage)).expect("remove candidate");
+    let request = ActivateRequest::new(&setup.entry, &setup.state)
+        .with_stage(&stage)
+        .with_run_id("run-no-candidate");
+    let failure =
+        activate(&request, &setup.seam).expect_err("missing candidate");
+    assert_eq!(failure.code(), SELF_ACTIVATE_CANDIDATE_INVALID);
+    assert_eq!(
+        std::fs::read(journal_path(&setup.state, &setup.key))
+            .expect("journal"),
+        journal_before
+    );
+    let _ = std::fs::remove_dir_all(&setup.root);
+}
+
+#[test]
+fn activation_and_rollback_refuse_invalid_entry_paths_and_runs() {
+    let setup = fresh_setup("entry-errors");
+    let invalid = setup.root.join("install").join("..");
+    let request = ActivateRequest::new(&invalid, &setup.state)
+        .with_run_id("run-invalid-path");
+    let failure = activate(&request, &setup.seam).expect_err("invalid path");
+    assert_eq!(failure.code(), SELF_ACTIVATE_INSTALLATION_INVALID);
+    let request = RollbackRequest::new(&invalid, &setup.state)
+        .with_run_id("run-invalid-path");
+    let failure = rollback(&request, &setup.seam).expect_err("invalid path");
+    assert_eq!(failure.code(), SELF_ROLLBACK_INSTALLATION_INVALID);
+    let request =
+        RollbackRequest::new(&setup.entry, &setup.state).with_run_id("../bad");
+    let failure = rollback(&request, &setup.seam).expect_err("invalid run id");
+    assert_eq!(failure.code(), SELF_ROLLBACK_INSTALLATION_INVALID);
+    assert!(!setup.state.exists());
+    let _ = std::fs::remove_dir_all(&setup.root);
+
+    for directory in [false, true] {
+        let setup = fresh_setup("entry-nonregular");
+        std::fs::remove_file(&setup.entry).expect("remove entry");
+        if directory {
+            std::fs::create_dir(&setup.entry).expect("directory entry");
+        }
+        let request = ActivateRequest::new(&setup.entry, &setup.state)
+            .with_run_id("run-invalid-entry");
+        let failure =
+            activate(&request, &setup.seam).expect_err("non-regular entry");
+        assert_eq!(failure.code(), SELF_ACTIVATE_INSTALLATION_INVALID);
+        assert!(!setup.state.exists());
+        let _ = std::fs::remove_dir_all(&setup.root);
+    }
+}
+
+#[test]
+fn rollback_refuses_missing_or_non_regular_recorded_images() {
+    let old = b"old-image-bytes";
+    let candidate = b"candidate-image-bytes";
+    for directory in [false, true] {
+        let setup = fresh_setup("rollback-image-invalid");
+        initial_image(&setup, old);
+        let old_path = image_path(&setup.state, &setup.key, &sha256_hex(old));
+        let stage = write_stage(
+            &setup.root,
+            candidate,
+            "build-run-cand",
+            VERSION,
+            None,
+        );
+        setup.seam.script_health(vec![health_ok(VERSION)]);
+        activate(&activate_request(&setup, &stage), &setup.seam)
+            .expect("activated");
+        let journal_before =
+            std::fs::read(journal_path(&setup.state, &setup.key))
+                .expect("journal");
+        std::fs::remove_file(&old_path).expect("remove rollback image");
+        if directory {
+            std::fs::create_dir(&old_path)
+                .expect("non-regular rollback image");
+        }
+        let request = RollbackRequest::new(&setup.entry, &setup.state)
+            .with_run_id("run-rollback");
+        let failure = rollback(&request, &setup.seam)
+            .expect_err("invalid rollback image refused");
+        let expected = if directory {
+            SELF_ROLLBACK_IMAGE_INVALID
+        } else {
+            SELF_ROLLBACK_MISSING
+        };
+        assert_eq!(failure.code(), expected);
+        assert_eq!(
+            std::fs::read(journal_path(&setup.state, &setup.key))
+                .expect("journal"),
+            journal_before
+        );
+        let _ = std::fs::remove_dir_all(&setup.root);
+    }
+}
+
+#[test]
+fn host_seam_no_replace_move_refuses_an_existing_destination() {
+    let setup = fresh_setup("rename-existing");
+    let source = setup.root.join("source.bin");
+    let destination = setup.root.join("destination.bin");
+    std::fs::write(&source, b"source-bytes").expect("source");
+    std::fs::write(&destination, b"newer-object").expect("destination");
+    assert!(HostSeam.rename_new(&source, &destination).is_err());
+    assert_eq!(std::fs::read(&source).expect("source"), b"source-bytes");
+    assert_eq!(
+        std::fs::read(&destination).expect("destination"),
+        b"newer-object"
+    );
+    assert!(HostSeam.copy_new(&source, &destination, 1024).is_err());
+    assert_eq!(
+        std::fs::read(&destination).expect("destination"),
+        b"newer-object"
+    );
     let _ = std::fs::remove_dir_all(&setup.root);
 }

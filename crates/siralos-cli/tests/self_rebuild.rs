@@ -16,7 +16,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use siralos_adapters::self_activate::{
     ActivateSeam, FileFacts, FileState, HostSeam, InstallRequest,
-    JournalWriteFault, entry_key, install_launcher,
+    JournalWriteFault, SELF_ACTIVATE_INSTALLATION_UNMANAGED, entry_key,
+    install_launcher,
 };
 use siralos_adapters::self_build::{HealthReport, SeamFault};
 use siralos_cli::interactive::{
@@ -137,7 +138,7 @@ fn image_path(state: &Path, entry: &Path, digest: &str) -> PathBuf {
 
 /// Delegates every file operation to the real host seam and only fakes the
 /// binary health check. The bounded receipt still validates the candidate
-/// bytes and the real journal CAS / legacy swap code runs unchanged.
+/// bytes and the real journal compare-and-swap code runs unchanged.
 struct HealthFakingSeam;
 
 impl ActivateSeam for HealthFakingSeam {
@@ -168,13 +169,6 @@ impl ActivateSeam for HealthFakingSeam {
         max_bytes: usize,
     ) -> Result<FileFacts, SeamFault> {
         HostSeam.copy_new(source, destination, max_bytes)
-    }
-    fn write_atomic(
-        &self,
-        path: &Path,
-        bytes: &[u8],
-    ) -> Result<(), SeamFault> {
-        HostSeam.write_atomic(path, bytes)
     }
     fn commit_journal(
         &self,
@@ -232,8 +226,8 @@ impl ActivateSeam for HealthFakingSeam {
     }
 }
 /// A build seam whose activation is the real production `HostBackend`, so the
-/// shared activation adapter, receipt validation, health check, journal CAS
-/// or legacy rename-aside swap all run for real without a compiler.
+/// shared activation adapter, receipt validation, health check, and journal
+/// compare-and-swap all run for real without a compiler.
 struct HostActivationBackend {
     built: Built,
     activated: Rc<RefCell<Option<Activated>>>,
@@ -334,24 +328,22 @@ fn relaunch_exits_with_the_replacement_status_and_keeps_its_message() {
 }
 
 #[test]
-fn host_backend_legacy_success_swaps_the_entry_and_opens_it() {
-    let root = scratch("host-legacy");
+fn host_backend_refuses_an_unmanaged_plain_entry_and_reopens_it() {
+    let root = scratch("host-unmanaged");
     let state = root.join("state");
-    std::fs::create_dir_all(&state).expect("state dir");
     let bin = root.join("bin");
     std::fs::create_dir_all(&bin).expect("bin dir");
     let entry = bin.join(format!("siralos{}", std::env::consts::EXE_SUFFIX));
     let old_bytes = b"last generation plain entry".to_vec();
     std::fs::write(&entry, &old_bytes).expect("old entry");
 
-    let candidate = b"legacy candidate bytes".to_vec();
-    let candidate_digest = sha256_hex(&candidate);
-    let stage = write_stage(&root, "stage", &candidate, "build-run-legacy");
+    let candidate = b"candidate bytes that are never activated".to_vec();
+    let stage = write_stage(&root, "stage", &candidate, "build-run-unmanaged");
     let built = Built {
         stage_root: stage,
-        run_id: "build-run-legacy".to_owned(),
+        run_id: "build-run-unmanaged".to_owned(),
         version: VERSION.to_owned(),
-        digest: candidate_digest.clone(),
+        digest: sha256_hex(&candidate),
     };
     let input = RebuildInput {
         workspace_root: root.join("workspace"),
@@ -368,34 +360,36 @@ fn host_backend_legacy_success_swaps_the_entry_and_opens_it() {
     assert_eq!(phases, vec![Phase::Building, Phase::Activating]);
     assert_eq!(plan.executable(), entry.as_path());
     assert_eq!(plan.args(), args.as_slice());
-    assert!(plan.message().contains("self-rebuild ok"), "{}", plan.message());
+    assert!(plan.message().contains(SELF_ACTIVATE_INSTALLATION_UNMANAGED));
+    assert!(plan.message().contains("siralos self install --entry <path>"));
+    assert!(plan.message().contains("the new build is not active"));
+    assert!(plan.message().contains("opening the last generation"));
+    assert!(!plan.message().contains("self-rebuild ok"));
+    assert!(plan.running_claim().is_none());
+    assert!(backend.activated.borrow().is_none());
+    assert_eq!(std::fs::read(&entry).expect("entry"), old_bytes);
     assert!(
-        plan.running_claim()
-            .is_some_and(|claim| claim.contains("new build is now running"))
-    );
-    assert_eq!(std::fs::read(&entry).expect("new entry"), candidate);
-    let activated =
-        backend.activated.borrow().clone().expect("real activation ran");
-    let rollback = entry.with_file_name(format!(
-        "siralos{}.rollback-{}",
-        std::env::consts::EXE_SUFFIX,
-        activated.run_id
-    ));
-    assert_eq!(
-        std::fs::read(&rollback).expect("rollback image"),
-        old_bytes,
-        "the legacy rename-aside swap keeps the previous entry at the run-tied rollback name"
+        !state.join("self").join("installations").exists(),
+        "refusal created no launcher installation state"
     );
     let key = entry_key(&entry).expect("entry key");
-    let record: serde_json::Value = serde_json::from_slice(
-        &std::fs::read(
-            state.join("self").join(format!("installation-{key}.json")),
-        )
-        .expect("installation record"),
-    )
-    .expect("record json");
-    assert_eq!(record["status"], "activated");
-    assert_eq!(record["candidate_digest"], candidate_digest);
+    assert!(
+        !state.join("self").join(format!("installation-{key}.json")).exists()
+    );
+    for entry in std::fs::read_dir(&bin).expect("bin dir") {
+        let name = entry.expect("entry").file_name();
+        assert_eq!(
+            name,
+            OsString::from(format!("siralos{}", std::env::consts::EXE_SUFFIX)),
+            "no staged or rollback files are left beside the entry"
+        );
+    }
+    let record = siralos_adapters::self_failure::read_last_failure(&state)
+        .expect("failure record readable")
+        .expect("failure record exists");
+    assert_eq!(record.step(), "activation");
+    assert_eq!(record.code(), SELF_ACTIVATE_INSTALLATION_UNMANAGED);
+    assert!(record.detail().contains("siralos self install --entry <path>"));
     let _ = std::fs::remove_dir_all(&root);
 }
 

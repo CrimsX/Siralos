@@ -11,8 +11,7 @@
 //! oversized documents are all refused rather than interpreted.
 //!
 //! The key is the SHA-256 of the canonical entry path: the parent directory is
-//! canonicalized and the entry file name is kept, matching the legacy
-//! installation record key.
+//! canonicalized and the entry file name is kept.
 
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -22,7 +21,7 @@ use serde_json::json;
 use siralos_core::identity::Sha256;
 use siralos_core::version::Version;
 
-use super::record::{is_safe_run_id, is_sha256_hex};
+use super::fields::{is_safe_run_id, is_sha256_hex};
 /// Maximum byte length of one launcher-managed image.
 ///
 /// Build candidates stay bounded by the self-build artifact bound; an

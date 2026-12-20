@@ -139,7 +139,12 @@ cargo run --locked --bin siralos -- --help
 To install or migrate a stable-launcher entry, run
 `cargo run --locked --bin siralos -- self install --entry <path> [--stage <dir>]`.
 `--entry` is required: omitting it is a usage error, not a default to the
-running executable. The install, activation, and rollback rules are in
+running executable. A plain entry without an installation journal is
+unmanaged: `self activate` and `self rollback` refuse it with a typed,
+path-free migration instruction instead of moving images aside. Run `self
+install --entry <path>` once to migrate it; retired
+`installation-<key>.json` files are never read, written, or deleted. The
+install, activation, and rollback rules are in
 [docs/development/SELF_UPDATE.md](docs/development/SELF_UPDATE.md).
 
 ### An offline first turn

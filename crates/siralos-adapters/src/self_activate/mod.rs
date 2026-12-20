@@ -1,69 +1,30 @@
-//! The activation half of the self-update loop: `self activate` and `self rollback`.
+//! Activation, rollback, and launcher installation for the self-update loop.
 //!
-//! `siralos self activate [--stage DIR] [--installation PATH]` takes one
-//! successful self-build stage, re-hashes its candidate, and health-checks the
-//! candidate (`--version`, `--help`, and one headless turn against a temporary
-//! workspace under the trusted state directory) before any rename. It then
-//! copies the candidate beside the installed executable under a unique staged
-//! name, writes the bounded installation record, renames the installed image
-//! aside to a run-tied rollback name, renames the staged candidate into place,
-//! and health-checks the installed path. When that check fails the candidate is
-//! moved aside to a failed name and the displaced image is renamed back; the
-//! typed failure says the previous installation is back. When it passes the
-//! record is updated and both digests are reported.
+//! A launcher-owned installation keeps content-addressed images and a bounded
+//! journal under `<state>/self/installations/<key>/`. `siralos self activate`
+//! validates a successful self-build stage, publishes the candidate image
+//! exclusively, health-checks it at its final path, and commits generation + 1
+//! through one journal compare-and-swap (`current = candidate`, `rollback = old
+//! current`). `siralos self rollback` validates and health-checks the recorded
+//! rollback image and commits it back as current. Neither command renames or
+//! deletes an installed executable, and the launcher entry is never replaced.
 //!
-//! `siralos self rollback [--installation PATH]` reads the record, verifies the
-//! recorded rollback image against its digest, moves the current image aside to
-//! a failed name (kept for inspection), restores the rollback image, and
-//! health-checks the installed path. It refuses with a typed code when no
-//! rollback image exists; a rollback image that fails its health check is moved
-//! aside and the current installation is restored when one existed.
+//! Plain entries without a launcher installation journal are unmanaged. They
+//! are refused with a typed, bounded, path-free failure that tells the user to
+//! migrate once with `siralos self install --entry <path>`. There is no legacy
+//! rename-aside activation, rollback, staging, or installation-record path.
+//! Existing `installation-<key>.json` files from that retired format are never
+//! read or written and are left untouched on disk.
 //!
-//! # Swap discipline (measured on Windows)
+//! `siralos self install --entry <path>` installs a fresh launcher entry or
+//! migrates a plain entry: it publishes the initial content-addressed image,
+//! health-checks it, commits generation 1 of the journal, writes the launcher
+//! into the entry atomically, and collects unreferenced images. `self build`
+//! and `/self-rebuild` reuse the same activation path; a refusal leaves the
+//! journal unchanged and reopens the last generation.
 //!
-//! A rename-over of the running executable fails with access denied
-//! (`PermissionDenied`, OS error 5), while renaming the running image aside
-//! succeeds, a new file can then be created at the old path, and the running
-//! image cannot be deleted (nor can its renamed-aside name) until the process
-//! exits. Renaming the running image back into place also succeeds. The swap
-//! therefore never renames over a file: it stages beside the installation, moves
-//! the installed image aside to a rollback name tied to the run, then renames the
-//! staged candidate into the now-absent path. Every move refuses an existing
-//! destination atomically (the audited no-replace native rename on Windows; an
-//! exclusive hard link followed by source unlink on Unix), so a newer object is
-//! never overwritten.
-//!
-//! # Crash window (not automatically recovered)
-//!
-//! The installation record is written before the first rename and updated after
-//! the health check. There is no journal beyond that record. A process killed
-//! between the two renames, or after the second rename but before the health
-//! check and update, leaves a `pending` record and the two images where the
-//! kill left them; the next command does not recover that state automatically.
-//! The record lets an operator inspect what was in flight, and `self rollback`
-//! can restore a recorded rollback image explicitly, but no automatic recovery
-//! is claimed.
-//!
-//! # Cleanup
-//!
-//! Cleanup of older rollback images is not performed at all: this module has no
-//! cleanup delete path for an image. Older rollback images, failed images, and a
-//! staged candidate left by a failed activation all stay under their unique
-//! run-tied names for inspection. The running image is therefore never deleted
-//! while it runs on Windows (the Unix move's source unlink is part of the move
-//! primitive), and no later activation removes an image it did not just create.
-//!
-//! # State
-//!
-//! The bounded record lives under the trusted state directory at
-//! `<state>/self/installation-<installation-key>.json`, one record per
-//! installation (never beside the executable, which may be read-only). The key
-//! is the SHA-256 of the canonical installation path, so two installations with
-//! the same file name do not share state. The record is written atomically
-//! before the first rename and updated after the health check; an update that
-//! cannot be written is reported as a typed failure, not discarded. The external
-//! effects are behind [ActivateSeam] so the failure paths are exercised
-//! hermetically; [HostSeam] is the production seam.
+//! External effects are behind [ActivateSeam] so the failure paths are
+//! exercised hermetically; [HostSeam] is the production seam.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -77,20 +38,17 @@ use crate::self_build::{
     generate_run_id,
 };
 mod effects;
+mod fields;
 mod journal;
 pub mod launch;
 #[cfg(test)]
 mod launch_tests;
 #[cfg(test)]
 mod pointer_tests;
-mod record;
 #[cfg(test)]
 mod tests;
 
-use record::{
-    InstallationRecord, InstallationStatus, installation_record_path,
-    is_plain_file_name, is_safe_run_id, is_sha256_hex,
-};
+use fields::{is_plain_file_name, is_safe_run_id, is_sha256_hex};
 
 use journal::{
     Journal, JournalSlot, MAX_IMAGE_BYTES, MAX_JOURNAL_BYTES, image_file_name,
@@ -108,10 +66,9 @@ pub use journal::entry_key;
 /// A launcher-owned installation opens its new content-addressed image.
 /// When the running executable is an image below the keyed images root, its
 /// own path identifies the installation key; an entry with an installation
-/// journal identifies the key by its canonical entry path. A legacy entry
-/// without a journal is itself the switched entry path. `None` only when the
-/// candidate digest is not a SHA-256 or the installation path has no file
-/// name.
+/// journal identifies the key by its canonical entry path. `None` when the
+/// candidate digest is not a SHA-256, the installation path has no file name,
+/// or the target is not a launcher-owned entry with an installation journal.
 #[must_use]
 pub fn activated_executable_path(
     state_dir: &Path,
@@ -131,13 +88,13 @@ pub fn activated_executable_path(
         // is the exact executable to open.
         return Some(image_path(state_dir, &key, candidate_digest));
     }
-    Some(installation.to_path_buf())
+    None
 }
 
 /// The candidate could not be read or does not match the build receipt.
 pub const SELF_ACTIVATE_DIGEST_MISMATCH: &str =
     "SELF_ACTIVATE_DIGEST_MISMATCH";
-/// The candidate failed a health check before any rename.
+/// The candidate failed a health check before publication or activation.
 pub const SELF_ACTIVATE_HEALTH_FAILED: &str = "SELF_ACTIVATE_HEALTH_FAILED";
 /// The candidate reported a different version than its receipt.
 pub const SELF_ACTIVATE_VERSION_MISMATCH: &str =
@@ -145,6 +102,9 @@ pub const SELF_ACTIVATE_VERSION_MISMATCH: &str =
 /// The installed or explicit path is not a regular executable file.
 pub const SELF_ACTIVATE_INSTALLATION_INVALID: &str =
     "SELF_ACTIVATE_INSTALLATION_INVALID";
+/// The entry has no launcher installation journal and must be migrated once.
+pub const SELF_ACTIVATE_INSTALLATION_UNMANAGED: &str =
+    "SELF_ACTIVATE_INSTALLATION_UNMANAGED";
 /// The candidate binary in the stage is missing or not a regular file.
 pub const SELF_ACTIVATE_CANDIDATE_INVALID: &str =
     "SELF_ACTIVATE_CANDIDATE_INVALID";
@@ -156,27 +116,8 @@ pub const SELF_ACTIVATE_STAGE_NOT_FOUND: &str =
 /// The stage has no valid successful self-build receipt.
 pub const SELF_ACTIVATE_RECEIPT_INVALID: &str =
     "SELF_ACTIVATE_RECEIPT_INVALID";
-/// The existing installation record could not be parsed.
+/// The installation journal could not be parsed or does not match the entry.
 pub const SELF_ACTIVATE_STATE_INVALID: &str = "SELF_ACTIVATE_STATE_INVALID";
-/// The installation record could not be written before the swap.
-pub const SELF_ACTIVATE_STATE_FAILED: &str = "SELF_ACTIVATE_STATE_FAILED";
-/// The candidate could not be staged beside the installation.
-pub const SELF_ACTIVATE_STAGE_FAILED: &str = "SELF_ACTIVATE_STAGE_FAILED";
-/// The rollback image name already exists and would be overwritten.
-pub const SELF_ACTIVATE_ROLLBACK_EXISTS: &str =
-    "SELF_ACTIVATE_ROLLBACK_EXISTS";
-/// A rename of the swap failed; the previous installation is in place or back.
-pub const SELF_ACTIVATE_SWAP_FAILED: &str = "SELF_ACTIVATE_SWAP_FAILED";
-/// The installed candidate failed its health check; the previous image is back.
-pub const SELF_ACTIVATE_INSTALLED_HEALTH_FAILED: &str =
-    "SELF_ACTIVATE_INSTALLED_HEALTH_FAILED";
-/// The installed candidate's bytes did not match its receipt; the previous image is back.
-pub const SELF_ACTIVATE_INSTALLED_DIGEST_MISMATCH: &str =
-    "SELF_ACTIVATE_INSTALLED_DIGEST_MISMATCH";
-/// The previous installation could not be restored.
-pub const SELF_ACTIVATE_RESTORE_FAILED: &str = "SELF_ACTIVATE_RESTORE_FAILED";
-/// The candidate was activated but the record could not be updated.
-pub const SELF_ACTIVATE_RECORD_FAILED: &str = "SELF_ACTIVATE_RECORD_FAILED";
 /// The content-addressed image exists with different bytes or digest.
 pub const SELF_ACTIVATE_IMAGE_INVALID: &str = "SELF_ACTIVATE_IMAGE_INVALID";
 /// The candidate image could not be published into the installation root.
@@ -189,29 +130,21 @@ pub const SELF_ACTIVATE_JOURNAL_CONFLICT: &str =
 
 /// No rollback image is recorded or the recorded image is missing.
 pub const SELF_ROLLBACK_MISSING: &str = "SELF_ROLLBACK_MISSING";
-/// The installation record could not be parsed.
+/// The installation journal could not be parsed or does not match the entry.
 pub const SELF_ROLLBACK_STATE_INVALID: &str = "SELF_ROLLBACK_STATE_INVALID";
-/// The installation path does not match the recorded installed file.
-pub const SELF_ROLLBACK_TARGET_MISMATCH: &str =
-    "SELF_ROLLBACK_TARGET_MISMATCH";
 /// The recorded rollback image is not a regular file.
 pub const SELF_ROLLBACK_IMAGE_INVALID: &str = "SELF_ROLLBACK_IMAGE_INVALID";
 /// The rollback image bytes do not match the recorded digest.
 pub const SELF_ROLLBACK_DIGEST_MISMATCH: &str =
     "SELF_ROLLBACK_DIGEST_MISMATCH";
-/// The installation path is not a regular file and is not absent.
+/// The installation path or run id is not valid.
 pub const SELF_ROLLBACK_INSTALLATION_INVALID: &str =
     "SELF_ROLLBACK_INSTALLATION_INVALID";
-/// The rollback record could not be written before the swap.
-pub const SELF_ROLLBACK_STATE_FAILED: &str = "SELF_ROLLBACK_STATE_FAILED";
-/// A rollback rename failed; the current installation was left in place or back.
-pub const SELF_ROLLBACK_SWAP_FAILED: &str = "SELF_ROLLBACK_SWAP_FAILED";
-/// The current installation could not be restored after a failed rollback.
-pub const SELF_ROLLBACK_RESTORE_FAILED: &str = "SELF_ROLLBACK_RESTORE_FAILED";
+/// The entry has no launcher installation journal and must be migrated once.
+pub const SELF_ROLLBACK_INSTALLATION_UNMANAGED: &str =
+    "SELF_ROLLBACK_INSTALLATION_UNMANAGED";
 /// The restored rollback image failed its health check.
 pub const SELF_ROLLBACK_HEALTH_FAILED: &str = "SELF_ROLLBACK_HEALTH_FAILED";
-/// The rollback image was installed but the record could not be updated.
-pub const SELF_ROLLBACK_RECORD_FAILED: &str = "SELF_ROLLBACK_RECORD_FAILED";
 /// The installation journal could not be written during rollback.
 pub const SELF_ROLLBACK_JOURNAL_FAILED: &str = "SELF_ROLLBACK_JOURNAL_FAILED";
 /// The installation journal changed during rollback; nothing was replaced.
@@ -280,25 +213,7 @@ const VERSION_DETAIL: &str =
 const INSTALLATION_DETAIL: &str =
     "the installation path is not a regular executable file";
 const RUN_DETAIL: &str = "the run id is not valid";
-const STATE_INVALID_DETAIL: &str =
-    "the existing installation record is not valid";
-const STATE_FAILED_DETAIL: &str =
-    "the installation record could not be written";
-const STAGE_FAILED_DETAIL: &str =
-    "the candidate could not be staged beside the installation";
-const STAGE_DIGEST_DETAIL: &str =
-    "the staged candidate did not match the build receipt digest";
-const ROLLBACK_EXISTS_DETAIL: &str =
-    "the rollback image name is already in use";
-const SWAP_IN_PLACE_DETAIL: &str = "the previous installation is in place";
-const PREVIOUS_BACK_DETAIL: &str = "the previous installation is back";
-const RESTORE_FAILED_DETAIL: &str =
-    "the previous installation could not be restored";
-const RECORD_FAILED_DETAIL: &str = "the candidate is installed and healthy but the installation record could not be updated";
-const RECORD_IN_PLACE_DETAIL: &str = "the previous installation is in place but the installation record could not be updated";
-const RECORD_BACK_DETAIL: &str = "the previous installation is back but the installation record could not be updated";
-const RECORD_RESTORE_FAILED_DETAIL: &str = "the previous installation could not be restored and the installation record could not be updated";
-const RECORD_VERIFY_FAILED_DETAIL: &str = "the previous installation could not be verified after a failed swap and the installation record could not be updated";
+const MIGRATION_DETAIL: &str = "the entry is not launcher-managed; migrate it once with `siralos self install --entry <path>`";
 const JOURNAL_INVALID_DETAIL: &str = "the installation journal is not valid";
 const IMAGE_INVALID_DETAIL: &str =
     "the content-addressed image does not match its digest";
@@ -317,38 +232,17 @@ const INSTALL_ENTRY_FAILED_DETAIL: &str =
 const INSTALL_LAUNCHER_STATE_DETAIL: &str =
     "the entry already holds the launcher but no installation journal exists";
 
-const ROLLBACK_MISSING_RECORD_DETAIL: &str = "no rollback image is recorded";
+const ROLLBACK_MISSING_SLOT_DETAIL: &str = "no rollback image is recorded";
 const ROLLBACK_MISSING_IMAGE_DETAIL: &str =
     "the recorded rollback image is missing";
-const ROLLBACK_STATE_INVALID_DETAIL: &str =
-    "the installation record is not valid";
-const ROLLBACK_TARGET_DETAIL: &str =
-    "the installation does not match the recorded installation";
 const ROLLBACK_IMAGE_DETAIL: &str =
     "the recorded rollback image is not a regular file";
 const ROLLBACK_DIGEST_DETAIL: &str =
     "the rollback image does not match the recorded digest";
 const ROLLBACK_INSTALLATION_DETAIL: &str =
     "the installation path is not a regular file";
-const ROLLBACK_SWAP_DETAIL: &str =
-    "the current installation was left in place";
-const ROLLBACK_INSTALL_DETAIL: &str =
-    "the rollback image could not be installed";
-const ROLLBACK_RESTORE_DETAIL: &str =
-    "the current installation could not be restored";
-const ROLLBACK_HEALTH_BACK_DETAIL: &str = "the rollback image failed its health check and the current installation is back";
-const ROLLBACK_HEALTH_NONE_DETAIL: &str = "the rollback image failed its health check and no current installation was available to restore";
 const ROLLBACK_WORKSPACE_DETAIL: &str =
     "the rollback health workspace could not be prepared";
-const ROLLBACK_RECORD_FAILED_DETAIL: &str = "the rollback image is installed and healthy but the installation record could not be updated";
-const ROLLBACK_RECORD_IN_PLACE_DETAIL: &str = "the current installation was left in place but the installation record could not be updated";
-const ROLLBACK_RECORD_INSTALL_DETAIL: &str = "the rollback image could not be installed and the installation record could not be updated";
-const ROLLBACK_RECORD_RESTORE_FAILED_DETAIL: &str = "the current installation could not be restored and the installation record could not be updated";
-const ROLLBACK_RECORD_HEALTH_BACK_DETAIL: &str = "the rollback image failed its health check and the current installation is back but the installation record could not be updated";
-const ROLLBACK_RECORD_HEALTH_DETAIL: &str = "the rollback image failed its health check and the installation record could not be updated";
-const FAILED_NAME_DETAIL: &str = "the failed image name is already in use";
-const FAILED_ROLLBACK_NAME_DETAIL: &str =
-    "the failed rollback image name is already in use";
 
 /// One activation request: where to install, where state lives, and the stage.
 #[derive(Debug, Clone, Copy)]
@@ -412,7 +306,7 @@ pub struct ActivateSuccess {
     previous_digest: String,
     candidate_version: String,
     rollback_image: String,
-    cleanup: Option<CleanupReport>,
+    cleanup: CleanupReport,
 }
 
 /// The outcome of one image garbage-collection pass.
@@ -483,16 +377,15 @@ impl ActivateSuccess {
         &self.candidate_version
     }
 
-    /// The rollback image file name beside the installation.
+    /// The previous image file name recorded as the journal's rollback slot.
     #[must_use]
     pub fn rollback_image(&self) -> &str {
         &self.rollback_image
     }
 
-    /// The image garbage-collection outcome, when this activation owned a
-    /// journal (None for legacy rename-aside activations).
+    /// The image garbage-collection outcome.
     #[must_use]
-    pub fn cleanup(&self) -> Option<CleanupReport> {
+    pub fn cleanup(&self) -> CleanupReport {
         self.cleanup
     }
 
@@ -507,10 +400,8 @@ impl ActivateSuccess {
             self.previous_digest,
             self.rollback_image
         );
-        if let Some(cleanup) = self.cleanup {
-            line.push_str(", cleanup ");
-            line.push_str(&cleanup.summary_fragment());
-        }
+        line.push_str(", cleanup ");
+        line.push_str(&self.cleanup.summary_fragment());
         bounded_line(line)
     }
 }
@@ -557,7 +448,6 @@ impl ActivateFailure {
 pub struct RollbackSuccess {
     run_id: String,
     restored_digest: String,
-    failed_image: Option<String>,
 }
 
 impl RollbackSuccess {
@@ -573,20 +463,12 @@ impl RollbackSuccess {
         &self.restored_digest
     }
 
-    /// The failed image file name left beside the installation, when one was moved.
-    #[must_use]
-    pub fn failed_image(&self) -> Option<&str> {
-        self.failed_image.as_deref()
-    }
-
     /// The one bounded, path-free summary line.
     #[must_use]
     pub fn summary_line(&self) -> String {
         bounded_line(format!(
-            "siralos: self rollback ok: run {}, restored sha256 {}, failed image {}",
-            self.run_id,
-            self.restored_digest,
-            self.failed_image.as_deref().unwrap_or("none")
+            "siralos: self rollback ok: run {}, restored sha256 {}",
+            self.run_id, self.restored_digest
         ))
     }
 }
@@ -745,82 +627,24 @@ fn prepare_health(
     Ok(HealthDirs { workspace, home })
 }
 
-enum LoadedRecord {
-    Absent,
-    Invalid,
-    Valid(InstallationRecord),
-}
-
-fn load_record(
-    record_path: &Path,
-    installation_key: &str,
-    seam: &dyn ActivateSeam,
-) -> LoadedRecord {
-    match seam.read_bounded(record_path, record::MAX_INSTALLATION_RECORD_BYTES)
-    {
-        Ok(None) => LoadedRecord::Absent,
-        Ok(Some(bytes)) => match InstallationRecord::decode(&bytes) {
-            Some(record) if record.installation_key == installation_key => {
-                LoadedRecord::Valid(record)
-            }
-            Some(_) | None => LoadedRecord::Invalid,
-        },
-        Err(_) => LoadedRecord::Invalid,
-    }
-}
-
-fn persist_record(
-    record_path: &Path,
-    record: &InstallationRecord,
-    seam: &dyn ActivateSeam,
-) -> bool {
-    let Some(bytes) = record.encode() else {
-        return false;
-    };
-    seam.write_atomic(record_path, &bytes).is_ok()
-}
-
 fn facts_match(facts: &FileFacts, digest: &str, bytes: u64) -> bool {
     facts.digest() == digest && facts.bytes() == bytes
 }
 
-fn restore_previous(
-    installation: &Path,
-    rollback_path: &Path,
-    installed_file: &str,
-    run_id: &str,
-    previous: &FileFacts,
-    seam: &dyn ActivateSeam,
-) -> Result<(), ()> {
-    let failed_path = installation
-        .with_file_name(format!("{installed_file}.failed-{run_id}"));
-    if !matches!(seam.file_state(&failed_path), Ok(FileState::Absent)) {
-        return Err(());
-    }
-    seam.rename_new(installation, &failed_path).map_err(|_| ())?;
-    seam.rename_new(rollback_path, installation).map_err(|_| ())?;
-    match seam.hash_file(installation, MAX_ARTIFACT_BYTES) {
-        Ok(facts)
-            if facts_match(&facts, previous.digest(), previous.bytes()) =>
-        {
-            Ok(())
-        }
-        _ => Err(()),
-    }
-}
-
-/// Activate one successful self-built candidate over an installation.
+/// Activate one successful self-built candidate over a launcher-owned
+/// installation.
 ///
-/// The candidate is re-hashed and health-checked before any rename. The
-/// installation record is written before the first rename and updated after
-/// the installed-path health check. A process killed between the two renames is
-/// not automatically recovered; see the module documentation.
+/// The candidate receipt and bytes are validated, the entry must have a valid
+/// installation journal, and the candidate image is published and
+/// health-checked at its final path before one journal compare-and-swap
+/// commits generation + 1. A plain entry without a journal is refused with
+/// [SELF_ACTIVATE_INSTALLATION_UNMANAGED] and is never modified.
 ///
 /// # Errors
 ///
-/// Returns [ActivateFailure] with a typed code when the stage, receipt,
-/// candidate, health check, installation path, record, staging copy, swap, or
-/// restore refuses or fails.
+/// Returns [ActivateFailure] with a typed, path-free code when the stage,
+/// receipt, candidate, health check, entry, journal, image, or commit refuses
+/// or fails.
 pub fn activate(
     request: &ActivateRequest<'_>,
     seam: &dyn ActivateSeam,
@@ -835,13 +659,13 @@ pub fn activate(
     }
     let image_origin =
         launcher_image_key(request.state_dir, request.installation);
-    let Some(installed_file) = plain_file_name(request.installation) else {
+    if plain_file_name(request.installation).is_none() {
         return Err(activate_failure(
             &run_id,
             SELF_ACTIVATE_INSTALLATION_INVALID,
             INSTALLATION_DETAIL,
         ));
-    };
+    }
     let installation_key = if let Some(key) = image_origin.as_ref() {
         key.clone()
     } else {
@@ -854,8 +678,54 @@ pub fn activate(
         };
         key
     };
-    let record_path =
-        installation_record_path(request.state_dir, &installation_key);
+    if image_origin.is_none()
+        && !matches!(
+            seam.file_state(request.installation),
+            Ok(FileState::Regular { .. })
+        )
+    {
+        return Err(activate_failure(
+            &run_id,
+            SELF_ACTIVATE_INSTALLATION_INVALID,
+            INSTALLATION_DETAIL,
+        ));
+    }
+    let (journal_bytes, journal) =
+        match read_journal(request.state_dir, &installation_key, seam) {
+            JournalPresence::Absent => {
+                if image_origin.is_some() {
+                    return Err(activate_failure(
+                        &run_id,
+                        SELF_ACTIVATE_STATE_INVALID,
+                        JOURNAL_INVALID_DETAIL,
+                    ));
+                }
+                return Err(activate_failure(
+                    &run_id,
+                    SELF_ACTIVATE_INSTALLATION_UNMANAGED,
+                    MIGRATION_DETAIL,
+                ));
+            }
+            JournalPresence::Invalid => {
+                return Err(activate_failure(
+                    &run_id,
+                    SELF_ACTIVATE_STATE_INVALID,
+                    JOURNAL_INVALID_DETAIL,
+                ));
+            }
+            JournalPresence::Present(journal_bytes) => {
+                let Some(journal) =
+                    Journal::decode(&journal_bytes, &installation_key)
+                else {
+                    return Err(activate_failure(
+                        &run_id,
+                        SELF_ACTIVATE_STATE_INVALID,
+                        JOURNAL_INVALID_DETAIL,
+                    ));
+                };
+                (journal_bytes, journal)
+            }
+        };
     let stage = match request.stage {
         Some(stage) => stage.to_path_buf(),
         None => match latest_successful_stage(request.state_dir, seam) {
@@ -886,18 +756,6 @@ pub fn activate(
             ));
         }
     };
-    if image_origin.is_none()
-        && !matches!(
-            seam.file_state(request.installation),
-            Ok(FileState::Regular { .. })
-        )
-    {
-        return Err(activate_failure(
-            &run_id,
-            SELF_ACTIVATE_INSTALLATION_INVALID,
-            INSTALLATION_DETAIL,
-        ));
-    }
     let candidate = candidate_path(&stage);
     let Ok(candidate_facts) = seam.hash_file(&candidate, MAX_ARTIFACT_BYTES)
     else {
@@ -914,333 +772,30 @@ pub fn activate(
             DIGEST_DETAIL,
         ));
     }
-    match read_journal(request.state_dir, &installation_key, seam) {
-        JournalPresence::Absent => {
-            if image_origin.is_some() {
-                return Err(activate_failure(
-                    &run_id,
-                    SELF_ACTIVATE_STATE_INVALID,
-                    JOURNAL_INVALID_DETAIL,
-                ));
-            }
-        }
-        JournalPresence::Invalid => {
-            return Err(activate_failure(
-                &run_id,
-                SELF_ACTIVATE_STATE_INVALID,
-                JOURNAL_INVALID_DETAIL,
-            ));
-        }
-        JournalPresence::Present(journal_bytes) => {
-            let Some(journal) =
-                Journal::decode(&journal_bytes, &installation_key)
-            else {
-                return Err(activate_failure(
-                    &run_id,
-                    SELF_ACTIVATE_STATE_INVALID,
-                    JOURNAL_INVALID_DETAIL,
-                ));
-            };
-            return activate_pointer(
-                request,
-                &run_id,
-                receipt,
-                &installation_key,
-                &journal_bytes,
-                journal,
-                &candidate,
-                seam,
-            );
-        }
-    }
-    let Ok(previous) =
-        seam.hash_file(request.installation, MAX_ARTIFACT_BYTES)
-    else {
-        return Err(activate_failure(
-            &run_id,
-            SELF_ACTIVATE_INSTALLATION_INVALID,
-            INSTALLATION_DETAIL,
-        ));
-    };
-    if matches!(
-        load_record(&record_path, &installation_key, seam),
-        LoadedRecord::Invalid
-    ) {
-        return Err(activate_failure(
-            &run_id,
-            SELF_ACTIVATE_STATE_INVALID,
-            STATE_INVALID_DETAIL,
-        ));
-    }
-    let health = match prepare_health(request.state_dir, &run_id, seam) {
-        Ok(health) => health,
-        Err(()) => {
-            return Err(activate_failure(
-                &run_id,
-                SELF_ACTIVATE_HEALTH_FAILED,
-                HEALTH_WORKSPACE_DETAIL,
-            ));
-        }
-    };
-    let report = match seam.health(&candidate, &health.workspace, &health.home)
-    {
-        Ok(report) => report,
-        Err(_) => {
-            return Err(activate_failure(
-                &run_id,
-                SELF_ACTIVATE_HEALTH_FAILED,
-                HEALTH_DETAIL,
-            ));
-        }
-    };
-    if report.version != receipt.version {
-        return Err(activate_failure(
-            &run_id,
-            SELF_ACTIVATE_VERSION_MISMATCH,
-            VERSION_DETAIL,
-        ));
-    }
-    let rollback_image = format!("{installed_file}.rollback-{run_id}");
-    if !is_plain_file_name(&rollback_image) {
-        return Err(activate_failure(
-            &run_id,
-            SELF_ACTIVATE_INSTALLATION_INVALID,
-            INSTALLATION_DETAIL,
-        ));
-    }
-    let rollback_path = request.installation.with_file_name(&rollback_image);
-    if !matches!(seam.file_state(&rollback_path), Ok(FileState::Absent)) {
-        return Err(activate_failure(
-            &run_id,
-            SELF_ACTIVATE_ROLLBACK_EXISTS,
-            ROLLBACK_EXISTS_DETAIL,
-        ));
-    }
-    let staged_path = request
-        .installation
-        .with_file_name(format!("{installed_file}.staged-{run_id}"));
-    if !matches!(seam.file_state(&staged_path), Ok(FileState::Absent)) {
-        return Err(activate_failure(
-            &run_id,
-            SELF_ACTIVATE_STAGE_FAILED,
-            STAGE_FAILED_DETAIL,
-        ));
-    }
-    let Ok(staged) =
-        seam.copy_new(&candidate, &staged_path, MAX_ARTIFACT_BYTES)
-    else {
-        return Err(activate_failure(
-            &run_id,
-            SELF_ACTIVATE_STAGE_FAILED,
-            STAGE_FAILED_DETAIL,
-        ));
-    };
-    if !facts_match(&staged, &receipt.digest, receipt.bytes) {
-        return Err(activate_failure(
-            &run_id,
-            SELF_ACTIVATE_DIGEST_MISMATCH,
-            STAGE_DIGEST_DETAIL,
-        ));
-    }
-    let record = InstallationRecord {
-        status: InstallationStatus::Pending,
-        run_id: run_id.clone(),
-        installation_key: installation_key.clone(),
-        candidate_run_id: receipt.run_id,
-        candidate_digest: receipt.digest.clone(),
-        candidate_version: receipt.version.clone(),
-        rollback_image: rollback_image.clone(),
-        rollback_digest: previous.digest().to_owned(),
-        installed_file: installed_file.clone(),
-    };
-    // Crash window: the record is written before the first rename. A kill
-    // between this write and the second rename, or after the second rename and
-    // before the installed health check and update, is not recovered
-    // automatically; there is no journal beyond this record. The record names
-    // the rollback image so an operator can see what was in flight and restore
-    // it explicitly.
-    if !persist_record(&record_path, &record, seam) {
-        return Err(activate_failure(
-            &run_id,
-            SELF_ACTIVATE_STATE_FAILED,
-            STATE_FAILED_DETAIL,
-        ));
-    }
-    if seam.rename_new(request.installation, &rollback_path).is_err() {
-        let still_previous = matches!(
-            seam.hash_file(request.installation, MAX_ARTIFACT_BYTES),
-            Ok(facts) if facts_match(&facts, previous.digest(), previous.bytes())
-        );
-        if still_previous {
-            let persisted = persist_record(
-                &record_path,
-                &record.with_status(InstallationStatus::Restored),
-                seam,
-            );
-            return Err(if persisted {
-                activate_failure(
-                    &run_id,
-                    SELF_ACTIVATE_SWAP_FAILED,
-                    SWAP_IN_PLACE_DETAIL,
-                )
-            } else {
-                activate_failure(
-                    &run_id,
-                    SELF_ACTIVATE_RECORD_FAILED,
-                    RECORD_IN_PLACE_DETAIL,
-                )
-            });
-        }
-        let persisted = persist_record(
-            &record_path,
-            &record.with_status(InstallationStatus::Inconsistent),
-            seam,
-        );
-        return Err(activate_failure(
-            &run_id,
-            SELF_ACTIVATE_RESTORE_FAILED,
-            if persisted {
-                RESTORE_FAILED_DETAIL
-            } else {
-                RECORD_VERIFY_FAILED_DETAIL
-            },
-        ));
-    }
-    if seam.rename_new(&staged_path, request.installation).is_err() {
-        let restored = seam
-            .rename_new(&rollback_path, request.installation)
-            .is_ok()
-            && matches!(
-                seam.hash_file(request.installation, MAX_ARTIFACT_BYTES),
-                Ok(facts) if facts_match(&facts, previous.digest(), previous.bytes())
-            );
-        if restored {
-            let persisted = persist_record(
-                &record_path,
-                &record.with_status(InstallationStatus::Restored),
-                seam,
-            );
-            return Err(if persisted {
-                activate_failure(
-                    &run_id,
-                    SELF_ACTIVATE_SWAP_FAILED,
-                    PREVIOUS_BACK_DETAIL,
-                )
-            } else {
-                activate_failure(
-                    &run_id,
-                    SELF_ACTIVATE_RECORD_FAILED,
-                    RECORD_BACK_DETAIL,
-                )
-            });
-        }
-        let persisted = persist_record(
-            &record_path,
-            &record.with_status(InstallationStatus::Inconsistent),
-            seam,
-        );
-        return Err(activate_failure(
-            &run_id,
-            SELF_ACTIVATE_RESTORE_FAILED,
-            if persisted {
-                RESTORE_FAILED_DETAIL
-            } else {
-                RECORD_RESTORE_FAILED_DETAIL
-            },
-        ));
-    }
-    let installed_matches = matches!(
-        seam.hash_file(request.installation, MAX_ARTIFACT_BYTES),
-        Ok(facts) if facts_match(&facts, &receipt.digest, receipt.bytes)
-    );
-    let health_ok = matches!(
-        seam.health(request.installation, &health.workspace, &health.home),
-        Ok(report) if report.version == receipt.version
-    );
-    if !installed_matches || !health_ok {
-        match restore_previous(
-            request.installation,
-            &rollback_path,
-            &installed_file,
-            &run_id,
-            &previous,
-            seam,
-        ) {
-            Ok(()) => {
-                let persisted = persist_record(
-                    &record_path,
-                    &record.with_status(InstallationStatus::Restored),
-                    seam,
-                );
-                if !persisted {
-                    return Err(activate_failure(
-                        &run_id,
-                        SELF_ACTIVATE_RECORD_FAILED,
-                        RECORD_BACK_DETAIL,
-                    ));
-                }
-                let code = if installed_matches {
-                    SELF_ACTIVATE_INSTALLED_HEALTH_FAILED
-                } else {
-                    SELF_ACTIVATE_INSTALLED_DIGEST_MISMATCH
-                };
-                return Err(activate_failure(
-                    &run_id,
-                    code,
-                    PREVIOUS_BACK_DETAIL,
-                ));
-            }
-            Err(()) => {
-                let persisted = persist_record(
-                    &record_path,
-                    &record.with_status(InstallationStatus::Inconsistent),
-                    seam,
-                );
-                return Err(activate_failure(
-                    &run_id,
-                    SELF_ACTIVATE_RESTORE_FAILED,
-                    if persisted {
-                        RESTORE_FAILED_DETAIL
-                    } else {
-                        RECORD_RESTORE_FAILED_DETAIL
-                    },
-                ));
-            }
-        }
-    }
-    if !persist_record(
-        &record_path,
-        &record.with_status(InstallationStatus::Activated),
+    activate_pointer(
+        request,
+        &run_id,
+        receipt,
+        &installation_key,
+        &journal_bytes,
+        journal,
+        &candidate,
         seam,
-    ) {
-        return Err(activate_failure(
-            &run_id,
-            SELF_ACTIVATE_RECORD_FAILED,
-            RECORD_FAILED_DETAIL,
-        ));
-    }
-    Ok(ActivateSuccess {
-        run_id,
-        candidate_digest: receipt.digest,
-        previous_digest: previous.digest().to_owned(),
-        candidate_version: receipt.version,
-        rollback_image,
-        cleanup: None,
-    })
+    )
 }
 
-/// Roll back one installation to its recorded rollback image.
+/// Roll back one launcher-owned installation to its recorded rollback image.
 ///
-/// The current image is moved aside to a failed name and left for inspection
-/// when it exists; the rollback image is restored and health-checked. A
-/// rollback image that fails its health check is moved aside and the current
-/// installation is restored when one existed.
+/// The journal's recorded rollback image is validated and health-checked at its
+/// content-addressed path before one journal compare-and-swap commits it as
+/// current and clears the rollback slot. A plain entry without a journal is
+/// refused with [SELF_ROLLBACK_INSTALLATION_UNMANAGED] and is never modified.
 ///
 /// # Errors
 ///
-/// Returns [RollbackFailure] with a typed code when no rollback image exists,
-/// the record or image is invalid, the current installation is not usable, or
-/// the swap, health check, restore, or record update fails.
+/// Returns [RollbackFailure] with a typed, path-free code when the entry or
+/// journal, recorded rollback image, health check, or journal commit refuses
+/// or fails.
 pub fn rollback(
     request: &RollbackRequest<'_>,
     seam: &dyn ActivateSeam,
@@ -1255,21 +810,21 @@ pub fn rollback(
     }
     let image_origin =
         launcher_image_key(request.state_dir, request.installation);
-    let Some(installed_file) = plain_file_name(request.installation) else {
+    if plain_file_name(request.installation).is_none() {
         return Err(rollback_failure(
             &run_id,
             SELF_ROLLBACK_INSTALLATION_INVALID,
             ROLLBACK_INSTALLATION_DETAIL,
         ));
-    };
+    }
     let installation_key = if let Some(key) = image_origin.as_ref() {
         key.clone()
     } else {
         let Ok(key) = seam.installation_key(request.installation) else {
             return Err(rollback_failure(
                 &run_id,
-                SELF_ROLLBACK_MISSING,
-                ROLLBACK_MISSING_RECORD_DETAIL,
+                SELF_ROLLBACK_INSTALLATION_INVALID,
+                ROLLBACK_INSTALLATION_DETAIL,
             ));
         };
         key
@@ -1283,14 +838,17 @@ pub fn rollback(
                     JOURNAL_INVALID_DETAIL,
                 ));
             }
-        }
-        JournalPresence::Invalid => {
-            return Err(rollback_failure(
+            Err(rollback_failure(
                 &run_id,
-                SELF_ROLLBACK_STATE_INVALID,
-                JOURNAL_INVALID_DETAIL,
-            ));
+                SELF_ROLLBACK_INSTALLATION_UNMANAGED,
+                MIGRATION_DETAIL,
+            ))
         }
+        JournalPresence::Invalid => Err(rollback_failure(
+            &run_id,
+            SELF_ROLLBACK_STATE_INVALID,
+            JOURNAL_INVALID_DETAIL,
+        )),
         JournalPresence::Present(journal_bytes) => {
             let Some(journal) =
                 Journal::decode(&journal_bytes, &installation_key)
@@ -1301,290 +859,16 @@ pub fn rollback(
                     JOURNAL_INVALID_DETAIL,
                 ));
             };
-            return rollback_pointer(
+            rollback_pointer(
                 request,
                 &run_id,
                 &installation_key,
                 &journal_bytes,
                 journal,
                 seam,
-            );
-        }
-    }
-    let record_path =
-        installation_record_path(request.state_dir, &installation_key);
-    let record = match load_record(&record_path, &installation_key, seam) {
-        LoadedRecord::Absent => {
-            return Err(rollback_failure(
-                &run_id,
-                SELF_ROLLBACK_MISSING,
-                ROLLBACK_MISSING_RECORD_DETAIL,
-            ));
-        }
-        LoadedRecord::Invalid => {
-            return Err(rollback_failure(
-                &run_id,
-                SELF_ROLLBACK_STATE_INVALID,
-                ROLLBACK_STATE_INVALID_DETAIL,
-            ));
-        }
-        LoadedRecord::Valid(record) => record,
-    };
-    if record.installed_file != installed_file {
-        return Err(rollback_failure(
-            &run_id,
-            SELF_ROLLBACK_TARGET_MISMATCH,
-            ROLLBACK_TARGET_DETAIL,
-        ));
-    }
-    let rollback_path =
-        request.installation.with_file_name(&record.rollback_image);
-    match seam.file_state(&rollback_path) {
-        Ok(FileState::Absent) => {
-            return Err(rollback_failure(
-                &run_id,
-                SELF_ROLLBACK_MISSING,
-                ROLLBACK_MISSING_IMAGE_DETAIL,
-            ));
-        }
-        Ok(FileState::Regular { .. }) => {}
-        Ok(FileState::Other) | Err(_) => {
-            return Err(rollback_failure(
-                &run_id,
-                SELF_ROLLBACK_IMAGE_INVALID,
-                ROLLBACK_IMAGE_DETAIL,
-            ));
-        }
-    }
-    let Ok(rollback_facts) =
-        seam.hash_file(&rollback_path, MAX_ARTIFACT_BYTES)
-    else {
-        return Err(rollback_failure(
-            &run_id,
-            SELF_ROLLBACK_IMAGE_INVALID,
-            ROLLBACK_IMAGE_DETAIL,
-        ));
-    };
-    if rollback_facts.digest() != record.rollback_digest {
-        return Err(rollback_failure(
-            &run_id,
-            SELF_ROLLBACK_DIGEST_MISMATCH,
-            ROLLBACK_DIGEST_DETAIL,
-        ));
-    }
-    let current = match seam.file_state(request.installation) {
-        Ok(FileState::Absent) => None,
-        Ok(FileState::Regular { .. }) => {
-            let Ok(facts) =
-                seam.hash_file(request.installation, MAX_ARTIFACT_BYTES)
-            else {
-                return Err(rollback_failure(
-                    &run_id,
-                    SELF_ROLLBACK_INSTALLATION_INVALID,
-                    ROLLBACK_INSTALLATION_DETAIL,
-                ));
-            };
-            Some(facts)
-        }
-        Ok(FileState::Other) | Err(_) => {
-            return Err(rollback_failure(
-                &run_id,
-                SELF_ROLLBACK_INSTALLATION_INVALID,
-                ROLLBACK_INSTALLATION_DETAIL,
-            ));
-        }
-    };
-    let failed_path = request
-        .installation
-        .with_file_name(format!("{installed_file}.failed-{run_id}"));
-    let failed_rollback_path = request
-        .installation
-        .with_file_name(format!("{installed_file}.failed-rollback-{run_id}"));
-    if current.is_some()
-        && !matches!(seam.file_state(&failed_path), Ok(FileState::Absent))
-    {
-        return Err(rollback_failure(
-            &run_id,
-            SELF_ROLLBACK_SWAP_FAILED,
-            FAILED_NAME_DETAIL,
-        ));
-    }
-    if !matches!(seam.file_state(&failed_rollback_path), Ok(FileState::Absent))
-    {
-        return Err(rollback_failure(
-            &run_id,
-            SELF_ROLLBACK_SWAP_FAILED,
-            FAILED_ROLLBACK_NAME_DETAIL,
-        ));
-    }
-    let health = match prepare_health(request.state_dir, &run_id, seam) {
-        Ok(health) => health,
-        Err(()) => {
-            return Err(rollback_failure(
-                &run_id,
-                SELF_ROLLBACK_HEALTH_FAILED,
-                ROLLBACK_WORKSPACE_DETAIL,
-            ));
-        }
-    };
-    let pending =
-        record.with_run(&run_id, InstallationStatus::RollbackPending);
-    // Crash window: a kill after this record write and before the rollback
-    // health check is not recovered automatically; there is no journal beyond
-    // this record. The record lets an operator inspect the pending swap and
-    // retry the explicit rollback when the rollback image still exists.
-    if !persist_record(&record_path, &pending, seam) {
-        return Err(rollback_failure(
-            &run_id,
-            SELF_ROLLBACK_STATE_FAILED,
-            STATE_FAILED_DETAIL,
-        ));
-    }
-    if current.is_some()
-        && seam.rename_new(request.installation, &failed_path).is_err()
-    {
-        if !persist_record(&record_path, &record, seam) {
-            return Err(rollback_failure(
-                &run_id,
-                SELF_ROLLBACK_RECORD_FAILED,
-                ROLLBACK_RECORD_IN_PLACE_DETAIL,
-            ));
-        }
-        return Err(rollback_failure(
-            &run_id,
-            SELF_ROLLBACK_SWAP_FAILED,
-            ROLLBACK_SWAP_DETAIL,
-        ));
-    }
-    if seam.rename_new(&rollback_path, request.installation).is_err() {
-        if current.is_none() {
-            if !persist_record(&record_path, &record, seam) {
-                return Err(rollback_failure(
-                    &run_id,
-                    SELF_ROLLBACK_RECORD_FAILED,
-                    ROLLBACK_RECORD_INSTALL_DETAIL,
-                ));
-            }
-            return Err(rollback_failure(
-                &run_id,
-                SELF_ROLLBACK_SWAP_FAILED,
-                ROLLBACK_INSTALL_DETAIL,
-            ));
-        }
-        let mut restored = false;
-        if seam.rename_new(&failed_path, request.installation).is_ok() {
-            restored = match &current {
-                Some(facts) => matches!(
-                    seam.hash_file(request.installation, MAX_ARTIFACT_BYTES),
-                    Ok(check) if facts_match(&check, facts.digest(), facts.bytes())
-                ),
-                None => false,
-            };
-        }
-        if restored {
-            if !persist_record(&record_path, &record, seam) {
-                return Err(rollback_failure(
-                    &run_id,
-                    SELF_ROLLBACK_RECORD_FAILED,
-                    ROLLBACK_RECORD_IN_PLACE_DETAIL,
-                ));
-            }
-            return Err(rollback_failure(
-                &run_id,
-                SELF_ROLLBACK_SWAP_FAILED,
-                ROLLBACK_SWAP_DETAIL,
-            ));
-        }
-        let inconsistent =
-            pending.with_status(InstallationStatus::Inconsistent);
-        let persisted = persist_record(&record_path, &inconsistent, seam);
-        return Err(rollback_failure(
-            &run_id,
-            SELF_ROLLBACK_RESTORE_FAILED,
-            if persisted {
-                ROLLBACK_RESTORE_DETAIL
-            } else {
-                ROLLBACK_RECORD_RESTORE_FAILED_DETAIL
-            },
-        ));
-    }
-    let health_ok = seam
-        .health(request.installation, &health.workspace, &health.home)
-        .is_ok();
-    if !health_ok {
-        let moved = seam
-            .rename_new(request.installation, &failed_rollback_path)
-            .is_ok();
-        if let Some(facts) = &current {
-            if moved
-                && seam.rename_new(&failed_path, request.installation).is_ok()
-                && matches!(
-                    seam.hash_file(request.installation, MAX_ARTIFACT_BYTES),
-                    Ok(check) if facts_match(&check, facts.digest(), facts.bytes())
-                )
-            {
-                let reverted =
-                    pending.with_status(InstallationStatus::RollbackReverted);
-                return Err(
-                    if persist_record(&record_path, &reverted, seam) {
-                        rollback_failure(
-                            &run_id,
-                            SELF_ROLLBACK_HEALTH_FAILED,
-                            ROLLBACK_HEALTH_BACK_DETAIL,
-                        )
-                    } else {
-                        rollback_failure(
-                            &run_id,
-                            SELF_ROLLBACK_RECORD_FAILED,
-                            ROLLBACK_RECORD_HEALTH_BACK_DETAIL,
-                        )
-                    },
-                );
-            }
-            let inconsistent =
-                pending.with_status(InstallationStatus::Inconsistent);
-            let persisted = persist_record(&record_path, &inconsistent, seam);
-            return Err(rollback_failure(
-                &run_id,
-                SELF_ROLLBACK_RESTORE_FAILED,
-                if persisted {
-                    ROLLBACK_RESTORE_DETAIL
-                } else {
-                    ROLLBACK_RECORD_RESTORE_FAILED_DETAIL
-                },
-            ));
-        }
-        let inconsistent =
-            pending.with_status(InstallationStatus::Inconsistent);
-        return Err(if persist_record(&record_path, &inconsistent, seam) {
-            rollback_failure(
-                &run_id,
-                SELF_ROLLBACK_HEALTH_FAILED,
-                ROLLBACK_HEALTH_NONE_DETAIL,
             )
-        } else {
-            rollback_failure(
-                &run_id,
-                SELF_ROLLBACK_RECORD_FAILED,
-                ROLLBACK_RECORD_HEALTH_DETAIL,
-            )
-        });
+        }
     }
-    let rolled_back = pending.with_status(InstallationStatus::RolledBack);
-    if !persist_record(&record_path, &rolled_back, seam) {
-        return Err(rollback_failure(
-            &run_id,
-            SELF_ROLLBACK_RECORD_FAILED,
-            ROLLBACK_RECORD_FAILED_DETAIL,
-        ));
-    }
-    let failed_image =
-        current.as_ref().map(|_| format!("{installed_file}.failed-{run_id}"));
-    Ok(RollbackSuccess {
-        run_id,
-        restored_digest: record.rollback_digest,
-        failed_image,
-    })
 }
 
 /// One installation or migration request for the stable launcher.
@@ -2436,7 +1720,7 @@ fn activate_pointer(
                 previous_digest: journal.current.digest.clone(),
                 candidate_version: receipt.version,
                 rollback_image: image_file_name(&journal.current.digest),
-                cleanup: Some(cleanup),
+                cleanup,
             })
         }
         Err(JournalWriteFault::Conflict) => Err(activate_failure(
@@ -2464,7 +1748,7 @@ fn rollback_pointer(
         return Err(rollback_failure(
             run_id,
             SELF_ROLLBACK_MISSING,
-            ROLLBACK_MISSING_RECORD_DETAIL,
+            ROLLBACK_MISSING_SLOT_DETAIL,
         ));
     };
     let Some(next_generation) = journal.generation.checked_add(1) else {
@@ -2546,7 +1830,6 @@ fn rollback_pointer(
         Ok(()) => Ok(RollbackSuccess {
             run_id: run_id.to_owned(),
             restored_digest: rollback.digest,
-            failed_image: None,
         }),
         Err(JournalWriteFault::Conflict) => Err(rollback_failure(
             run_id,

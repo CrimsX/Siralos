@@ -170,14 +170,6 @@ impl ActivateSeam for ScriptedSeam {
         HostSeam.copy_new(source, destination, max_bytes)
     }
 
-    fn write_atomic(
-        &self,
-        path: &Path,
-        bytes: &[u8],
-    ) -> Result<(), SeamFault> {
-        HostSeam.write_atomic(path, bytes)
-    }
-
     fn commit_journal(
         &self,
         path: &Path,
@@ -329,7 +321,7 @@ fn initialize(setup: &Setup, bytes: &[u8]) {
     let stage = write_stage(setup, bytes, "run-initial");
     let launcher = setup.root.join("siralos-launcher.bin");
     std::fs::write(&launcher, b"launcher-bytes").expect("launcher");
-    std::fs::write(&entry, bytes).expect("legacy entry");
+    std::fs::write(&entry, bytes).expect("plain entry");
     setup.seam.script_health(vec![health_ok(VERSION)]);
     let request = InstallRequest::new(&entry, &launcher, &setup.state)
         .with_stage(&stage)

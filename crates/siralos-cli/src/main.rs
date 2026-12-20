@@ -549,8 +549,10 @@ fn main() -> ExitCode {
         }
         Ok(Command::SelfActivate(args)) => {
             // Activates a successful self-built candidate over the installed
-            // executable. The adapter owns the health checks, staging,
-            // rename-aside swap, restore, and bounded installation record.
+            // launcher-owned executable. The adapter owns receipt and health
+            // checks, content-addressed image publication, the journal
+            // compare-and-swap, and unreferenced image cleanup. A plain entry
+            // without a journal is refused with a typed migration instruction.
             let state_dir = siralos_adapters::paths::state_dir().ok();
             let installation = args
                 .installation()
@@ -576,8 +578,9 @@ fn main() -> ExitCode {
             }
         }
         Ok(Command::SelfRollback(args)) => {
-            // Restores the recorded rollback image over the installed
-            // executable, or over the executable named by --installation.
+            // Restores the journal's recorded rollback image for a
+            // launcher-owned installation. A plain entry without a journal is
+            // refused with a typed migration instruction.
             let state_dir = siralos_adapters::paths::state_dir().ok();
             let installation = args
                 .installation()
@@ -722,11 +725,11 @@ fn print_usage() -> ExitCode {
          \x20   self failure\n\
          \x20                   Print the durable last self-build failure record path-free (step, code, fixed detail, artifact version, sanitized compiler tail) or report that none exists; --clear removes it idempotently so a later session injects no failure context, and a successful self build also clears it\n\
          \x20   self activate\n\
-         \x20                   Activate a successful self-build candidate (--stage <dir>; default: the latest successful stage under the trusted state directory) over the installed executable (--installation <path>; default: the running executable): re-hash the candidate against its receipt, health-check it (version, help, and one headless turn), and then either replace a launcher-owned installation by publishing the content-addressed image, health-checking it at its final path, and compare-and-swap replacing the bounded journal (current becomes the candidate, rollback becomes the old current) and deleting unreferenced images while keeping both referenced ones, or, for a legacy entry without a journal, keep the rename-aside swap: stage the candidate beside the installation, write the bounded installation record, rename the installed image aside to a run-tied rollback name, rename the candidate into the absent path, and health-check the installed path; a failed installed health check restores the displaced image; rename-over and deletion of the running image are never used, and the entry of a launcher-owned installation is never replaced\n\
-         \x20   self rollback\n\
-         \x20                   Restore the recorded rollback image over the installed executable (--installation <path>; default: the running executable): for a launcher-owned installation, health-check the recorded rollback image at its content-addressed path and compare-and-swap replace the journal (current becomes the rollback, rollback is cleared); for a legacy entry, rename the current image aside to a failed name, restore the rollback image, and health-check it; refuse with a typed code when no rollback image exists; the running image is never deleted and a failed rollback health check leaves the current installation\n\
-         \x20   self install\n\
-         \x20                   Install or migrate a stable-launcher entry (--entry <path>, required; there is no default entry): copy the sibling siralos-launcher binary into the entry (never over the running executable), create the installation root, journal, and initial image from an explicit or latest successful build stage candidate, the existing entry bytes, or the running executable, health-check the image at its content-addressed path, and delete unreferenced images while reporting delete failures truthfully\n\
+          \x20                   Activate a successful self-build candidate (--stage <dir>; default: the latest successful stage under the trusted state directory) over a launcher-owned installed executable (--installation <path>; default: the running executable): re-hash the candidate against its receipt, health-check it (version, help, and one headless turn), publish the content-addressed image, health-check it at its final path, compare-and-swap replace the bounded journal (current becomes the candidate, rollback becomes the old current), and delete unreferenced images while keeping both referenced ones; the launcher entry is never modified. A plain entry without an installation journal is refused typed and path-free with an instruction to migrate once using `siralos self install --entry <path>`\n\
+          \x20   self rollback\n\
+          \x20                   Restore the journal's recorded rollback image for a launcher-owned installation (--installation <path>; default: the running executable): health-check the recorded rollback image at its content-addressed path and compare-and-swap replace the journal (current becomes the rollback, rollback is cleared); refuse with a typed code when no rollback image exists; a plain entry without an installation journal is refused typed and path-free with an instruction to migrate once using `siralos self install --entry <path>`\n\
+          \x20   self install\n\
+          \x20                   Install or migrate a stable-launcher entry (--entry <path>, required; there is no default entry): copy the sibling siralos-launcher binary into the entry (never over the running executable), create the installation root, journal, and initial image from an explicit or latest successful build stage candidate, the existing entry bytes, or the running executable, health-check the image at its content-addressed path, and delete unreferenced images while reporting delete failures truthfully; a plain entry without a journal is migrated once by this command and becomes launcher-owned\n\
          \x20   recovery verify\n\
          \x20                   Load <dir>/known-good, store the fixture source under <dir> at the fixed stage-relative path, mint an attempt-scoped module approval from the staged declaration, activate the known-good artifact through the existing loader, invoke rust_outline once on the stored fixture, and print the module identity plus the fixture and output digests; a refusal prints its typed code, registers no tool, and writes no ledger\n\
          \n\

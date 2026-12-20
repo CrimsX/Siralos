@@ -27,8 +27,9 @@ supersedes: []
 - Supersedes, in part: the 2026-12-16 launcher invariant that ordinary
   launches never mutate installation state and that rollback is only ever
   explicit. The launcher-based layout, journal schema 1, activation-time
-  health checks, explicit `self rollback`, and the legacy rename-aside path
-  are unchanged.
+  health checks, explicit `self rollback`, and (at this decision) the legacy
+  rename-aside path were unchanged. The owner retired the legacy rename-aside
+  path on 2026-12-20; see [SELF_UPDATE.md](../development/SELF_UPDATE.md).
 
 ## Context
 
@@ -135,9 +136,11 @@ the documented cross-process compare-and-swap residual remains.
 ### 5. Scope and limits
 
 Automatic rollback applies only to launcher-owned installations with a valid
-journal. Legacy rename-aside installations remain explicit-only until they are
-migrated with `self install`, and a missing or invalid journal never falls
-back to the legacy path. The trigger deliberately does not cover runtime
+journal. Plain entries without a journal are unmanaged and are refused with a
+typed migration instruction telling the user to run `self install --entry <path>`
+once; a missing or invalid journal never falls back to a legacy path.
+This refusal replaced the earlier explicit-only legacy rename-aside path by
+owner decision 2026-12-20. The trigger deliberately does not cover runtime
 failures after a successful start (a non-zero exit, a crash, a provider
 failure, or a cancelled turn), does not add a startup-readiness handshake, and
 does not add any recovery beyond the one recorded rollback slot.
