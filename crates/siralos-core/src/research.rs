@@ -726,6 +726,11 @@ pub(crate) fn create_research_request_id(
         "path": request.path,
         "ref": request.r#ref,
         "version": request.version,
+        // Always present, null when the request is uncapped, like the
+        // other optional request fields. Validation floors the finite
+        // positive cap; canonicalize_json prints integral doubles
+        // without a fractional suffix, so a floored cap is stable.
+        "maxBytes": request.max_bytes,
     })));
     let digest = sha256_hex_str(&canonicalize_json(&json!({
         "requestDigest": request_digest,
@@ -1240,9 +1245,10 @@ fn civil_from_days(days_since_epoch: i64) -> (i64, u32, u32) {
 mod tests {
     use super::{
         ResearchContentType, ResearchDocument, ResearchProvenance,
-        ResearchSection, ResearchService, ResearchServiceOptions,
-        ResearchSourceKind, ResearchSourceRef, ResearchTaskBinding,
-        default_research_bounds,
+        ResearchRequest, ResearchSection, ResearchService,
+        ResearchServiceOptions, ResearchSourceKind, ResearchSourceRef,
+        ResearchTaskBinding, create_research_request_id,
+        default_research_bounds, validate_research_request,
     };
     use crate::tool::permission::PermissionPolicy;
     use std::sync::Arc;
@@ -1392,6 +1398,68 @@ mod tests {
                 .map(|entry| entry.evidence_id.as_str())
                 .collect::<Vec<_>>(),
             vec!["ev-research-3", "ev-research-4"]
+        );
+    }
+
+    #[test]
+    fn research_request_id_binds_normalized_max_bytes() {
+        let request = |max_bytes: Option<serde_json::Value>| {
+            let mut request = serde_json::json!({
+                "source": {
+                    "kind": "fake",
+                    "id": "fixture",
+                    "label": "Fixture",
+                },
+                "query": "hello",
+            });
+            if let Some(value) = max_bytes {
+                request["maxBytes"] = value;
+            }
+            request
+        };
+        let validated = |request: serde_json::Value| {
+            validate_research_request(&request)
+                .expect("valid research request")
+        };
+        let uncapped = validated(request(None));
+        let null_capped = validated(request(Some(serde_json::Value::Null)));
+        let ten = validated(request(Some(serde_json::json!(10.0))));
+        let ten_point_nine = validated(request(Some(serde_json::json!(10.9))));
+        let eleven = validated(request(Some(serde_json::json!(11.0))));
+        assert_eq!(uncapped.max_bytes, None);
+        assert_eq!(null_capped.max_bytes, None);
+        assert_eq!(ten.max_bytes, Some(10.0));
+        assert_eq!(ten_point_nine.max_bytes, Some(10.0));
+        assert_eq!(eleven.max_bytes, Some(11.0));
+        assert_eq!(
+            crate::identity::canonicalize_json(&serde_json::json!({
+                "maxBytes": ten.max_bytes,
+            })),
+            "{\"maxBytes\":10}"
+        );
+        assert_eq!(
+            crate::identity::canonicalize_json(&serde_json::json!({
+                "maxBytes": uncapped.max_bytes,
+            })),
+            "{\"maxBytes\":null}"
+        );
+
+        let id = |request: &ResearchRequest| {
+            create_research_request_id(request, &task(), 1)
+        };
+        let uncapped_id = id(&uncapped);
+        assert_eq!(uncapped_id, id(&null_capped));
+        assert_eq!(id(&ten), id(&ten_point_nine));
+        assert_eq!(id(&ten), id(&ten));
+        assert_ne!(uncapped_id, id(&ten));
+        assert_ne!(id(&ten), id(&eleven));
+        assert_ne!(uncapped_id, id(&eleven));
+        assert!(uncapped_id.starts_with("req_"));
+        assert_eq!(uncapped_id.len(), 28);
+        assert!(
+            uncapped_id[4..]
+                .chars()
+                .all(|character| character.is_ascii_hexdigit())
         );
     }
 }

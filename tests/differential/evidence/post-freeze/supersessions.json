@@ -1,6 +1,6 @@
 {
   "corpusVersion": 102,
-  "entriesSha256": "c4d0fc6df883147b0398b00ff1adf0c98ba359174575cb079642ada8ca8b03a0",
+  "entriesSha256": "f0572b1be09753615552d7cecdd7e72fe864132631de12271961d4a0fb435800",
   "schemaVersion": 1,
   "supersessions": [
     {
@@ -639,9 +639,9 @@
       "supersededIn": 102
     },
     {
-      "decision": "Post-freeze amendment: the frozen profile sweep is replaced by the fixed-posture gate record — the deny policy's decision, both refusal branches, and zero source-port calls in either branch.",
+      "decision": "Post-freeze amendment: the frozen profile sweep is replaced by the fixed-posture gate record — the deny policy's decision, both refusal branches, and zero source-port calls in either branch. The evidence view record now names a request id that binds the normalized maxBytes cap.",
       "oracleRecordSha256": "9e31adc3e4c5bb4a767af4b6e9770c38272759f282e4f2f525c6da0329592b4d",
-      "reason": "ADR 0045 deleted the seven built-in sandbox profiles and the profile-constrained evaluator, so the gate-first case records the one compiled-in posture instead of a per-preset sweep.",
+      "reason": "ADR 0045 deleted the seven built-in sandbox profiles and the profile-constrained evaluator, so the gate-first case records the one compiled-in posture instead of a per-preset sweep. Request identity now includes the normalized maxBytes cap, so the evidence view's Request id changes; an uncapped request hashes maxBytes as null.",
       "record": {
         "outcome": "COMPLETED",
         "result": {
@@ -908,7 +908,7 @@
               "boundedView": "Source: Fake Godot docs\nRequest:\n… [truncated]",
               "defaultMaxBytes": 2048,
               "name": "evidence-view-rendering",
-              "view": "Source: Fake Godot docs\nRequest: req_f031677a3cc9b7f6a70c7b43\nFetched: 2023-11-14T22:13:20.000Z\nRevision: unknown\nVersion: 4.3\nExcerpt: Install Godot 4.3 to follow along.\n\nAppendix notes.\nEvidence: ev-research-1"
+              "view": "Source: Fake Godot docs\nRequest: req_25baa26a81c894e9aed253b0\nFetched: 2023-11-14T22:13:20.000Z\nRevision: unknown\nVersion: 4.3\nExcerpt: Install Godot 4.3 to follow along.\n\nAppendix notes.\nEvidence: ev-research-1"
             }
           ]
         },
