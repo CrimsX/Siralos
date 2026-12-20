@@ -6,25 +6,13 @@ Context schema: 1
 Status: Active development
 Public stages: 6
 Migration track: Stage 3R
-Current completed milestone: Stage 7 — Godot externalization (complete per decisions 60–65)
-Next milestone: none ticketed — any next work starts with a new ticket + entry review per ADR 0036
-Last verified commit: c52ca9dec3720c2db57f9a9d5c3d0b8735e79e31
 Milestone status: see ../../ROADMAP.md — the single canonical status source.
-Milestone verification records (verified commits, executable worktree
-pointers) live there too. This file deliberately restates none of them:
-restating status in several places is what let it rot.
 Canonical repository: https://github.com/CrimsX/Siralos
 ```
 
-The latest verified executable worktree field is an evidence pointer, not a
-wall-clock status. It names the exact executable baseline whose worktree
-content passed the full required gate. The historical R7.2 verified Rust
-implementation commit and the earlier Unicode helper correction remain
-recorded separately because the integrated line-bound remediation and its
-precedence test pin are earlier TypeScript-only executable changes.
-Documentation-only status reconciliation commits do not alter executable
-behavior. Verification records, including the verified baseline commit, live in
-[ROADMAP.md](../../ROADMAP.md).
+Milestone status, verification records, and the current frontier live only in
+[ROADMAP.md](../../ROADMAP.md). This file deliberately restates none of them:
+restating status in several places is what let it rot.
 
 ## 1. Product definition
 
@@ -110,7 +98,7 @@ the typed unavailable Git inspection boundary. The differential
 corpus gained 23 scenarios across the `workspace-read`, `workspace-list`,
 `workspace-search`, `workspace-revision`, `workspace-prepare`,
 `checkpoint`, and `git-inspection` subjects; all required applicable
-scenarios match (ADR 0033 gate). R4
+scenarios matched (ADR 0033 gate). R4
 hardening corrected the bounded exact reads on both implementations so a
 short read is never treated as EOF, a partial prefix can never become
 authoritative source identity, file-size boundaries are explicit, and
@@ -129,20 +117,19 @@ never authoritative), the typed validation result semantics
 language-service URI mapping in `siralos-adapters::language::uri`, and
 R4 revision binding throughout. The TypeScript reference gained the
 corresponding generic language modules (position/sanitize/truncate/
-diagnostic/definition/structure) that the Godot adapters now consume,
+diagnostic/definition/structure) that its Godot adapters then consumed,
 preserving all existing behavior. The generic structural representation
 is explicitly language-neutral: it owns only cross-language kinds
 (type/function/method/field/variable/constant/enum/event/module/other),
 opaque attributes/modifiers, and generic summary wording, with no
 GDScript/Godot semantics (SignalInfo, `extends`/`class_name`,
 annotations, `export` interpretation) anywhere in
-`siralos-core::language`; the GDScript scanner and summary remain the
+`siralos-core::language`; the GDScript scanner and summary were the
 TypeScript reference for R8/R9. The differential corpus gained 16
 scenarios across the `language-diagnostics`, `language-structure`, and
 `language-definition` subjects with language-neutral structure fixtures; all required applicable
-scenarios match on both implementations. R5 ports no Godot/GDScript
-parsing (the GDScript scanner remains the TypeScript reference for
-R8/R9), no LSP transport, no process execution, no provider tool
+scenarios matched on both implementations. R5 ported no Godot/GDScript
+parsing, no LSP transport, no process execution, no provider tool
 surface, and no Module architecture.
 R6 added the minimal Module capability architecture and synthetic
 conformance module: `siralos-core::module` owns the domain-neutral
@@ -168,9 +155,9 @@ component fixture proving the production boundary, including
 pathological behaviors (trap, unbounded loop) for containment and
 bounded-execution evidence. The differential corpus gained 23 scenarios
 across the `domain-lifecycle` and `domain-capability` subjects (corpus
-version 11, 86 scenario files); all required applicable scenarios match
+version 11, 86 scenario files); all required applicable scenarios matched
 on both implementations, and the Rust Component conformance suite
-passes against the checked-in component bytes. R6 remediation also
+passed against the checked-in component bytes. R6 remediation also
 bound every prepared activation to the lifecycle generation validated
 at preparation: every successful material lifecycle transition
 (install, uninstall, enable, disable, activation commit, deactivate)
@@ -187,7 +174,7 @@ contexts: the final capability grant is recomputed at commit from the
 commit-time Host authority, so a narrower final authority fails typed
 with zero mutation and zero session consumption, and a wider final
 authority can never widen the activation request. R6
-implements no Module
+implemented no Module
 system, no marketplace, no provider/tool integration, and no Godot
 Module.
 R7.1 added the provider contract and the bounded single model turn to
@@ -204,12 +191,12 @@ the deterministic fake provider (id `deterministic-fake`, echo,
 16-code-point chunking, generic list/read/search proposals) and the
 strict bounded-turn collector. The differential corpus gained the
 `provider-turn` subject with 18 required scenarios; all required applicable
-scenarios match and the
-complete local repository gate passes (verification record in [ROADMAP.md](../../ROADMAP.md)). Cancellation
+scenarios matched and the
+complete local repository gate passed (verification record in [ROADMAP.md](../../ROADMAP.md)). Cancellation
 authority is
 Host-owned: providers receive only a read-only `CancellationSignal`
 observation view and cannot mutate Host cancellation state (the signal
-type exposes no mutation operation). R7.1 implements no Tool Round, no
+type exposes no mutation operation). R7.1 implemented no Tool Round, no
 projection, no configuration, and no CLI session (R7.2-R7.5).
 R7.2 added the generic Application Tool Loop to the Rust candidate:
 `siralos-core::tool` owns the domain-neutral validated `CapabilityId`,
@@ -232,9 +219,9 @@ model-facing registry carries one read definition (`read`), while the
 corpus gained the `tool-loop` subject with
 16 required scenarios, including
 the authorization, displayInput UTF-16, and Tool-result status matrices;
-all required applicable scenarios match. The complete local repository
-gate passes (verification record in [ROADMAP.md](../../ROADMAP.md)). R7.2
-implements no projection, no approval system, no
+all required applicable scenarios matched. The complete local repository
+gate passed (verification record in [ROADMAP.md](../../ROADMAP.md)). R7.2
+implemented no projection, no approval system, no
 mutation/process/Godot Tools, no async runtime, no threads, and no locks.
 
 ### Target architecture
@@ -257,58 +244,43 @@ Useful language:
 ## 3. Current roadmap position
 
 The six public product stages are separate from the internal Stage 3R migration
-track. Stages 1-3 are historical/current product milestones; stages 4-6 are
-refined by the lean vision freeze (ADR 0036) and remain staged product
-direction subject to evidence, not guaranteed commitments:
+track. Current status for both, including the current frontier and verification
+records, lives only in [ROADMAP.md](../../ROADMAP.md); this document does not
+restate it. Status changes require executable evidence and an update to
+ROADMAP.md.
 
-1. Harness Foundation - broad TypeScript reference established.
-2. Godot Script-Development MVP - broad TypeScript reference established, with
-   unsafe effects truthfully unavailable.
-3. Godot-Native Development MVP - broad TypeScript reference established.
-4. Controlled Execution (Runtime and Visual QA) - complete.
+The six public product stages are:
+
+1. Harness Foundation
+2. Godot Script-Development MVP
+3. Godot-Native Development MVP
+4. Controlled Execution (Runtime and Visual QA)
 5. Composition (workspace document, Context controls, Skills, Modules, Tools,
-   Views) - complete.
-6. Evolution & Stabilization (/evolve, evaluation, packaging, release) -
-   complete.
+   Views)
+6. Evolution & Stabilization (/evolve, evaluation, packaging, release)
 
-Current Stage 3R position:
-
-```text
-R1      COMPLETE
-R2      COMPLETE
-R3      COMPLETE
-R4      COMPLETE
-R5      COMPLETE
-R6      COMPLETE
-R7      COMPLETE
-R8      COMPLETE
-R9      COMPLETE
-R10     COMPLETE
-R11     COMPLETE
-R13     COMPLETE
-R12     COMPLETE
-```
-
-Status changes require executable evidence and an update to
-[ROADMAP.md](../../ROADMAP.md) and the
-[migration register](../archive/RUST_MIGRATION.md). Stage 3R is not a seventh public stage.
+Stage 3R is not a seventh public stage.
 
 ## 4. Stage 3R migration track
 
-| Milestone | Scope                                                                   | Status   |
-| --------- | ----------------------------------------------------------------------- | -------- |
-| R1        | Siralos rename + Rust engineering/domain-neutral foundation             | Verified |
-| R2        | Differential Behavioral Harness                                         | Verified |
-| R3        | Domain-Neutral Core                                                     | Verified |
-| R4        | Generic Workspace / Project Foundation                                  | Verified |
-| R5        | Generic Language Intelligence                                           | Verified |
-| R6        | Minimal Module Capability Architecture and Synthetic Conformance Module | Verified |
-| R7        | Providers / Tools / Projection / CLI                                    | Verified |
-| R8        | Godot Stage-2 parity                                                    | Verified |
-| R9        | Godot Stage-3 parity                                                    | Verified |
-| R10       | H1 / H2 / ICM / H3 parity                                               | Verified |
-| R11       | Full differential/effect parity                                         | Verified |
+The migration milestone scopes are stable; milestone status is recorded only in
+[ROADMAP.md](../../ROADMAP.md).
+
+| Milestone | Scope                                                                   |
+| --------- | ----------------------------------------------------------------------- |
+| R1        | Siralos rename + Rust engineering/domain-neutral foundation             |
+| R2        | Differential Behavioral Harness                                         |
+| R3        | Domain-Neutral Core                                                     |
+| R4        | Generic Workspace / Project Foundation                                  |
+| R5        | Generic Language Intelligence                                           |
+| R6        | Minimal Module Capability Architecture and Synthetic Conformance Module |
+| R7        | Providers / Tools / Projection / CLI                                    |
+| R8        | Godot Stage-2 parity                                                    |
+| R9        | Godot Stage-3 parity                                                    |
+| R10       | H1 / H2 / ICM / H3 parity                                               |
+| R11       | Full differential/effect parity                                         |
 | R12       | TypeScript reference retirement or explicit retention decision          |
+| R13       | Remaining TypeScript surface parity                                     |
 
 Permanent migration rule:
 
@@ -316,10 +288,10 @@ Permanent migration rule:
 behavioral parity != structural parity
 ```
 
-TypeScript constrains observable behavior, authority, outcomes, and effects;
-it does not prescribe Rust modules, ownership, traits, or control flow. Each
-R3-R11 port follows behavior extraction, idiomatic Rust design, differential
-and effect parity, review, measurement, then acceptance.
+The archived TypeScript reference constrained observable behavior, authority,
+outcomes, and effects; it did not prescribe Rust modules, ownership, traits, or
+control flow. Each R3-R11 port followed behavior extraction, idiomatic Rust
+design, differential and effect parity, review, measurement, then acceptance.
 
 ## 5. Rust engineering direction
 
@@ -402,12 +374,14 @@ siralos-cli -> siralos-adapters -> siralos-core
 ```
 
 Core never depends on infrastructure or a module. Additional crates require a
-real dependency, distribution, security, or ABI reason. Current TypeScript
-dependency direction is `apps/cli -> packages/adapters -> packages/core`; the
-TypeScript core still carries historical Godot contracts because it is the
-behavioral reference, not the target Rust structure. See
-[ARCHITECTURE.md](../../ARCHITECTURE.md), [ADR 0036](../adr/0036-lean-product-composition-and-extension-model.md),
-and the [architecture index](../architecture/README.md).
+real dependency, distribution, security, or ABI reason. The TypeScript tree is
+removed from the live repository (decision 40); its architecture is
+historical record only:
+[architecture-typescript-era.md](../archive/architecture-typescript-era.md).
+The live dependency direction and crate ownership are in
+[ARCHITECTURE.md](../../ARCHITECTURE.md); see
+[ADR 0036](../adr/0036-lean-product-composition-and-extension-model.md) and
+the [architecture index](../architecture/README.md) for the rest.
 
 ## 7. Permanent security model
 
@@ -563,9 +537,9 @@ generic CacheManager, distributed cache, or reactive cache framework now.
 Siralos is provider-neutral. Provider/model code cannot decide host tool
 authority, approval, security policy, or authoritative task completion. Model
 and provider identity plus relevant generation configuration are recorded where
-reproducibility requires them. Real provider integrations are **Verified**
-(decisions 66-71, roll-up 76) -- this line said the opposite until 2026-09-12,
-when a read-only doc sweep found it contradicting the header above.
+reproducibility requires them. Real provider integrations are implemented
+(decisions 66-71, roll-up 76); milestone status lives in
+[ROADMAP.md](../../ROADMAP.md).
 
 ### Lock / Context identity
 
@@ -684,8 +658,7 @@ applicable matrix and retains exact evidence. See
 
 ## 14. H1 / H2 / ICM / H3
 
-These accepted targets are ported at R10; existing TypeScript contracts do not
-make Rust parity complete.
+These accepted targets were ported at R10.
 
 - **H1**: `hash = exact identity`, `delta = what changed`,
   `revision = lifecycle identity`. A hash does not imply trust, authority, or
@@ -716,7 +689,7 @@ verification.
 
 ## 15. Stage 4 direction
 
-Stage 4, Stage 5 and Stage 6 are realized — every step implemented, entry-reviewed, and evidence-backed. Their verification records live in [ROADMAP.md](../../ROADMAP.md):
+The Stage 4 steps, in order, are:
 
 1. Controlled Runtime Execution
 2. Runtime Evidence
@@ -726,16 +699,17 @@ Stage 4, Stage 5 and Stage 6 are realized — every step implemented, entry-revi
 6. QA Workflows
 7. Profiling
 
-Stage 4, Stage 5 and Stage 6 are realized in full. Their per-slice verification records (slices and verified commits) live in ../../ROADMAP.md, which is the canonical status source; this file does not restate them.
+Current status and verification records live only in
+[ROADMAP.md](../../ROADMAP.md); this file does not restate them.
 
 ## 16. Stage 5 / 6 guardrails (lean vision, ADR 0036)
 
-Stage 5 (Composition) may later own the composed workspace and user
+Stage 5 (Composition) covers the composed workspace and user
 configuration, portable locking
 (`siralos.toml` / `siralos.lock` semantics), Context controls (Live /
 Pinned / Frozen, explain/diff), Skills and the Skill Creator, capability-scoped
 Modules, Tools, Views where justified, and optional Modules. Stage 6
-(Evolution & Stabilization) may later own `/evolve` with measured evaluation,
+(Evolution & Stabilization) covers `/evolve` with measured evaluation,
 evaluation corpora/baselines, composition/context optimization, Skill
 creation/refinement, Module/Host improvement proposals, compatibility,
 performance, packaging, and release stabilization.
@@ -746,7 +720,7 @@ engines, Agent Teams, Fleet, distributed/remote workers, module marketplaces,
 module dependency graphs, automatic Skill/Module acquisition, model-router
 architecture, a generic Memory subsystem, and GUI/TUI runtime ownership.
 These are speculative/future-only and may be reconsidered only from concrete
-demand/evidence. None of the above is due and none may be pulled into R3.
+demand/evidence.
 
 ## 17. Harness-derived design lessons
 
@@ -768,7 +742,7 @@ defects; worker identity specifically is **SPECULATIVE / NOT CORE**.
 
 ## 18. Anti-patterns
 
-The permanent `AP-001` through `AP-016` register lives in the
+The permanent `AP-001` through `AP-017` register lives in the
 [normative requirements document](../requirements/REQUIREMENTS.md). Important
 themes are: the model never owns authoritative state; chat is not state;
 unrestricted shell is not the authority primitive; permissions are not inferred
@@ -783,7 +757,8 @@ invariant, differential, effect, security, property, fuzz, transaction,
 crash/recovery, determinism, replay, module conformance, cross-platform,
 adversarial, evaluation, and performance suites. The current authoritative
 local gate is `npm run check`; R2 parity alone is `npm run
-check:differential`. Live Godot probes are opt-in and a skip is never a pass. See [GOLDEN_TRACES.md](GOLDEN_TRACES.md) for scenario status.
+check:differential`. A skipped check is never a pass. See
+[GOLDEN_TRACES.md](GOLDEN_TRACES.md) for scenario status.
 
 ### Budget categories
 
@@ -797,12 +772,11 @@ Keep distinct:
 
 Wall-clock timing itself is not a deterministic computation boundary.
 
-### Future Module resource bounds
+### Module resource bounds
 
-Modules must never implicitly receive unbounded resources. The eventual
-Module Host should be able to bound memory, execution/work, host-call count,
-output size, open resources, and wall-clock lifetime. No Module runtime is
-designed or implemented in this goal.
+Modules must never implicitly receive unbounded resources. The Module Host
+should bound memory, execution/work, host-call count, output size, open
+resources, and wall-clock lifetime.
 
 ### Observability source of truth
 

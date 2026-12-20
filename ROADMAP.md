@@ -1050,7 +1050,8 @@ with setx YOUR_API_KEY_NAME "the-key" and enter YOUR_API_KEY_NAME here`. It coul
   digest, and the evidence loader (`tests/differential/shared/evidence.mjs`)
   now confirms BOTH fields by hashing the retained `oracle.json`
   alone — exactly the verification the duplicate used to
-  provide. `PROJECT_CONTEXT.md:79` lists the four retained artifacts and
+  provide. [PROJECT_CONTEXT.md](docs/development/PROJECT_CONTEXT.md) §2 lists
+  the four retained artifacts and
   `CHANGELOG.md` records the amendment; the parity claim itself is unchanged and
   lives in the digests plus the frozen `audit.json`.
 

@@ -25,11 +25,11 @@
  * THREE BOUNDARIES, STATED SO THEY CANNOT BECOME HIDING PLACES:
  *   1. Rule 3 (milestone claims) scans PROSE ONLY: fenced code blocks are
  *      blanked first, because a fenced block is quoted material or a
- *      machine-read contract rather than a claim. The live case is
- *      PROJECT_CONTEXT.md's header, which check-project-context.mjs
- *      exact-matches and which requires a full commit id — without this
- *      boundary the two gates contradict each other. The cost is that prose
+ *      machine-read contract rather than a claim. The cost is that a claim
  *      placed inside a fence is invisible to rule 3; keep claims out of fences.
+ *      PROJECT_CONTEXT.md no longer duplicates milestone status: its header
+ *      points to ROADMAP.md, and check-project-context.mjs rejects the old
+ *      volatile metadata fields.
  *   2. This gate reads tracked files only (git ls-files). An untracked
  *      document is invisible to it until it is committed, so a new document
  *      is unchecked until it lands.
@@ -178,10 +178,10 @@ function resolves(token, tracked) {
  * The document with fenced code blocks blanked out, offsets preserved.
  *
  * A fenced block is quoted material or a machine-read metadata contract, not a
- * prose claim: PROJECT_CONTEXT.md's header block is parsed and exact-matched by
- * `check-project-context.mjs`, which requires a full commit id there. Checking
- * prose only is what keeps this gate and that contract from contradicting each
- * other.
+ * prose claim; checking prose only keeps quoted examples from being read as
+ * live status claims. PROJECT_CONTEXT.md's header carries no milestone status
+ * at all: it points to ROADMAP.md and is validated by
+ * `check-project-context.mjs`.
  */
 function proseOnly(text) {
   let fenced = false;
