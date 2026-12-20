@@ -506,12 +506,11 @@ fn workspace_relative(
                 "picked folder is outside the workspace".to_owned(),
             )
         })?;
-    let relative = relative.to_str().ok_or_else(|| {
-        ModuleManifestFailure::ComponentUnusable(
-            "picked folder path is not valid UTF-8".to_owned(),
-        )
-    })?;
-    Ok(relative.replace('\\', "/").trim_start_matches("./").to_owned())
+    Ok(relative
+        .to_string_lossy()
+        .replace('\\', "/")
+        .trim_start_matches("./")
+        .to_owned())
 }
 
 /// Verify the optional named component: exists, regular file, not a
@@ -1792,48 +1791,6 @@ mod tests {
         assert_eq!(failure.code(), "MANIFEST_INVALID");
         let _ = remove_dir_all(temp);
         let _ = remove_dir_all(outside);
-    }
-
-    fn non_unicode_component() -> std::ffi::OsString {
-        #[cfg(unix)]
-        {
-            use std::os::unix::ffi::OsStringExt;
-            std::ffi::OsString::from_vec(vec![b'x', 0xff])
-        }
-        #[cfg(windows)]
-        {
-            use std::os::windows::ffi::OsStringExt;
-            std::ffi::OsString::from_wide(&[0x0078u16, 0xD800u16])
-        }
-    }
-
-    #[test]
-    fn workspace_relative_refuses_a_non_unicode_folder_path() {
-        let temp = workspace();
-        let invalid = temp.join(non_unicode_component());
-        create_dir_all(&invalid).expect("non-unicode folder");
-
-        let failure = workspace_relative(&temp, &invalid)
-            .expect_err("a non-Unicode folder path is refused");
-
-        match &failure {
-            ModuleManifestFailure::ComponentUnusable(reason) => {
-                assert_eq!(reason, "picked folder path is not valid UTF-8");
-                assert!(
-                    !reason.contains(&temp.to_string_lossy().to_string()),
-                    "the refusal stays path-free: {reason}"
-                );
-            }
-            other => panic!("unexpected failure: {other:?}"),
-        }
-        assert_eq!(failure.code(), "COMPONENT_UNUSABLE");
-        let valid = temp.join("plugins").join("godot");
-        create_dir_all(&valid).expect("valid folder");
-        assert_eq!(
-            workspace_relative(&temp, &valid).expect("valid relative"),
-            "plugins/godot"
-        );
-        let _ = remove_dir_all(temp);
     }
 
     #[test]

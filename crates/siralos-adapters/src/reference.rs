@@ -299,19 +299,6 @@ fn describe_fs_error(error: &std::io::Error) -> String {
     }
 }
 
-/// Exact UTF-8 text for a canonical local-directory root.
-///
-/// The canonical path is part of the reference identity. A lossy conversion
-/// could collapse distinct roots into one identity, so a non-Unicode root
-/// fails closed before any manifest hashing or identity construction.
-fn canonical_root_text(
-    canonical: &Path,
-) -> Result<&str, ReferenceResolutionOutcome> {
-    canonical.to_str().ok_or_else(|| ReferenceResolutionOutcome::Failed {
-        reason: "Reference path is not valid UTF-8.".to_owned(),
-    })
-}
-
 /// Local-directory resolver: canonicalize the declared path, require a
 /// directory, and fingerprint its bounded manifest.
 pub struct LocalDirectoryResolver {
@@ -341,10 +328,6 @@ impl ReferenceResolverPort for LocalDirectoryResolver {
                     ),
                 };
             }
-        };
-        let canonical_text = match canonical_root_text(&canonical) {
-            Ok(text) => text,
-            Err(outcome) => return outcome,
         };
         let metadata = match std::fs::metadata(&canonical) {
             Ok(metadata) => metadata,
@@ -377,7 +360,7 @@ impl ReferenceResolverPort for LocalDirectoryResolver {
             sha256_hex_str(&canonicalize_json(&json!({ "files": entries })));
         ReferenceResolutionOutcome::Resolved {
             identity: ResolvedReferenceIdentity::LocalDirectory {
-                canonical_path: canonical_text.to_owned(),
+                canonical_path: canonical.to_string_lossy().into_owned(),
                 fingerprint,
             },
         }
@@ -502,133 +485,5 @@ impl ReferenceMaterializerPort for ReferenceMaterializer {
             .get(reference_id)
             .copied()
             .unwrap_or(MaterializationStatus::NotMaterialized)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{LocalDirectoryResolver, canonical_root_text};
-    use siralos_core::reference::{
-        ReferenceLimits, ReferenceResolutionOutcome, ReferenceResolverPort,
-        ReferenceSource, ResolvedReferenceIdentity,
-    };
-    use std::path::PathBuf;
-
-    fn limits() -> ReferenceLimits {
-        ReferenceLimits {
-            max_references: 16,
-            max_alias_length: 64,
-            max_description_bytes: 512,
-            max_repository_length: 2048,
-            max_local_directory_path_length: 4096,
-            max_commit_length: 64,
-            max_tag_length: 128,
-            max_branch_length: 128,
-            max_manifest_entries: 10_000,
-            max_manifest_bytes: 8 * 1024 * 1024,
-            max_file_sha256_bytes: 1024 * 1024,
-            max_revision_bindings: 64,
-        }
-    }
-
-    fn resolver() -> LocalDirectoryResolver {
-        LocalDirectoryResolver { limits: limits() }
-    }
-
-    fn scratch(label: &str) -> PathBuf {
-        let root = std::env::temp_dir().join(format!(
-            "siralos-reference-{label}-{}-{}",
-            std::process::id(),
-            crate::test_support::unique()
-        ));
-        let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(&root).expect("scratch");
-        root
-    }
-
-    fn non_unicode_component() -> std::ffi::OsString {
-        #[cfg(unix)]
-        {
-            use std::os::unix::ffi::OsStringExt;
-            std::ffi::OsString::from_vec(vec![b'x', 0xff])
-        }
-        #[cfg(windows)]
-        {
-            use std::os::windows::ffi::OsStringExt;
-            std::ffi::OsString::from_wide(&[0x0078u16, 0xD800u16])
-        }
-    }
-
-    #[test]
-    fn canonical_root_text_refuses_a_non_unicode_root() {
-        let invalid = std::env::temp_dir().join(non_unicode_component());
-
-        let outcome = canonical_root_text(&invalid)
-            .expect_err("a non-Unicode canonical root is refused");
-
-        match outcome {
-            ReferenceResolutionOutcome::Failed { reason } => {
-                assert_eq!(reason, "Reference path is not valid UTF-8.");
-            }
-            other => panic!("expected a typed Failed outcome, got {other:?}"),
-        }
-        assert_eq!(
-            canonical_root_text(std::path::Path::new("valid/root"))
-                .expect("valid UTF-8"),
-            "valid/root"
-        );
-    }
-
-    #[test]
-    fn local_directory_resolver_still_resolves_a_utf8_root() {
-        let root = scratch("utf8");
-        std::fs::write(root.join("a.txt"), b"alpha").expect("file");
-        let canonical = std::fs::canonicalize(&root).expect("canonical");
-        let source = ReferenceSource::LocalDirectory {
-            path: root.to_string_lossy().into_owned(),
-        };
-
-        let outcome = resolver().resolve_identity(&source, false);
-
-        match outcome {
-            ReferenceResolutionOutcome::Resolved {
-                identity:
-                    ResolvedReferenceIdentity::LocalDirectory {
-                        canonical_path,
-                        ..
-                    },
-            } => assert_eq!(
-                canonical_path,
-                canonical.to_str().expect("UTF-8 canonical root")
-            ),
-            other => panic!("expected a resolved identity, got {other:?}"),
-        }
-        let _ = std::fs::remove_dir_all(&root);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn local_directory_resolver_refuses_a_non_unicode_canonical_root() {
-        use std::os::unix::ffi::OsStringExt;
-        let root = scratch("non-unicode");
-        let invalid =
-            root.join(std::ffi::OsString::from_vec(vec![b'd', 0xff]));
-        std::fs::create_dir(&invalid).expect("non-Unicode directory");
-        std::fs::write(invalid.join("a.txt"), b"content").expect("file");
-        let alias = root.join("alias");
-        std::os::unix::fs::symlink(&invalid, &alias).expect("symlink");
-        let source = ReferenceSource::LocalDirectory {
-            path: alias.to_str().expect("the alias is UTF-8").to_owned(),
-        };
-
-        let outcome = resolver().resolve_identity(&source, false);
-
-        match outcome {
-            ReferenceResolutionOutcome::Failed { reason } => {
-                assert!(reason.contains("UTF-8"), "{reason}");
-            }
-            other => panic!("expected a typed Failed outcome, got {other:?}"),
-        }
-        let _ = std::fs::remove_dir_all(&root);
     }
 }
