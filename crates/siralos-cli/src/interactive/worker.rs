@@ -145,11 +145,13 @@ pub(super) fn pump_worker(
         }
         // A drain never waits: an empty channel is the END of its work, not a
         // tick to sit through. Neither does a turn while the reader is still
-        // owed text: the tick IS the frame, one character per frame, and
-        // matching the model's speed means painting that frame as soon as the
-        // previous one is done rather than on a timer. A caller that never
-        // advances the reveal (a test, a stalled paint loop) falls back to a
-        // real wait instead of spinning on the channel.
+        // owed text: the tick is where the next frame is requested, one
+        // character per frame, so matching the model's speed means painting it
+        // as soon as the previous one is done rather than on a timer. (A
+        // handled key's typing pause suppresses that paint in the shared
+        // throttle until the pause expires.) A caller that never advances the
+        // reveal (a test, a stalled paint loop) falls back to a real wait
+        // instead of spinning on the channel.
         let timeout = match until {
             Until::Drain => std::time::Duration::ZERO,
             _ if state.borrow().reveal_pending()

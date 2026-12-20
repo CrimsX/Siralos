@@ -1,6 +1,8 @@
 //! Fixed presentation limits, redraw timing, and the static host copy
 //! (banner, greeting, mouse-capture messages) the TUI shows.
 
+use std::time::Instant;
+
 use super::Duration;
 
 /// Zero-timeout drain poll — only already-queued events, NEVER waits (P1).
@@ -8,6 +10,16 @@ pub const TUI_DRAIN_POLL: Duration = Duration::ZERO;
 
 /// Bounded idle poll for status/pane redraw when idle (P1 — raised 15ms → 50ms).
 pub const TUI_IDLE_POLL: Duration = Duration::from_millis(50);
+
+/// How long automatic reveal yields after a handled key press.
+///
+/// A key press still paints its echo frame immediately (one character, as
+/// always). Within this window the automatic reveal paths -- the sink and
+/// reasoning redraw hook, and the idle loop's zero-timeout poll -- do not
+/// ask for frames, so typing echo is not queued behind automatic reveal
+/// output. Once the pause expires the ordinary reveal cadence resumes with
+/// the whole buffered stream intact.
+pub const TYPING_PAUSE: Duration = Duration::from_millis(150);
 
 /// How often the idle loop restages the panels snapshot that feeds
 /// the status strip (ADR 0039 amendment 2026-10-20). One offline
@@ -70,10 +82,66 @@ pub const MAX_REASONING_BUFFER_BYTES: usize = 64 * 1024;
 /// unoptimized build the dev flow runs (`cargo run`), which is a ceiling of
 /// roughly 450 characters a second, several times higher than a reasoning
 /// stream. Once nothing is owed, `idle` applies again, so a quiet UI does not
-/// spin.
+/// spin. A handled key press is the one exception and pauses the automatic
+/// reveal redraws for [`TYPING_PAUSE`]; the live loop applies that through
+/// [`paint_interval_typing`].
 #[must_use]
 pub const fn paint_interval(owed: bool, idle: Duration) -> Duration {
     if owed { Duration::ZERO } else { idle }
+}
+
+/// When the typing pause begun by a key handled at `last_key` ends.
+#[must_use]
+pub fn typing_pause_deadline(last_key: Instant) -> Instant {
+    last_key + TYPING_PAUSE
+}
+
+/// Whether a key handled at `last_key` still suppresses the automatic reveal.
+///
+/// `None` means no key has been handled, so the reveal is never paused.
+#[must_use]
+pub fn typing_pause_active(last_key: Option<Instant>, now: Instant) -> bool {
+    last_key.is_some_and(|last| now < typing_pause_deadline(last))
+}
+
+/// [`paint_interval`] with the typing pause applied.
+///
+/// While a handled key is still within [`TYPING_PAUSE`], owed text waits
+/// `idle` instead of zero: the echo frame has just been painted and
+/// automatic reveal must not compete with the next keystroke. Outside the
+/// pause this is exactly [`paint_interval`].
+#[must_use]
+pub const fn paint_interval_typing(
+    owed: bool,
+    typing_paused: bool,
+    idle: Duration,
+) -> Duration {
+    if typing_paused { idle } else { paint_interval(owed, idle) }
+}
+
+/// Whether an automatic (sink-requested) redraw is due at `now`.
+///
+/// A handled key inside [`TYPING_PAUSE`] suppresses the automatic reveal
+/// entirely, whatever is owed; after the deadline the ordinary cadence is
+/// back: `paint_interval(owed, REDRAW_INTERVAL)` since `last_draw`, and the
+/// first request is always due.
+#[must_use]
+pub fn automatic_redraw_due(
+    last_draw: Option<Instant>,
+    last_key: Option<Instant>,
+    now: Instant,
+    owed: bool,
+) -> bool {
+    if typing_pause_active(last_key, now) {
+        return false;
+    }
+    match last_draw {
+        None => true,
+        Some(last) => {
+            now.saturating_duration_since(last)
+                >= paint_interval(owed, REDRAW_INTERVAL)
+        }
+    }
 }
 
 /// Toggle result line when mouse capture turns on: states the result and

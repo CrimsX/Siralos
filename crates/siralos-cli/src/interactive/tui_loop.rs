@@ -1009,8 +1009,9 @@ fn run_interactive_tui_inner(
     mut scope: Option<SessionScope>,
     approval_audit_root: Option<std::path::PathBuf>,
 ) -> Result<TuiRunOutcome, InteractiveError> {
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
     use std::rc::Rc;
+    use std::time::Instant;
 
     use crate::tui::{TerminalGuard, TuiSink, TuiState, draw_with_pane};
 
@@ -1093,6 +1094,12 @@ fn run_interactive_tui_inner(
         }
         let mut sink = TuiSink::new(tui_state.clone());
 
+        // One shared typing timestamp: every handled key press (the
+        // active-turn progress closure and the main idle loop) records it, and
+        // every automatic reveal path consults it so typing echo is not queued
+        // behind automatic reveal frames (TYPING_PAUSE).
+        let typing_since: Rc<Cell<Option<Instant>>> = Rc::new(Cell::new(None));
+
         // One place that paints a frame, callable from the loop and from the
         // sink. It never blocks: a frame already in progress is skipped. The
         // FIRST failure is kept here and reported, so a dead terminal is a
@@ -1136,28 +1143,28 @@ fn run_interactive_tui_inner(
                 }
             }
         };
-        // Each painted frame releases ONE character (the reveal and the frame are
-        // the same event), so while the reader is owed text this throttle is OPEN:
-        // the text tracks the model at whatever rate frames can be painted, which
-        // is what "match the speed the model produces it" means. Once nothing is
-        // owed the ordinary redraw interval applies again. A key press forces a
-        // frame so expanding is instant.
+        // Each painted frame releases ONE character (the reveal and the frame
+        // are the same event), so while the reader is owed text this throttle is
+        // OPEN -- except for the short typing pause: a handled key suppresses
+        // the automatic reveal frames so typing echo is not queued behind them.
+        // After the pause the text tracks the model at whatever rate frames can
+        // be painted, which is what "match the speed the model produces it"
+        // means. Once nothing is owed the ordinary redraw interval applies
+        // again. A key press still draws its echo frame immediately.
         let draw_throttled = {
             let draw_now = draw_now.clone();
             let tui_state = Rc::clone(&tui_state);
-            let last =
-                Rc::new(std::cell::Cell::new(None::<std::time::Instant>));
+            let typing_since = Rc::clone(&typing_since);
+            let last = Rc::new(Cell::new(None::<Instant>));
             move || {
-                let now = std::time::Instant::now();
-                let interval = crate::tui::paint_interval(
-                    tui_state.borrow().reveal_pending(),
-                    crate::tui::REDRAW_INTERVAL,
-                );
-                let due = match last.get() {
-                    None => true,
-                    Some(previous) => now.duration_since(previous) >= interval,
-                };
-                if due {
+                let now = Instant::now();
+                let owed = tui_state.borrow().reveal_pending();
+                if crate::tui::automatic_redraw_due(
+                    last.get(),
+                    typing_since.get(),
+                    now,
+                    owed,
+                ) {
                     last.set(Some(now));
                     draw_now();
                 }
@@ -1201,6 +1208,7 @@ fn run_interactive_tui_inner(
             let interrupt = Rc::clone(&interrupt);
             let draw_now = draw_now.clone();
             let draw_throttled = draw_throttled.clone();
+            let typing_since = Rc::clone(&typing_since);
             let progress_error = Rc::clone(&progress_error);
             move || -> bool {
                 use crossterm::event::Event;
@@ -1225,6 +1233,7 @@ fn run_interactive_tui_inner(
                                 continue;
                             }
                             handled_key = true;
+                            typing_since.set(Some(Instant::now()));
                             if crate::tui::apply_turn_key(
                                 &mut tui_state.borrow_mut(),
                                 key,
@@ -1267,9 +1276,15 @@ fn run_interactive_tui_inner(
             // ZERO. The wait is the idle interval, EXCEPT while the reader is still
             // owed text: a frame releases one character, so painting on a timer
             // would both drain a leftover backlog slowly and cap the text below the
-            // rate the model produces it.
-            let idle_poll = crate::tui::paint_interval(
+            // rate the model produces it. While a handled key is still inside the
+            // typing pause the ordinary idle poll applies instead, so automatic
+            // reveal frames do not compete with the echo frame the key asks for.
+            let idle_poll = crate::tui::paint_interval_typing(
                 tui_state.borrow().reveal_pending(),
+                crate::tui::typing_pause_active(
+                    typing_since.get(),
+                    Instant::now(),
+                ),
                 crate::tui::TUI_IDLE_POLL,
             );
             let has_event = crossterm::event::poll(idle_poll)
@@ -1281,6 +1296,11 @@ fn run_interactive_tui_inner(
                         .map_err(InteractiveError::Io)?;
                     match event {
                         crossterm::event::Event::Key(key) => {
+                            if key.kind
+                                == crossterm::event::KeyEventKind::Press
+                            {
+                                typing_since.set(Some(Instant::now()));
+                            }
                             if key.kind
                                 != crossterm::event::KeyEventKind::Press
                             {

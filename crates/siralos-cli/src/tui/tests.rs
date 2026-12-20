@@ -1263,12 +1263,173 @@ fn the_painters_are_unthrottled_while_text_is_owed() {
     // text track the SPEED the model produces it: so while anything is
     // owed, a painter waits NOTHING (the frame cost is the limiter), and
     // once nothing is owed the ordinary cadence is back and an idle UI
-    // stops spinning.
+    // stops spinning. This is the pure interval; the live loop layers the
+    // typing pause on top through the helpers tested below.
     use std::time::Duration;
     assert_eq!(paint_interval(true, REDRAW_INTERVAL), Duration::ZERO);
     assert_eq!(paint_interval(true, TUI_IDLE_POLL), Duration::ZERO);
     assert_eq!(paint_interval(false, REDRAW_INTERVAL), REDRAW_INTERVAL);
     assert_eq!(paint_interval(false, TUI_IDLE_POLL), TUI_IDLE_POLL);
+}
+
+#[test]
+fn typing_pause_is_active_before_its_deadline_and_inactive_at_or_after() {
+    use std::time::{Duration, Instant};
+    let pressed = Instant::now();
+    assert!(!typing_pause_active(None, pressed), "no key: never paused");
+    assert!(typing_pause_active(Some(pressed), pressed));
+    assert_eq!(
+        typing_pause_deadline(pressed) - pressed,
+        TYPING_PAUSE,
+        "the pause is the documented grace period"
+    );
+    assert!(typing_pause_active(
+        Some(pressed),
+        typing_pause_deadline(pressed) - Duration::from_millis(1)
+    ));
+    assert!(
+        !typing_pause_active(Some(pressed), typing_pause_deadline(pressed)),
+        "the deadline itself ends the pause"
+    );
+    assert!(!typing_pause_active(
+        Some(pressed),
+        typing_pause_deadline(pressed) + Duration::from_millis(1)
+    ));
+}
+
+#[test]
+fn typing_pause_uses_the_ordinary_idle_poll_while_text_is_owed() {
+    use std::time::Duration;
+    assert_eq!(
+        paint_interval_typing(true, false, TUI_IDLE_POLL),
+        Duration::ZERO,
+        "without typing, owed text keeps the zero-timeout idle poll"
+    );
+    assert_eq!(
+        paint_interval_typing(true, true, TUI_IDLE_POLL),
+        TUI_IDLE_POLL,
+        "a handled key pauses the zero-timeout reveal poll"
+    );
+    assert_eq!(
+        paint_interval_typing(false, true, TUI_IDLE_POLL),
+        TUI_IDLE_POLL
+    );
+    assert_eq!(
+        paint_interval_typing(true, false, REDRAW_INTERVAL),
+        Duration::ZERO
+    );
+    assert_eq!(
+        paint_interval_typing(true, true, REDRAW_INTERVAL),
+        REDRAW_INTERVAL
+    );
+    assert_eq!(
+        paint_interval_typing(false, false, REDRAW_INTERVAL),
+        REDRAW_INTERVAL
+    );
+}
+
+#[test]
+fn automatic_redraws_are_suppressed_while_typing_and_resume_after_the_pause() {
+    use std::time::{Duration, Instant};
+    let draw_at = Instant::now();
+    // No key handled: unchanged -- zero while text is owed, the ordinary
+    // interval when nothing is owed.
+    assert!(automatic_redraw_due(None, None, draw_at, true));
+    assert!(automatic_redraw_due(Some(draw_at), None, draw_at, true));
+    assert!(!automatic_redraw_due(
+        Some(draw_at),
+        None,
+        draw_at + Duration::from_millis(1),
+        false
+    ));
+
+    // A handled key suppresses the automatic reveal for the whole pause.
+    assert!(!automatic_redraw_due(None, Some(draw_at), draw_at, true));
+    assert!(!automatic_redraw_due(
+        Some(draw_at),
+        Some(draw_at),
+        typing_pause_deadline(draw_at) - Duration::from_millis(1),
+        true
+    ));
+
+    // At the deadline the existing cadence is back: zero while owed ...
+    let resumed = typing_pause_deadline(draw_at);
+    assert!(automatic_redraw_due(Some(draw_at), Some(draw_at), resumed, true));
+    // ... and the ordinary interval when nothing is owed.
+    assert!(!automatic_redraw_due(
+        Some(resumed),
+        Some(draw_at),
+        resumed + Duration::from_millis(1),
+        false
+    ));
+    assert!(automatic_redraw_due(
+        Some(resumed),
+        Some(draw_at),
+        resumed + REDRAW_INTERVAL,
+        false
+    ));
+}
+
+#[test]
+fn a_typing_pause_keeps_the_whole_backlog_and_the_one_character_step() {
+    use std::time::{Duration, Instant};
+    let mut state = TuiState::new();
+    let thinking = "thinking first";
+    let answer = "the answer stays whole\n";
+    state.push_reasoning(thinking);
+    state.stream_buffer.push_str(answer);
+    let owed = thinking.chars().count() + answer.chars().count();
+
+    let key = Instant::now();
+    // The echo frame a handled key always gets: exactly ONE character.
+    state.reveal_char();
+    assert_eq!(state.reasoning_shown, 1);
+
+    // While the pause is active no automatic frame is due and the buffers
+    // are untouched: the backlog is exactly one character shorter.
+    let mut now = key;
+    while now < typing_pause_deadline(key) {
+        assert!(!automatic_redraw_due(
+            Some(key),
+            Some(key),
+            now,
+            state.reveal_pending()
+        ));
+        now += Duration::from_millis(10);
+    }
+    assert_eq!(state.reasoning, thinking, "thinking is never dropped");
+    assert_eq!(state.reasoning_shown, 1);
+    assert_eq!(state.stream_buffer, answer, "answer is never dropped");
+    assert!(state.stream_tail.is_empty());
+
+    // After the pause the automatic reveal resumes one character per
+    // painted frame until the whole backlog is out.
+    let mut frames = 1usize;
+    now = typing_pause_deadline(key);
+    while state.reveal_pending() {
+        assert!(automatic_redraw_due(
+            Some(key),
+            Some(key),
+            now,
+            state.reveal_pending()
+        ));
+        state.reveal_char();
+        frames += 1;
+        now += Duration::from_millis(1);
+    }
+    assert_eq!(
+        frames, owed,
+        "the echo frame plus one frame per remaining character"
+    );
+    assert!(
+        state
+            .transcript
+            .iter()
+            .any(|entry| entry.text == "the answer stays whole"),
+        "the whole answer reached the transcript"
+    );
+    assert_eq!(state.reasoning_shown, thinking.len());
+    assert!(!state.reveal_pending());
 }
 
 #[test]

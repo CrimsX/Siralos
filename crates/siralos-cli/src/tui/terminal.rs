@@ -77,8 +77,9 @@ impl TuiSink {
         };
         let now = std::time::Instant::now();
         // While the reader is owed text the frame cadence IS the character
-        // cadence and nothing throttles it (see `paint_interval`); otherwise
-        // the ordinary interval.
+        // cadence (see `paint_interval`); the live hook itself suppresses
+        // automatic redraws inside a handled key's typing pause, and the
+        // ordinary interval applies once nothing is owed.
         let interval = paint_interval(
             self.state.borrow().reveal_pending(),
             REDRAW_INTERVAL,

@@ -1582,22 +1582,80 @@ fn the_idle_poll_keeps_the_character_cadence_while_text_is_owed() {
     // 50 ms idle interval while a backlog exists: the leftover of a turn
     // would drain at twenty characters a second. The live loop needs a
     // terminal, so this is a source check -- the same idiom
-    // compose_session_before_guard_no_terminal_needed uses.
+    // compose_session_before_guard_no_terminal_needed uses. A key handled
+    // inside the typing pause is the exception: the idle poll is the
+    // ordinary one until the pause expires (the pure predicate and deadline
+    // are tested in tui/tests.rs).
     let src = std::fs::read_to_string(
         std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("src/interactive/tui_loop.rs"),
     )
     .expect("read the TUI loop source");
     let poll = src
-        .find("let idle_poll = crate::tui::paint_interval(")
-        .expect("the idle poll consults the reveal");
+        .find("let idle_poll = crate::tui::paint_interval_typing(")
+        .expect("the idle poll consults the reveal and the typing pause");
     let after = &src[poll..];
     let body = &after[..after.find(';').expect("a statement")];
     assert!(
-        body.contains("paint_interval")
+        body.contains("paint_interval_typing")
             && body.contains("reveal_pending()")
+            && body.contains("typing_pause_active")
             && body.contains("TUI_IDLE_POLL"),
-        "the idle wait is unthrottled while text is owed, the idle interval otherwise: {body}"
+        "the idle wait is unthrottled while text is owed, the idle interval otherwise (typing pause excepted): {body}"
+    );
+}
+
+#[test]
+fn both_key_handlers_record_typing_and_automatic_redraws_consult_it() {
+    // The two handled-key sites share one timestamp: the active-turn
+    // progress closure and the main idle loop. The automatic redraw throttle
+    // consults it so a handled key suppresses automatic reveal frames
+    // without changing any key semantics.
+    let src = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("src/interactive/tui_loop.rs"),
+    )
+    .expect("read the TUI loop source");
+    let throttle = src
+        .find("let draw_throttled = {")
+        .expect("the automatic redraw throttle exists");
+    let throttle = &src[throttle..];
+    let throttle_end = throttle
+        .find("\n        };\n")
+        .expect("the automatic redraw throttle block ends");
+    assert!(
+        throttle[..throttle_end].contains("automatic_redraw_due("),
+        "the automatic redraw throttle consults the typing pause"
+    );
+
+    let progress_key = src
+        .find("handled_key = true;")
+        .expect("the active-turn progress closure handles keys");
+    let progress = &src[progress_key..];
+    let progress_end = progress
+        .find("apply_turn_key(")
+        .expect("the handled key reaches the turn-key router");
+    assert!(
+        progress[..progress_end].contains("typing_since.set(Some("),
+        "the active-turn key handler records the typing pause"
+    );
+
+    let main_key = src
+        .find("crossterm::event::Event::Key(key) => {")
+        .expect("the main idle loop handles keys");
+    let main = &src[main_key..];
+    let main_end = main
+        .find("!= crossterm::event::KeyEventKind::Press")
+        .expect("the main loop ignores non-press events");
+    assert!(
+        main[..main_end].contains("typing_since.set(Some("),
+        "the main-loop key handler records the typing pause"
+    );
+
+    assert_eq!(
+        src.matches("typing_since.set(Some(").count(),
+        2,
+        "only the two handled-key sites record the typing pause"
     );
 }
 
