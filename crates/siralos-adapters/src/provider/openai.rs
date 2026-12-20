@@ -288,8 +288,8 @@ impl OpenAiProvider {
                     input,
                 } => {
                     let args_str = match input.value() {
-                        Some(Value::String(s)) => s.clone(),
-                        Some(v) => serde_json::to_string(v).unwrap_or_else(|_| v.to_string()),
+                        Some(value) => serde_json::to_string(value)
+                            .unwrap_or_else(|_| value.to_string()),
                         None => "{}".to_owned(),
                     };
                     messages.push(serde_json::json!({
@@ -679,10 +679,12 @@ mod tests {
         ERROR_STATUSES, Fixture, error_bodies, retaining_hooks, serve,
         serve_truncated,
     };
+    use serde_json::{Value, json};
     use siralos_core::determinism::ProviderReplayAvailability;
     use siralos_core::provider::{
-        CancellationSignal, CancellationToken, ModelEvent, ModelProvider,
-        ModelRequest, ProviderEvent,
+        AssistantToolCallInput, CancellationSignal, CancellationToken,
+        ConversationItem, ModelEvent, ModelProvider, ModelRequest,
+        ProviderEvent,
     };
 
     /// A request that carries nothing workspace-specific.
@@ -699,6 +701,39 @@ mod tests {
         std::cell::RefCell::new(ProviderReplayAvailability::Unavailable {
             reason: "no provider response observed yet".to_owned(),
         })
+    }
+
+    /// A request whose only history item is one assistant tool call.
+    fn tool_call_request(input: AssistantToolCallInput) -> ModelRequest {
+        ModelRequest {
+            messages: vec![ConversationItem::AssistantToolCall {
+                call_id: "call-1".to_owned(),
+                tool_name: "workspace.read".to_owned(),
+                input,
+            }],
+            tools: vec![],
+            system: None,
+        }
+    }
+
+    /// POST one request through the real `call_openai` path against a
+    /// loopback fixture and return the JSON body that reached the wire.
+    fn recorded_request_body(request: &ModelRequest) -> Value {
+        let server = serve(Fixture {
+            status: 200,
+            body: r#"{"choices":[{"message":{"content":"ok"}}]}"#.to_owned(),
+        });
+        let _events = OpenAiProvider::call_openai(
+            "gpt-4o",
+            &server.base_url,
+            "test-cred",
+            request,
+            CancellationToken::new().signal(),
+            &ReplayHooks::default(),
+            &probe_replay(),
+        );
+        let recorded = server.recorded();
+        serde_json::from_str(&recorded.body).expect("json request body")
     }
 
     /// Drive the real `call_openai` path at `base_url` with recorder hooks.
@@ -815,6 +850,37 @@ mod tests {
             event,
             ProviderEvent::Event(ModelEvent::TextDelta { text }) if text == "hello"
         )));
+    }
+
+    #[test]
+    fn chat_completions_history_encodes_every_tool_input_as_json_arguments() {
+        let object = json!({"limit": 2, "path": "notes.txt"});
+        let cases = [
+            (
+                AssistantToolCallInput::Present(object),
+                r#"{"limit":2,"path":"notes.txt"}"#,
+            ),
+            (
+                AssistantToolCallInput::Present(json!("read notes")),
+                r#""read notes""#,
+            ),
+            (AssistantToolCallInput::Present(Value::Null), "null"),
+            (
+                AssistantToolCallInput::Present(json!(["a", 1, null])),
+                r#"["a",1,null]"#,
+            ),
+            (AssistantToolCallInput::Present(json!(17)), "17"),
+            (AssistantToolCallInput::Present(json!(true)), "true"),
+            (AssistantToolCallInput::Omitted, "{}"),
+        ];
+        for (input, expected) in cases {
+            let body = recorded_request_body(&tool_call_request(input));
+            assert_eq!(
+                body["messages"][0]["tool_calls"][0]["function"]["arguments"]
+                    .as_str(),
+                Some(expected)
+            );
+        }
     }
 
     #[test]

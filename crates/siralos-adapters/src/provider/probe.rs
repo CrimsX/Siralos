@@ -33,6 +33,8 @@
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -124,6 +126,7 @@ pub(crate) struct Server {
     /// The base URL to point a client at; always loopback.
     pub base_url: String,
     handle: JoinHandle<RecordedRequest>,
+    stop: Arc<AtomicBool>,
 }
 
 impl Server {
@@ -143,17 +146,37 @@ impl Server {
         );
         recorded
     }
+
+    /// Assert that the client sent no request to the fixture at all.
+    ///
+    /// The call under test must have returned before this is invoked. The
+    /// accept loop checks once more for a queued connection before it stops,
+    /// so a request that was already sent before the assertion cannot be
+    /// missed by the stop flag.
+    pub(crate) fn assert_no_request(self) {
+        self.stop.store(true, Ordering::Release);
+        let recorded =
+            self.handle.join().expect("fixture server thread panicked");
+        assert!(
+            recorded.request_line.is_empty(),
+            "a request reached the loopback fixture server: {}",
+            recorded.request_line
+        );
+    }
 }
 
 /// Serve exactly one request with `fixture`, returning the loopback base URL.
 pub(crate) fn serve(fixture: Fixture) -> Server {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
     let port = listener.local_addr().expect("loopback addr").port();
-    let handle = std::thread::spawn(move || match accept(&listener) {
-        Some(stream) => handle_connection(stream, &fixture),
-        None => RecordedRequest::absent(),
-    });
-    Server { base_url: format!("http://127.0.0.1:{port}"), handle }
+    let stop = Arc::new(AtomicBool::new(false));
+    let thread_stop = Arc::clone(&stop);
+    let handle =
+        std::thread::spawn(move || match accept(&listener, &thread_stop) {
+            Some(stream) => handle_connection(stream, &fixture),
+            None => RecordedRequest::absent(),
+        });
+    Server { base_url: format!("http://127.0.0.1:{port}"), handle, stop }
 }
 
 /// Serve one truncated response: `declared` bytes promised, `body` sent.
@@ -165,11 +188,14 @@ pub(crate) fn serve_truncated(declared: usize, body: &str) -> Server {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
     let port = listener.local_addr().expect("loopback addr").port();
     let body = body.to_owned();
-    let handle = std::thread::spawn(move || match accept(&listener) {
-        Some(stream) => handle_truncated(stream, declared, &body),
-        None => RecordedRequest::absent(),
-    });
-    Server { base_url: format!("http://127.0.0.1:{port}"), handle }
+    let stop = Arc::new(AtomicBool::new(false));
+    let thread_stop = Arc::clone(&stop);
+    let handle =
+        std::thread::spawn(move || match accept(&listener, &thread_stop) {
+            Some(stream) => handle_truncated(stream, declared, &body),
+            None => RecordedRequest::absent(),
+        });
+    Server { base_url: format!("http://127.0.0.1:{port}"), handle, stop }
 }
 
 /// Hooks wired to a recorder that retains what `record_outcome` is handed.
@@ -195,21 +221,21 @@ pub(crate) fn retaining_hooks() -> (
 }
 
 /// Accept one connection, or `None` once the deadline passes.
-fn accept(listener: &TcpListener) -> Option<TcpStream> {
+fn accept(listener: &TcpListener, stop: &AtomicBool) -> Option<TcpStream> {
     listener.set_nonblocking(true).expect("nonblocking accept");
     let deadline = Instant::now() + ACCEPT_DEADLINE;
     while Instant::now() < deadline {
+        if stop.load(Ordering::Acquire) {
+            return match listener.accept() {
+                Ok((stream, _)) => Some(prepare_stream(stream)),
+                Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                    None
+                }
+                Err(err) => panic!("fixture server accept failed: {err}"),
+            };
+        }
         match listener.accept() {
-            Ok((stream, _)) => {
-                // Windows inherits the non-blocking flag on accept.
-                stream.set_nonblocking(false).expect("blocking stream");
-                // Every read below inherits this deadline, so a client that
-                // stalls mid-request fails the test instead of hanging it.
-                stream
-                    .set_read_timeout(Some(READ_DEADLINE))
-                    .expect("read timeout");
-                return Some(stream);
-            }
+            Ok((stream, _)) => return Some(prepare_stream(stream)),
             Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
                 std::thread::sleep(Duration::from_millis(5));
             }
@@ -217,6 +243,15 @@ fn accept(listener: &TcpListener) -> Option<TcpStream> {
         }
     }
     None
+}
+
+fn prepare_stream(stream: TcpStream) -> TcpStream {
+    // Windows inherits the non-blocking flag on accept.
+    stream.set_nonblocking(false).expect("blocking stream");
+    // Every read below inherits this deadline, so a client that stalls
+    // mid-request fails the test instead of hanging it.
+    stream.set_read_timeout(Some(READ_DEADLINE)).expect("read timeout");
+    stream
 }
 
 /// Read one HTTP/1.1 request, answer it in full, and record what was read.

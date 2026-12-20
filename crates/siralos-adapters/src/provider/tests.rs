@@ -1532,3 +1532,63 @@ fn session_composer_evidence_digest_matches_core() {
         );
     assert_eq!(digest, digest_after);
 }
+
+#[test]
+fn provider_request_digest_keeps_every_tool_input_shape_distinct() {
+    let inputs = [
+        AssistantToolCallInput::Present(json!({"limit": 2})),
+        AssistantToolCallInput::Present(json!("read notes")),
+        AssistantToolCallInput::Present(Value::Null),
+        AssistantToolCallInput::Present(json!(["a", 1, null])),
+        AssistantToolCallInput::Present(json!(17)),
+        AssistantToolCallInput::Present(json!(true)),
+        AssistantToolCallInput::Omitted,
+    ];
+    let request_for = |input: &AssistantToolCallInput| ModelRequest {
+        messages: vec![ConversationItem::AssistantToolCall {
+            call_id: "call-1".to_owned(),
+            tool_name: "workspace.read".to_owned(),
+            input: input.clone(),
+        }],
+        tools: vec![],
+        system: None,
+    };
+    let mut plain = Vec::new();
+    let mut routed = Vec::new();
+    for input in &inputs {
+        let request = request_for(input);
+        let digest = super::request_sha256(&request);
+        assert_eq!(
+            digest,
+            super::request_sha256(&request_for(input)),
+            "the request digest must be deterministic"
+        );
+        plain.push(digest);
+        routed.push(super::request_sha256_for_route(
+            &request,
+            "openai",
+            "http://127.0.0.1:9",
+            "openai-completions",
+        ));
+    }
+    for (index, digest) in plain.iter().enumerate() {
+        for (other_index, other) in plain.iter().enumerate() {
+            if index != other_index {
+                assert_ne!(
+                    digest, other,
+                    "tool input shapes {index} and {other_index} must not share a replay identity"
+                );
+            }
+        }
+    }
+    for (index, digest) in routed.iter().enumerate() {
+        for (other_index, other) in routed.iter().enumerate() {
+            if index != other_index {
+                assert_ne!(
+                    digest, other,
+                    "route-bound tool input shapes {index} and {other_index} must not share a replay identity"
+                );
+            }
+        }
+    }
+}

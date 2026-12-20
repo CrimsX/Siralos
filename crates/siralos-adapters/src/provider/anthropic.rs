@@ -21,7 +21,8 @@ use siralos_core::determinism::{
     Clock, ProviderReplayAvailability, ReplayRecorder,
 };
 use siralos_core::provider::{
-    CancellationSignal, ModelEvent, ModelProvider, ModelRequest, ProviderEvent,
+    AssistantToolCallInput, CancellationSignal, ConversationItem, ModelEvent,
+    ModelProvider, ModelRequest, ProviderEvent,
 };
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -298,6 +299,20 @@ impl AnthropicProvider {
                 message: CANCELLED_BEFORE_HTTP_CALL.to_owned(),
             }];
         }
+        if request.messages.iter().any(|item| {
+            matches!(
+                item,
+                ConversationItem::AssistantToolCall {
+                    input: AssistantToolCallInput::Present(value),
+                    ..
+                } if !value.is_object()
+            )
+        }) {
+            return vec![ProviderEvent::Failed(
+                "anthropic request tool input must be a JSON object"
+                    .to_owned(),
+            )];
+        }
         // Display-only round timer: the terminal record of this call
         // consumes it unconditionally.
         hooks.begin_round();
@@ -349,11 +364,10 @@ impl AnthropicProvider {
                             "type": "tool_use",
                             "id": call_id,
                             "name": tool_names.alias(tool_name),
-                            "input": input
-                            .value()
-                            .filter(|value| value.is_object())
-                            .cloned()
-                            .unwrap_or_else(|| json!({})),
+                            "input": match input {
+                                AssistantToolCallInput::Present(value) => value.clone(),
+                                AssistantToolCallInput::Omitted => json!({}),
+                            },
                         }],
                     }));
                 }
@@ -712,8 +726,9 @@ mod tests {
     use serde_json::{Value, json};
     use siralos_core::determinism::ProviderReplayAvailability;
     use siralos_core::provider::{
-        CancellationSignal, CancellationToken, ConversationItem, ModelEvent,
-        ModelProvider, ModelRequest, ProviderEvent,
+        AssistantToolCallInput, CancellationSignal, CancellationToken,
+        ConversationItem, ModelEvent, ModelProvider, ModelRequest,
+        ProviderEvent,
     };
 
     /// A request that carries nothing workspace-specific.
@@ -760,6 +775,19 @@ mod tests {
         );
         let recorded = server.recorded();
         serde_json::from_str(&recorded.body).expect("json request body")
+    }
+
+    /// A request whose only history item is one assistant tool call.
+    fn tool_call_request(input: AssistantToolCallInput) -> ModelRequest {
+        ModelRequest {
+            messages: vec![ConversationItem::AssistantToolCall {
+                call_id: "call-1".to_owned(),
+                tool_name: "workspace.read".to_owned(),
+                input,
+            }],
+            tools: vec![],
+            system: None,
+        }
     }
 
     /// Fresh per-call replay availability; the call path takes it by reference.
@@ -884,6 +912,69 @@ mod tests {
             event,
             ProviderEvent::Event(ModelEvent::TextDelta { text }) if text == "hello"
         )));
+    }
+
+    #[test]
+    fn messages_history_preserves_object_and_omitted_tool_inputs() {
+        let object = json!({"limit": 2, "path": "notes.txt"});
+        let cases = [
+            (
+                AssistantToolCallInput::Present(object),
+                json!({"limit": 2, "path": "notes.txt"}),
+                r#"{"limit":2,"path":"notes.txt"}"#,
+            ),
+            (AssistantToolCallInput::Omitted, json!({}), "{}"),
+        ];
+        for (input, expected, expected_text) in cases {
+            let body = recorded_request_body(&tool_call_request(input));
+            let block = &body["messages"][0]["content"][0];
+            assert_eq!(block["type"], "tool_use");
+            assert_eq!(block["id"], "call-1");
+            assert_eq!(block["name"], "workspace_read");
+            assert_eq!(block["input"], expected);
+            assert_eq!(
+                serde_json::to_string(&block["input"])
+                    .expect("tool input serializes"),
+                expected_text
+            );
+        }
+    }
+
+    #[test]
+    fn messages_rejects_non_object_present_input_before_http() {
+        let secret_like_input = "sk-secret-tool-input C:\\private\\notes.txt";
+        let cases = [
+            json!(secret_like_input),
+            Value::Null,
+            json!(["a", 1, null]),
+            json!(17),
+            json!(true),
+        ];
+        for value in cases {
+            let server = serve(Fixture {
+                status: 200,
+                body: r#"{"content":[{"type":"text","text":"unreachable"}]}"#
+                    .to_owned(),
+            });
+            let events = AnthropicProvider::call_anthropic(
+                "claude-3-5-sonnet",
+                &server.base_url,
+                "test-cred",
+                &tool_call_request(AssistantToolCallInput::Present(value)),
+                CancellationToken::new().signal(),
+                &ReplayHooks::default(),
+                &probe_replay(),
+            );
+            let message = failed_message(&events);
+            assert_eq!(
+                message,
+                "anthropic request tool input must be a JSON object"
+            );
+            assert!(!message.contains("sk-secret-tool-input"));
+            assert!(!message.contains("private"));
+            assert!(!message.contains(&server.base_url));
+            server.assert_no_request();
+        }
     }
 
     #[test]

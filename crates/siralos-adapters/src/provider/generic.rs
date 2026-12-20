@@ -39,8 +39,8 @@ use siralos_core::determinism::{
     Clock, ProviderReplayAvailability, ReplayRecorder,
 };
 use siralos_core::provider::{
-    CancellationSignal, ModelProvider, ModelRequest, OwnedCancellationSignal,
-    ProviderEvent,
+    AssistantToolCallInput, CancellationSignal, ConversationItem,
+    ModelProvider, ModelRequest, OwnedCancellationSignal, ProviderEvent,
 };
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -527,6 +527,21 @@ impl GenericProvider {
                 message: CANCELLED_BEFORE_HTTP_CALL.to_owned(),
             }]);
         }
+        if protocol == Protocol::AnthropicMessages
+            && request.messages.iter().any(|item| {
+                matches!(
+                    item,
+                    ConversationItem::AssistantToolCall {
+                        input: AssistantToolCallInput::Present(value),
+                        ..
+                    } if !value.is_object()
+                )
+            })
+        {
+            return CallOutcome::Events(vec![ProviderEvent::Failed(format!(
+                "{provider} request tool input must be a JSON object for anthropic-messages"
+            ))]);
+        }
         // Display-only round timer: the terminal record of this call
         // consumes it unconditionally.
         hooks.begin_round();
@@ -577,11 +592,11 @@ impl GenericProvider {
                     tool_name,
                     input,
                 } => {
-                    let args = input
-                        .value()
-                        .filter(|value| value.is_object())
-                        .map(|value| serde_json::to_string(value).unwrap_or_else(|_| "{}".to_owned()))
-                        .unwrap_or_else(|| "{}".to_owned());
+                    let args = match input.value() {
+                        Some(value) => serde_json::to_string(value)
+                            .unwrap_or_else(|_| value.to_string()),
+                        None => "{}".to_owned(),
+                    };
                     let name = tool_names.alias(tool_name);
                     openai_messages.push(serde_json::json!({
                         "role": "assistant",
@@ -603,11 +618,10 @@ impl GenericProvider {
                             "type": "tool_use",
                             "id": call_id,
                             "name": name,
-                            "input": input
-                            .value()
-                            .filter(|value| value.is_object())
-                            .cloned()
-                            .unwrap_or_else(|| json!({})),
+                            "input": match input {
+                                AssistantToolCallInput::Present(value) => value.clone(),
+                                AssistantToolCallInput::Omitted => json!({}),
+                            },
                         }],
                     }));
                 }
@@ -2006,12 +2020,13 @@ mod tests {
         ERROR_STATUSES, Fixture, error_bodies, retaining_hooks, serve,
         serve_truncated,
     };
-    use serde_json::Value;
+    use serde_json::{Value, json};
     use siralos_core::composition::Protocol;
     use siralos_core::determinism::ProviderReplayAvailability;
     use siralos_core::provider::{
-        CancellationSignal, CancellationToken, ConversationItem, ModelEvent,
-        ModelProvider, ModelRequest, OwnedCancellationSignal, ProviderEvent,
+        AssistantToolCallInput, CancellationSignal, CancellationToken,
+        ConversationItem, ModelEvent, ModelProvider, ModelRequest,
+        OwnedCancellationSignal, ProviderEvent,
     };
 
     /// A request that carries nothing workspace-specific.
@@ -2036,6 +2051,19 @@ mod tests {
             ],
             tools: vec![],
             system: Some("stable system".to_owned()),
+        }
+    }
+
+    /// A request whose only history item is one assistant tool call.
+    fn tool_call_request(input: AssistantToolCallInput) -> ModelRequest {
+        ModelRequest {
+            messages: vec![ConversationItem::AssistantToolCall {
+                call_id: "call-1".to_owned(),
+                tool_name: "workspace.read".to_owned(),
+                input,
+            }],
+            tools: vec![],
+            system: None,
         }
     }
 
@@ -2300,6 +2328,130 @@ mod tests {
             event,
             ProviderEvent::Event(ModelEvent::TextDelta { text }) if text == "hello"
         )));
+    }
+
+    #[test]
+    fn generic_openai_protocols_encode_every_tool_input_as_json_arguments() {
+        let object = json!({"limit": 2, "path": "notes.txt"});
+        let cases = [
+            (
+                AssistantToolCallInput::Present(object),
+                r#"{"limit":2,"path":"notes.txt"}"#,
+            ),
+            (
+                AssistantToolCallInput::Present(json!("read notes")),
+                r#""read notes""#,
+            ),
+            (AssistantToolCallInput::Present(Value::Null), "null"),
+            (
+                AssistantToolCallInput::Present(json!(["a", 1, null])),
+                r#"["a",1,null]"#,
+            ),
+            (AssistantToolCallInput::Present(json!(17)), "17"),
+            (AssistantToolCallInput::Present(json!(true)), "true"),
+            (AssistantToolCallInput::Omitted, "{}"),
+        ];
+        for protocol in
+            [Protocol::OpenAiCompletions, Protocol::OpenAiResponses]
+        {
+            for (input, expected) in &cases {
+                let body = recorded_request_body_for(
+                    &tool_call_request(input.clone()),
+                    protocol,
+                    r#"{"choices":[]}"#.to_owned(),
+                );
+                let arguments = match protocol {
+                    Protocol::OpenAiCompletions => {
+                        &body["messages"][0]["tool_calls"][0]["function"]["arguments"]
+                    }
+                    Protocol::OpenAiResponses => {
+                        &body["input"][0]["arguments"]
+                    }
+                    Protocol::AnthropicMessages => {
+                        unreachable!("Anthropic is not an OpenAI protocol")
+                    }
+                };
+                assert_eq!(
+                    arguments.as_str(),
+                    Some(*expected),
+                    "{protocol:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn generic_messages_history_preserves_object_and_omitted_tool_inputs() {
+        let object = json!({"limit": 2, "path": "notes.txt"});
+        let response =
+            r#"{"content":[{"type":"text","text":"ok"}]}"#.to_owned();
+        let cases = [
+            (
+                AssistantToolCallInput::Present(object),
+                json!({"limit": 2, "path": "notes.txt"}),
+                r#"{"limit":2,"path":"notes.txt"}"#,
+            ),
+            (AssistantToolCallInput::Omitted, json!({}), "{}"),
+        ];
+        for (input, expected, expected_text) in cases {
+            let body = recorded_request_body_for(
+                &tool_call_request(input),
+                Protocol::AnthropicMessages,
+                response.clone(),
+            );
+            let block = &body["messages"][0]["content"][0];
+            assert_eq!(block["type"], "tool_use");
+            assert_eq!(block["id"], "call-1");
+            assert_eq!(block["name"], "workspace_read");
+            assert_eq!(block["input"], expected);
+            assert_eq!(
+                serde_json::to_string(&block["input"])
+                    .expect("tool input serializes"),
+                expected_text
+            );
+        }
+    }
+
+    #[test]
+    fn generic_messages_rejects_non_object_present_input_before_http() {
+        let secret_like_input = "sk-secret-tool-input C:\\private\\notes.txt";
+        let cases = [
+            json!(secret_like_input),
+            Value::Null,
+            json!(["a", 1, null]),
+            json!(17),
+            json!(true),
+        ];
+        for value in cases {
+            let server = serve(Fixture {
+                status: 200,
+                body: r#"{"content":[{"type":"text","text":"unreachable"}]}"#
+                    .to_owned(),
+            });
+            let provider = GenericProvider::new(
+                "probe-vendor".to_owned(),
+                "probe-model".to_owned(),
+                Some(server.base_url.clone()),
+                Some(HostCredential::from_bytes_for_test(
+                    b"test-cred".to_vec(),
+                )),
+            )
+            .with_protocol(Protocol::AnthropicMessages);
+            let request =
+                tool_call_request(AssistantToolCallInput::Present(value));
+            let token = CancellationToken::new();
+            let events: Vec<ProviderEvent> =
+                provider.stream(&request, token.signal()).collect();
+            let message = failed_message(&events);
+            assert_eq!(
+                message,
+                "probe-vendor request tool input must be a JSON object for anthropic-messages"
+            );
+            assert!(!message.contains("sk-secret-tool-input"));
+            assert!(!message.contains("private"));
+            assert!(!message.contains("127.0.0.1"));
+            server.assert_no_request();
+        }
     }
 
     #[test]
