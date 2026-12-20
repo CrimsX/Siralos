@@ -232,7 +232,10 @@ fn require_requested_parent_name(
     for component in relative.components() {
         match component {
             std::path::Component::Normal(name) => {
-                live.push(fold_path_component(&name.to_string_lossy(), fold));
+                let Some(name) = name.to_str() else {
+                    return Err(failed());
+                };
+                live.push(fold_path_component(name, fold));
             }
             _ => return Err(failed()),
         }
@@ -680,7 +683,7 @@ fn create_relative(root: &Path, parent: &Path, leaf: &str) -> Option<String> {
     let mut components = Vec::new();
     for component in relative_parent.components() {
         if let std::path::Component::Normal(name) = component {
-            components.push(name.to_string_lossy().into_owned());
+            components.push(name.to_str()?.to_owned());
         }
     }
     components.push(leaf.to_owned());
@@ -1138,6 +1141,30 @@ mod tests {
     }
 
     #[test]
+    fn preview_line_keeps_the_shared_cap_before_one_marker() {
+        use siralos_core::tool::MAX_APPROVAL_PREVIEW_LINE_CHARS;
+        let exact = "a".repeat(MAX_APPROVAL_PREVIEW_LINE_CHARS);
+        assert_eq!(super::preview_line(&exact), exact);
+        let long = "b".repeat(MAX_APPROVAL_PREVIEW_LINE_CHARS + 20);
+        let bounded = super::preview_line(&long);
+        assert_eq!(
+            bounded.chars().count(),
+            MAX_APPROVAL_PREVIEW_LINE_CHARS + 1,
+            "the cut keeps the shared cap before its one marker"
+        );
+        let kept: String =
+            bounded.chars().take(MAX_APPROVAL_PREVIEW_LINE_CHARS).collect();
+        assert_eq!(
+            kept,
+            long.chars()
+                .take(MAX_APPROVAL_PREVIEW_LINE_CHARS)
+                .collect::<String>(),
+            "the full shared prefix is retained before the marker"
+        );
+        assert!(bounded.ends_with('…'), "{bounded:?}");
+    }
+
+    #[test]
     fn edit_preview_reports_match_count_and_bounded_strings() {
         use siralos_core::tool::Tool as _;
         let fixture = Fixture::new();
@@ -1591,6 +1618,64 @@ mod tests {
             ToolExecutionResult::Failed { message }
                 if message == "File is not valid UTF-8 text."
         ));
+    }
+
+    fn non_unicode_component() -> std::ffi::OsString {
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStringExt;
+            std::ffi::OsString::from_vec(vec![b'x', 0xff])
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::ffi::OsStringExt;
+            std::ffi::OsString::from_wide(&[0x0078u16, 0xD800u16])
+        }
+    }
+
+    #[test]
+    fn non_unicode_live_components_fail_closed_before_name_comparison_or_checkpoint()
+     {
+        use super::{create_relative, require_requested_parent_name};
+        let root = std::env::temp_dir().join("siralos-mut-non-unicode-root");
+        let live_parent = root.join(non_unicode_component());
+        let resolved = live_parent.join("leaf.txt");
+        let lossy_requested = resolved
+            .strip_prefix(&root)
+            .expect("under root")
+            .to_string_lossy()
+            .replace('\\', "/");
+
+        let error = require_requested_parent_name(
+            &root,
+            &lossy_requested,
+            &resolved,
+        )
+        .expect_err(
+            "a non-Unicode live component refuses even its lossy spelling",
+        );
+
+        assert!(
+            matches!(
+                error,
+                crate::atomic::AtomicWriteFailure::RequestedNameMismatch { .. }
+            ),
+            "typed refusal, got: {error:?}"
+        );
+        assert_eq!(create_relative(&root, &live_parent, "leaf.txt"), None);
+        let valid = root.join("alias");
+        assert_eq!(
+            create_relative(&root, &valid, "leaf.txt").as_deref(),
+            Some("alias/leaf.txt")
+        );
+        assert!(
+            require_requested_parent_name(
+                &root,
+                "alias/leaf.txt",
+                &valid.join("leaf.txt")
+            )
+            .is_ok()
+        );
     }
 
     #[cfg(unix)]

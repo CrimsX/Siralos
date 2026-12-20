@@ -47,6 +47,14 @@ use std::sync::{
 
 use crate::workspace::fs::{FileIdentity, capture_file_identity};
 
+/// Maximum content bytes accepted by [`stage_atomic`] and by the
+/// commit-time compare-and-swap and staged revalidation reads.
+///
+/// One bound serves both local caps so content this writer accepts can
+/// always be verified at commit. Larger content is refused with
+/// [`AtomicWriteFailure::StagedTooLarge`] before any staged file exists.
+pub const MAX_ATOMIC_CONTENT_BYTES: usize = 16 * 1024 * 1024;
+
 /// Monotonic component of a staged file name, so two stages in the same
 /// nanosecond still differ.
 static SEQUENCE: AtomicU64 = AtomicU64::new(0);
@@ -63,6 +71,17 @@ pub enum AtomicWriteFailure {
         path: PathBuf,
         /// The underlying failure.
         source: std::io::Error,
+    },
+    /// The content exceeds [`MAX_ATOMIC_CONTENT_BYTES`] and could never be
+    /// verified at commit, so staging is refused before any temporary file
+    /// is created.
+    StagedTooLarge {
+        /// The target the oversized content was intended for.
+        path: PathBuf,
+        /// The rejected content length in bytes.
+        length: usize,
+        /// The maximum accepted content length in bytes.
+        max: usize,
     },
     /// The staged pathname no longer matches the retained identity evidence for
     /// the file created by [`stage_atomic`], so replacement was refused before
@@ -130,6 +149,11 @@ impl std::fmt::Debug for AtomicWriteFailure {
                 .field("source_kind", &source.kind())
                 .field("raw_os_error", &source.raw_os_error())
                 .finish(),
+            Self::StagedTooLarge { length, max, .. } => formatter
+                .debug_struct("StagedTooLarge")
+                .field("length", length)
+                .field("max", max)
+                .finish(),
             Self::StagedIdentityUnverifiable { .. } => {
                 formatter.write_str("StagedIdentityUnverifiable")
             }
@@ -164,6 +188,10 @@ impl std::fmt::Display for AtomicWriteFailure {
             Self::Staged { .. } => {
                 write!(formatter, "atomic write could not be staged")
             }
+            Self::StagedTooLarge { length, max, .. } => write!(
+                formatter,
+                "atomic write content of {length} bytes exceeds the {max}-byte staging limit"
+            ),
             Self::StagedIdentityUnverifiable { .. } => write!(
                 formatter,
                 "atomic staged file identity could not be verified"
@@ -206,6 +234,7 @@ impl std::error::Error for AtomicWriteFailure {
             Self::Staged { source, .. }
             | Self::TargetUnreadable { source, .. }
             | Self::ReplaceFailed { source, .. } => Some(source),
+            Self::StagedTooLarge { .. } => None,
             Self::StagedIdentityUnverifiable { .. } => None,
             Self::TargetChanged { .. } => None,
             Self::ParentChanged { .. } => None,
@@ -426,10 +455,9 @@ impl StagedWrite {
             use crate::workspace::fs::{
                 BoundedFileRead, read_complete_file_bounded,
             };
-            const MAX_CAS_READ_BYTES: usize = 16 * 1024 * 1024;
             let current = match read_complete_file_bounded(
                 &self.target,
-                MAX_CAS_READ_BYTES,
+                MAX_ATOMIC_CONTENT_BYTES,
             ) {
                 BoundedFileRead::Complete(bytes) => bytes,
                 BoundedFileRead::TooLarge | BoundedFileRead::NotReadable => {
@@ -482,10 +510,9 @@ impl StagedWrite {
         use crate::workspace::fs::{
             BoundedFileRead, read_complete_file_bounded,
         };
-        const MAX_STAGED_REVALIDATION_BYTES: usize = 16 * 1024 * 1024;
         match read_complete_file_bounded(
             &self.temporary,
-            MAX_STAGED_REVALIDATION_BYTES,
+            MAX_ATOMIC_CONTENT_BYTES,
         ) {
             BoundedFileRead::Complete(bytes) => {
                 siralos_core::identity::sha256_hex(&bytes)
@@ -537,7 +564,8 @@ impl Drop for StagedWrite {
 /// ignored on platforms without them.
 ///
 /// # Errors
-/// Returns an AtomicWriteFailure when no staged path could be created, the bytes
+/// Returns an AtomicWriteFailure when the content exceeds
+/// [`MAX_ATOMIC_CONTENT_BYTES`], no staged path could be created, the bytes
 /// could not be written, or staged-file identity evidence is unavailable.
 pub fn stage_atomic(
     directory: &Path,
@@ -547,6 +575,13 @@ pub fn stage_atomic(
     mode: Option<u32>,
 ) -> Result<StagedWrite, AtomicWriteFailure> {
     let target = directory.join(file_name);
+    if contents.len() > MAX_ATOMIC_CONTENT_BYTES {
+        return Err(AtomicWriteFailure::StagedTooLarge {
+            path: target,
+            length: contents.len(),
+            max: MAX_ATOMIC_CONTENT_BYTES,
+        });
+    }
     let mut last: Option<(PathBuf, std::io::Error)> = None;
     for _ in 0..2 {
         let temporary =
@@ -1405,6 +1440,14 @@ mod tests {
                 },
                 "ReplaceFailed",
             ),
+            (
+                AtomicWriteFailure::StagedTooLarge {
+                    path: PathBuf::from(&sentinel),
+                    length: usize::MAX,
+                    max: super::MAX_ATOMIC_CONTENT_BYTES,
+                },
+                "StagedTooLarge",
+            ),
         ];
         for (error, phase) in cases {
             let debug = format!("{error:?}");
@@ -1412,6 +1455,63 @@ mod tests {
             assert!(!debug.contains(&sentinel), "path leaked in {debug}");
             assert!(!error.to_string().contains(&sentinel));
         }
+    }
+
+    #[test]
+    fn staging_more_than_the_content_bound_is_refused_before_any_file_exists()
+    {
+        let scratch = Scratch::new("too-large");
+        let target = scratch.path().join("target.txt");
+        fs::write(&target, b"preimage").expect("seed target");
+        let oversized = vec![b'x'; super::MAX_ATOMIC_CONTENT_BYTES + 1];
+
+        let error = stage_atomic(
+            scratch.path(),
+            "target.txt",
+            ".tmp",
+            &oversized,
+            None,
+        )
+        .expect_err("content over the shared bound must refuse at stage");
+
+        match error {
+            AtomicWriteFailure::StagedTooLarge { path, length, max } => {
+                assert_eq!(path, target);
+                assert_eq!(length, super::MAX_ATOMIC_CONTENT_BYTES + 1);
+                assert_eq!(max, super::MAX_ATOMIC_CONTENT_BYTES);
+            }
+            other => panic!("expected StagedTooLarge, got {other:?}"),
+        }
+        assert_eq!(fs::read(&target).expect("target"), b"preimage");
+        assert_eq!(scratch.entries(), vec!["target.txt".to_owned()]);
+    }
+
+    #[test]
+    fn content_at_exactly_the_bound_stages_and_commits() {
+        let scratch = Scratch::new("at-bound");
+        let contents = vec![b'x'; super::MAX_ATOMIC_CONTENT_BYTES];
+
+        let staged = stage_atomic(
+            scratch.path(),
+            "target.txt",
+            ".tmp",
+            &contents,
+            None,
+        )
+        .expect("content at the bound is accepted");
+
+        assert_eq!(
+            fs::metadata(staged.path()).expect("staged metadata").len(),
+            super::MAX_ATOMIC_CONTENT_BYTES as u64
+        );
+        assert_eq!(scratch.entries().len(), 1);
+        staged.commit().expect("content at the bound commits");
+        let target = scratch.path().join("target.txt");
+        assert_eq!(
+            fs::metadata(&target).expect("target metadata").len(),
+            super::MAX_ATOMIC_CONTENT_BYTES as u64
+        );
+        assert_eq!(scratch.entries(), vec!["target.txt".to_owned()]);
     }
 
     #[test]

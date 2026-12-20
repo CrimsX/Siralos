@@ -121,3 +121,29 @@ fn an_invalid_digest_is_refused() {
     );
     let _ = fs::remove_dir_all(root);
 }
+
+#[test]
+fn a_digestless_record_is_not_an_update_target() {
+    let root = scratch("digestless");
+    let original = format!("[modules.{ID}]\npath = \"plugins/{ID}\"\n");
+    fs::write(root.join(SIRALOS_TOML_FILE_NAME), &original).expect("record");
+
+    let failure = prepare_module_digest_update(
+        &root,
+        ID,
+        &format!("sha256:{}", digest("b")),
+    )
+    .expect_err("a digestless record is refused");
+
+    match &failure {
+        super::ModuleManifestFailure::RecordConflict(reason) => {
+            assert!(reason.contains("digest"), "{reason}")
+        }
+        other => panic!("unexpected failure: {other:?}"),
+    }
+    assert_eq!(
+        fs::read(root.join(SIRALOS_TOML_FILE_NAME)).expect("read"),
+        original.as_bytes()
+    );
+    let _ = fs::remove_dir_all(root);
+}

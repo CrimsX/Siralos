@@ -1393,6 +1393,30 @@ mod tests {
     }
 
     #[test]
+    fn preview_line_keeps_the_shared_cap_before_one_marker() {
+        use siralos_core::tool::MAX_APPROVAL_PREVIEW_LINE_CHARS;
+        let exact = "a".repeat(MAX_APPROVAL_PREVIEW_LINE_CHARS);
+        assert_eq!(super::preview_line(&exact), exact);
+        let long = "b".repeat(MAX_APPROVAL_PREVIEW_LINE_CHARS + 20);
+        let bounded = super::preview_line(&long);
+        assert_eq!(
+            bounded.chars().count(),
+            MAX_APPROVAL_PREVIEW_LINE_CHARS + 1,
+            "the cut keeps the shared cap before its one marker"
+        );
+        let kept: String =
+            bounded.chars().take(MAX_APPROVAL_PREVIEW_LINE_CHARS).collect();
+        assert_eq!(
+            kept,
+            long.chars()
+                .take(MAX_APPROVAL_PREVIEW_LINE_CHARS)
+                .collect::<String>(),
+            "the full shared prefix is retained before the marker"
+        );
+        assert!(bounded.ends_with('…'), "{bounded:?}");
+    }
+
+    #[test]
     fn preparation_holds_the_exact_file_and_leaves_it_unchanged() {
         let fixture = Fixture::new("hold");
         let target = fixture.path("docs/note.txt");

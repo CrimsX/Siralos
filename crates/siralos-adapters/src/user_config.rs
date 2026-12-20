@@ -500,6 +500,10 @@ fn map_atomic_failure(error: AtomicWriteFailure) -> UserConfigWriteError {
             UserConfigWriteErrorKind::CommitFailed,
             "config.json must be a regular file; refusing symlink or special file",
         ),
+        AtomicWriteFailure::StagedTooLarge { .. } => failure(
+            UserConfigWriteErrorKind::CommitFailed,
+            "configuration content exceeds the atomic staging bound",
+        ),
         AtomicWriteFailure::TargetUnreadable { .. }
         | AtomicWriteFailure::ReplaceFailed { .. }
         | AtomicWriteFailure::Staged { .. }

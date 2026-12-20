@@ -135,18 +135,32 @@ pub fn resolve_workspace_path(
         let relative = canonical_target
             .strip_prefix(&canonical_root)
             .map_err(|_| PathRejection::OutsideWorkspace)?;
-        let mut components = Vec::new();
-        for component in relative.components() {
-            if let std::path::Component::Normal(name) = component {
-                components.push(name.to_string_lossy().into_owned());
-            }
-        }
-        components.join("/")
+        workspace_relative_text(relative)?
     };
     Ok(ResolvedWorkspacePath {
         workspace_relative_path,
         absolute_path: canonical_target,
     })
+}
+
+/// The canonical target's workspace-relative spelling in `/` form.
+///
+/// Returns a typed refusal when any live component is not Unicode: a
+/// lossy conversion would let distinct filesystem names collapse into one
+/// authoritative identity.
+fn workspace_relative_text(relative: &Path) -> Result<String, PathRejection> {
+    let mut components = Vec::new();
+    for component in relative.components() {
+        if let std::path::Component::Normal(name) = component {
+            let name = name.to_str().ok_or_else(|| {
+                PathRejection::Unresolvable(
+                    "resolved path is not valid UTF-8".to_owned(),
+                )
+            })?;
+            components.push(name.to_owned());
+        }
+    }
+    Ok(components.join("/"))
 }
 
 #[cfg(test)]
@@ -244,6 +258,65 @@ mod tests {
         assert_eq!(resolved.workspace_relative_path, "a/f.txt");
         let root = resolve_workspace_path(&base, ".").unwrap();
         assert_eq!(root.workspace_relative_path, ".");
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    fn non_unicode_component() -> std::ffi::OsString {
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStringExt;
+            std::ffi::OsString::from_vec(vec![b'x', 0xff])
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::ffi::OsStringExt;
+            std::ffi::OsString::from_wide(&[0x0078u16, 0xD800u16])
+        }
+    }
+
+    #[test]
+    fn workspace_relative_text_refuses_a_non_unicode_component() {
+        let relative =
+            std::path::Path::new("parent").join(non_unicode_component());
+
+        let rejection = super::workspace_relative_text(&relative)
+            .expect_err("a non-Unicode live component must fail closed");
+
+        assert!(
+            matches!(rejection, PathRejection::Unresolvable(_)),
+            "typed refusal, got: {rejection:?}"
+        );
+        assert_eq!(rejection.to_string(), "Path cannot be resolved.");
+        assert_eq!(
+            super::workspace_relative_text(std::path::Path::new("a/b"))
+                .expect("valid UTF-8 components still resolve"),
+            "a/b"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn resolved_non_unicode_component_is_rejected_after_canonicalization() {
+        use std::os::unix::ffi::OsStringExt;
+        let base = std::env::temp_dir().join(format!(
+            "siralos-resolve-non-unicode-{}",
+            crate::test_support::unique()
+        ));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).unwrap();
+        let invalid =
+            base.join(std::ffi::OsString::from_vec(vec![b'b', 0xff]));
+        fs::create_dir(&invalid).unwrap();
+        fs::write(invalid.join("f.txt"), "x").unwrap();
+        std::os::unix::fs::symlink(&invalid, base.join("alias")).unwrap();
+
+        let rejection = resolve_workspace_path(&base, "alias/f.txt")
+            .expect_err("the canonical target has a non-Unicode component");
+
+        assert!(
+            matches!(rejection, PathRejection::Unresolvable(_)),
+            "typed refusal, got: {rejection:?}"
+        );
         let _ = fs::remove_dir_all(&base);
     }
 }

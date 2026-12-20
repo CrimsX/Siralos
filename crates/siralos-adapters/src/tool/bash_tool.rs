@@ -567,21 +567,25 @@ fn plan_preview(
     let command =
         plan.command_text().unwrap_or("<command bytes are not UTF-8>");
     let command_chars = command.chars().count();
-    // Character bound is the shared core approval bound; the marker
-    // wording stays unit-accurate per tool (characters here, lines
-    // in the mutation previews).
-    let shown: String =
-        command.chars().take(MAX_APPROVAL_PREVIEW_LINE_CHARS).collect();
+    // Character bound is the shared core approval bound, applied to the
+    // fully composed line before its one truncation marker; the marker
+    // wording stays unit-accurate per tool (characters here, lines in the
+    // mutation previews).
+    let command_prefix = "command: ";
+    let (command_line, kept_line_chars) =
+        bounded_line_keeping(&format!("{command_prefix}{command}"));
+    let retained_command_chars =
+        kept_line_chars.saturating_sub(command_prefix.chars().count());
     let mut lines = vec![
-        format!("command: {shown}"),
+        command_line,
         format!("command sha256 {}", plan.command_digest()),
         format!("plan sha256 {}", plan.digest()),
-        format!("shell: {}", bounded_line(plan.shell_program_text())),
+        bounded_line(&format!("shell: {}", plan.shell_program_text())),
         format!(
             "argv: {} words: {SHELL_COMMAND_FLAG}, then the command word (never re-split)",
             plan.shell_args().len()
         ),
-        format!("cwd: {}", bounded_line(plan.working_directory_text())),
+        bounded_line(&format!("cwd: {}", plan.working_directory_text())),
         bounded_line(&env_preview_line(plan)),
         bounded_line(&format!(
             "env: policy {}; values bound, never shown; HOME/USERPROFILE and TEMP/TMP pass through (no private run directory)",
@@ -595,10 +599,10 @@ fn plan_preview(
         ),
         BASH_ACCOUNT_ACCESS_NOTICE.to_owned(),
     ];
-    if command_chars > MAX_APPROVAL_PREVIEW_LINE_CHARS {
+    if command_chars > retained_command_chars {
         lines.push(format!(
             "({} more characters)",
-            command_chars - MAX_APPROVAL_PREVIEW_LINE_CHARS
+            command_chars - retained_command_chars
         ));
     }
     match backend.probe() {
@@ -640,14 +644,20 @@ fn env_preview_line(plan: &CommandPlan) -> String {
 /// Bound one host-supplied preview line to the shared character cap,
 /// marking a cut explicitly instead of showing a silent prefix.
 fn bounded_line(text: &str) -> String {
-    if text.chars().count() <= MAX_APPROVAL_PREVIEW_LINE_CHARS {
-        return text.to_owned();
+    bounded_line_keeping(text).0
+}
+
+/// Bound one composed preview line to the shared character cap before
+/// its truncation marker, also returning how many characters of the
+/// original line were kept (not counting the marker).
+fn bounded_line_keeping(text: &str) -> (String, usize) {
+    let count = text.chars().count();
+    if count <= MAX_APPROVAL_PREVIEW_LINE_CHARS {
+        return (text.to_owned(), count);
     }
-    let kept: String = text
-        .chars()
-        .take(MAX_APPROVAL_PREVIEW_LINE_CHARS.saturating_sub(1))
-        .collect();
-    format!("{kept}…")
+    let kept: String =
+        text.chars().take(MAX_APPROVAL_PREVIEW_LINE_CHARS).collect();
+    (format!("{kept}…"), MAX_APPROVAL_PREVIEW_LINE_CHARS)
 }
 
 /// The backend limits the plan's bounds map onto for this slice.
@@ -938,6 +948,29 @@ mod tests {
 
     fn plan_for(tool: &BashTool, command: &str) -> CommandPlan {
         tool.plan_for(command).expect("plan builds")
+    }
+
+    fn wide_plan() -> CommandPlan {
+        let names = (0..24)
+            .map(|index| (format!("WIDE_ENV_{index}"), "value".to_owned()))
+            .collect();
+        let environment = CommandEnvironment::new(env_policy(), names)
+            .expect("wide environment");
+        CommandPlan::new(
+            format!(
+                "echo {}",
+                "x".repeat(MAX_APPROVAL_PREVIEW_LINE_CHARS + 20)
+            )
+            .into_bytes(),
+            std::env::temp_dir()
+                .join("s".repeat(MAX_APPROVAL_PREVIEW_LINE_CHARS + 20)),
+            vec!["-c".to_owned()],
+            std::env::temp_dir()
+                .join("c".repeat(MAX_APPROVAL_PREVIEW_LINE_CHARS + 20)),
+            environment,
+            CommandLimits::new(30_000, 4_096, 4_096).expect("limits"),
+        )
+        .expect("wide plan")
     }
 
     fn prepared(tool: &BashTool, command: &str) -> Box<dyn PreparedAction> {
@@ -1386,10 +1419,93 @@ mod tests {
         let bounded = bounded_line(&long);
         assert_eq!(
             bounded.chars().count(),
-            MAX_APPROVAL_PREVIEW_LINE_CHARS,
-            "the cut respects the shared cap"
+            MAX_APPROVAL_PREVIEW_LINE_CHARS + 1,
+            "the cut keeps the shared cap before its one marker"
+        );
+        let kept: String =
+            bounded.chars().take(MAX_APPROVAL_PREVIEW_LINE_CHARS).collect();
+        assert_eq!(
+            kept,
+            long.chars()
+                .take(MAX_APPROVAL_PREVIEW_LINE_CHARS)
+                .collect::<String>(),
+            "the full shared prefix is retained before the marker"
         );
         assert!(bounded.ends_with('…'), "the cut is explicit: {bounded:?}");
+    }
+
+    #[test]
+    fn wide_plan_fields_are_bounded_as_fully_composed_lines() {
+        let plan = wide_plan();
+        let preview = plan_preview(&CountingBackend::unavailable(), &plan);
+        let line = |prefix: &str| -> String {
+            preview
+                .lines
+                .iter()
+                .find(|line| line.starts_with(prefix))
+                .unwrap_or_else(|| {
+                    panic!("missing {prefix:?} line: {preview:?}")
+                })
+                .clone()
+        };
+        let assert_cut = |line: &str| {
+            assert_eq!(
+                line.chars().count(),
+                MAX_APPROVAL_PREVIEW_LINE_CHARS + 1,
+                "a wide line keeps the shared cap before one marker: {line:?}"
+            );
+            assert!(line.ends_with('…'), "{line:?}");
+        };
+
+        let command_text = plan.command_text().expect("utf-8 command");
+        let command_line = line("command: ");
+        assert_cut(&command_line);
+        assert_eq!(
+            command_line,
+            bounded_line(&format!("command: {command_text}")),
+            "the command line is bounded after its label is composed"
+        );
+        let retained =
+            MAX_APPROVAL_PREVIEW_LINE_CHARS - "command: ".chars().count();
+        assert_eq!(
+            preview
+                .lines
+                .iter()
+                .find(|line| line.ends_with(" more characters)")),
+            Some(&format!(
+                "({} more characters)",
+                command_text.chars().count() - retained
+            )),
+            "the omitted count is what the line actually retained"
+        );
+
+        let shell_line = line("shell: ");
+        assert_cut(&shell_line);
+        assert_eq!(
+            shell_line,
+            bounded_line(&format!("shell: {}", plan.shell_program_text()))
+        );
+
+        let cwd_line = line("cwd: ");
+        assert_cut(&cwd_line);
+        assert_eq!(
+            cwd_line,
+            bounded_line(&format!("cwd: {}", plan.working_directory_text()))
+        );
+
+        let env_line = line("env names: ");
+        assert_cut(&env_line);
+        assert_eq!(env_line, bounded_line(&super::env_preview_line(&plan)));
+
+        assert!(
+            preview.lines.iter().all(|line| {
+                let count = line.chars().count();
+                count <= MAX_APPROVAL_PREVIEW_LINE_CHARS
+                    || (count == MAX_APPROVAL_PREVIEW_LINE_CHARS + 1
+                        && line.ends_with('…'))
+            }),
+            "every preview line respects the shared bound: {preview:?}"
+        );
     }
 
     #[test]
@@ -1633,11 +1749,12 @@ mod tests {
             "{text}"
         );
         assert!(
-            preview
-                .lines
-                .iter()
-                .all(|line| line.chars().count()
-                    <= MAX_APPROVAL_PREVIEW_LINE_CHARS),
+            preview.lines.iter().all(|line| {
+                let count = line.chars().count();
+                count <= MAX_APPROVAL_PREVIEW_LINE_CHARS
+                    || (count == MAX_APPROVAL_PREVIEW_LINE_CHARS + 1
+                        && line.ends_with('…'))
+            }),
             "every preview line respects the shared bound: {preview:?}"
         );
         assert!(!text.contains("live probe passed"), "{text}");

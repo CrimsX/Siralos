@@ -506,11 +506,12 @@ fn workspace_relative(
                 "picked folder is outside the workspace".to_owned(),
             )
         })?;
-    Ok(relative
-        .to_string_lossy()
-        .replace('\\', "/")
-        .trim_start_matches("./")
-        .to_owned())
+    let relative = relative.to_str().ok_or_else(|| {
+        ModuleManifestFailure::ComponentUnusable(
+            "picked folder path is not valid UTF-8".to_owned(),
+        )
+    })?;
+    Ok(relative.replace('\\', "/").trim_start_matches("./").to_owned())
 }
 
 /// Verify the optional named component: exists, regular file, not a
@@ -1318,8 +1319,11 @@ fn validate_module_table(
         ));
     }
     for (id, entry) in modules {
-        let (path, digest) = module_record_fields(entry)?;
-        validate_record(id, path, digest)?;
+        // Existing entries are declarations the loader accepts, so a
+        // digest may be omitted. The incoming record is validated as a
+        // strict record by `record_module` before this check.
+        let (path, digest) = module_declaration_fields(entry)?;
+        validate_declaration(id, path, digest)?;
     }
     Ok(())
 }
@@ -1643,12 +1647,17 @@ mod tests {
     const ABI: &str = "siralos:domain-abi@1.0.0";
 
     fn workspace() -> PathBuf {
+        static NEXT: std::sync::atomic::AtomicU64 =
+            std::sync::atomic::AtomicU64::new(0);
         let nonce = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .expect("clock")
             .as_nanos();
-        let path =
-            std::env::temp_dir().join(format!("siralos-module-tests-{nonce}"));
+        let sequence = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!(
+            "siralos-module-tests-{}-{nonce}-{sequence}",
+            std::process::id()
+        ));
         create_dir_all(&path).expect("temp root");
         path
     }
@@ -1783,6 +1792,48 @@ mod tests {
         assert_eq!(failure.code(), "MANIFEST_INVALID");
         let _ = remove_dir_all(temp);
         let _ = remove_dir_all(outside);
+    }
+
+    fn non_unicode_component() -> std::ffi::OsString {
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStringExt;
+            std::ffi::OsString::from_vec(vec![b'x', 0xff])
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::ffi::OsStringExt;
+            std::ffi::OsString::from_wide(&[0x0078u16, 0xD800u16])
+        }
+    }
+
+    #[test]
+    fn workspace_relative_refuses_a_non_unicode_folder_path() {
+        let temp = workspace();
+        let invalid = temp.join(non_unicode_component());
+        create_dir_all(&invalid).expect("non-unicode folder");
+
+        let failure = workspace_relative(&temp, &invalid)
+            .expect_err("a non-Unicode folder path is refused");
+
+        match &failure {
+            ModuleManifestFailure::ComponentUnusable(reason) => {
+                assert_eq!(reason, "picked folder path is not valid UTF-8");
+                assert!(
+                    !reason.contains(&temp.to_string_lossy().to_string()),
+                    "the refusal stays path-free: {reason}"
+                );
+            }
+            other => panic!("unexpected failure: {other:?}"),
+        }
+        assert_eq!(failure.code(), "COMPONENT_UNUSABLE");
+        let valid = temp.join("plugins").join("godot");
+        create_dir_all(&valid).expect("valid folder");
+        assert_eq!(
+            workspace_relative(&temp, &valid).expect("valid relative"),
+            "plugins/godot"
+        );
+        let _ = remove_dir_all(temp);
     }
 
     #[test]
@@ -2465,6 +2516,154 @@ mod tests {
         record_module(&temp, &second).expect("second");
         let records = load_module_records(&temp).expect("loads");
         assert_eq!(records, vec![first, second]);
+        let _ = remove_dir_all(temp);
+    }
+
+    #[test]
+    fn record_module_accepts_a_digestless_sibling_without_inventing_its_digest()
+     {
+        let temp = workspace();
+        let path = temp.join(SIRALOS_TOML_FILE_NAME);
+        let original = "[modules.declared]\npath = \"plugins/declared\"\n\n[note]\nkept = \"yes\"\n";
+        write(&path, original).expect("seed digestless declaration");
+        let record = ModuleRecord {
+            id: "godot".to_owned(),
+            path: "plugins/godot".to_owned(),
+            digest: format!("sha256:{}", digest_hex(0x01)),
+        };
+
+        record_module(&temp, &record).expect("unrelated record is accepted");
+
+        let text = std::fs::read_to_string(&path).expect("document");
+        let parsed: toml::Value = toml::from_str(&text).expect("toml");
+        let sibling = parsed["modules"]["declared"]
+            .as_table()
+            .expect("digestless sibling table");
+        assert_eq!(sibling["path"].as_str(), Some("plugins/declared"));
+        assert!(
+            !sibling.contains_key("digest"),
+            "the existing sibling stays digest-less: {text}"
+        );
+        assert_eq!(
+            parsed["modules"]["godot"]["digest"].as_str(),
+            Some(record.digest.as_str())
+        );
+        assert_eq!(parsed["note"]["kept"].as_str(), Some("yes"));
+
+        let loaded =
+            load_module_declarations(&temp).expect("declarations load");
+        assert!(loaded.failures.is_empty(), "{:?}", loaded.failures);
+        let declared = loaded
+            .declarations
+            .iter()
+            .find(|declaration| declaration.id == "declared")
+            .expect("digestless declaration is loaded");
+        assert_eq!(declared.path, "plugins/declared");
+        assert_eq!(declared.digest, None);
+        let added = loaded
+            .declarations
+            .iter()
+            .find(|declaration| declaration.id == "godot")
+            .expect("new record is loaded");
+        assert_eq!(added.digest.as_deref(), Some(record.digest.as_str()));
+        let _ = remove_dir_all(temp);
+    }
+
+    #[test]
+    fn record_module_refuses_malformed_siblings_without_rewriting_the_document()
+     {
+        let valid = format!("sha256:{}", digest_hex(0xaa));
+        let documents = [
+            format!(
+                "[modules.PRIVATEbadid]\npath = \"plugins/private\"\ndigest = \"{valid}\"\n"
+            ),
+            format!(
+                "[modules.badpath]\npath = \"C:/private/workspace\"\ndigest = \"{valid}\"\n"
+            ),
+            "[modules.baddigest]\npath = \"plugins/bad\"\ndigest = \"not-a-digest\"\n"
+                .to_owned(),
+            format!("[modules.missingpath]\ndigest = \"{valid}\"\n"),
+        ];
+        for document in documents {
+            let temp = workspace();
+            let path = temp.join(SIRALOS_TOML_FILE_NAME);
+            write(&path, &document).expect("seed malformed sibling");
+            let record = ModuleRecord {
+                id: "godot".to_owned(),
+                path: "plugins/godot".to_owned(),
+                digest: format!("sha256:{}", digest_hex(0x01)),
+            };
+
+            let failure = record_module(&temp, &record)
+                .expect_err("a malformed sibling is refused");
+
+            assert_eq!(failure.code(), "RECORD_CONFLICT");
+            let diagnostic = failure.to_string();
+            assert!(!diagnostic.contains("PRIVATEbadid"), "{diagnostic}");
+            assert!(!diagnostic.contains("private/workspace"), "{diagnostic}");
+            assert!(!diagnostic.contains("plugins/bad"), "{diagnostic}");
+            assert_eq!(
+                std::fs::read_to_string(&path).expect("read"),
+                document,
+                "a refused malformed sibling leaves the original bytes untouched"
+            );
+            assert_eq!(
+                std::fs::read_dir(&temp).expect("entries").count(),
+                1,
+                "a refused record writes no temporary file"
+            );
+            let _ = remove_dir_all(temp);
+        }
+    }
+
+    #[test]
+    fn record_module_refuses_a_digestless_same_id_sibling() {
+        let temp = workspace();
+        let path = temp.join(SIRALOS_TOML_FILE_NAME);
+        let original = "[modules.godot]\npath = \"plugins/godot\"\n";
+        write(&path, original).expect("seed digestless record");
+        let record = ModuleRecord {
+            id: "godot".to_owned(),
+            path: "plugins/godot".to_owned(),
+            digest: format!("sha256:{}", digest_hex(0x01)),
+        };
+
+        let failure = record_module(&temp, &record)
+            .expect_err("a digestless same-id record still conflicts");
+
+        assert_eq!(failure.code(), "RECORD_CONFLICT");
+        match &failure {
+            ModuleManifestFailure::RecordConflict(reason) => {
+                assert!(reason.contains("different identity"), "{reason}")
+            }
+            other => panic!("unexpected failure: {other:?}"),
+        }
+        assert_eq!(std::fs::read_to_string(&path).expect("read"), original);
+        let _ = remove_dir_all(temp);
+    }
+
+    #[test]
+    fn load_module_records_still_requires_a_digest() {
+        let temp = workspace();
+        let path = temp.join(SIRALOS_TOML_FILE_NAME);
+        write(&path, "[modules.declared]\npath = \"plugins/declared\"\n")
+            .expect("seed digestless declaration");
+
+        let loaded =
+            load_module_declarations(&temp).expect("declarations load");
+        assert_eq!(loaded.declarations.len(), 1);
+        assert_eq!(loaded.declarations[0].digest, None);
+        assert!(loaded.failures.is_empty(), "{:?}", loaded.failures);
+
+        let failure = load_module_records(&temp)
+            .expect_err("the record accessor still requires a digest");
+        assert_eq!(failure.code(), "RECORD_CONFLICT");
+        match &failure {
+            ModuleManifestFailure::RecordConflict(reason) => {
+                assert!(reason.contains("digest"), "{reason}")
+            }
+            other => panic!("unexpected failure: {other:?}"),
+        }
         let _ = remove_dir_all(temp);
     }
 
