@@ -21,6 +21,7 @@ use siralos_core::projection::segments::{SegmentInput, Stability};
 
 use crate::SelfBuildArgs;
 use crate::sanitize::sanitize_for_display;
+use crate::self_output::write_line;
 
 /// Why one self-build invocation exited non-zero.
 #[derive(Debug, Clone)]
@@ -141,13 +142,6 @@ pub fn run(
             Err(RunFailure::Refused(failure))
         }
     }
-}
-
-/// Write one summary line and flush it.
-fn write_line(out: &mut dyn Write, line: &str) -> std::io::Result<()> {
-    out.write_all(line.as_bytes())?;
-    out.write_all(b"\n")?;
-    out.flush()
 }
 
 const BUILD_OUTPUT_START: &str = "<<<UNTRUSTED_SELF_BUILD_OUTPUT>>>";

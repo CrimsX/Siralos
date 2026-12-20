@@ -13,6 +13,7 @@ use siralos_adapters::self_activate::{
 };
 
 use crate::SelfInstallArgs;
+use crate::self_output::write_line;
 
 /// Why one `self install` invocation exited non-zero.
 #[derive(Debug, Clone)]
@@ -54,10 +55,4 @@ pub fn run_install(
             Err(InstallRunFailure::Refused(failure))
         }
     }
-}
-
-fn write_line(out: &mut dyn Write, line: &str) -> std::io::Result<()> {
-    out.write_all(line.as_bytes())?;
-    out.write_all(b"\n")?;
-    out.flush()
 }

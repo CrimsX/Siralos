@@ -68,10 +68,12 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-cargo-
 
-      # Build the candidate harness binary first so the audit step is
-      # exactly the local-gate invocation.
+      # The harness is its own excluded workspace. Build it from its own
+      # manifest into the shared `target/` directory, the same way
+      # tests/differential/run-differential.mjs does, so the local-gate
+      # runner finds target/debug/siralos-harness<.exe> below.
       - name: Build differential harness candidate
-        run: cargo build --locked -p siralos-cli --bin siralos-harness --features differential-harness
+        run: cargo build --locked --manifest-path harness/Cargo.toml --target-dir target --bin siralos-harness
 
       - name: Differential harness (digest-bound audit, pinned freeze-v32 oracle)
         id: diff

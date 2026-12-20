@@ -10,22 +10,27 @@ and priorities).
   crate **excluded from the workspace** (the root manifest lists
   `exclude = ["fuzz", "harness"]`): fuzzing requires a nightly toolchain
   and must never enter the stable quality gate.
-- Targets (all assert invariants, not merely "did not panic"):
+- Targets. Only `version_parse` asserts an invariant; the other two call a
+  parser and discard its result, so they can only show that it does not
+  crash on arbitrary input:
   - `version_parse` — `Version::parse` never panics; decode → encode →
-    decode preserves the version; component bounds hold.
-  - `cli_args` — argument parsing never panics; non-UTF-8 rejection is
-    exercised per platform.
-  - `corpus_scenario` — arbitrary bytes never panic, hang, or
-    over-allocate the differential corpus decoder: the target in
-    `fuzz/fuzz_targets/corpus_scenario.rs` feeds them to the harness's
-    own strict scenario gate in `harness/src/harness/loader.rs` (typed
-    JSON parse, strict shape validation, canonical digest; no
-    filesystem, no process), so malformed documents, invalid parity,
-    and unknown subjects are typed rejections that never silently
-    become valid scenarios. Running it needs only a nightly toolchain —
-    the harness no longer depends on the external module, so no sibling
-    checkout is provisioned; the scheduled assurance workflow runs
-    the bounded smoke
+    decode preserves the version.
+  - `cli_args` — a no-panic argument-parser exercise only: it calls
+    `parse_args` on arbitrary NUL-split argument vectors and discards the
+    result (`let _ =`). On Unix it feeds raw bytes; elsewhere, lossy UTF-8
+    text. It asserts nothing about acceptance or rejection; the typed
+    non-UTF-8 rejection is a CLI unit test, not this target.
+  - `corpus_scenario` — a no-panic decoder exercise only: the target in
+    `fuzz/fuzz_targets/corpus_scenario.rs` calls
+    `siralos_harness::harness::fuzz_scenario_bytes(data)` and discards the
+    returned `Result`. The strict per-scenario loader behind it lives in
+    `harness/src/harness/loader.rs` (typed JSON parse, strict shape
+    validation, canonical digest; no filesystem, no process); its typed
+    rejections are pinned by harness unit tests, while this target only
+    shows that arbitrary bytes do not crash, hang, or over-allocate it.
+    Running it needs only a nightly toolchain — the harness no longer
+    depends on the external module, so no sibling checkout is provisioned;
+    the scheduled assurance workflow runs the bounded smoke
     (`cargo fuzz run corpus_scenario -- -runs=10000 -max_total_time=60`).
 - Local fuzzing is unavailable from this repository's pin, and the reason
   previously recorded here was not evidence this repository holds: it
@@ -120,7 +125,7 @@ command and plan digests, a shell or environment swap between
 preparation and launch denies, and the direct (unapproved) path refuses
 without spawning.
 
-Corpus-pinned deterministically (v88): four `bash-executes` subjects
+Corpus-pinned deterministically since v88: four `bash-executes` subjects
 (success, nonzero exit, timeout, cancellation) through the stub backend,
 plus the unchanged `bash-unavailable` host-refusal record. Those five
 records describe the runner mapping and the host refusal; none of them

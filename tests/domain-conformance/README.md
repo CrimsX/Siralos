@@ -56,8 +56,10 @@ cp tests/domain-conformance/guest-incompatible/target/wasm32-wasip2/release/\
 
 The build script prints the new SHA-256 digests; when the bytes change,
 update the digest constants in the conformance test file in the same
-change. The standalone guest lockfiles are audited with the shared
-dependency policy exactly like the retained experiments.
+change. The standalone guest lockfiles are not audited by the scheduled
+`cargo-deny` job, which covers only the three retained experiment
+lockfiles; do not assume they inherit the dependency policy from the
+product workspace.
 
 ## Phase 2b controlled build proof (WITHDRAWN 2026-11-28)
 

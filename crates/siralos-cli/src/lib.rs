@@ -26,6 +26,7 @@ pub mod sanitize;
 pub mod self_activate;
 pub mod self_build;
 pub mod self_install;
+mod self_output;
 pub mod session_worker;
 pub mod tui;
 

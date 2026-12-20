@@ -14,6 +14,7 @@ use siralos_adapters::self_activate::{
 };
 
 use crate::SelfActivateArgs;
+use crate::self_output::write_line;
 
 /// Why one `self activate` invocation exited non-zero.
 #[derive(Debug, Clone)]
@@ -91,11 +92,4 @@ pub fn run_rollback(
             Err(RollbackRunFailure::Refused(failure))
         }
     }
-}
-
-/// Write one summary line and flush it.
-fn write_line(out: &mut dyn Write, line: &str) -> std::io::Result<()> {
-    out.write_all(line.as_bytes())?;
-    out.write_all(b"\n")?;
-    out.flush()
 }

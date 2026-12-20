@@ -147,15 +147,10 @@ export function runCheck(root) {
       pattern.regex.lastIndex = 0;
       for (const match of text.matchAll(pattern.regex)) {
         const matched = match[0];
-        if (pattern.name === "aws-access-key-shape" && matched.includes(AWS_SAMPLE_KEY)) {
-          // Allow the exact documented AWS sample key.
-          // The match itself is the key, so compare directly.
-          if (matched === AWS_SAMPLE_KEY) {
-            continue;
-          }
-          // Defensive: if the regex matched a substring containing the sample, skip it.
-          // The sample is exactly 20 chars starting with AKIA, so the regex match
-          // equals the sample when it is the sample.
+        // Allow the exact documented AWS sample key. The shape regex always
+        // matches 20 characters, so a match containing the sample is the sample.
+        if (pattern.name === "aws-access-key-shape" && matched === AWS_SAMPLE_KEY) {
+          continue;
         }
         violations.push({
           path: relativePath,
