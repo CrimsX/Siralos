@@ -31,7 +31,8 @@ pub struct DefinitionResult {
     pub path: String,
     /// Normalized definition locations in input order.
     pub locations: Vec<DefinitionLocation>,
-    /// True when the per-query bound was applied.
+    /// True when at least one otherwise-valid location was omitted
+    /// because the per-query bound was reached.
     pub truncated: bool,
 }
 
@@ -67,6 +68,8 @@ pub(crate) fn external_basename(uri: &str) -> String {
 /// workspace; `query_path` is the workspace-relative path of the query
 /// document (adapter-computed). Malformed entries are skipped;
 /// out-of-workspace targets become conservative external basenames.
+/// Skipped entries never consume the bound and never set `truncated`;
+/// only an otherwise-valid location omitted by the bound does.
 pub fn normalize_definition_locations(
     entries: &[RawDefinitionEntry],
     query_path: &str,
@@ -76,16 +79,16 @@ pub fn normalize_definition_locations(
     let mut locations = Vec::new();
     let mut truncated = false;
     for entry in entries {
-        if locations.len() >= limits.max_locations {
-            truncated = true;
-            break;
-        }
         let Some(uri) = entry.uri.as_deref() else {
             continue;
         };
         let Some(range) = entry.range.and_then(to_one_based_range) else {
             continue;
         };
+        if locations.len() >= limits.max_locations {
+            truncated = true;
+            break;
+        }
         match map_uri(uri) {
             // Only in-workspace targets map back to workspace-relative
             // paths.

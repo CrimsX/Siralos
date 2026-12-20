@@ -104,7 +104,8 @@ pub struct NormalizedDiagnosticPayload {
     pub path: String,
     /// Normalized diagnostics in payload order.
     pub diagnostics: Vec<Diagnostic>,
-    /// True when the per-set bound was applied.
+    /// True when at least one otherwise-valid diagnostic was omitted
+    /// because the per-set bound was reached.
     pub truncated: bool,
 }
 
@@ -134,7 +135,9 @@ fn bound_message(
 /// unknown severities, untrusted messages) into the bounded 1-based
 /// model. Malformed entries and empty messages are skipped
 /// conservatively; the workspace-relative `path` is produced by the
-/// adapter's URI mapping before this function is called.
+/// adapter's URI mapping before this function is called. Skipped entries
+/// never consume the bound and never set `truncated`; only an
+/// otherwise-valid diagnostic omitted by the bound does.
 pub fn normalize_diagnostic_payload(
     raw: &[RawDiagnostic],
     source: &str,
@@ -145,10 +148,6 @@ pub fn normalize_diagnostic_payload(
     let mut diagnostics = Vec::new();
     let mut truncated = false;
     for entry in raw {
-        if diagnostics.len() >= limits.max_diagnostics_per_set {
-            truncated = true;
-            break;
-        }
         let range = entry.range.and_then(to_one_based_range);
         let severity = map_lsp_severity(entry.severity);
         let code = entry
@@ -165,6 +164,10 @@ pub fn normalize_diagnostic_payload(
         };
         if message.is_empty() {
             continue;
+        }
+        if diagnostics.len() >= limits.max_diagnostics_per_set {
+            truncated = true;
+            break;
         }
         diagnostics.push(Diagnostic {
             source: source.to_owned(),

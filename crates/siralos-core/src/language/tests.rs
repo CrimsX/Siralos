@@ -11,7 +11,7 @@ use crate::language::diagnostic::{
     bind_diagnostic_set, map_lsp_severity, normalize_diagnostic_payload,
     normalize_diagnostic_set,
 };
-use crate::language::limits::LANGUAGE_LIMITS;
+use crate::language::limits::{LANGUAGE_LIMITS, LanguageLimits};
 use crate::language::position::{
     LanguagePosition, LanguageRange, Location, PositionError, RawPosition,
     RawRange, to_one_based_position, validate_range,
@@ -38,6 +38,43 @@ fn diagnostic(message: &str) -> Diagnostic {
         code: None,
         message: message.to_owned(),
         raw_category: None,
+    }
+}
+
+fn raw_diagnostic_message(message: Option<&str>) -> RawDiagnostic {
+    RawDiagnostic {
+        range: None,
+        severity: Some(1),
+        code: None,
+        message: message.map(str::to_owned),
+        source: None,
+    }
+}
+
+fn malformed_range_diagnostic(message: &str) -> RawDiagnostic {
+    RawDiagnostic {
+        range: Some(RawRange {
+            start: RawPosition { line: Some(-1), column: Some(0) },
+            end: RawPosition { line: Some(0), column: Some(1) },
+        }),
+        severity: Some(1),
+        code: None,
+        message: Some(message.to_owned()),
+        source: None,
+    }
+}
+
+fn map_test_uri(uri: &str) -> Option<String> {
+    uri.strip_prefix("file:///work/project/").map(str::to_owned)
+}
+
+fn definition_entry(uri: &str, line: i64) -> RawDefinitionEntry {
+    RawDefinitionEntry {
+        uri: Some(uri.to_owned()),
+        range: Some(RawRange {
+            start: RawPosition { line: Some(line), column: Some(0) },
+            end: RawPosition { line: Some(line), column: Some(1) },
+        }),
     }
 }
 
@@ -139,6 +176,54 @@ fn payload_normalization_converts_positions_and_skips_malformed() {
     assert_eq!(payload.diagnostics[1].column, None);
     assert_eq!(payload.diagnostics[1].severity, DiagnosticSeverity::Error);
     assert_eq!(payload.diagnostics[2].message, "\u{fffd} \u{fffd}");
+}
+
+#[test]
+fn diagnostic_payload_truncation_ignores_skipped_entries_after_the_bound() {
+    let limits =
+        LanguageLimits { max_diagnostics_per_set: 2, ..LANGUAGE_LIMITS };
+    let mut raw = vec![
+        raw_diagnostic_message(None),
+        raw_diagnostic_message(Some("first")),
+        raw_diagnostic_message(Some(" \n\t ")),
+        malformed_range_diagnostic("second"),
+        raw_diagnostic_message(Some("\u{1b}[31m")),
+        raw_diagnostic_message(None),
+    ];
+    let payload = normalize_diagnostic_payload(
+        &raw,
+        "langsvc",
+        "scripts/player.gd",
+        None,
+        &limits,
+    );
+    assert_eq!(payload.diagnostics.len(), 2);
+    assert!(!payload.truncated);
+    assert_eq!(payload.diagnostics[0].message, "first");
+    assert_eq!(payload.diagnostics[1].message, "second");
+    // The malformed range is retained with null coordinates: a
+    // non-empty message is the only acceptance condition.
+    assert_eq!(payload.diagnostics[1].line, None);
+    assert_eq!(payload.diagnostics[1].column, None);
+
+    raw.push(raw_diagnostic_message(Some("third")));
+    let payload = normalize_diagnostic_payload(
+        &raw,
+        "langsvc",
+        "scripts/player.gd",
+        None,
+        &limits,
+    );
+    assert_eq!(payload.diagnostics.len(), 2);
+    assert!(payload.truncated);
+    assert_eq!(
+        payload
+            .diagnostics
+            .iter()
+            .map(|entry| entry.message.as_str())
+            .collect::<Vec<_>>(),
+        vec!["first", "second"]
+    );
 }
 
 #[test]
@@ -278,6 +363,87 @@ fn outside_workspace_definitions_are_conservative() {
     assert_eq!(result.locations[0].path, "core.gd");
     assert!(!result.locations[0].path.starts_with('/'));
     assert!(!result.locations[0].path.contains("elsewhere"));
+}
+
+#[test]
+fn definition_truncation_ignores_skipped_entries_after_the_bound() {
+    let skipped_uri = || RawDefinitionEntry { uri: None, range: None };
+    let skipped_range = || RawDefinitionEntry {
+        uri: Some("file:///work/project/skipped.gd".to_owned()),
+        range: Some(RawRange {
+            start: RawPosition { line: Some(-1), column: Some(0) },
+            end: RawPosition { line: Some(0), column: Some(1) },
+        }),
+    };
+    let mut entries = vec![
+        skipped_uri(),
+        definition_entry("file:///work/project/a.gd", 0),
+        skipped_range(),
+        definition_entry("file:///work/project/b.gd", 1),
+        skipped_uri(),
+        skipped_range(),
+    ];
+    let result = normalize_definition_locations(
+        &entries,
+        "q.gd",
+        map_test_uri,
+        DefinitionLimits { max_locations: 2 },
+    );
+    assert!(!result.truncated);
+    assert_eq!(
+        result
+            .locations
+            .iter()
+            .map(|location| location.path.as_str())
+            .collect::<Vec<_>>(),
+        vec!["a.gd", "b.gd"]
+    );
+
+    entries.push(definition_entry("file:///work/project/c.gd", 2));
+    let result = normalize_definition_locations(
+        &entries,
+        "q.gd",
+        map_test_uri,
+        DefinitionLimits { max_locations: 2 },
+    );
+    assert!(result.truncated);
+    assert_eq!(result.locations.len(), 2);
+    assert_eq!(
+        result
+            .locations
+            .iter()
+            .map(|location| location.path.as_str())
+            .collect::<Vec<_>>(),
+        vec!["a.gd", "b.gd"]
+    );
+}
+
+#[test]
+fn definition_truncation_stops_after_the_first_omitted_valid_entry() {
+    use std::cell::Cell;
+    let entries = vec![
+        definition_entry("file:///work/project/a.gd", 0),
+        definition_entry("file:///work/project/b.gd", 1),
+        definition_entry("file:///work/project/c.gd", 2),
+        definition_entry("file:///work/project/d.gd", 3),
+    ];
+    let mapped = Cell::new(0usize);
+    let result = normalize_definition_locations(
+        &entries,
+        "q.gd",
+        |uri| {
+            mapped.set(mapped.get() + 1);
+            map_test_uri(uri)
+        },
+        DefinitionLimits { max_locations: 2 },
+    );
+    assert!(result.truncated);
+    assert_eq!(result.locations.len(), 2);
+    assert_eq!(
+        mapped.get(),
+        2,
+        "scanning stops at the first omitted valid entry"
+    );
 }
 
 #[test]
