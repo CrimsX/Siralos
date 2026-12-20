@@ -11,9 +11,15 @@
 //! invalid metadata fails closed: it is never returned as valid,
 //! never repaired, and never deleted.
 //!
-//! The workspace fingerprint binding (SHA-256 of the canonical
-//! workspace path) is a machine identity, so differential records
-//! report fingerprint validity rather than the fingerprint itself.
+//! The workspace fingerprint binding is a machine identity, so
+//! differential records report fingerprint validity rather than the
+//! fingerprint itself. Fingerprints are versioned by preimage. Unix v1
+//! hashes the exact canonical path bytes; a valid-Unicode Windows path
+//! keeps the existing v1 text SHA-256, while a Windows path that is not
+//! valid Unicode (it contains an unpaired UTF-16 surrogate) uses a
+//! domain-separated v2 SHA-256 over its exact UTF-16 code units. See
+//! [`fingerprint_of`] for the exact encoding and the v1-directory
+//! compatibility caveat.
 
 use crate::workspace::fs::{
     BoundedFileRead, is_link_or_reparse, read_complete_file_bounded,
@@ -165,7 +171,7 @@ impl std::fmt::Debug for CheckpointStore {
 
 /// Open (or create) a checkpoint store outside the workspace. The root
 /// must not be a link and must not resolve inside the workspace; the
-/// fingerprint is the SHA-256 of the canonical workspace path bytes.
+/// fingerprint is [`fingerprint_of`]'s canonical-workspace binding.
 pub fn open_checkpoint_store(
     workspace_root: &Path,
     checkpoint_root: &Path,
@@ -225,7 +231,40 @@ pub fn open_checkpoint_store(
     })
 }
 
-/// SHA-256 of the canonical workspace path bytes (reference binding).
+#[cfg(windows)]
+/// Fixed ASCII domain tag for the Windows non-Unicode (v2) workspace
+/// fingerprint preimage. It ends in a NUL byte, which cannot occur in a
+/// valid Windows path, so a v2 preimage (this tag plus UTF-16LE code
+/// units) cannot equal a v1 path-text preimage.
+const WINDOWS_UTF16_FINGERPRINT_DOMAIN_V2: &[u8] =
+    b"siralos.workspace-fingerprint.windows-utf16-v2\0";
+
+/// The canonical workspace fingerprint binding: 64 lowercase hex digits.
+///
+/// The existing v1 binding is preserved for Unix and every valid-Unicode
+/// Windows path. Unix v1 is SHA-256 of the exact `OsStr` path bytes. On
+/// Windows v1 is SHA-256 of the canonical path's UTF-8 text,
+/// `canonical_workspace.as_os_str().to_string_lossy().as_bytes()`, exactly
+/// as before.
+///
+/// A Windows path whose `to_str()` is `None` contains an unpaired UTF-16
+/// surrogate, so lossy conversion would map distinct canonical paths to the
+/// same text. Those paths use v2: SHA-256 over the fixed ASCII domain tag
+/// `siralos.workspace-fingerprint.windows-utf16-v2` followed by a NUL byte,
+/// then the path's exact UTF-16 code units from
+/// `std::os::windows::ffi::OsStrExt::encode_wide`, each as two little-endian
+/// bytes `[lo, hi]`. The NUL cannot occur in a valid Windows path, so v1
+/// text preimages and v2 binary preimages are disjoint. Both versions are
+/// 64 lowercase hex digits.
+///
+/// Compatibility: an old v1 checkpoint or thread directory created on
+/// Windows for a non-Unicode path used the lossy-text hash. Stored records
+/// retain only the fingerprint and a workspace-relative path, not the exact
+/// canonical path, so such a directory cannot be unambiguously reattributed
+/// to v2. It is left in place untouched (not mapped, migrated, or deleted);
+/// new checkpoints and threads for that workspace use its v2 directory.
+/// Existing stores for valid-Unicode Windows paths, like all Unix paths,
+/// are unchanged.
 pub fn fingerprint_of(canonical_workspace: &Path) -> String {
     #[cfg(unix)]
     {
@@ -234,9 +273,21 @@ pub fn fingerprint_of(canonical_workspace: &Path) -> String {
     }
     #[cfg(windows)]
     {
-        sha256_hex(
-            canonical_workspace.as_os_str().to_string_lossy().as_bytes(),
-        )
+        use std::os::windows::ffi::OsStrExt;
+
+        let os_path = canonical_workspace.as_os_str();
+        if os_path.to_str().is_some() {
+            // v1: valid-Unicode paths keep the existing text fingerprint.
+            sha256_hex(os_path.to_string_lossy().as_bytes())
+        } else {
+            // v2: a lone surrogate has no lossless text form; hash the
+            // exact UTF-16 code units behind the NUL-ended domain tag.
+            let mut preimage = WINDOWS_UTF16_FINGERPRINT_DOMAIN_V2.to_vec();
+            for unit in os_path.encode_wide() {
+                preimage.extend_from_slice(&unit.to_le_bytes());
+            }
+            sha256_hex(&preimage)
+        }
     }
 }
 
@@ -936,6 +987,8 @@ pub(crate) fn serialize_checkpoint(
 }
 #[cfg(test)]
 mod tests {
+    #[cfg(windows)]
+    use super::fingerprint_of;
     use super::{
         ReconciliationReport, is_valid_checkpoint_id, open_checkpoint_store,
         parse_metadata, read_workspace_file_state, reconcile_checkpoints,
@@ -1172,5 +1225,177 @@ mod tests {
             WorkspaceFileState { exists: false, sha256: None },
         );
         let _ = std::fs::remove_dir_all(&workspace);
+    }
+
+    #[cfg(windows)]
+    fn is_lower_hex_fingerprint(value: &str) -> bool {
+        value.len() == 64
+            && value.bytes().all(|byte| {
+                byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)
+            })
+    }
+
+    #[cfg(windows)]
+    fn lone_surrogate_path(surrogate: u16) -> std::path::PathBuf {
+        use std::ffi::OsString;
+        use std::os::windows::ffi::OsStringExt;
+
+        let mut units: Vec<u16> = "C:/siralos-lone-".encode_utf16().collect();
+        units.push(surrogate);
+        std::path::PathBuf::from(OsString::from_wide(&units))
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_non_unicode_fingerprint_separates_lossy_collisions() {
+        use siralos_core::identity::sha256_hex;
+        use std::os::windows::ffi::OsStrExt;
+
+        let first = lone_surrogate_path(0xD800);
+        let second = lone_surrogate_path(0xD801);
+        assert!(first.as_os_str().to_str().is_none());
+        assert!(second.as_os_str().to_str().is_none());
+        let lossy_first = first.as_os_str().to_string_lossy();
+        let lossy_second = second.as_os_str().to_string_lossy();
+        assert_eq!(lossy_first, lossy_second);
+        let legacy_first = sha256_hex(lossy_first.as_bytes());
+        let legacy_second = sha256_hex(lossy_second.as_bytes());
+        assert_eq!(legacy_first, legacy_second);
+
+        let first_fingerprint = fingerprint_of(&first);
+        let second_fingerprint = fingerprint_of(&second);
+        assert_eq!(first_fingerprint, fingerprint_of(&first));
+        assert_eq!(second_fingerprint, fingerprint_of(&second));
+        assert_ne!(first_fingerprint, second_fingerprint);
+        assert_ne!(first_fingerprint, legacy_first);
+        assert_ne!(second_fingerprint, legacy_second);
+        for fingerprint in [&first_fingerprint, &second_fingerprint] {
+            assert!(is_lower_hex_fingerprint(fingerprint));
+        }
+
+        let mut preimage =
+            b"siralos.workspace-fingerprint.windows-utf16-v2\0".to_vec();
+        for unit in first.as_os_str().encode_wide() {
+            preimage.extend_from_slice(&unit.to_le_bytes());
+        }
+        assert_eq!(first_fingerprint, sha256_hex(&preimage));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_unicode_fingerprint_keeps_the_legacy_text_sha256() {
+        use siralos_core::identity::sha256_hex;
+
+        for path in [
+            std::path::PathBuf::from("C:/siralos/workspace"),
+            std::path::PathBuf::from("C:/siralos-valid-é中文"),
+        ] {
+            assert!(path.as_os_str().to_str().is_some());
+            let lossy = path.as_os_str().to_string_lossy();
+            assert_eq!(
+                lossy.as_bytes(),
+                path.as_os_str().to_str().unwrap().as_bytes()
+            );
+            assert_eq!(fingerprint_of(&path), sha256_hex(lossy.as_bytes()));
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_lone_surrogate_workspaces_open_distinct_stores() {
+        use std::ffi::OsString;
+        use std::os::windows::ffi::OsStringExt;
+
+        let base = scratch("siralos-cp-lone-ws");
+        let name = |surrogate: u16| -> OsString {
+            let mut units: Vec<u16> = "ws-".encode_utf16().collect();
+            units.push(surrogate);
+            OsString::from_wide(&units)
+        };
+        let first_workspace = base.join(name(0xD800));
+        let second_workspace = base.join(name(0xD801));
+        if std::fs::create_dir(&first_workspace).is_err()
+            || std::fs::create_dir(&second_workspace).is_err()
+        {
+            eprintln!(
+                "skipping: filesystem refuses lone-surrogate directory names"
+            );
+            let _ = std::fs::remove_dir_all(&base);
+            return;
+        }
+        let store_root = scratch("siralos-cp-lone-root");
+        let first_store = open_checkpoint_store(&first_workspace, &store_root)
+            .expect("first checkpoint store opens");
+        let second_store =
+            open_checkpoint_store(&second_workspace, &store_root)
+                .expect("second checkpoint store opens");
+        assert_ne!(
+            first_store.workspace_fingerprint(),
+            second_store.workspace_fingerprint()
+        );
+        for store in [&first_store, &second_store] {
+            assert!(is_lower_hex_fingerprint(store.workspace_fingerprint()));
+        }
+        assert_eq!(
+            first_store.workspace_fingerprint(),
+            fingerprint_of(
+                &std::fs::canonicalize(&first_workspace)
+                    .expect("first workspace canonicalizes")
+            )
+        );
+        assert_eq!(
+            second_store.workspace_fingerprint(),
+            fingerprint_of(
+                &std::fs::canonicalize(&second_workspace)
+                    .expect("second workspace canonicalizes")
+            )
+        );
+        let checkpoint_id = "cp_0123456789abcdef";
+        let first_checkpoint_directory = first_store
+            .checkpoint_directory(checkpoint_id)
+            .expect("valid checkpoint id");
+        let second_checkpoint_directory = second_store
+            .checkpoint_directory(checkpoint_id)
+            .expect("valid checkpoint id");
+        assert_ne!(first_checkpoint_directory, second_checkpoint_directory);
+        for directory in
+            [&first_checkpoint_directory, &second_checkpoint_directory]
+        {
+            std::fs::create_dir_all(directory)
+                .expect("checkpoint directory can be created");
+            assert!(directory.is_dir());
+        }
+
+        let authority = "a".repeat(64);
+        let route = "b".repeat(64);
+        let first_threads = crate::threads::ThreadStore::open(
+            &store_root,
+            &first_workspace,
+            &authority,
+            &route,
+        )
+        .expect("first thread store opens");
+        let second_threads = crate::threads::ThreadStore::open(
+            &store_root,
+            &second_workspace,
+            &authority,
+            &route,
+        )
+        .expect("second thread store opens");
+        assert_eq!(
+            first_threads.workspace_fingerprint(),
+            first_store.workspace_fingerprint()
+        );
+        assert_eq!(
+            second_threads.workspace_fingerprint(),
+            second_store.workspace_fingerprint()
+        );
+        assert_ne!(
+            first_threads.authority_directory(),
+            second_threads.authority_directory()
+        );
+
+        let _ = std::fs::remove_dir_all(&base);
+        let _ = std::fs::remove_dir_all(&store_root);
     }
 }

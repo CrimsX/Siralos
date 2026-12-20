@@ -454,6 +454,23 @@ is implemented and gated today, and the number does not change any of it.
 
 ### Changed
 
+- **Windows workspace fingerprints separate non-Unicode paths**
+  (owner-approved, 2026-12-20). A Windows canonical workspace path that is
+  not valid Unicode (it contains an unpaired UTF-16 surrogate) now uses a
+  version 2 domain-separated SHA-256: the fixed ASCII tag
+  `siralos.workspace-fingerprint.windows-utf16-v2` plus a NUL byte, then the
+  path's exact UTF-16 code units, each as little-endian bytes. The old lossy
+  hash mapped distinct such paths to the same text and fingerprint; valid
+  Unicode Windows paths keep their existing version 1 SHA-256 byte-for-byte
+  and Unix is unchanged. Fingerprints stay 64 lowercase hex digits, so the
+  checkpoint and thread layouts, schemas, names, and validation do not
+  change. Old version 1 store directories created on Windows for a
+  non-Unicode path under the lossy hash cannot be automatically reattributed
+  to version 2 because stored records do not retain the exact path; they are
+  not mapped or migrated and no data is deleted. New checkpoints and threads
+  for such a workspace use its version 2 directory; existing stores for
+  Unicode paths remain addressable without change.
+
 - **The TUI applies streamed text immediately with coalesced repaints**
   (owner-approved, 2026-12-19). The one-character-per-painted-frame reveal
   rule is replaced by a Claude Code-style coalesced renderer. Decoded,

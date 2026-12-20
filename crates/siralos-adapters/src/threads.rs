@@ -13,8 +13,11 @@
 //! Storage lives under the trusted state root at
 //! `<state>/threads/v1/<workspace-fingerprint>/<authority-fingerprint>/`:
 //! `active.json`, `<thread-id>.json`, `<thread-id>.claim`, and a private
-//! `quarantine/` directory. The workspace fingerprint is the existing
-//! canonical-workspace-path SHA-256 from the checkpoint store. The authority
+//! `quarantine/` directory. The workspace fingerprint is the checkpoint
+//! store's canonical-workspace binding: Unix hashes exact path bytes with
+//! the existing SHA-256; Windows keeps that existing text SHA-256 for a
+//! valid-Unicode path and uses a domain-separated SHA-256 over exact
+//! UTF-16 code units for a path that is not valid Unicode. The authority
 //! fingerprint is a domain-tagged SHA-256 over the effective session
 //! authority (scoped vs unscoped, capability rules, Read policy, edit grant);
 //! the provider-route fingerprint is a domain-tagged SHA-256 over the provider

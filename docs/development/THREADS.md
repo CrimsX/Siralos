@@ -38,8 +38,13 @@ Files live under the trusted state root, outside every workspace:
   quarantine/
 ```
 
-- `workspace-fingerprint` is the existing canonical-workspace SHA-256 from the
-  checkpoint store.
+- `workspace-fingerprint` is the canonical-workspace fingerprint from the
+  checkpoint store: the existing SHA-256 for Unix path bytes and valid-Unicode
+  Windows paths, and on Windows a domain-separated SHA-256 over exact UTF-16
+  code units for a path that is not valid Unicode. Version 1 directories for
+  non-Unicode Windows paths created under the old lossy hash are left in
+  place, not migrated or deleted; new checkpoints and threads for such a
+  workspace use its version 2 fingerprint.
 - `authority-fingerprint` is a domain-tagged SHA-256 over the effective session
   authority: unscoped vs scoped, capability permission rules, Read policy root
   and rules, and the edit grant. It is a binding, never a grant.
