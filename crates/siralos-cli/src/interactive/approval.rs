@@ -72,6 +72,28 @@ impl<R: BufRead, W: Write> StdioApprovalPrompter<R, W> {
     }
 }
 
+/// Typed outcome of one `y/N` provider-removal confirmation.
+///
+/// `report` is the transcript message (worded exactly as before) and
+/// `committed` is the fact that the trusted route file was rewritten. Callers
+/// gate authority revocation on `committed`; the wording is never parsed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProviderRemovalOutcome {
+    /// Deterministic transcript message for this confirmation.
+    pub report: String,
+    /// Whether the provider route was actually removed from the file.
+    pub committed: bool,
+}
+
+impl ProviderRemovalOutcome {
+    fn failed() -> Self {
+        Self {
+            report: "provider removal failed (details hidden)\n".to_owned(),
+            committed: false,
+        }
+    }
+}
+
 /// Resolve a provider-removal confirmation using a fresh observation when
 /// the caller has not retained one. Callers that observed the trusted
 /// configuration before opening an approval prompt should use
@@ -80,52 +102,39 @@ impl<R: BufRead, W: Write> StdioApprovalPrompter<R, W> {
 pub fn apply_provider_remove_confirmation(
     config_path: &Path,
     decision: crate::tui::ApprovalDecision,
-) -> String {
+) -> ProviderRemovalOutcome {
     let Some(observed) = observe_config_for_write(config_path) else {
-        return "provider removal failed (details hidden)\n".to_owned();
+        return ProviderRemovalOutcome::failed();
     };
     apply_provider_remove_confirmation_at(config_path, &observed, decision)
 }
 
-/// Resolve a `y/N` provider-removal confirmation into the transcript
-/// message — the SINGLE outcome both frontends call (one implementation).
-/// `Approve` removes via [`remove_provider_config_at`] and mirrors the save
-/// message; `Deny` cancels truthfully without touching the file.
+/// Resolve a `y/N` provider-removal confirmation — the SINGLE outcome both
+/// frontends call (one implementation). `Approve` removes via
+/// [`remove_provider_config_at`] and mirrors the save message; `Deny` cancels
+/// truthfully without touching the file. The caller revokes live authority
+/// exactly when `committed` is true, never by inspecting the report text.
 #[must_use]
 pub fn apply_provider_remove_confirmation_at(
     config_path: &Path,
     observed: &ObservedWriteToken,
     decision: crate::tui::ApprovalDecision,
-) -> String {
-    apply_provider_remove_confirmation_at_with_status(
-        config_path,
-        observed,
-        decision,
-    )
-    .0
-}
-
-fn apply_provider_remove_confirmation_at_with_status(
-    config_path: &Path,
-    observed: &ObservedWriteToken,
-    decision: crate::tui::ApprovalDecision,
-) -> (String, bool) {
+) -> ProviderRemovalOutcome {
     match decision {
         crate::tui::ApprovalDecision::Approve => {
             match remove_provider_config_at(config_path, observed) {
-                Ok(()) => (
-                    "provider removed from ~/.siralos/config.json - restart the session to apply\n"
+                Ok(()) => ProviderRemovalOutcome {
+                    report: "provider removed from ~/.siralos/config.json - restart the session to apply\n"
                         .to_owned(),
-                    true,
-                ),
-                Err(_error) => {
-                    ("provider removal failed (details hidden)\n".to_owned(), false)
-                }
+                    committed: true,
+                },
+                Err(_error) => ProviderRemovalOutcome::failed(),
             }
         }
-        crate::tui::ApprovalDecision::Deny => {
-            ("provider removal cancelled\n".to_owned(), false)
-        }
+        crate::tui::ApprovalDecision::Deny => ProviderRemovalOutcome {
+            report: "provider removal cancelled\n".to_owned(),
+            committed: false,
+        },
     }
 }
 
@@ -228,23 +237,22 @@ pub(super) fn handle_pending_approval_key_outcome(
         // revision observed before the modal; the fallback keeps direct
         // callers/tests truthful while still obtaining a fresh token.
         let removal = if let Some(observed) = observed.as_ref() {
-            apply_provider_remove_confirmation_at_with_status(
+            apply_provider_remove_confirmation_at(
                 config_path,
                 observed,
                 decision,
             )
         } else if let Some(observed) = observe_config_for_write(config_path) {
-            apply_provider_remove_confirmation_at_with_status(
+            apply_provider_remove_confirmation_at(
                 config_path,
                 &observed,
                 decision,
             )
         } else {
-            ("provider removal failed (details hidden)\n".to_owned(), false)
+            ProviderRemovalOutcome::failed()
         };
-        removal_committed = removal.1;
-        let removal = removal.0;
-        let rendered = sanitize_for_display(&removal);
+        removal_committed = removal.committed;
+        let rendered = sanitize_for_display(&removal.report);
         let _ = sink.write_all(rendered.as_bytes());
     } else {
         if let Some(exchange_id) = exchange_id {
@@ -349,6 +357,13 @@ pub fn shared_evaluate_approval(input: &str) -> crate::tui::ApprovalDecision {
 const APPROVAL_POLL_INTERVAL: std::time::Duration =
     std::time::Duration::from_millis(50);
 
+/// Ceiling on how long the worker waits for the frontend's bounded event
+/// queue to accept one approval announcement. A full queue is not a verdict:
+/// an expired deadline fails closed and stops the worker, mirroring the
+/// worker's own bounded event delivery.
+const APPROVAL_ANNOUNCE_TIMEOUT: std::time::Duration =
+    std::time::Duration::from_secs(30);
+
 /// Worker↔frontend approval exchange for the TUI (Part B).
 ///
 /// The turn runs on the worker thread while the terminal belongs to
@@ -370,6 +385,7 @@ pub(crate) struct ApprovalExchange {
     state: std::sync::Arc<std::sync::Mutex<ExchangeState>>,
     events: std::sync::mpsc::SyncSender<crate::session_worker::WorkerEvent>,
     stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    announce_timeout: std::time::Duration,
 }
 
 #[derive(Default)]
@@ -418,7 +434,19 @@ impl ApprovalExchange {
             )),
             events,
             stop,
+            announce_timeout: APPROVAL_ANNOUNCE_TIMEOUT,
         }
+    }
+
+    /// Tests only: shorten the announcement deadline so the timeout path is
+    /// observable without waiting the production bound.
+    #[cfg(test)]
+    pub(super) fn with_announce_timeout(
+        mut self,
+        timeout: std::time::Duration,
+    ) -> Self {
+        self.announce_timeout = timeout;
+        self
     }
 
     /// A disconnected exchange for handles without a worker (tests,
@@ -448,14 +476,15 @@ impl ApprovalExchange {
             state.pending.insert(id, sender);
             (id, receiver)
         };
-        let announced = self.events.send(
+        let announced = self.announce(
             crate::session_worker::WorkerEvent::ApprovalRequest {
                 id,
                 tool_name: tool_name.to_owned(),
                 lines,
             },
+            self.announce_timeout,
         );
-        if announced.is_err() {
+        if !announced {
             self.remove(id);
             return ApprovalVerdict::Deny;
         }
@@ -490,13 +519,14 @@ impl ApprovalExchange {
             state.pending_paths.insert(id, sender);
             (id, receiver)
         };
-        let announced = self.events.send(
+        let announced = self.announce(
             crate::session_worker::WorkerEvent::OutsidePathRequest {
                 id,
                 tool_name: tool_name.to_owned(),
             },
+            self.announce_timeout,
         );
-        if announced.is_err() {
+        if !announced {
             self.remove_path(id);
             return None;
         }
@@ -533,6 +563,45 @@ impl ApprovalExchange {
         self.lock_state().pending_paths.remove(&id);
     }
 
+    /// Offer one event to the bounded frontend queue without ever parking the
+    /// worker indefinitely. The deadline is the only bounded wait; a stop,
+    /// disconnect, or expired deadline fails closed and marks the worker
+    /// stopped. The caller removes its pending entry on `false`.
+    fn announce(
+        &self,
+        event: crate::session_worker::WorkerEvent,
+        timeout: std::time::Duration,
+    ) -> bool {
+        let mut event = Some(event);
+        let deadline = std::time::Instant::now().checked_add(timeout);
+        loop {
+            if self.stop.load(std::sync::atomic::Ordering::SeqCst) {
+                return false;
+            }
+            match self.events.try_send(event.take().expect("event sent once"))
+            {
+                Ok(()) => return true,
+                Err(std::sync::mpsc::TrySendError::Full(value)) => {
+                    event = Some(value);
+                    let expired = match deadline {
+                        Some(limit) => std::time::Instant::now() >= limit,
+                        None => true,
+                    };
+                    if expired {
+                        self.stop
+                            .store(true, std::sync::atomic::Ordering::SeqCst);
+                        return false;
+                    }
+                    std::thread::sleep(APPROVAL_POLL_INTERVAL);
+                }
+                Err(std::sync::mpsc::TrySendError::Disconnected(_)) => {
+                    self.stop.store(true, std::sync::atomic::Ordering::SeqCst);
+                    return false;
+                }
+            }
+        }
+    }
+
     /// UI side: deliver one verdict. Returns `false` for an unknown
     /// or already-resolved id. This layer stays silent (the verdict
     /// path renders loudly); an entry orphaned by a dead worker
@@ -550,6 +619,12 @@ impl ApprovalExchange {
     #[cfg(test)]
     pub fn pending_count(&self) -> usize {
         self.lock_state().pending.len()
+    }
+
+    /// Pending path-request count (tests only).
+    #[cfg(test)]
+    pub fn pending_path_count(&self) -> usize {
+        self.lock_state().pending_paths.len()
     }
 
     fn lock_state(&self) -> std::sync::MutexGuard<'_, ExchangeState> {

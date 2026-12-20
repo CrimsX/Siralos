@@ -168,7 +168,9 @@ impl DesktopView {
     /// shared adapter renderer; this view renders no report file itself.
     pub(crate) fn recovery_preview_text(&self) -> String {
         match self.recovery_preview() {
-            Some(preview) => render_preview_view(preview),
+            Some(preview) => recovery_preview_document_for_display(
+                &render_preview_view(preview),
+            ),
             None => RECOVERY_PREVIEW_HINT.to_owned(),
         }
     }
@@ -478,6 +480,14 @@ impl DesktopView {
     fn bump(&mut self) {
         self.revision = self.revision.wrapping_add(1);
     }
+}
+
+/// The dedicated recovery preview is one whole document with meaningful `\n`
+/// and `\t`, so its terminal boundary is a fresh, non-stateful sanitize pass
+/// over the complete rendered text (never path or single-line formatting). A
+/// normal preview with no control bytes is byte-identical through this pass.
+fn recovery_preview_document_for_display(rendered: &str) -> String {
+    sanitize_for_display(rendered)
 }
 
 /// Flatten already-sanitized tool text for one transcript line.
@@ -1199,6 +1209,7 @@ mod tests {
     };
     use crate::session_worker::{PromptDelivery, SessionStatus, WorkerEvent};
     use siralos_adapters::recovery::ledger::StageLedger;
+    use siralos_adapters::recovery::preview::render_preview_view;
     use siralos_adapters::recovery::probe::preview_keep;
     use siralos_core::recovery::ledger::{
         AttemptEvidence, DeclaredInput, StepObservation,
@@ -1556,6 +1567,13 @@ mod tests {
         assert!(view.revision() > revision_before);
         assert_eq!(view.recovery_preview(), Some(&preview));
         let text = view.recovery_preview_text();
+        assert_eq!(
+            text,
+            crate::sanitize::sanitize_for_display(&render_preview_view(
+                &preview
+            )),
+            "the dedicated view is the sanitized shared renderer output"
+        );
         for needle in [
             "note: preview writes nothing",
             "attempts: 1",
@@ -1578,5 +1596,38 @@ mod tests {
         assert!(other.recovery_preview().is_none());
         assert_eq!(other.recovery_preview_text(), RECOVERY_PREVIEW_HINT);
         let _ = std::fs::remove_dir_all(stage);
+    }
+
+    /// Synthetic whole-document text for the terminal-boundary test. This
+    /// bypasses the ledger validators on purpose: it models hostile rendering
+    /// input without weakening any validator or producing an invalid ledger.
+    fn synthetic_hostile_recovery_preview_document() -> String {
+        "note: preview writes nothing\nattempts: 1\n\u{1b}]0;owned\u{07}\u{1b}[2Jkept\tplain\n\u{1b}]8;;https://evil.example\u{07}link\n"
+            .to_owned()
+    }
+
+    #[test]
+    fn hostile_recovery_preview_document_text_is_sanitized_whole() {
+        let hostile = synthetic_hostile_recovery_preview_document();
+        let shown = super::recovery_preview_document_for_display(&hostile);
+        assert_eq!(
+            shown,
+            "note: preview writes nothing\nattempts: 1\nkept\tplain\nlink\n",
+            "the whole document crosses one sanitize pass"
+        );
+        assert!(!shown.contains('\u{1b}'), "{shown:?}");
+        assert!(!shown.contains('\u{07}'), "{shown:?}");
+        assert!(!shown.contains("[2J"), "{shown:?}");
+        assert!(shown.contains('\t'), "tabs survive the whole-document pass");
+        assert!(
+            shown.ends_with('\n'),
+            "newlines survive the whole-document pass"
+        );
+        let normal = "note: preview writes nothing\nfacts:\tkept\n";
+        assert_eq!(
+            super::recovery_preview_document_for_display(normal),
+            normal,
+            "normal preview bytes are unchanged"
+        );
     }
 }

@@ -122,6 +122,7 @@ pub fn execution_posture_rules(scoped: bool) -> Vec<(String, &'static str)> {
         .collect()
 }
 
+pub use approval::ProviderRemovalOutcome;
 use approval::StdioApprovalPrompter;
 pub use approval::apply_provider_remove_confirmation;
 pub use approval::apply_provider_remove_confirmation_at;

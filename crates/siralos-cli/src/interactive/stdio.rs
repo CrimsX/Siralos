@@ -1,6 +1,7 @@
 //! The blocking stdio frontend loop and its slash-command dispatch.
 
 use super::apply_declared_modules;
+use super::session::SessionComposition;
 use super::{
     BTreeMap, BufRead, ContextPolicy, HostCredential, InteractiveError,
     InteractiveOptions, ModelListingGate, ModuleHost, ModuleLifecycle,
@@ -342,6 +343,17 @@ where
                         }
                         continue;
                     }
+                    if matches!(command, SlashCommand::ProviderRemove) {
+                        // The removal is session-owned: the loop holds the
+                        // session whose live authority a committed removal
+                        // revokes (one shared clearing definition).
+                        run_stdio_provider_remove(
+                            &mut session,
+                            &writer,
+                            &reader,
+                        )?;
+                        continue;
+                    }
                     if matches!(command, SlashCommand::Cost) {
                         // The accumulated accounting lives on the session — the
                         // same `SessionMetrics` the TUI footer renders — so this
@@ -378,7 +390,6 @@ where
                         &mut session.applied_model,
                         &mut session.applied_model_display_name,
                         &mut session.applied_credential_raw,
-                        &mut session.applied_endpoint,
                         &mut session.applied_credential,
                         &mut session.authority_revoked,
                     )? {
@@ -477,6 +488,85 @@ where
     Ok(())
 }
 
+/// Stdio `/provider remove`: observe the trusted configuration, ask the
+/// shared one-time confirmation on the input queue, and on a committed
+/// removal revoke the session's live authority through the one shared
+/// clearing method. The report wording and the retained one-shot observation
+/// are unchanged.
+pub(super) fn run_stdio_provider_remove<R, W>(
+    session: &mut SessionComposition<'_>,
+    writer: &Rc<RefCell<W>>,
+    reader: &Rc<RefCell<R>>,
+) -> Result<(), InteractiveError>
+where
+    W: Write,
+    R: BufRead,
+{
+    let config_path = session.config_path.clone();
+    let loaded = siralos_adapters::config::load_user_config(&config_path);
+    if loaded.is_err() {
+        // An unloadable configuration is not an absent route: say so
+        // instead of claiming there is nothing to remove.
+        let rendered = sanitize_for_display(
+            "provider removal failed: the trusted configuration could not be loaded\n",
+        );
+        writer
+            .borrow_mut()
+            .write_all(rendered.as_bytes())
+            .map_err(InteractiveError::Io)?;
+        return Ok(());
+    }
+    let configured = loaded.ok().filter(|config| !config.provider.is_absent());
+    let observed = observe_config_for_write(&config_path);
+    match configured {
+        None => {
+            let rendered = sanitize_for_display(
+                "no provider configured - nothing to remove\n",
+            );
+            writer
+                .borrow_mut()
+                .write_all(rendered.as_bytes())
+                .map_err(InteractiveError::Io)?;
+        }
+        Some(_) => {
+            let Some(observed) = observed else {
+                let rendered = sanitize_for_display(
+                    "provider removal failed (details hidden)\n",
+                );
+                writer
+                    .borrow_mut()
+                    .write_all(rendered.as_bytes())
+                    .map_err(InteractiveError::Io)?;
+                return Ok(());
+            };
+            let prompt = sanitize_for_display(
+                "remove the configured provider from ~/.siralos/config.json? (y/N)\n",
+            );
+            writer
+                .borrow_mut()
+                .write_all(prompt.as_bytes())
+                .map_err(InteractiveError::Io)?;
+            writer.borrow_mut().flush().map_err(InteractiveError::Io)?;
+            let decision =
+                read_approval_via_input_queue(&mut *reader.borrow_mut())?;
+            let outcome = apply_provider_remove_confirmation_at(
+                &config_path,
+                &observed,
+                decision,
+            );
+            if outcome.committed {
+                session.invalidate_live_authority();
+            }
+            let rendered = sanitize_for_display(&outcome.report);
+            writer
+                .borrow_mut()
+                .write_all(rendered.as_bytes())
+                .map_err(InteractiveError::Io)?;
+        }
+    }
+    Ok(())
+}
+
 /// Dispatch one parsed [`SlashCommand`] to the stdio writer — one of the
 /// two thin per-frontend writers over the shared parse + render helpers.
 /// Returns `true` when the loop must exit (`/exit`).
@@ -504,7 +594,6 @@ pub(super) fn dispatch_stdio_command<P, W, R>(
     applied_model: &mut Option<String>,
     applied_model_display_name: &mut Option<String>,
     applied_credential_raw: &mut Option<String>,
-    applied_endpoint: &mut Option<String>,
     applied_credential: &mut Option<HostCredential>,
     authority_revoked: &mut bool,
 ) -> Result<bool, InteractiveError>
@@ -693,83 +782,13 @@ where
                 .map_err(InteractiveError::Io)?;
         }
         SlashCommand::ProviderRemove => {
-            // Removal entry point (stdio): the trusted configuration decides
-            // whether a route exists; otherwise retain the exact revision
-            // observed before the input-queue approval and bind removal to it.
-            let loaded =
-                siralos_adapters::config::load_user_config(config_path);
-            if loaded.is_err() {
-                // An unloadable configuration is not an absent route: say so
-                // instead of claiming there is nothing to remove.
-                let rendered = sanitize_for_display(
-                    "provider removal failed: the trusted configuration could not be loaded\n",
-                );
-                writer
-                    .borrow_mut()
-                    .write_all(rendered.as_bytes())
-                    .map_err(InteractiveError::Io)?;
-                return Ok(false);
-            }
-            let configured =
-                loaded.ok().filter(|config| !config.provider.is_absent());
-            let observed = observe_config_for_write(config_path);
-            match configured {
-                None => {
-                    let rendered = sanitize_for_display(
-                        "no provider configured - nothing to remove\n",
-                    );
-                    writer
-                        .borrow_mut()
-                        .write_all(rendered.as_bytes())
-                        .map_err(InteractiveError::Io)?;
-                }
-                Some(_) => {
-                    let Some(observed) = observed else {
-                        let rendered = sanitize_for_display(
-                            "provider removal failed (details hidden)\n",
-                        );
-                        writer
-                            .borrow_mut()
-                            .write_all(rendered.as_bytes())
-                            .map_err(InteractiveError::Io)?;
-                        return Ok(false);
-                    };
-                    let prompt = sanitize_for_display(
-                        "remove the configured provider from ~/.siralos/config.json? (y/N)\n",
-                    );
-                    writer
-                        .borrow_mut()
-                        .write_all(prompt.as_bytes())
-                        .map_err(InteractiveError::Io)?;
-                    writer
-                        .borrow_mut()
-                        .flush()
-                        .map_err(InteractiveError::Io)?;
-                    let decision = read_approval_via_input_queue(
-                        &mut *reader.borrow_mut(),
-                    )?;
-                    let removal_report = apply_provider_remove_confirmation_at(
-                        config_path,
-                        &observed,
-                        decision,
-                    );
-                    if removal_report.starts_with("provider removed") {
-                        *authority_revoked = true;
-                        *applied_credential = None;
-                        *applied_credential_raw = None;
-                        *applied_endpoint = None;
-                        *applied_model = None;
-                        *applied_model_display_name = None;
-                        let _ = live_provider.set_live_credential(None);
-                        let _ = live_provider.set_live_endpoint(None);
-                    }
-                    let rendered = sanitize_for_display(&removal_report);
-                    writer
-                        .borrow_mut()
-                        .write_all(rendered.as_bytes())
-                        .map_err(InteractiveError::Io)?;
-                }
-            }
+            // Intercepted by the stdio loop, which owns the session and calls
+            // the shared session clearing method after a committed removal.
+            // This arm only keeps a raw dispatcher caller truthful.
+            writer
+                .borrow_mut()
+                .write_all(b"provider removal requires the session loop\n")
+                .map_err(InteractiveError::Io)?;
         }
         SlashCommand::Model(argument) => {
             match argument {

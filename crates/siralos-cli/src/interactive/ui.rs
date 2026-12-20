@@ -213,7 +213,7 @@ fn ui_path(root: &Path) -> std::path::PathBuf {
     root.join(UI_TOML_DIR_NAME).join(UI_TOML_FILE_NAME)
 }
 
-fn parse_document(text: &str) -> Result<Vec<UnvalidatedSpec>, UiFileError> {
+fn parse_document(text: &str) -> Result<Vec<UiComponentSpec>, UiFileError> {
     // TOML extraction stays per-surface: this reads the workspace
     // `components` envelope with `toml_edit` (order-preserving
     // merge on save), while manifests read the `ui.components`
@@ -272,7 +272,7 @@ fn table_string(
 
 fn parse_entry(
     table: &toml_edit::Table,
-) -> Result<UnvalidatedSpec, UiFileError> {
+) -> Result<UiComponentSpec, UiFileError> {
     for key in table.iter().map(|(key, _)| key) {
         match key {
             "id" | "title" | "feed" | "enabled" | "placement" | "max_rows"
@@ -347,8 +347,55 @@ fn parse_entry(
             UiFileErrorKind::InvalidSpec(parse_error),
             format!("ui.toml component invalid: {}", parse_error.message()),
         )
+    })
+}
+
+/// Read one UI document's bytes from the filesystem. Tests count these
+/// reads (`ui_document_file_reads`) to pin that an observed-byte parse
+/// never performs a second read.
+fn read_ui_document_bytes(path: &Path) -> std::io::Result<Vec<u8>> {
+    #[cfg(test)]
+    UI_DOCUMENT_FILE_READS.with(|reads| reads.set(reads.get() + 1));
+    std::fs::read(path)
+}
+
+#[cfg(test)]
+thread_local! {
+    static UI_DOCUMENT_FILE_READS: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+fn reset_ui_document_file_reads() {
+    UI_DOCUMENT_FILE_READS.with(|reads| reads.set(0));
+}
+
+#[cfg(test)]
+fn ui_document_file_reads() -> usize {
+    UI_DOCUMENT_FILE_READS.with(std::cell::Cell::get)
+}
+
+/// Parse and validate a UI document from already-observed bytes.
+///
+/// This is the one byte-buffer entry point: a caller holding the exact
+/// observed bytes never re-reads the file, and the validated specs come from
+/// one parse pass.
+pub fn parse_ui_document_bytes(
+    bytes: &[u8],
+) -> Result<UiDocument, UiFileError> {
+    if bytes.len() > MAX_UI_DOCUMENT_BYTES {
+        return Err(error(
+            UiFileErrorKind::Unreadable,
+            "ui.toml exceeds the byte bound",
+        ));
+    }
+    let text = std::str::from_utf8(bytes).map_err(|_| {
+        error(UiFileErrorKind::Unreadable, "ui.toml is not valid UTF-8")
     })?;
-    Ok(raw)
+    if text.trim().is_empty() {
+        return Ok(UiDocument::default());
+    }
+    Ok(UiDocument { specs: parse_document(text)? })
 }
 
 /// Load and validate the workspace UI document. A missing file is
@@ -356,7 +403,7 @@ fn parse_entry(
 /// unparsable, or invalid is a typed refusal.
 pub fn load_ui_document(root: &Path) -> Result<UiDocument, UiFileError> {
     let path = ui_path(root);
-    let bytes = match std::fs::read(&path) {
+    let bytes = match read_ui_document_bytes(&path) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             return Ok(UiDocument::default());
@@ -368,34 +415,7 @@ pub fn load_ui_document(root: &Path) -> Result<UiDocument, UiFileError> {
             ));
         }
     };
-    if bytes.len() > MAX_UI_DOCUMENT_BYTES {
-        return Err(error(
-            UiFileErrorKind::Unreadable,
-            "ui.toml exceeds the byte bound",
-        ));
-    }
-    let text = std::str::from_utf8(&bytes).map_err(|_| {
-        error(UiFileErrorKind::Unreadable, "ui.toml is not valid UTF-8")
-    })?;
-    if text.trim().is_empty() {
-        return Ok(UiDocument::default());
-    }
-    let raws = parse_document(text)?;
-    let mut specs = Vec::new();
-    for raw in &raws {
-        specs.push(UiComponentSpec::parse(raw).map_err(
-            |parse_error: UiSpecError| {
-                error(
-                    UiFileErrorKind::InvalidSpec(parse_error),
-                    format!(
-                        "ui.toml component invalid: {}",
-                        parse_error.message()
-                    ),
-                )
-            },
-        )?);
-    }
-    Ok(UiDocument { specs })
+    parse_ui_document_bytes(&bytes)
 }
 
 /// Serialize one document deterministically: fixed field order,
@@ -443,11 +463,7 @@ pub fn observe_ui_document(
             format!("ui.toml cannot authorize a write: {reason}"),
         )),
         ObservedRevision::Bound { bytes, token } => {
-            let document = if bytes.is_empty() {
-                UiDocument::default()
-            } else {
-                load_ui_document(root)?
-            };
+            let document = parse_ui_document_bytes(&bytes)?;
             Ok((document, Some(token)))
         }
     }
@@ -512,13 +528,7 @@ pub fn save_ui_document(
             "ui.toml staged bytes cannot be verified",
         )
     })?;
-    let staged_text = std::str::from_utf8(&staged_bytes).map_err(|_| {
-        error(
-            UiFileErrorKind::StagingFailed,
-            "ui.toml staged bytes are not UTF-8",
-        )
-    })?;
-    parse_document(staged_text).map_err(|_| {
+    parse_ui_document_bytes(&staged_bytes).map_err(|_| {
         error(
             UiFileErrorKind::StagingFailed,
             "ui.toml staged document failed verification",
@@ -632,8 +642,8 @@ pub fn execute_ui_remove(root: &Path, id: &str) -> String {
     if id.is_empty() {
         return "usage: /ui-remove <id>\n".to_owned();
     }
-    let token = match observe_ui_document(root) {
-        Ok((_, Some(token))) => token,
+    let (document, token) = match observe_ui_document(root) {
+        Ok((document, Some(token))) => (document, token),
         Ok((_, None)) => {
             return "ui remove refused: write authority unavailable\n"
                 .to_owned();
@@ -642,7 +652,7 @@ pub fn execute_ui_remove(root: &Path, id: &str) -> String {
             return format!("ui remove refused: {}\n", error.message);
         }
     };
-    match remove_ui_spec(root, id, &token) {
+    match remove_ui_spec_with_document(root, document, id, &token) {
         Ok(message) => format!("{message}\n"),
         Err(error) => format!("ui remove refused: {}\n", error.message),
     }
@@ -694,8 +704,8 @@ pub fn drain_ui_spec_form(
         enabled: data.enabled,
         params: data.params.clone(),
     };
-    let observed = match observe_ui_document(root) {
-        Ok((_, Some(token))) => token,
+    let (document, observed) = match observe_ui_document(root) {
+        Ok((document, Some(token))) => (document, token),
         Ok((_, None)) => {
             return "ui form refused: write authority unavailable\n"
                 .to_owned();
@@ -705,8 +715,10 @@ pub fn drain_ui_spec_form(
         }
     };
     let outcome = match editing {
-        Some(_) => edit_ui_spec(root, id, &raw, &observed),
-        None => add_ui_spec(root, &raw, &observed),
+        Some(_) => {
+            edit_ui_spec_with_document(root, document, id, &raw, &observed)
+        }
+        None => add_ui_spec_with_document(root, document, &raw, &observed),
     };
     match outcome {
         Ok(message) => format!("{message}\n"),
@@ -769,13 +781,23 @@ pub fn add_ui_spec(
     raw: &UnvalidatedSpec,
     observed: &ObservedWriteToken,
 ) -> Result<String, UiFileError> {
+    add_ui_spec_with_document(root, load_ui_document(root)?, raw, observed)
+}
+
+/// Add one validated spec to the document already returned by the same
+/// observation that produced `observed`; the file is not read again.
+fn add_ui_spec_with_document(
+    root: &Path,
+    document: UiDocument,
+    raw: &UnvalidatedSpec,
+    observed: &ObservedWriteToken,
+) -> Result<String, UiFileError> {
     let spec = UiComponentSpec::parse(raw).map_err(|parse_error| {
         error(
             UiFileErrorKind::InvalidSpec(parse_error),
             format!("ui spec invalid: {}", parse_error.message()),
         )
     })?;
-    let document = load_ui_document(root)?;
     if document.specs.iter().any(|each| each.id() == spec.id()) {
         return Err(error(
             UiFileErrorKind::AlreadyExists,
@@ -796,6 +818,24 @@ pub fn edit_ui_spec(
     raw: &UnvalidatedSpec,
     observed: &ObservedWriteToken,
 ) -> Result<String, UiFileError> {
+    edit_ui_spec_with_document(
+        root,
+        load_ui_document(root)?,
+        id,
+        raw,
+        observed,
+    )
+}
+
+/// Replace one spec in the document already returned by the same observation
+/// that produced `observed`; the file is not read again.
+fn edit_ui_spec_with_document(
+    root: &Path,
+    document: UiDocument,
+    id: &str,
+    raw: &UnvalidatedSpec,
+    observed: &ObservedWriteToken,
+) -> Result<String, UiFileError> {
     let spec = UiComponentSpec::parse(raw).map_err(|parse_error| {
         error(
             UiFileErrorKind::InvalidSpec(parse_error),
@@ -808,7 +848,6 @@ pub fn edit_ui_spec(
             "ui component id renames are refused",
         ));
     }
-    let document = load_ui_document(root)?;
     let mut specs = document.specs;
     let Some(slot) = specs.iter_mut().find(|each| each.id() == id) else {
         return Err(error(
@@ -827,7 +866,17 @@ pub fn remove_ui_spec(
     id: &str,
     observed: &ObservedWriteToken,
 ) -> Result<String, UiFileError> {
-    let document = load_ui_document(root)?;
+    remove_ui_spec_with_document(root, load_ui_document(root)?, id, observed)
+}
+
+/// Remove one spec from the document already returned by the same observation
+/// that produced `observed`; the file is not read again.
+fn remove_ui_spec_with_document(
+    root: &Path,
+    document: UiDocument,
+    id: &str,
+    observed: &ObservedWriteToken,
+) -> Result<String, UiFileError> {
     let mut specs = document.specs;
     let before = specs.len();
     specs.retain(|each| each.id() != id);
@@ -844,10 +893,12 @@ pub fn remove_ui_spec(
 #[cfg(test)]
 mod tests {
     use super::{
-        MAX_UI_COMPONENTS, UiDocument, UiFeedInputs, UiFileErrorKind,
-        add_ui_spec, edit_ui_spec, load_feed_module_declarations,
-        load_ui_document, observe_ui_document, remove_ui_spec, render_ui_list,
-        render_ui_preview, resolve_spec_content, save_ui_document,
+        MAX_UI_COMPONENTS, MAX_UI_DOCUMENT_BYTES, UiDocument, UiFeedInputs,
+        UiFileErrorKind, add_ui_spec, edit_ui_spec,
+        load_feed_module_declarations, load_ui_document, observe_ui_document,
+        parse_ui_document_bytes, remove_ui_spec, render_ui_list,
+        render_ui_preview, reset_ui_document_file_reads, resolve_spec_content,
+        save_ui_document, ui_document_file_reads,
     };
     use siralos_core::ui::{UnvalidatedSpec, merge_specs};
 
@@ -1010,6 +1061,156 @@ mod tests {
             load_ui_document(&root).unwrap_err().kind,
             UiFileErrorKind::InvalidSpec(UiSpecError::InvalidPlacement)
         ));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn parse_ui_document_bytes_is_the_one_validating_parser() {
+        use siralos_core::ui::UiSpecError;
+        let text = "[[components]]\nid = \"one\"\ntitle = \"One\"\nfeed = \"tools.catalog\"\nenabled = true\nplacement = \"tab\"\nmax_rows = 20\nmax_cols = 60\n";
+        let document =
+            parse_ui_document_bytes(text.as_bytes()).expect("bytes parse");
+        assert_eq!(document.specs.len(), 1);
+        assert_eq!(document.specs[0].id(), "one");
+        assert_eq!(document.specs[0].title(), "One");
+        assert!(document.specs[0].enabled());
+        assert!(
+            parse_ui_document_bytes(b"  \n\t")
+                .expect("blank")
+                .specs
+                .is_empty()
+        );
+
+        let invalid = "[[components]]\nid = \"x\"\ntitle = \"x\"\nfeed = \"nope\"\nplacement = \"tab\"\n";
+        assert!(matches!(
+            parse_ui_document_bytes(invalid.as_bytes()).unwrap_err().kind,
+            UiFileErrorKind::InvalidSpec(UiSpecError::UnknownFeed)
+        ));
+        assert!(matches!(
+            parse_ui_document_bytes(b"[[components\n").unwrap_err().kind,
+            UiFileErrorKind::Malformed
+        ));
+        assert_eq!(
+            parse_ui_document_bytes(&[0xff]).unwrap_err().kind,
+            UiFileErrorKind::Unreadable
+        );
+        let oversized = vec![b' '; MAX_UI_DOCUMENT_BYTES + 1];
+        assert_eq!(
+            parse_ui_document_bytes(&oversized).unwrap_err().kind,
+            UiFileErrorKind::Unreadable
+        );
+    }
+
+    #[test]
+    fn observe_ui_document_parses_the_observed_bytes_and_never_re_reads() {
+        let root = fixture_root("observe-single-read");
+        std::fs::create_dir_all(root.join(".siralos")).expect("ui dir");
+        std::fs::write(
+            root.join(".siralos").join("ui.toml"),
+            "[[components]]\nid = \"one\"\ntitle = \"One\"\nfeed = \"tools.catalog\"\nplacement = \"tab\"\n",
+        )
+        .expect("seed");
+        // The counter measures the load path, so a non-zero reading proves
+        // the probe is live before the observation is measured.
+        reset_ui_document_file_reads();
+        let _ = load_ui_document(&root).expect("loads");
+        assert_eq!(ui_document_file_reads(), 1);
+        reset_ui_document_file_reads();
+        let (document, token) = observe_ui_document(&root).expect("observes");
+        assert!(token.is_some(), "a present file binds write authority");
+        assert_eq!(document.specs.len(), 1, "observed bytes are validated");
+        assert_eq!(document.specs[0].id(), "one");
+        assert_eq!(
+            ui_document_file_reads(),
+            0,
+            "observe_ui_document parses only the observed bytes: no second read"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn observe_ui_document_refuses_symlinked_and_oversized_targets() {
+        let root = fixture_root("observe-unbindable");
+        std::fs::create_dir_all(root.join(".siralos")).expect("ui dir");
+        std::fs::write(
+            root.join("real.toml"),
+            "[[components]]\nid = \"one\"\ntitle = \"One\"\nfeed = \"tools.catalog\"\nplacement = \"tab\"\n",
+        )
+        .expect("real target");
+        let link = root.join(".siralos").join("ui.toml");
+        let linked = {
+            #[cfg(unix)]
+            {
+                std::os::unix::fs::symlink(root.join("real.toml"), &link)
+                    .is_ok()
+            }
+            #[cfg(windows)]
+            {
+                std::os::windows::fs::symlink_file(
+                    root.join("real.toml"),
+                    &link,
+                )
+                .is_ok()
+            }
+        };
+        if linked {
+            let error = match observe_ui_document(&root) {
+                Ok(_) => panic!("a symlinked ui.toml must not bind"),
+                Err(error) => error,
+            };
+            assert_eq!(error.kind, UiFileErrorKind::ObservationRefused);
+            let _ = std::fs::remove_file(&link);
+        }
+
+        let oversized = vec![b' '; MAX_UI_DOCUMENT_BYTES + 1];
+        std::fs::write(&link, &oversized).expect("oversized seed");
+        let error = match observe_ui_document(&root) {
+            Ok(_) => panic!("an oversized ui.toml must not bind"),
+            Err(error) => error,
+        };
+        assert_eq!(error.kind, UiFileErrorKind::ObservationRefused);
+        assert_eq!(
+            load_ui_document(&root).unwrap_err().kind,
+            UiFileErrorKind::Unreadable
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn form_and_remove_saves_consume_the_observed_document_without_reloading()
+    {
+        let root = fixture_root("observed-flow-single-read");
+        let data = |id: &str, title: &str| crate::tui::UiSpecData {
+            id: id.to_owned(),
+            title: title.to_owned(),
+            feed: "tools.catalog".to_owned(),
+            placement: "tab".to_owned(),
+            max_rows: 20,
+            max_cols: 60,
+            enabled: true,
+            params: Vec::new(),
+        };
+        reset_ui_document_file_reads();
+        let added =
+            super::drain_ui_spec_form(&root, None, &data("one", "One"));
+        assert!(added.contains("Added ui component one"), "{added}");
+        assert_eq!(
+            ui_document_file_reads(),
+            0,
+            "the add form saves from the observed document without reloading"
+        );
+        reset_ui_document_file_reads();
+        let edited = super::drain_ui_spec_form(
+            &root,
+            Some("one".to_owned()),
+            &data("one", "Renamed"),
+        );
+        assert!(edited.contains("Edited ui component one"), "{edited}");
+        assert_eq!(ui_document_file_reads(), 0);
+        reset_ui_document_file_reads();
+        let removed = super::execute_ui_remove(&root, "one");
+        assert!(removed.contains("Removed ui component one"), "{removed}");
+        assert_eq!(ui_document_file_reads(), 0);
         let _ = std::fs::remove_dir_all(&root);
     }
 

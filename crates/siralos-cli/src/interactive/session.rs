@@ -1099,7 +1099,10 @@ impl SessionComposition<'_> {
         self.outside_host.clone()
     }
 
-    fn invalidate_live_authority(&mut self) {
+    /// Revoke every live route holder after authority was invalidated (a
+    /// committed provider removal or a reload that could not converge). One
+    /// definition: neither frontend hand-maintains the clearing list.
+    pub(super) fn invalidate_live_authority(&mut self) {
         self.authority_revoked = true;
         self.credential_present = false;
         self.applied_credential = None;
@@ -1107,6 +1110,7 @@ impl SessionComposition<'_> {
         self.applied_endpoint = None;
         self.applied_model = None;
         self.applied_model_display_name = None;
+        self.applied_provider = None;
         let _ = self.live_provider.set_live_credential(None);
         let _ = self.live_provider.set_live_endpoint(None);
     }

@@ -5894,15 +5894,17 @@ fn provider_remove_confirm_yes_removes_no_cancels() {
         "{\"provider\":{\"provider\":\"openai\",\"model\":\"gpt-4o\",\"credential\":\"key:test-value-not-a-secret\"}}",
     )
     .expect("fixture");
-    let message = apply_provider_remove_confirmation(
+    let outcome = apply_provider_remove_confirmation(
         &test_config(&root),
         ApprovalDecision::Approve,
     );
+    assert!(outcome.committed, "an approved removal is committed");
     assert!(
-        message.contains(
+        outcome.report.contains(
             "provider removed from ~/.siralos/config.json - restart the session to apply"
         ),
-        "success must mirror the save message, got: {message:?}"
+        "success must mirror the save message, got: {:?}",
+        outcome.report
     );
     let stored =
         siralos_adapters::config::load_user_config(&test_config(&root))
@@ -5912,13 +5914,15 @@ fn provider_remove_confirm_yes_removes_no_cancels() {
     let root_no = temporary_directory("remove-confirm-no");
     let original = "{\"provider\":{\"provider\":\"openai\",\"model\":\"gpt-4o\",\"credential\":\"key:test-value-not-a-secret\"}}";
     write(test_config(&root_no), original).expect("fixture");
-    let message_no = apply_provider_remove_confirmation(
+    let outcome_no = apply_provider_remove_confirmation(
         &test_config(&root_no),
         ApprovalDecision::Deny,
     );
+    assert!(!outcome_no.committed, "a denial is not a committed removal");
     assert!(
-        message_no.contains("cancelled"),
-        "denial must cancel truthfully, got: {message_no:?}"
+        outcome_no.report.contains("cancelled"),
+        "denial must cancel truthfully, got: {:?}",
+        outcome_no.report
     );
     let after = read(test_config(&root_no)).expect("read back");
     assert_eq!(after, original.as_bytes(), "denial must not touch");
@@ -6059,6 +6063,51 @@ fn tui_provider_removal_deny_outcome_cannot_trigger_reload() {
     .expect("deny decides the modal");
     assert_eq!(outcome.decision, crate::tui::ApprovalDecision::Deny);
     assert!(!outcome.removal_committed);
+    let _ = remove_dir_all(root);
+}
+
+#[test]
+fn tui_provider_removal_approve_outcome_reports_the_commit() {
+    use super::handle_pending_approval_key_outcome;
+    use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    let root = temporary_directory("tui-modal-approve-outcome");
+    let config = test_config(&root);
+    write(
+        &config,
+        "{\"provider\":{\"provider\":\"openai\",\"model\":\"gpt-4o\",\"credential\":\"key:test-value-not-a-secret\"}}",
+    )
+    .expect("fixture");
+    let tui_state = Rc::new(RefCell::new(crate::tui::TuiState::new()));
+    crate::tui::open_provider_remove_confirm(&mut tui_state.borrow_mut());
+    let mut sink = crate::tui::TuiSink::new(tui_state.clone());
+    let key = KeyEvent::new_with_kind(
+        KeyCode::Char('y'),
+        KeyModifiers::NONE,
+        KeyEventKind::Press,
+    );
+    let outcome = handle_pending_approval_key_outcome(
+        &tui_state,
+        key,
+        &root,
+        &test_config(&root),
+        &mut sink,
+    )
+    .expect("approval decides the modal");
+    assert_eq!(outcome.decision, crate::tui::ApprovalDecision::Approve);
+    assert!(
+        outcome.removal_committed,
+        "only a committed typed outcome may trigger the reload"
+    );
+    settle_reveal(&tui_state);
+    assert!(
+        tui_state.borrow().transcript_lines.iter().any(|line| line.contains(
+            "provider removed from ~/.siralos/config.json - restart the session to apply"
+        )),
+        "the removal report is still the historical wording"
+    );
     let _ = remove_dir_all(root);
 }
 
@@ -6255,7 +6304,7 @@ fn provider_remove_stdio_confirm_yes_removes() {
         "{\"provider\":{\"provider\":\"openai\",\"model\":\"gpt-4o\",\"credential\":\"key:test-value-not-a-secret\"}}",
     )
     .expect("fixture");
-    let output = run("/provider remove\ny\n/exit\n", &root, None);
+    let output = run("/provider remove\ny\nhello\n/exit\n", &root, None);
     assert!(
         output.contains("(y/N)"),
         "must prompt for confirmation, got: {output:?}"
@@ -6265,6 +6314,14 @@ fn provider_remove_stdio_confirm_yes_removes() {
             "provider removed from ~/.siralos/config.json - restart the session to apply"
         ),
         "must report removal, got: {output:?}"
+    );
+    assert!(
+        output.contains("session authority was revoked; restart required"),
+        "the next prompt must be refused after a committed removal, got: {output:?}"
+    );
+    assert!(
+        !output.contains("Siralos received: hello"),
+        "a revoked session must not run the prompt, got: {output:?}"
     );
     let stored =
         siralos_adapters::config::load_user_config(&test_config(&root))
@@ -6313,6 +6370,163 @@ fn provider_remove_stdio_absent_noop() {
         "no-op must not create a file"
     );
     let _ = remove_dir_all(root);
+}
+
+#[test]
+fn provider_remove_stdio_committed_clears_route_holders_and_refuses_the_next_prompt()
+ {
+    let root = temporary_directory("remove-stdio-holders-committed");
+    let config = route_config(
+        &root,
+        "\"provider\":\"example-vendor\",\"model\":\"example/model-a\",\"modelDisplayName\":\"Display A\",\"endpoint\":\"https://api.example.com/v1\",\"credential\":\"key:test-value-not-a-secret\"",
+    );
+    compose_session_without_audit(
+        InteractiveOptions {
+            workspace_root: Some(&root),
+            config_path: Some(&config),
+        },
+        |mut session| {
+            assert_eq!(
+                session.applied_provider.as_deref(),
+                Some("example-vendor")
+            );
+            assert_eq!(
+                session.applied_model.as_deref(),
+                Some("example/model-a")
+            );
+            assert_eq!(
+                session.applied_model_display_name.as_deref(),
+                Some("Display A")
+            );
+            assert_eq!(
+                session.applied_endpoint.as_deref(),
+                Some("https://api.example.com/v1")
+            );
+            assert!(session.applied_credential.is_some());
+            assert!(session.applied_credential_raw.is_some());
+            assert!(session.credential_present);
+            assert!(session.live_provider.live_credential().is_some());
+            assert!(session.live_provider.live_endpoint().is_some());
+
+            let reader: Rc<RefCell<Cursor<Vec<u8>>>> =
+                Rc::new(RefCell::new(Cursor::new(b"y\n".to_vec())));
+            let writer: Rc<RefCell<SharedOutput>> =
+                Rc::new(RefCell::new(SharedOutput::default()));
+            super::stdio::run_stdio_provider_remove(
+                &mut session,
+                &writer,
+                &reader,
+            )
+            .expect("stdio provider removal");
+            let output =
+                String::from_utf8(writer.borrow().bytes()).expect("utf8");
+            assert!(output.contains("provider removed"), "{output:?}");
+
+            assert!(session.authority_revoked);
+            assert!(!session.credential_present);
+            assert!(session.applied_credential.is_none());
+            assert!(session.applied_credential_raw.is_none());
+            assert!(session.applied_endpoint.is_none());
+            assert!(session.applied_model.is_none());
+            assert!(session.applied_model_display_name.is_none());
+            assert!(session.applied_provider.is_none());
+            assert!(session.live_provider.live_credential().is_none());
+            assert!(session.live_provider.live_endpoint().is_none());
+            let refused = crate::session_worker::WorkerSession::send_prompt(
+                &mut session,
+                "must not run",
+            )
+            .expect_err("a committed removal refuses the next prompt");
+            assert!(refused.contains("authority was revoked"), "{refused}");
+        },
+    )
+    .expect("compose");
+    let _ = remove_dir_all(root);
+}
+
+#[test]
+fn provider_remove_stdio_denial_keeps_the_route_and_session_usable() {
+    let root = temporary_directory("remove-stdio-holders-denied");
+    let config = route_config(
+        &root,
+        "\"provider\":\"example-vendor\",\"model\":\"example/model-a\",\"endpoint\":\"https://api.example.com/v1\",\"credential\":\"key:test-value-not-a-secret\"",
+    );
+    let original = read(&config).expect("read config");
+    compose_session_without_audit(
+        InteractiveOptions {
+            workspace_root: Some(&root),
+            config_path: Some(&config),
+        },
+        |mut session| {
+            let reader: Rc<RefCell<Cursor<Vec<u8>>>> =
+                Rc::new(RefCell::new(Cursor::new(b"n\n".to_vec())));
+            let writer: Rc<RefCell<SharedOutput>> =
+                Rc::new(RefCell::new(SharedOutput::default()));
+            super::stdio::run_stdio_provider_remove(
+                &mut session,
+                &writer,
+                &reader,
+            )
+            .expect("stdio provider removal denial");
+            let output =
+                String::from_utf8(writer.borrow().bytes()).expect("utf8");
+            assert!(output.contains("cancelled"), "{output:?}");
+
+            assert!(!session.authority_revoked);
+            assert!(session.credential_present);
+            assert!(session.applied_credential.is_some());
+            assert!(session.applied_credential_raw.is_some());
+            assert_eq!(
+                session.applied_endpoint.as_deref(),
+                Some("https://api.example.com/v1")
+            );
+            assert_eq!(
+                session.applied_model.as_deref(),
+                Some("example/model-a")
+            );
+            assert_eq!(
+                session.applied_provider.as_deref(),
+                Some("example-vendor")
+            );
+            assert!(session.live_provider.live_credential().is_some());
+            assert!(session.live_provider.live_endpoint().is_some());
+        },
+    )
+    .expect("compose");
+    assert_eq!(
+        read(&config).expect("read back"),
+        original,
+        "a denial leaves the trusted configuration byte-identical"
+    );
+    let _ = remove_dir_all(root);
+}
+
+#[test]
+fn provider_remove_stdio_denial_leaves_prompts_working_end_to_end() {
+    for (label, answer) in
+        [("remove-stdio-usable-no", "n"), ("remove-stdio-usable-empty", "")]
+    {
+        let root = temporary_directory(label);
+        route_config(
+            &root,
+            "\"provider\":\"deterministic-fake\",\"model\":\"echo\"",
+        );
+        let output = run(
+            &format!("/provider remove\n{answer}\nhello\n/exit\n"),
+            &root,
+            None,
+        );
+        assert!(output.contains("cancelled"), "{output:?}");
+        assert!(
+            output.contains("Siralos received: hello"),
+            "denial must leave the session usable, got: {output:?}"
+        );
+        assert!(
+            !output.contains("authority was revoked"),
+            "a denial must not revoke authority, got: {output:?}"
+        );
+        let _ = remove_dir_all(root);
+    }
 }
 
 /// Build a live [`SessionProvider`] over the generic path for switch
@@ -7407,7 +7621,6 @@ fn dispatch_prompt(
     let mut applied_model = None;
     let mut applied_model_display_name = None;
     let mut applied_credential_raw = None;
-    let mut applied_endpoint = None;
     let mut applied_credential = None;
     let mut authority_revoked = false;
     // The dispatcher now attributes provider rounds to the session metrics;
@@ -7434,7 +7647,6 @@ fn dispatch_prompt(
         &mut applied_model,
         &mut applied_model_display_name,
         &mut applied_credential_raw,
-        &mut applied_endpoint,
         &mut applied_credential,
         &mut authority_revoked,
     )
@@ -10144,6 +10356,222 @@ fn exchange_detached_denies_and_stop_unblocks() {
     assert_eq!(
         exchange.request_blocking("write", vec!["x".to_owned()]),
         ApprovalVerdict::Deny
+    );
+}
+
+/// A bounded worker→frontend queue with no drainer: one event fills it.
+fn filled_announcement_channel() -> (
+    std::sync::mpsc::SyncSender<crate::session_worker::WorkerEvent>,
+    std::sync::mpsc::Receiver<crate::session_worker::WorkerEvent>,
+) {
+    let (events, receiver) = std::sync::mpsc::sync_channel(1);
+    events
+        .try_send(crate::session_worker::WorkerEvent::TurnFinished)
+        .expect("fill the bounded event queue");
+    (events, receiver)
+}
+
+#[test]
+fn full_event_queue_stop_unblocks_request_blocking_and_clears_pending() {
+    use super::ApprovalExchange;
+    use siralos_core::tool::ApprovalVerdict;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+    let (events, _receiver) = filled_announcement_channel();
+    let stop = Arc::new(AtomicBool::new(false));
+    let exchange = ApprovalExchange::new(events, Arc::clone(&stop));
+    let worker = exchange.clone();
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+    let handle = std::thread::spawn(move || {
+        let verdict =
+            worker.request_blocking("write", vec!["write n.txt".to_owned()]);
+        let _ = done_tx.send(verdict);
+    });
+    for _ in 0..2000 {
+        if exchange.pending_count() == 1 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(exchange.pending_count(), 1);
+    // Let the hook reach the full-queue retry before the stop bit moves.
+    std::thread::sleep(Duration::from_millis(20));
+    stop.store(true, Ordering::SeqCst);
+    assert_eq!(
+        done_rx.recv_timeout(Duration::from_secs(2)).expect(
+            "a full queue must not hide the stop flag from an approval hook"
+        ),
+        ApprovalVerdict::Deny,
+        "the stopped announcement fails closed"
+    );
+    handle.join().expect("hook thread joins");
+    assert_eq!(
+        exchange.pending_count(),
+        0,
+        "the refused announcement's pending entry is removed"
+    );
+    assert!(
+        stop.load(Ordering::SeqCst),
+        "the shutdown stop bit was the reason the announcement refused"
+    );
+}
+
+#[test]
+fn full_event_queue_disconnect_unblocks_request_blocking_and_clears_pending() {
+    use super::ApprovalExchange;
+    use siralos_core::tool::ApprovalVerdict;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+    let (events, receiver) = filled_announcement_channel();
+    let stop = Arc::new(AtomicBool::new(false));
+    let exchange = ApprovalExchange::new(events, Arc::clone(&stop));
+    let worker = exchange.clone();
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+    let handle = std::thread::spawn(move || {
+        let verdict =
+            worker.request_blocking("write", vec!["write n.txt".to_owned()]);
+        let _ = done_tx.send(verdict);
+    });
+    for _ in 0..2000 {
+        if exchange.pending_count() == 1 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(exchange.pending_count(), 1);
+    std::thread::sleep(Duration::from_millis(20));
+    drop(receiver);
+    assert_eq!(
+        done_rx.recv_timeout(Duration::from_secs(2)).expect(
+            "dropping the receiver must unblock a full approval queue"
+        ),
+        ApprovalVerdict::Deny
+    );
+    handle.join().expect("hook thread joins");
+    assert_eq!(exchange.pending_count(), 0);
+    assert!(
+        stop.load(Ordering::SeqCst),
+        "a disconnected frontend marks the worker stopped after cleanup"
+    );
+}
+
+#[test]
+fn full_event_queue_stop_unblocks_request_path_blocking_and_clears_pending() {
+    use super::ApprovalExchange;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+    let (events, _receiver) = filled_announcement_channel();
+    let stop = Arc::new(AtomicBool::new(false));
+    let exchange = ApprovalExchange::new(events, Arc::clone(&stop));
+    let worker = exchange.clone();
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+    let handle = std::thread::spawn(move || {
+        let path = worker.request_path_blocking("outside.request");
+        let _ = done_tx.send(path);
+    });
+    for _ in 0..2000 {
+        if exchange.pending_path_count() == 1 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(exchange.pending_path_count(), 1);
+    std::thread::sleep(Duration::from_millis(20));
+    stop.store(true, Ordering::SeqCst);
+    assert_eq!(
+        done_rx.recv_timeout(Duration::from_secs(2)).expect(
+            "a full queue must not hide the stop flag from a path request"
+        ),
+        None,
+        "the stopped path announcement cancels fail-closed"
+    );
+    handle.join().expect("hook thread joins");
+    assert_eq!(exchange.pending_path_count(), 0);
+    assert!(
+        stop.load(Ordering::SeqCst),
+        "the shutdown stop bit was the reason the path request refused"
+    );
+}
+
+#[test]
+fn full_event_queue_disconnect_unblocks_request_path_blocking_and_clears_pending()
+ {
+    use super::ApprovalExchange;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+    let (events, receiver) = filled_announcement_channel();
+    let stop = Arc::new(AtomicBool::new(false));
+    let exchange = ApprovalExchange::new(events, Arc::clone(&stop));
+    let worker = exchange.clone();
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+    let handle = std::thread::spawn(move || {
+        let path = worker.request_path_blocking("outside.request");
+        let _ = done_tx.send(path);
+    });
+    for _ in 0..2000 {
+        if exchange.pending_path_count() == 1 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(exchange.pending_path_count(), 1);
+    std::thread::sleep(Duration::from_millis(20));
+    drop(receiver);
+    assert_eq!(
+        done_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("dropping the receiver must unblock a full path queue"),
+        None
+    );
+    handle.join().expect("hook thread joins");
+    assert_eq!(exchange.pending_path_count(), 0);
+    assert!(
+        stop.load(Ordering::SeqCst),
+        "a disconnected frontend marks the worker stopped after cleanup"
+    );
+}
+
+#[test]
+fn full_event_queue_timeout_denies_and_clears_pending() {
+    use super::ApprovalExchange;
+    use siralos_core::tool::ApprovalVerdict;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+    let (events, _receiver) = filled_announcement_channel();
+    let stop = Arc::new(AtomicBool::new(false));
+    let exchange = ApprovalExchange::new(events, Arc::clone(&stop))
+        .with_announce_timeout(Duration::from_millis(10));
+    assert_eq!(
+        exchange.request_blocking("write", vec!["write n.txt".to_owned()]),
+        ApprovalVerdict::Deny,
+        "a full queue with no movement is not an approval"
+    );
+    assert_eq!(exchange.pending_count(), 0);
+    assert!(
+        stop.load(Ordering::SeqCst),
+        "an expired approval announcement stops the worker"
+    );
+
+    // Independent path-request deadline: the first exchange is already
+    // stopped, so this uses its own full queue and stop word.
+    let (events, _receiver) = filled_announcement_channel();
+    let stop = Arc::new(AtomicBool::new(false));
+    let exchange = ApprovalExchange::new(events, Arc::clone(&stop))
+        .with_announce_timeout(Duration::from_millis(10));
+    assert_eq!(
+        exchange.request_path_blocking("outside.request"),
+        None,
+        "a full path queue with no movement is not a path"
+    );
+    assert_eq!(exchange.pending_path_count(), 0);
+    assert!(
+        stop.load(Ordering::SeqCst),
+        "an expired path announcement stops the worker"
     );
 }
 
