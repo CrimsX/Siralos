@@ -5,8 +5,8 @@
 //! The token itself — digest, length, presence, filesystem identity, and the
 //! shared one-shot gate — is [`crate::atomic::ObservedWriteToken`]. This module
 //! only observes a bounded workspace-relative file and hands back its bytes
-//! beside that token, so the UI writer uses the same discipline the profile and
-//! user-config writers use instead of a second copy.
+//! beside that token, so the UI writer uses the same discipline as the
+//! user-config writers instead of a second copy.
 
 use std::path::{Path, PathBuf};
 

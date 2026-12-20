@@ -91,10 +91,7 @@ impl ApprovalAuditLog {
                 );
             }
             Ok(metadata) => {
-                let needed = metadata
-                    .len()
-                    .saturating_add(line.len() as u64)
-                    .saturating_add(1);
+                let needed = metadata.len().saturating_add(line.len() as u64);
                 if needed > MAX_APPROVAL_AUDIT_LOG_BYTES {
                     return Err(
                         "the approval audit log reached its size bound"
@@ -113,9 +110,9 @@ impl ApprovalAuditLog {
         let mut file = options.open(&path).map_err(|_| {
             "the approval audit log could not be opened".to_owned()
         })?;
-        file.write_all(line).and_then(|()| file.write_all(b"\n")).map_err(
-            |_| "the approval audit record could not be written".to_owned(),
-        )
+        file.write_all(line).map_err(|_| {
+            "the approval audit record could not be written".to_owned()
+        })
     }
 }
 
@@ -129,7 +126,7 @@ impl ApprovalAudit for ApprovalAuditLog {
             "verdict": record.verdict().as_str(),
             "terminal_status": record.terminal_status(),
         });
-        let line = serde_json::to_string(&value).map_err(|_| {
+        let mut line = serde_json::to_string(&value).map_err(|_| {
             "the approval audit record could not be encoded".to_owned()
         })?;
         if line.len() > MAX_APPROVAL_AUDIT_RECORD_BYTES {
@@ -137,6 +134,9 @@ impl ApprovalAudit for ApprovalAuditLog {
                 "the approval audit record exceeds its bound".to_owned()
             );
         }
+        // The newline joins the record in the same buffer before the single
+        // write, so a record is never split across two append writes.
+        line.push('\n');
         self.append(line.as_bytes())
     }
 }
@@ -292,6 +292,57 @@ mod tests {
         let error = ApprovalAuditLog::at(&root)
             .record(&record(ApprovalAuditVerdict::Denied, "denied"))
             .expect_err("the bound refuses the write");
+        assert!(error.contains("reached its size bound"), "{error}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn each_record_is_written_as_one_complete_newline_terminated_line() {
+        let root = scratch("complete-line");
+        let log = ApprovalAuditLog::at(&root);
+        log.record(&record(ApprovalAuditVerdict::Approved, "success"))
+            .expect("record");
+        let path = log.path().expect("path");
+        let bytes = std::fs::read(&path).expect("audit file");
+        assert_eq!(bytes.last(), Some(&b'\n'), "records end in a newline");
+        assert_eq!(
+            bytes.iter().filter(|byte| **byte == b'\n').count(),
+            1,
+            "the record and its newline are one line"
+        );
+        let text = std::str::from_utf8(&bytes).expect("UTF-8 record");
+        let value: serde_json::Value =
+            serde_json::from_str(text).expect("complete JSON record");
+        assert_eq!(value["terminal_status"], "success");
+        assert_eq!(value["verdict"], "approved");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_log_size_bound_counts_the_newline_and_admits_an_exact_fit() {
+        let root = scratch("exact-bound");
+        let directory = root.join(APPROVAL_AUDIT_DIR);
+        std::fs::create_dir_all(&directory).expect("fixture directory");
+        let path = directory.join(APPROVAL_AUDIT_FILE);
+        let log = ApprovalAuditLog::at(&root);
+        log.record(&record(ApprovalAuditVerdict::Approved, "success"))
+            .expect("measure one record");
+        let line_len =
+            std::fs::metadata(&path).expect("written record metadata").len();
+        std::fs::remove_file(&path).expect("reset the measured file");
+        let file = std::fs::File::create(&path).expect("fixture file");
+        file.set_len(MAX_APPROVAL_AUDIT_LOG_BYTES - line_len)
+            .expect("prefix at the bound");
+        drop(file);
+        log.record(&record(ApprovalAuditVerdict::Approved, "success"))
+            .expect("the line that exactly fills the bound is admitted");
+        assert_eq!(
+            std::fs::metadata(&path).expect("metadata").len(),
+            MAX_APPROVAL_AUDIT_LOG_BYTES
+        );
+        let error = log
+            .record(&record(ApprovalAuditVerdict::Denied, "denied"))
+            .expect_err("one more record exceeds the bound");
         assert!(error.contains("reached its size bound"), "{error}");
         let _ = std::fs::remove_dir_all(&root);
     }

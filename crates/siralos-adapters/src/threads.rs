@@ -56,6 +56,7 @@ use siralos_core::tool::permission::{
 use siralos_core::tool::{HistorySeedError, validate_history_seed};
 
 use crate::atomic::{AtomicWriteFailure, stage_atomic};
+use crate::credential_shape::body_credential_shape;
 use crate::workspace::checkpoint::fingerprint_of;
 use crate::workspace::fs::{BoundedFileRead, read_complete_file_bounded};
 
@@ -1935,7 +1936,7 @@ impl ThreadSession {
             notices.push(NOTICE_SAVE_FAILED.to_owned());
             return ThreadSaveOutcome { saved: false, notices };
         };
-        if crate::replay_store::body_credential_shape(text).is_some() {
+        if body_credential_shape(text).is_some() {
             notices.push(NOTICE_SAVE_CREDENTIAL.to_owned());
             return ThreadSaveOutcome { saved: false, notices };
         }

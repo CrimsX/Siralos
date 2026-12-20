@@ -882,6 +882,56 @@ fn serialize_workspace_lock(
     })
 }
 
+/// Verify every declared build identity against the workspace bytes.
+///
+/// This lives in the writers, not in one caller, so the invariant holds
+/// wherever the lock is written and on every platform that compiles it: a
+/// drifted input or output is refused with its typed code and path, and no
+/// file is created or replaced.
+fn verify_declared_builds(
+    root: &Path,
+    builds: &[LockBuildIdentity],
+) -> Result<(), LockFailure> {
+    for identity in builds {
+        if let Err(drift) = verify_build_identity(root, identity) {
+            return Err(failure(format!(
+                "build drift: {} {}",
+                drift.code, drift.path
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Serialize `lock` and stage its bytes beside the lock through the shared
+/// atomic writer.
+///
+/// The callers keep their own validation order before this point and their
+/// own commit path and mapping after it; only the staging call and its
+/// failure mapping are shared.
+fn stage_workspace_lock(
+    root: &Path,
+    lock: &WorkspaceLock,
+) -> Result<crate::atomic::StagedWrite, LockFailure> {
+    let serialized = serialize_workspace_lock(lock)?;
+    crate::atomic::stage_atomic(
+        root,
+        lock_file_name(),
+        &format!("{MUTATION_TEMP_PREFIX}siralos-lock"),
+        serialized.as_bytes(),
+        None,
+    )
+    .map_err(|error| match error {
+        crate::atomic::AtomicWriteFailure::TargetIsNotARegularFile { .. } => {
+            failure(
+                "siralos.lock must be a regular file; refusing symlink or special file"
+                    .to_owned(),
+            )
+        }
+        _ => failure("siralos.lock could not be staged".to_owned()),
+    })
+}
+
 /// Write the lock atomically: a unique temporary file in the lock's
 /// directory, then a rename over the target. The target must be absent, or
 /// a regular file that is not a symlink; a symlink or special target is
@@ -911,37 +961,14 @@ pub fn write_workspace_lock(
     // so the invariant holds wherever the lock is written and on every
     // platform that compiles it: a drifted input or output is refused with its
     // typed code and path, and no file is created or replaced.
-    for identity in &lock.builds {
-        if let Err(drift) = verify_build_identity(root, identity) {
-            return Err(failure(format!(
-                "build drift: {} {}",
-                drift.code, drift.path
-            )));
-        }
-    }
+    verify_declared_builds(root, &lock.builds)?;
     // The declared desktop layout is verified the same way and for the same
     // reason: the writer re-reads the exact bytes it is about to bind, so a
     // layout that changed after composition is refused instead of being
     // recorded under a stale digest. Its host path stays out of every
     // diagnostic.
     verify_declared_layout(lock, layout)?;
-    let serialized = serialize_workspace_lock(lock)?;
-    let staged = crate::atomic::stage_atomic(
-        root,
-        lock_file_name(),
-        &format!("{MUTATION_TEMP_PREFIX}siralos-lock"),
-        serialized.as_bytes(),
-        None,
-    )
-    .map_err(|error| match error {
-        crate::atomic::AtomicWriteFailure::TargetIsNotARegularFile { .. } => {
-            failure(
-                "siralos.lock must be a regular file; refusing symlink or special file"
-                    .to_owned(),
-            )
-        }
-        _ => failure("siralos.lock could not be staged".to_owned()),
-    })?;
+    let staged = stage_workspace_lock(root, lock)?;
     staged.commit().map_err(|error| match error {
         crate::atomic::AtomicWriteFailure::TargetIsNotARegularFile { .. } => failure(
             "siralos.lock must be a regular file; refusing symlink or special file"
@@ -996,31 +1023,8 @@ pub fn rewrite_workspace_lock(
                 .to_owned(),
         ));
     }
-    for identity in &current.builds {
-        if let Err(drift) = verify_build_identity(root, identity) {
-            return Err(failure(format!(
-                "build drift: {} {}",
-                drift.code, drift.path
-            )));
-        }
-    }
-    let serialized = serialize_workspace_lock(&current)?;
-    let staged = crate::atomic::stage_atomic(
-        root,
-        lock_file_name(),
-        &format!("{MUTATION_TEMP_PREFIX}siralos-lock"),
-        serialized.as_bytes(),
-        None,
-    )
-    .map_err(|error| match error {
-        crate::atomic::AtomicWriteFailure::TargetIsNotARegularFile { .. } => {
-            failure(
-                "siralos.lock must be a regular file; refusing symlink or special file"
-                    .to_owned(),
-            )
-        }
-        _ => failure("siralos.lock could not be staged".to_owned()),
-    })?;
+    verify_declared_builds(root, &current.builds)?;
+    let staged = stage_workspace_lock(root, &current)?;
     staged.commit_if_digest(observed_bytes_digest).map_err(|error| {
         match error {
             crate::atomic::AtomicWriteFailure::TargetIsNotARegularFile {
