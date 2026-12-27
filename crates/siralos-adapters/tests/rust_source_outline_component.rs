@@ -28,7 +28,7 @@ use wasmtime_wasi::{
 };
 
 wasmtime::component::bindgen!({
-    path: "../../examples/rust-source-outline/wit/rust-source-outline.wit",
+    path: "wit/rust-source-outline.wit",
     world: "siralos-rust-source-outline",
 });
 

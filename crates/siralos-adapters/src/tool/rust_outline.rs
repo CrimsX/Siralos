@@ -38,7 +38,7 @@ use crate::workspace::read::{ReadInput, ReadMode, ReadOutcome};
 #[allow(missing_docs)]
 mod bindings {
     wasmtime::component::bindgen!({
-        path: "../../examples/rust-source-outline/wit/rust-source-outline.wit",
+        path: "wit/rust-source-outline.wit",
         world: "siralos-rust-source-outline",
     });
 }
