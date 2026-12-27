@@ -1,7 +1,7 @@
 //! Headless frontend (`--print`): one prompt, one turn, no interactive surface.
 //!
 //! Headless composes the same session the interactive frontends compose and
-//! drains exactly one turn through the shared `evaluation::drive_turn` runner,
+//! drains exactly one turn through the shared `turn_runner::drive_turn` runner,
 //! so the two paths cannot drift and the same event and wall-time bounds apply.
 //!
 //! # Trust posture
@@ -22,16 +22,16 @@
 use std::io::Write;
 use std::path::Path;
 
-use crate::evaluation::{
-    DEFAULT_TURN_TIMEOUT, EvaluationRunError, TurnOutcome, bounded_failure,
-    drive_started_turn, drive_turn, json_optional_string, json_string,
-};
 use crate::interactive::{
     InteractiveOptions, SKILL_USAGE, SkillInvocation, compose_session,
     parse_skill_invocation, render_startup_notices, safe_alias_for_display,
 };
 use crate::sanitize::sanitize_for_display;
 use crate::session_worker::{FlushError, FlushOutcome, WorkerSession};
+use crate::turn_runner::{
+    DEFAULT_TURN_TIMEOUT, TurnOutcome, TurnRunError, bounded_failure,
+    drive_started_turn, drive_turn, json_optional_string, json_string,
+};
 
 /// Why a headless run did not complete successfully.
 #[derive(Debug)]
@@ -332,12 +332,11 @@ fn final_causes(
     }
 }
 
-/// Map the evaluation runner's typed turn error into the headless contract.
-fn map_turn_error(error: EvaluationRunError) -> HeadlessError {
+/// Map the turn runner's typed error into the headless contract.
+fn map_turn_error(error: TurnRunError) -> HeadlessError {
     match error {
-        EvaluationRunError::Prompt(detail) => HeadlessError::Prompt(detail),
-        EvaluationRunError::Quiesce(detail) => HeadlessError::Quiesce(detail),
-        other => HeadlessError::Turn(other.to_string()),
+        TurnRunError::Prompt(detail) => HeadlessError::Prompt(detail),
+        TurnRunError::Quiesce(detail) => HeadlessError::Quiesce(detail),
     }
 }
 
@@ -358,9 +357,9 @@ fn replay_flush_error(
 
 /// Render the one headless record.
 ///
-/// Hand-written for the same reason [`crate::evaluation::render_records_json`]
-/// is: the CLI has no JSON dependency in every build, and the helpers above are
-/// the repository reviewed escapers. Deliberately absent: endpoint, credential,
+/// Hand-written because the CLI has no JSON dependency in every build, and the
+/// helpers above are the repository reviewed escapers. Deliberately absent:
+/// endpoint, credential,
 /// environment references, and any workspace path, so the record stays safe to
 /// paste into a report or a log.
 fn record(

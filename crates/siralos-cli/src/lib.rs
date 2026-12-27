@@ -13,13 +13,13 @@
 //! `git clone` builds the product without a sibling checkout.
 
 pub mod configuration;
-pub mod evaluation;
 pub mod headless;
 pub mod interactive;
 pub mod output;
 pub mod sanitize;
 pub mod session_worker;
 pub mod tui;
+pub(crate) mod turn_runner;
 
 use std::ffi::OsString;
 use std::path::PathBuf;

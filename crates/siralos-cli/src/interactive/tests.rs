@@ -3082,7 +3082,7 @@ fn a_composed_session_releases_its_provider_on_teardown() {
                     );
                     Rc::downgrade(recorder)
                 };
-                let outcome = crate::evaluation::drive_turn(
+                let outcome = crate::turn_runner::drive_turn(
                     &mut session,
                     "hello",
                     std::time::Duration::ZERO,

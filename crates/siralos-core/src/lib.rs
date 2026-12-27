@@ -14,7 +14,6 @@
 pub mod composition;
 pub mod context;
 pub mod determinism;
-pub mod evaluation;
 mod identifier;
 pub mod identity;
 pub mod instructions;

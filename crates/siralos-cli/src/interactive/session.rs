@@ -1098,45 +1098,6 @@ impl SessionComposition<'_> {
     ) -> Result<(), siralos_core::tool::PromptStartError> {
         self.application.set_approval_resolver(resolver)
     }
-
-    /// Ticket 135: provider-reported usage totalled over this session's
-    /// recordings.
-    ///
-    /// `None` means the session recorded nothing at all -- there is no
-    /// recorder, so this was not a `record-replay` run. `Some` with `None`
-    /// fields means the recorder exists and the provider reported no usage:
-    /// absent stays absent, never a fabricated zero (decision 102's rule).
-    /// Read this BEFORE `flush()`, which hands the recorder away.
-    pub(crate) fn usage_totals(
-        &self,
-    ) -> Option<siralos_core::evaluation::UsageTotals> {
-        let recorder = self.record_recorder.as_ref()?;
-        let recordings = recorder.records_snapshot();
-        let mut totals = siralos_core::evaluation::UsageTotals::default();
-        for recording in &recordings {
-            accumulate_usage(
-                &mut totals.input_tokens,
-                recording.identity.input_tokens,
-            );
-            accumulate_usage(
-                &mut totals.output_tokens,
-                recording.identity.output_tokens,
-            );
-            accumulate_usage(
-                &mut totals.cached_tokens,
-                recording.identity.cached_tokens,
-            );
-        }
-        Some(totals)
-    }
-}
-
-/// Add one reported value to a running total, leaving it absent when nothing
-/// reported one.
-fn accumulate_usage(total: &mut Option<u64>, value: Option<u64>) {
-    if let Some(value) = value {
-        *total = Some(total.unwrap_or(0).saturating_add(value));
-    }
 }
 
 /// Compose one session — the SINGLE definition both loops call (T4).
@@ -1144,8 +1105,8 @@ fn accumulate_usage(total: &mut Option<u64>, value: Option<u64>) {
 /// This is the verbatim T1 composition block both loops duplicated:
 /// configuration gate, workspace root, workspace tools, host rules,
 /// profile declare/compose, replay wiring, provider choice, module/context
-/// selection, context-system build, registry, lock verification, skills
-/// segment, projection config, application, hosts/manifests. The ONLY
+/// selection, context-system build, registry, skills segment, projection
+/// config, application, hosts/manifests. The ONLY
 /// per-frontend residual is the terminal I/O each loop owns after this
 /// returns (stdio: `reader`/`writer`; TUI: guard/terminal/state/sink).
 ///
