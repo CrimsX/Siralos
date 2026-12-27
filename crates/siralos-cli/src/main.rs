@@ -85,13 +85,6 @@ fn main() -> ExitCode {
                     Ok(siralos_cli::interactive::TuiRunOutcome::Closed) => {
                         ExitCode::SUCCESS
                     }
-                    Ok(siralos_cli::interactive::TuiRunOutcome::Relaunch(
-                        plan,
-                    )) => {
-                        let code =
-                            siralos_cli::interactive::execute_relaunch(&plan);
-                        std::process::exit(code);
-                    }
                     Err(error) => {
                         eprintln!(
                             "siralos: {}",

@@ -1,7 +1,6 @@
 //! The TUI event loop: the TUI slash-command dispatch and the
 //! terminal-loop runner that drives the shared worker session.
 
-use super::self_rebuild::{self, RebuildInput, RelaunchPlan};
 use super::{
     InteractiveError, InteractiveOptions, ModelListingGate, Path, Rc, RefCell,
     SKILL_USAGE, SessionScope, SlashCommand, TuiState, Until, VecDeque,
@@ -380,25 +379,6 @@ pub(super) fn dispatch_tui_command(
             }
         }
         SlashCommand::Exit => return Ok(true),
-        SlashCommand::SelfRebuild => {
-            // The live loop intercepts this BEFORE a turn starts: it owns the
-            // terminal and the process handoff. A direct dispatch still
-            // applies the idle guard so a busy state gets the clear refusal;
-            // an idle direct dispatch has no terminal to restore and cannot
-            // rebuild in place.
-            let message =
-                match self_rebuild::idle_refusal(&state.borrow(), scoped) {
-                    Some(refusal) => format!("{refusal}\n"),
-                    None => {
-                        "self-rebuild runs from the TUI prompt between turns\n"
-                            .to_owned()
-                    }
-                };
-            let rendered = sanitize_for_display(&message);
-            let _ = sink.write_all(rendered.as_bytes());
-        }
-        // The module rebuild mutates the session's module registry and
-        // activates hosts, so the session does it (decision 168 R4).
         SlashCommand::Rebuild => {
             let answer = ask_worker(
                 worker,
@@ -873,10 +853,6 @@ fn reopen_session_permissions(
 pub enum TuiRunOutcome {
     /// The session ended normally (`/exit`, Ctrl+C, end of input).
     Closed,
-    /// `/self-rebuild` closed the session. The terminal is restored, the
-    /// worker is joined, and the conversation thread is saved; the caller
-    /// prints the path-free message and opens the replacement.
-    Relaunch(RelaunchPlan),
 }
 
 /// Run the TUI shell session (the default frontend when stdout is a TTY;
@@ -1001,7 +977,6 @@ fn run_interactive_tui_inner(
     // Set only when a `/self-rebuild` attempt reached its decision. The loop
     // breaks out immediately, so a second command can never start another
     // attempt on this process (no re-entrancy, no queued replay).
-    let mut relaunch: Option<RelaunchPlan> = None;
     // Keep every fallible terminal/UI operation inside one fallible scope. The
     // worker is stopped after the scope returns, so an early `?` still gets a
     // typed flush/quiesce result instead of relying only on `Drop`'s log.
@@ -1663,62 +1638,6 @@ fn run_interactive_tui_inner(
                     draw_now();
                     continue;
                 }
-                if let SlashCommand::SelfRebuild = command {
-                    // TUI-only between-turn command: it owns the terminal and
-                    // the process handoff, so it never enters the prompt path.
-                    // The idle guard is evaluated BEFORE `begin_turn` would
-                    // make this command itself look like an active turn.
-                    if let Some(refusal) = self_rebuild::idle_refusal(
-                        &tui_state.borrow(),
-                        scope.is_some(),
-                    ) {
-                        let rendered =
-                            sanitize_for_display(&format!("{refusal}\n"));
-                        let _ = sink.write_all(rendered.as_bytes());
-                        continue;
-                    }
-                    let Ok(installation) = std::env::current_exe() else {
-                        let rendered = sanitize_for_display(
-                            "self-rebuild unavailable: the running Siralos executable could not be resolved; this session stays open\n",
-                        );
-                        let _ = sink.write_all(rendered.as_bytes());
-                        continue;
-                    };
-                    let args: Vec<std::ffi::OsString> =
-                        std::env::args_os().skip(1).collect();
-                    let input = RebuildInput {
-                        workspace_root: workspace_root.clone(),
-                        repository: crate::recovery::find_repository_root(
-                            &workspace_root,
-                        ),
-                        state_dir: siralos_adapters::paths::state_dir().ok(),
-                        installation,
-                    };
-                    let mut backend = self_rebuild::HostBackend;
-                    let plan = self_rebuild::attempt(
-                        &input,
-                        &args,
-                        &mut backend,
-                        &mut |phase| {
-                            let line = match phase {
-                                self_rebuild::Phase::Building => {
-                                    "self-rebuild: building the new Siralos..."
-                                }
-                                self_rebuild::Phase::Activating => {
-                                    "self-rebuild: activating the new Siralos..."
-                                }
-                            };
-                            {
-                                let mut state = tui_state.borrow_mut();
-                                state.status = line.to_owned();
-                                state.push_line(line.to_owned());
-                            }
-                            draw_now();
-                        },
-                    );
-                    relaunch = Some(plan);
-                    break;
-                }
                 tui_state.borrow_mut().begin_turn(std::time::Instant::now());
                 let mut command_exit = false;
                 let is_unknown = is_unknown_slash_command(&trimmed);
@@ -1895,78 +1814,9 @@ fn run_interactive_tui_inner(
         // while `_guard` is still alive and the terminal is still in the alternate
         // screen. Combine a primary UI error with a typed worker failure rather
         // than losing either cause.
-        if relaunch.is_some() {
-            // Save the settled conversation thread with the live provider
-            // route before the session closes. The worker answers path-free
-            // notices and a TurnFinished, exactly like a settled turn; then
-            // `shutdown_result` below joins the worker, dropping its session
-            // and releasing the thread claim.
-            let flushed = ask_worker_effects(
-                worker.source(),
-                &mut sink,
-                &tui_state,
-                &pane_cache,
-                &mut progress,
-                &mut reasoning_sink,
-                WorkerCommand::FlushThread,
-                Until::Answer,
-            );
-            match flushed {
-                Ok(effects) => match effects.answer {
-                    Some(WorkerEvent::Report(text)) => {
-                        if let Some(plan) = relaunch.as_mut() {
-                            plan.push_notice(&text);
-                        }
-                    }
-                    Some(WorkerEvent::Failed(message)) => {
-                        if let Some(plan) = relaunch.as_mut() {
-                            plan.push_warning(&format!(
-                                "the conversation thread could not be flushed: {message}"
-                            ));
-                        }
-                    }
-                    _ => {}
-                },
-                Err(error) => {
-                    if let Some(plan) = relaunch.as_mut() {
-                        plan.push_warning(&format!(
-                            "the conversation thread could not be flushed: {error}"
-                        ));
-                    }
-                }
-            }
-        }
         Ok(())
     })();
     let shutdown_result = worker.shutdown_result();
-    // On a relaunch the terminal is restored HERE, before the caller prints
-    // the outcome message and opens the replacement. A teardown failure is
-    // reported as a warning line inside that same message rather than
-    // swallowing it or abandoning the already-decided handoff.
-    let mut restore_error: Option<io::Error> = None;
-    if relaunch.is_some()
-        && let Err(error) = _guard.restore()
-    {
-        restore_error = Some(error);
-    }
-    if let Some(mut plan) = relaunch.take() {
-        if let Err(error) = run_result {
-            plan.push_warning(&format!(
-                "the old session did not close cleanly: {error}"
-            ));
-        }
-        if let Err(reason) = shutdown_result {
-            plan.push_warning(&format!(
-                "the old session worker did not stop cleanly: {reason}"
-            ));
-        }
-        if let Some(error) = restore_error {
-            plan.push_warning(&format!(
-                "the terminal could not be fully restored: {error}"
-            ));
-        }
-        return Ok(TuiRunOutcome::Relaunch(plan));
-    }
     match (run_result, shutdown_result) {
         (Ok(()), Ok(())) => Ok(TuiRunOutcome::Closed),
         (Err(primary), Ok(())) => Err(primary),

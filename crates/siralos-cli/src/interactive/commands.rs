@@ -18,10 +18,6 @@ pub(super) enum SlashCommand<'a> {
     Modules,
     /// `/rebuild` - re-read and apply declarative module declarations.
     Rebuild,
-    /// `/self-rebuild` - build this Siralos, then close the session and open
-    /// the result (or the last generation on failure) in the same terminal.
-    /// TUI only; refused while a turn is active.
-    SelfRebuild,
     /// `/permissions` — revisit workspace Read choices in the interactive
     /// Windows `--permissions` session.
     Permissions,
@@ -118,11 +114,7 @@ pub(super) fn parse_slash_command(input: &str) -> SlashCommand<'_> {
             }
             SkillInvocation::Incomplete => SlashCommand::SkillUsage,
             SkillInvocation::Ordinary => {
-                if input.starts_with("/self-rebuild") {
-                    // `/self-rebuild` takes no arguments: anything beyond the
-                    // exact form stays an unknown command (honesty gate).
-                    SlashCommand::Prompt(input)
-                } else if input.starts_with("/rebuild") {
+                if input.starts_with("/rebuild") {
                     // `/rebuild` takes no arguments: anything beyond the exact
                     // form stays an unknown command (honesty gate).
                     SlashCommand::Prompt(input)
