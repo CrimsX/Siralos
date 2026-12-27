@@ -28,8 +28,6 @@ pub(super) enum SlashCommand<'a> {
     Exit,
     /// `/provider` - display-only (U7).
     Provider,
-    /// `/provider remove` — remove the configured provider (confirmed).
-    ProviderRemove,
     /// `/model` with optional model id (`None` = bare command).
     /// Bare `/model` shows the applied model (U7); `/model <id>` switches
     /// the live session model and persists it to the trusted user configuration.
@@ -70,7 +68,6 @@ pub fn slash_command_catalog() -> Vec<(&'static str, &'static str)> {
         ("/permissions", "Change workspace Read rules"),
         ("/new", "Start a new conversation"),
         ("/provider", "Show applied provider"),
-        ("/provider remove", "Remove configured provider"),
         ("/model", "Show applied model"),
         ("/model <id>", "Switch applied model"),
         ("/models", "List available models"),
@@ -97,7 +94,6 @@ pub(super) fn parse_slash_command(input: &str) -> SlashCommand<'_> {
         "/permissions" => SlashCommand::Permissions,
         "/new" => SlashCommand::New,
         "/provider" => SlashCommand::Provider,
-        "/provider remove" => SlashCommand::ProviderRemove,
         "/undo" => SlashCommand::Undo(None),
         "/undo --last" => SlashCommand::UndoLast,
         "/model" => SlashCommand::Model(None),

@@ -4286,7 +4286,7 @@ fn slash_command_catalog_lists_provider_model_evolve() {
     assert!(names.contains(&"/undo --last"));
     assert!(names.contains(&"/skill <name> <task>"));
     assert!(names.contains(&"/cost"));
-    assert_eq!(names.len(), 17);
+    assert_eq!(names.len(), 16);
 }
 
 #[test]
@@ -5710,36 +5710,6 @@ fn remove_provider_route_unparsable_fails_and_leaves_no_temp() {
 }
 
 #[test]
-fn slash_command_catalog_includes_provider_remove() {
-    // Both frontends derive their vocabulary from this single catalog.
-    let catalog = slash_command_catalog();
-    let names: Vec<&str> = catalog.iter().map(|(n, _)| *n).collect();
-    assert!(
-        names.contains(&"/provider remove"),
-        "catalog must list /provider remove, got: {names:?}"
-    );
-    assert!(
-        matches!(
-            parse_slash_command("/provider remove"),
-            SlashCommand::ProviderRemove
-        ),
-        "must parse to its own variant"
-    );
-    assert!(
-        matches!(parse_slash_command("/provider"), SlashCommand::Provider),
-        "bare /provider stays display-only"
-    );
-    assert!(
-        matches!(
-            parse_slash_command("/provider extra"),
-            SlashCommand::Prompt(_)
-        ),
-        "other /provider args stay unknown"
-    );
-    assert!(!is_unknown_slash_command("/provider remove"));
-}
-
-#[test]
 fn slash_command_catalog_includes_model_switch_form() {
     // Both frontends derive their vocabulary from this single catalog:
     // bare `/model` stays display-only, `/model <id>` switches.
@@ -6144,84 +6114,6 @@ fn approval_y_is_disabled_until_the_decision_fits() {
 }
 
 #[test]
-fn provider_remove_stdio_confirm_yes_removes() {
-    // End-to-end stdio: /provider remove prompts y/N, y removes.
-    let root = temporary_directory("remove-stdio-yes");
-    let config = test_config(&root);
-    write(
-        &config,
-        "{\"provider\":{\"provider\":\"openai\",\"model\":\"gpt-4o\",\"credential\":\"key:test-value-not-a-secret\"}}",
-    )
-    .expect("fixture");
-    let output = run("/provider remove\ny\nhello\n/exit\n", &root, None);
-    assert!(
-        output.contains("(y/N)"),
-        "must prompt for confirmation, got: {output:?}"
-    );
-    assert!(
-        output.contains(
-            "provider removed from ~/.siralos/config.json - restart the session to apply"
-        ),
-        "must report removal, got: {output:?}"
-    );
-    assert!(
-        output.contains("session authority was revoked; restart required"),
-        "the next prompt must be refused after a committed removal, got: {output:?}"
-    );
-    assert!(
-        !output.contains("Siralos received: hello"),
-        "a revoked session must not run the prompt, got: {output:?}"
-    );
-    let stored =
-        siralos_adapters::config::load_user_config(&test_config(&root))
-            .expect("config");
-    assert!(stored.provider.is_absent(), "the route must be gone");
-    let _ = remove_dir_all(root);
-}
-
-#[test]
-fn provider_remove_stdio_anything_else_cancels() {
-    // End-to-end stdio: anything but y (the shared y/N gate) cancels.
-    for (label, answer) in
-        [("remove-stdio-no", "n"), ("remove-stdio-empty", "")]
-    {
-        let root = temporary_directory(label);
-        let config = test_config(&root);
-        let original = "{\"provider\":{\"provider\":\"openai\",\"model\":\"gpt-4o\",\"credential\":\"key:test-value-not-a-secret\"}}";
-        write(&config, original).expect("fixture");
-        let output =
-            run(&format!("/provider remove\n{answer}\n/exit\n"), &root, None);
-        assert!(
-            output.contains("cancelled"),
-            "must cancel truthfully, got: {output:?}"
-        );
-        let after = read(&config).expect("read back");
-        assert_eq!(after, original.as_bytes(), "cancel must not touch");
-        let _ = remove_dir_all(root);
-    }
-}
-
-#[test]
-fn provider_remove_stdio_absent_noop() {
-    // End-to-end stdio: nothing configured says so without prompting.
-    let root = temporary_directory("remove-stdio-absent");
-    let output = run("/provider remove\n/exit\n", &root, None);
-    assert!(
-        output.contains("nothing to remove"),
-        "no-op must say there is nothing to remove, got: {output:?}"
-    );
-    assert!(
-        !output.contains("(y/N)"),
-        "no-op must not prompt, got: {output:?}"
-    );
-    assert!(
-        !root.join("siralos.toml").exists(),
-        "no-op must not create a file"
-    );
-    let _ = remove_dir_all(root);
-}
-
-#[test]
 fn provider_remove_stdio_committed_clears_route_holders_and_refuses_the_next_prompt()
  {
     let root = temporary_directory("remove-stdio-holders-committed");
@@ -6348,34 +6240,6 @@ fn provider_remove_stdio_denial_keeps_the_route_and_session_usable() {
         "a denial leaves the trusted configuration byte-identical"
     );
     let _ = remove_dir_all(root);
-}
-
-#[test]
-fn provider_remove_stdio_denial_leaves_prompts_working_end_to_end() {
-    for (label, answer) in
-        [("remove-stdio-usable-no", "n"), ("remove-stdio-usable-empty", "")]
-    {
-        let root = temporary_directory(label);
-        route_config(
-            &root,
-            "\"provider\":\"deterministic-fake\",\"model\":\"echo\"",
-        );
-        let output = run(
-            &format!("/provider remove\n{answer}\nhello\n/exit\n"),
-            &root,
-            None,
-        );
-        assert!(output.contains("cancelled"), "{output:?}");
-        assert!(
-            output.contains("Siralos received: hello"),
-            "denial must leave the session usable, got: {output:?}"
-        );
-        assert!(
-            !output.contains("authority was revoked"),
-            "a denial must not revoke authority, got: {output:?}"
-        );
-        let _ = remove_dir_all(root);
-    }
 }
 
 /// Build a live [`SessionProvider`] over the generic path for switch

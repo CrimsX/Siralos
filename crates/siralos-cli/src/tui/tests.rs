@@ -1056,7 +1056,6 @@ mod context_pane_tests {
         let names: Vec<&str> =
             catalog.iter().map(|(name, _)| name.as_str()).collect();
         assert!(names.contains(&"/provider"));
-        assert!(names.contains(&"/provider remove"));
         assert!(names.contains(&"/model"));
         assert!(names.contains(&"/model <id>"));
         assert!(names.contains(&"/models"));
@@ -1069,7 +1068,7 @@ mod context_pane_tests {
         assert!(names.contains(&"/skill <name> <task>"));
         assert!(names.contains(&"/exit"));
         assert!(names.contains(&"/cost"));
-        assert_eq!(names.len(), 17);
+        assert_eq!(names.len(), 16);
     }
 
     #[test]
@@ -1078,7 +1077,7 @@ mod context_pane_tests {
         state.input = "/".to_owned();
         state.update_palette();
         let palette_len = state.palette.as_ref().expect("palette for /").len();
-        assert_eq!(palette_len, 17);
+        assert_eq!(palette_len, 16);
         // I3: palette shows ALL filtered entries, bounded by terminal height minus input/status rows; scroll indicator only if overflow.
         // At 80x24, available 21, 15 entries fit fully with no indicator.
         let buf = super::render(&state, 80, 24);
@@ -1896,7 +1895,7 @@ fn palette_bounded_and_prefix_highlight() {
     state.input = "/".to_owned();
     state.update_palette();
     // Full catalog 25, palette shows all filtered entries
-    assert_eq!(state.palette.as_ref().unwrap().len(), 17);
+    assert_eq!(state.palette.as_ref().unwrap().len(), 16);
     let buf = render(&state, 80, 24);
     let content: String = buf.content().iter().map(|c| c.symbol()).collect();
     assert!(content.contains("/context"));

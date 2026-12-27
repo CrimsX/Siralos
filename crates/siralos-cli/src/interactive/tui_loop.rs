@@ -449,11 +449,6 @@ pub(super) fn dispatch_tui_command(
                 ));
             let _ = sink.write_all(rendered.as_bytes());
         }
-        SlashCommand::ProviderRemove => {
-            // Intercepted in-loop (opening the confirmation needs the
-            // `TuiState`, which this writer does not hold), so this arm is
-            // unreachable — kept only for exhaustiveness.
-        }
         SlashCommand::Model(argument) => {
             // Bare `/model` is intercepted in-loop (it opens the switch
             // picker), so the display fallback here is for direct callers.
@@ -1662,47 +1657,6 @@ fn run_interactive_tui_inner(
                         crate::tui::open_provider_add_form(&mut state);
                     } else {
                         crate::tui::open_provider_picker(&mut state, entries);
-                    }
-                } else if let SlashCommand::ProviderRemove = command {
-                    // Removal entry point (TUI): absent profile is the truthful
-                    // no-op; otherwise arm the y/N confirmation modal (the
-                    // decision resolves through the single outcome in the
-                    // modal branch below).
-                    let (provider, model, endpoint) = {
-                        let state = tui_state.borrow();
-                        (
-                            state.provider.clone(),
-                            state.model.clone(),
-                            state.endpoint.clone(),
-                        )
-                    };
-                    let entries = crate::tui::provider_entries_from_session(
-                        provider.as_deref(),
-                        model.as_deref(),
-                        endpoint.as_deref(),
-                    );
-                    if entries.is_empty() {
-                        let msg = sanitize_for_display(
-                            "no provider configured - nothing to remove\n",
-                        );
-                        let _ = sink.write_all(msg.as_bytes());
-                    } else if let Some(observed) =
-                        observe_config_for_write(&config_path)
-                    {
-                        let mut state = tui_state.borrow_mut();
-                        state.pending_approval = Some(
-                            crate::tui::PendingApproval::ProviderRemovalArmed {
-                                token: Some(observed),
-                            },
-                        );
-                        crate::tui::open_provider_remove_confirm(&mut state);
-                    } else {
-                        let _ = sink.write_all(
-                            sanitize_for_display(
-                                "provider removal failed (details hidden)\n",
-                            )
-                            .as_bytes(),
-                        );
                     }
                 } else if let SlashCommand::Model(None) = command {
                     open_model_picker_via_worker(

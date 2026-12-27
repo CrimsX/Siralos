@@ -312,17 +312,6 @@ where
                         }
                         continue;
                     }
-                    if matches!(command, SlashCommand::ProviderRemove) {
-                        // The removal is session-owned: the loop holds the
-                        // session whose live authority a committed removal
-                        // revokes (one shared clearing definition).
-                        run_stdio_provider_remove(
-                            &mut session,
-                            &writer,
-                            &reader,
-                        )?;
-                        continue;
-                    }
                     if matches!(command, SlashCommand::Cost) {
                         // The accumulated accounting lives on the session — the
                         // same `SessionMetrics` the TUI footer renders — so this
@@ -676,15 +665,6 @@ where
             writer
                 .borrow_mut()
                 .write_all(rendered.as_bytes())
-                .map_err(InteractiveError::Io)?;
-        }
-        SlashCommand::ProviderRemove => {
-            // Intercepted by the stdio loop, which owns the session and calls
-            // the shared session clearing method after a committed removal.
-            // This arm only keeps a raw dispatcher caller truthful.
-            writer
-                .borrow_mut()
-                .write_all(b"provider removal requires the session loop\n")
                 .map_err(InteractiveError::Io)?;
         }
         SlashCommand::Model(argument) => {
