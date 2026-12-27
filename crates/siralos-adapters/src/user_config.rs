@@ -605,7 +605,7 @@ mod tests {
     fn writer_refuses_aba_and_one_shot_replay() {
         let root = scratch("aba");
         let path = root.join("config.json");
-        std::fs::write(&path, br#"{"references":{}}"#).expect("seed");
+        std::fs::write(&path, br#"{}"#).expect("seed");
         let observed = observe_user_config(&path).expect("observation");
         std::fs::write(
             &path,
@@ -613,13 +613,13 @@ mod tests {
         )
         .expect("intervening");
         std::fs::remove_file(&path).expect("remove");
-        std::fs::write(&path, br#"{"references":{}}"#).expect("restore");
+        std::fs::write(&path, br#"{}"#).expect("restore");
         let error = write_provider_route_at(&path, &observed, &route())
             .expect_err("ABA must be refused");
         assert_eq!(error.kind, UserConfigWriteErrorKind::StaleConcurrent);
         assert_eq!(
             std::fs::read(&path).expect("bytes"),
-            br#"{"references":{}}"#.to_vec(),
+            b"{}".to_vec(),
             "a refused write leaves the target untouched"
         );
         // A one-shot authority cannot be replayed even on an unchanged file.
@@ -637,7 +637,11 @@ mod tests {
     fn writer_switches_the_model_and_removes_the_route() {
         let root = scratch("switch");
         let path = root.join("config.json");
-        std::fs::write(&path, br#"{"references":{}}"#).expect("seed");
+        std::fs::write(
+            &path,
+            br#"{"moduleApproval":{"id":"a","abi":"b","digest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}"#,
+        )
+        .expect("seed");
         let observed = observe_user_config(&path).expect("observation");
         write_provider_route_at(&path, &observed, &route()).expect("write");
         let observed = observe_user_config(&path).expect("observation");
@@ -651,6 +655,7 @@ mod tests {
         remove_provider_route_at(&path, &observed).expect("remove");
         let config = parsed(&path);
         assert!(config.provider.is_absent());
+        assert!(config.module_approval.is_some());
         // Removing again is a truthful no-op only under a fresh observation.
         let observed = observe_user_config(&path).expect("observation");
         remove_provider_route_at(&path, &observed).expect("no-op");

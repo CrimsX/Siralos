@@ -1,8 +1,7 @@
 //! CLI-owned composition of the R7.4 user configuration.
 //!
 //! The adapter parses the external file format. This module chooses the
-//! explicit path override or the canonical user path and preserves reference
-//! semantic failures as nonfatal startup diagnostics.
+//! explicit path override or the canonical user path.
 
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -10,7 +9,7 @@ use std::path::{Path, PathBuf};
 use siralos_adapters::config::{
     ConfigError, ConfigurationDiagnostics, UserConfig,
     default_user_config_path, load_user_config,
-    read_configuration_diagnostics, reference_configuration_error,
+    read_configuration_diagnostics,
 };
 use siralos_adapters::workspace::fs::{
     BoundedFileRead, read_complete_file_bounded,
@@ -98,8 +97,6 @@ pub struct ComposedUserConfig {
     pub path: PathBuf,
     /// The structurally validated user configuration.
     pub config: UserConfig,
-    /// A semantic reference failure that is intentionally nonfatal at startup.
-    pub reference_config_error: Option<String>,
 }
 
 /// A failure at the adapter or CLI composition boundary.
@@ -161,8 +158,6 @@ pub fn user_config_path(
 ///
 /// The default path is resolved read-only. An explicit override is used
 /// verbatim. A missing file returns defaults and does not create its parent.
-/// Reference semantic errors are retained in the result rather than turning
-/// startup into a partial application or a process failure.
 pub fn load_user_configuration(
     path_override: Option<&Path>,
 ) -> Result<ComposedUserConfig, ConfigurationError> {
@@ -171,8 +166,7 @@ pub fn load_user_configuration(
         None => default_user_config_path()?,
     };
     let config = load_user_config(&path)?;
-    let reference_config_error = reference_configuration_error(&config);
-    Ok(ComposedUserConfig { path, config, reference_config_error })
+    Ok(ComposedUserConfig { path, config })
 }
 
 /// Collect fixed-order diagnostics for the selected configuration path.
@@ -212,22 +206,6 @@ mod tests {
         let composed = load_user_configuration(Some(&path)).expect("defaults");
         assert_eq!(composed.path, path);
         assert!(!path.exists());
-        let _ = std::fs::remove_dir_all(directory);
-    }
-
-    #[test]
-    fn registered_provider_is_accepted_and_reference_failure_is_nonfatal() {
-        let directory = temp_path("valid");
-        create_dir(&directory).expect("directory");
-        let path = directory.join("config.json");
-        write(
-            &path,
-            br#"{"references":{"aa":{"kind":"local-directory","path":"relative"}}}"#,
-        )
-        .expect("config");
-        let composed = load_user_configuration(Some(&path)).expect("compose");
-        assert!(composed.reference_config_error.is_some());
-        let _ = std::fs::remove_file(path);
         let _ = std::fs::remove_dir_all(directory);
     }
 

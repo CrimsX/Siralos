@@ -3,11 +3,10 @@
 //! This module owns the external `~/.siralos/config.json` format: path
 //! discovery is read-only, files are lstat-checked and bounded, JSON is
 //! decoded strictly, and every accepted field is validated at its boundary.
-//! The CLI composition root owns overrides and the provider/reference policy
-//! decisions that consume this value. No configuration authority is added to
+//! The CLI composition root owns overrides and the provider policy decisions
+//! that consume this value. No configuration authority is added to
 //! `siralos-core`.
 
-use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
@@ -21,10 +20,6 @@ use siralos_core::composition::{Protocol, ProviderRoute};
 
 /// Maximum complete configuration-file size, including the JSON bytes.
 pub const MAX_CONFIG_FILE_BYTES: usize = 1024 * 1024;
-/// Maximum configured references.
-pub const MAX_REFERENCES: usize = 16;
-/// Maximum installation and reference identifier length.
-pub const MAX_IDENTIFIER_LENGTH: usize = 64;
 /// Module approval binds an exact 64-character SHA-256 digest.
 pub const MODULE_APPROVAL_DIGEST_LENGTH: usize = 64;
 /// Maximum module id length in one Host-owned module approval.
@@ -32,105 +27,6 @@ pub const MAX_MODULE_APPROVAL_ID_LENGTH: usize = 64;
 
 /// Maximum module ABI length in one Host-owned module approval.
 pub const MAX_MODULE_APPROVAL_ABI_LENGTH: usize = 128;
-/// Maximum reference description size in UTF-8 bytes.
-pub const MAX_REFERENCE_DESCRIPTION_BYTES: usize = 512;
-/// Maximum local-directory reference path length.
-pub const MAX_LOCAL_REFERENCE_PATH_LENGTH: usize = 4096;
-/// Maximum repository origin length.
-pub const MAX_REPOSITORY_LENGTH: usize = 2048;
-/// Maximum commit pin length.
-pub const MAX_COMMIT_LENGTH: usize = 64;
-/// Maximum tag and branch pin length.
-pub const MAX_TAG_OR_BRANCH_LENGTH: usize = 128;
-
-/// Reference declaration kind in the external flattened config format.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum UserReferenceKind {
-    /// A local directory reference.
-    LocalDirectory,
-    /// A repository reference.
-    Repository,
-}
-
-impl UserReferenceKind {
-    /// Return the external configuration spelling.
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::LocalDirectory => "local-directory",
-            Self::Repository => "repository",
-        }
-    }
-}
-
-/// Repository ref pin in the external config format.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum UserRepositoryRef {
-    /// Immutable hexadecimal commit pin.
-    Commit(String),
-    /// Tag pin.
-    Tag(String),
-    /// Branch pin, which remains mutable until a later resolver policy.
-    Branch(String),
-}
-
-impl UserRepositoryRef {
-    /// Return the ref kind spelling.
-    pub const fn kind(&self) -> &'static str {
-        match self {
-            Self::Commit(_) => "commit",
-            Self::Tag(_) => "tag",
-            Self::Branch(_) => "branch",
-        }
-    }
-
-    /// Return the pin value.
-    pub fn value(&self) -> &str {
-        match self {
-            Self::Commit(value) | Self::Tag(value) | Self::Branch(value) => {
-                value
-            }
-        }
-    }
-}
-
-/// One structurally valid external reference declaration. Semantic source
-/// validation is exposed separately because the TypeScript application keeps
-/// invalid reference declarations nonfatal at startup.
-#[derive(Clone, PartialEq, Eq)]
-pub struct UserReferenceConfig {
-    /// Reference source kind.
-    pub kind: UserReferenceKind,
-    /// Flattened local-directory path, when applicable.
-    pub path: Option<String>,
-    /// Flattened repository origin, when applicable.
-    pub repository: Option<String>,
-    /// Optional repository pin.
-    pub reference: Option<UserRepositoryRef>,
-    /// Optional bounded description.
-    pub description: Option<String>,
-}
-
-impl fmt::Debug for UserReferenceConfig {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("UserReferenceConfig")
-            .field("kind", &self.kind)
-            .field("path", &self.path.as_ref().map(|_| "[PATH HIDDEN]"))
-            .field(
-                "repository",
-                &self.repository.as_ref().map(|_| "[URI HIDDEN]"),
-            )
-            .field(
-                "reference",
-                &self.reference.as_ref().map(|_| "[PROJECTED]"),
-            )
-            .field(
-                "description",
-                &self.description.as_ref().map(|_| "[PROJECTED]"),
-            )
-            .finish()
-    }
-}
 
 /// Host-owned approval for one prebuilt module artifact.
 ///
@@ -152,8 +48,6 @@ pub struct ModuleApproval {
 /// deterministic defaults.
 #[derive(Clone, PartialEq, Eq)]
 pub struct UserConfig {
-    /// External reference declarations.
-    pub references: BTreeMap<String, UserReferenceConfig>,
     /// The trusted provider route (S3.1): provider, model, credential,
     /// endpoint, protocol, display name, and the replay flags. A workspace can
     /// no longer express any of these.
@@ -166,7 +60,6 @@ impl fmt::Debug for UserConfig {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
             .debug_struct("UserConfig")
-            .field("reference_count", &self.references.len())
             .field("provider", &self.provider)
             .field(
                 "module_approval",
@@ -178,11 +71,7 @@ impl fmt::Debug for UserConfig {
 
 impl Default for UserConfig {
     fn default() -> Self {
-        Self {
-            references: BTreeMap::new(),
-            provider: ProviderRoute::absent(),
-            module_approval: None,
-        }
+        Self { provider: ProviderRoute::absent(), module_approval: None }
     }
 }
 
@@ -443,10 +332,8 @@ pub fn read_configuration_diagnostics(
     // moves are pinned by `user-config-matrix.fixed-posture` and the v99
     // supersessions, so the list always names exactly the sections the parser
     // accepts.
-    let mut sections = [
-        ConfigurationSectionPresence { name: "references", present: false },
-        ConfigurationSectionPresence { name: "provider", present: false },
-    ];
+    let mut sections =
+        [ConfigurationSectionPresence { name: "provider", present: false }];
     if let BoundedFileRead::Complete(bytes) =
         read_complete_file_bounded(path, MAX_CONFIG_FILE_BYTES)
     {
@@ -477,19 +364,13 @@ pub fn read_configuration_diagnostics(
 /// Parse the JSON representation without accessing the filesystem.
 pub fn parse_user_config(value: &Value) -> Result<UserConfig, ConfigError> {
     let root = object(value, "Siralos configuration")?;
-    if first_unknown(root, &["references", "provider", "moduleApproval"])
-        .is_some()
-    {
+    if first_unknown(root, &["provider", "moduleApproval"]).is_some() {
         return Err(ConfigError::new(
             ConfigErrorCategory::InvalidValue,
             "Unknown Siralos configuration section.".to_owned(),
         ));
     }
     Ok(UserConfig {
-        references: match root.get("references") {
-            Some(value) => parse_references(value)?,
-            None => BTreeMap::new(),
-        },
         provider: match root.get("provider") {
             Some(value) => parse_provider(value)?,
             None => ProviderRoute::absent(),
@@ -680,378 +561,11 @@ fn module_approval_field<'a>(
     })
 }
 
-fn parse_references(
-    value: &Value,
-) -> Result<BTreeMap<String, UserReferenceConfig>, ConfigError> {
-    let entries =
-        object(value, "Siralos configuration section \"references\"")?;
-    if entries.len() > MAX_REFERENCES {
-        return Err(ConfigError::new(
-            ConfigErrorCategory::InvalidValue,
-            format!(
-                "The \"references\" section declares {} references; the limit is {MAX_REFERENCES}.",
-                entries.len()
-            ),
-        ));
-    }
-    let mut references = BTreeMap::new();
-    for (alias, value) in entries {
-        if !valid_reference_alias(alias) {
-            return Err(ConfigError::new(
-                ConfigErrorCategory::InvalidValue,
-                format!(
-                    "Reference alias \"{alias}\" is malformed; aliases match ^[a-z][a-z0-9._-]{{1,63}}$."
-                ),
-            ));
-        }
-        let declaration = object(value, "Reference declaration")?;
-        if first_unknown(
-            declaration,
-            &["kind", "path", "repository", "ref", "description"],
-        )
-        .is_some()
-        {
-            return Err(ConfigError::new(
-                ConfigErrorCategory::InvalidValue,
-                "Unknown Siralos reference key.".to_owned(),
-            ));
-        }
-        let kind = match declaration.get("kind").and_then(Value::as_str) {
-            Some("local-directory") => UserReferenceKind::LocalDirectory,
-            Some("repository") => UserReferenceKind::Repository,
-            _ => {
-                return Err(ConfigError::new(
-                    ConfigErrorCategory::InvalidValue,
-                    "Reference declaration requires a valid kind.".to_owned(),
-                ));
-            }
-        };
-        let description = match declaration.get("description") {
-            None => None,
-            Some(value) => {
-                Some(string_value(value, "Reference description")?.to_owned())
-            }
-        };
-        let parsed = match kind {
-            UserReferenceKind::LocalDirectory => {
-                if declaration.contains_key("repository")
-                    || declaration.contains_key("ref")
-                {
-                    return Err(ConfigError::new(
-                        ConfigErrorCategory::InvalidValue,
-                        "Local-directory reference must not declare repository or ref."
-                            .to_owned(),
-                    ));
-                }
-                let path = declaration
-                    .get("path")
-                    .and_then(Value::as_str)
-                    .filter(|path| !path.is_empty())
-                    .ok_or_else(|| {
-                        ConfigError::new(
-                            ConfigErrorCategory::InvalidValue,
-                            "Local-directory reference requires a non-empty path."
-                                .to_owned(),
-                        )
-                    })?;
-                UserReferenceConfig {
-                    kind,
-                    path: Some(path.to_owned()),
-                    repository: None,
-                    reference: None,
-                    description,
-                }
-            }
-            UserReferenceKind::Repository => {
-                if declaration.contains_key("path") {
-                    return Err(ConfigError::new(
-                        ConfigErrorCategory::InvalidValue,
-                        "Repository reference must not declare a path."
-                            .to_owned(),
-                    ));
-                }
-                let repository = declaration
-                    .get("repository")
-                    .and_then(Value::as_str)
-                    .filter(|repository| !repository.is_empty())
-                    .ok_or_else(|| {
-                        ConfigError::new(
-                            ConfigErrorCategory::InvalidValue,
-                            "Repository reference requires a non-empty repository."
-                                .to_owned(),
-                        )
-                    })?;
-                let reference = declaration
-                    .get("ref")
-                    .map(|value| parse_reference_pin(value, alias))
-                    .transpose()?;
-                UserReferenceConfig {
-                    kind,
-                    path: None,
-                    repository: Some(repository.to_owned()),
-                    reference,
-                    description,
-                }
-            }
-        };
-        references.insert(alias.clone(), parsed);
-    }
-    Ok(references)
-}
-
-fn parse_reference_pin(
-    value: &Value,
-    _alias: &str,
-) -> Result<UserRepositoryRef, ConfigError> {
-    let object = object(value, "Reference ref")?;
-    if first_unknown(object, &["kind", "commit", "tag", "branch"]).is_some() {
-        return Err(ConfigError::new(
-            ConfigErrorCategory::InvalidValue,
-            "Unknown Siralos reference ref key.".to_owned(),
-        ));
-    }
-    let kind =
-        object.get("kind").and_then(Value::as_str).ok_or_else(|| {
-            ConfigError::new(
-                ConfigErrorCategory::InvalidValue,
-                "Reference ref requires kind commit, tag, or branch."
-                    .to_owned(),
-            )
-        })?;
-    let value_for_kind = |key: &str| {
-        object
-            .get(key)
-            .and_then(Value::as_str)
-            .filter(|value| !value.is_empty())
-            .ok_or_else(|| {
-                ConfigError::new(
-                    ConfigErrorCategory::InvalidValue,
-                    "Reference ref requires one non-empty pin value."
-                        .to_owned(),
-                )
-            })
-    };
-    let parsed = match kind {
-        "commit" => {
-            UserRepositoryRef::Commit(value_for_kind("commit")?.to_owned())
-        }
-        "tag" => UserRepositoryRef::Tag(value_for_kind("tag")?.to_owned()),
-        "branch" => {
-            UserRepositoryRef::Branch(value_for_kind("branch")?.to_owned())
-        }
-        _ => {
-            return Err(ConfigError::new(
-                ConfigErrorCategory::InvalidValue,
-                "Reference ref requires kind commit, tag, or branch."
-                    .to_owned(),
-            ));
-        }
-    };
-    for key in ["commit", "tag", "branch"] {
-        if key != kind && object.contains_key(key) {
-            return Err(ConfigError::new(
-                ConfigErrorCategory::InvalidValue,
-                "Reference ref must declare exactly one pin value.".to_owned(),
-            ));
-        }
-    }
-    Ok(parsed)
-}
-
-/// Validate semantic reference constraints while keeping the failure
-/// nonfatal, matching the CLI's startup behavior. `None` means the config is
-/// semantically usable; `Some` is surfaced by `/references` while the
-/// application keeps an empty registry.
-pub fn reference_configuration_error(config: &UserConfig) -> Option<String> {
-    for (alias, reference) in &config.references {
-        if let Some(description) = &reference.description {
-            if description.len() > MAX_REFERENCE_DESCRIPTION_BYTES {
-                return Some(format!(
-                    "Reference \"{alias}\": The reference description exceeds the limit of {MAX_REFERENCE_DESCRIPTION_BYTES} bytes."
-                ));
-            }
-        }
-        match reference.kind {
-            UserReferenceKind::LocalDirectory => {
-                let path = reference.path.as_deref().unwrap_or_default();
-                if path.len() > MAX_LOCAL_REFERENCE_PATH_LENGTH {
-                    return Some(format!(
-                        "Reference \"{alias}\": The local-directory path exceeds the limit of {MAX_LOCAL_REFERENCE_PATH_LENGTH} characters."
-                    ));
-                }
-                if path.as_bytes().contains(&0) {
-                    return Some(format!(
-                        "Reference \"{alias}\": The local-directory path must not contain null bytes."
-                    ));
-                }
-                if !is_absolute_path(path) {
-                    return Some(format!(
-                        "Reference \"{alias}\": The local-directory path must be absolute; relative paths are not resolved."
-                    ));
-                }
-            }
-            UserReferenceKind::Repository => {
-                let repository =
-                    reference.repository.as_deref().unwrap_or_default();
-                if let Err(reason) = normalize_repository_origin(repository) {
-                    return Some(format!("Reference \"{alias}\": {reason}"));
-                }
-                if let Some(pin) = &reference.reference {
-                    let valid = match pin {
-                        UserRepositoryRef::Commit(value) => {
-                            value.len() <= MAX_COMMIT_LENGTH
-                                && (7..=64).contains(&value.len())
-                                && value
-                                    .bytes()
-                                    .all(|byte| byte.is_ascii_hexdigit())
-                        }
-                        UserRepositoryRef::Tag(value) => {
-                            value.len() <= MAX_TAG_OR_BRANCH_LENGTH
-                                && valid_branch_or_tag(value)
-                        }
-                        UserRepositoryRef::Branch(value) => {
-                            value.len() <= MAX_TAG_OR_BRANCH_LENGTH
-                                && valid_branch_or_tag(value)
-                        }
-                    };
-                    if !valid {
-                        let label = match pin {
-                            UserRepositoryRef::Commit(_) => "commit",
-                            UserRepositoryRef::Tag(_) => "tag",
-                            UserRepositoryRef::Branch(_) => "branch",
-                        };
-                        return Some(format!(
-                            "Reference \"{alias}\": The {label} is malformed; {label}s use letters, digits, \".\", \"_\", \"-\", \"/\" and are at most {} characters.",
-                            if label == "commit" {
-                                MAX_COMMIT_LENGTH
-                            } else {
-                                MAX_TAG_OR_BRANCH_LENGTH
-                            }
-                        ));
-                    }
-                }
-            }
-        }
-    }
-    None
-}
-
-/// POSIX absolute path, Windows drive path, or Windows UNC path. This is
-/// intentionally lexical: the config contract validates shape only and does
-/// not probe or canonicalize a Godot or reference path.
-pub fn is_absolute_path(path: &str) -> bool {
-    path.starts_with('/')
-        || path.as_bytes().get(0..3).is_some_and(|prefix| {
-            prefix[0].is_ascii_alphabetic()
-                && prefix[1] == b':'
-                && matches!(prefix[2], b'/' | b'\\')
-        })
-        || path.starts_with("\\\\")
-            && path
-                .split(['\\', '/'])
-                .filter(|part| !part.is_empty())
-                .take(2)
-                .count()
-                == 2
-}
-
-fn valid_reference_alias(alias: &str) -> bool {
-    let length = alias.chars().count();
-    (2..=MAX_IDENTIFIER_LENGTH).contains(&length)
-        && alias.bytes().enumerate().all(|(index, byte)| {
-            if index == 0 {
-                byte.is_ascii_lowercase()
-            } else {
-                byte.is_ascii_lowercase()
-                    || byte.is_ascii_digit()
-                    || matches!(byte, b'.' | b'_' | b'-')
-            }
-        })
-}
-
-fn valid_branch_or_tag(value: &str) -> bool {
-    !value.is_empty()
-        && value.bytes().all(|byte| {
-            byte.is_ascii_alphanumeric()
-                || matches!(byte, b'.' | b'_' | b'-' | b'/')
-        })
-}
-
-fn normalize_repository_origin(input: &str) -> Result<String, String> {
-    if input.trim().is_empty() {
-        return Err("A repository origin is required.".to_owned());
-    }
-    let trimmed = input.trim();
-    if trimmed.len() > MAX_REPOSITORY_LENGTH {
-        return Err(format!(
-            "Repository origin exceeds the limit of {MAX_REPOSITORY_LENGTH} characters."
-        ));
-    }
-    if trimmed.contains('\0') {
-        return Err(
-            "Repository origins must not contain null bytes.".to_owned()
-        );
-    }
-    if trimmed.contains('#') {
-        return Err(
-            "Repository origins must not contain a fragment.".to_owned()
-        );
-    }
-    if trimmed.contains('?') {
-        return Err(
-            "Repository origins must not contain a query string.".to_owned()
-        );
-    }
-    if trimmed.contains('@') {
-        return Err("Repository origins must not contain credentials (userinfo is rejected).".to_owned());
-    }
-    if trimmed.starts_with("http://") {
-        return Err("Repository origins must use https, not http.".to_owned());
-    }
-    let mut rest = trimmed;
-    if let Some(stripped) = rest.strip_prefix("https://") {
-        rest = stripped;
-        if !rest.starts_with("github.com/") {
-            let host = rest.split('/').next().unwrap_or_default();
-            return Err(format!(
-                "Unsupported repository host \"{host}\"; only github.com is supported."
-            ));
-        }
-        rest = &rest["github.com/".len()..];
-    }
-    rest = rest.trim_end_matches('/');
-    if let Some(stripped) = rest.strip_suffix(".git") {
-        rest = stripped;
-    }
-    let segments: Vec<&str> = rest.split('/').collect();
-    if segments.len() != 2 {
-        return Err("A repository origin must be exactly owner/repo with no additional path segments.".to_owned());
-    }
-    let owner = segments[0];
-    let repo = segments[1];
-    if owner.is_empty()
-        || !owner
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
-    {
-        return Err(format!("Invalid repository owner \"{owner}\"."));
-    }
-    if repo.is_empty()
-        || !repo.bytes().all(|byte| {
-            byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-')
-        })
-    {
-        return Err(format!("Invalid repository name \"{repo}\"."));
-    }
-    Ok(format!("https://github.com/{owner}/{repo}"))
-}
-
 #[cfg(test)]
 mod tests {
     use super::{
-        MAX_CONFIG_FILE_BYTES, UserRepositoryRef, default_user_config_path,
-        is_absolute_path, load_user_config, parse_user_config,
-        reference_configuration_error,
+        MAX_CONFIG_FILE_BYTES, default_user_config_path, load_user_config,
+        parse_user_config,
     };
     use serde_json::json;
     use std::fs::{create_dir, remove_dir_all, remove_file, write};
@@ -1119,8 +633,7 @@ mod tests {
     #[test]
     fn absent_configuration_is_default_and_does_not_create_a_file() {
         let path = temp_path("missing").join("config.json");
-        let config = load_user_config(&path).expect("missing config defaults");
-        assert!(config.references.is_empty());
+        load_user_config(&path).expect("missing config defaults");
         assert!(!path.exists());
         let _ = remove_dir_all(path.parent().expect("parent"));
     }
@@ -1129,26 +642,6 @@ mod tests {
     fn default_path_is_user_state_config_without_creation() {
         let path = default_user_config_path().expect("home path");
         assert!(path.ends_with(PathBuf::from(".siralos").join("config.json")));
-    }
-
-    #[test]
-    fn parses_full_config_and_keeps_deterministic_maps() {
-        let config = parse_user_config(&json!({
-            "references": {
-                "engine-src": {
-                    "kind": "repository",
-                    "repository": "godotengine/godot",
-                    "ref": { "kind": "commit", "commit": "0123456" },
-                    "description": "Engine"
-                }
-            }
-        }))
-        .expect("valid config");
-        assert_eq!(
-            config.references["engine-src"].reference,
-            Some(UserRepositoryRef::Commit("0123456".to_owned()))
-        );
-        assert!(reference_configuration_error(&config).is_none());
     }
 
     #[test]
@@ -1203,29 +696,18 @@ mod tests {
     #[test]
     fn rejects_unknown_keys_at_each_structural_level() {
         assert!(parse_user_config(&json!({ "unknown": true })).is_err());
-        // ADR 0045 deleted the sandbox selection: the whole section is now an
-        // unknown section, whether it names a profile, a backend, or a secret.
+        // Retired sandbox, Godot, quality, and reference sections are unknown
+        // top-level sections, never parsed.
         for retired in [
             json!({ "sandbox": { "profile": "inspect" } }),
             json!({ "sandbox": { "backend": "auto" } }),
             json!({ "sandbox": { "secret": "x" } }),
+            json!({ "godot": { "secret": true } }),
+            json!({ "quality": { "secret": true } }),
+            json!({ "references": { "aa": { "kind": "local-directory", "path": "C:\\\\x" } } }),
         ] {
             assert!(parse_user_config(&retired).is_err());
         }
-        assert!(
-            parse_user_config(&json!({ "godot": { "secret": true } }))
-                .is_err()
-        );
-        assert!(
-            parse_user_config(&json!({ "quality": { "secret": true } }))
-                .is_err()
-        );
-        assert!(parse_user_config(&json!({
-            "references": { "aa": { "kind": "local-directory", "path": "C:\\\\x", "secret": true } }
-        })).is_err());
-        assert!(parse_user_config(&json!({
-            "references": { "aa": { "kind": "repository", "repository": "a/b", "ref": { "kind": "tag", "tag": "x", "secret": true } } }
-        })).is_err());
     }
 
     #[test]
@@ -1273,31 +755,5 @@ mod tests {
         let _ = remove_file(path);
         let _ = remove_file(target);
         let _ = remove_dir_all(directory);
-    }
-
-    #[test]
-    fn invalid_reference_paths_are_nonfatal_but_reported() {
-        let config = parse_user_config(&json!({
-            "references": { "aa": { "kind": "local-directory", "path": "relative" } }
-        })).expect("structural config");
-        assert_eq!(
-            reference_configuration_error(&config).as_deref(),
-            // The alias is a user-chosen key, not a filesystem path, so it may
-            // be echoed; the offending path value may not.
-            Some(
-                "Reference \"aa\": The local-directory path must be absolute; relative paths are not resolved."
-            )
-        );
-        let reported =
-            reference_configuration_error(&config).unwrap_or_default();
-        assert!(!reported.contains("\"relative\""), "{reported}");
-    }
-
-    #[test]
-    fn absolute_path_shapes_match_the_external_contract() {
-        assert!(is_absolute_path("/srv/godot"));
-        assert!(is_absolute_path("C:\\\\Godot.exe"));
-        assert!(is_absolute_path("\\\\server\\share\\Godot.exe"));
-        assert!(!is_absolute_path("relative/godot"));
     }
 }

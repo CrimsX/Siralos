@@ -5590,7 +5590,7 @@ fn remove_provider_route_strips_section_preserving_rest() {
     // validator startup uses, and no temporary file remains.
     let root = temporary_directory("remove-strips");
     let config = test_config(&root);
-    let original = "{\"provider\":{\"provider\":\"openai\",\"model\":\"gpt-4o\",\"credential\":\"env:OPENAI_API_KEY\",\"endpoint\":\"https://api.example.com/v1\"},\"references\":{}}";
+    let original = "{\"provider\":{\"provider\":\"openai\",\"model\":\"gpt-4o\",\"credential\":\"env:OPENAI_API_KEY\",\"endpoint\":\"https://api.example.com/v1\"},\"moduleApproval\":{\"id\":\"a\",\"abi\":\"b\",\"digest\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}}";
     write(&config, original).expect("fixture");
     remove_provider_config(&config).expect("remove");
     let after = std::fs::read_to_string(&config).expect("read back");
@@ -5603,13 +5603,13 @@ fn remove_provider_route_strips_section_preserving_rest() {
         "no route value may survive, got: {after:?}"
     );
     assert!(
-        after.contains("\"references\""),
-        "the references section must survive, got: {after:?}"
+        after.contains("\"moduleApproval\""),
+        "the moduleApproval section must survive, got: {after:?}"
     );
     let config_value = siralos_adapters::config::load_user_config(&config)
         .expect("the remaining configuration parses");
     assert!(config_value.provider.is_absent());
-    assert!(config_value.references.is_empty());
+    assert!(config_value.module_approval.is_some());
     assert!(mutation_temps(&root).is_empty(), "no temp files may remain");
     let _ = remove_dir_all(root);
 }
@@ -6992,7 +6992,8 @@ fn observation_bound_removal_refuses_caller_drift() {
     let root = temporary_directory("profile-remove-drift");
     let original =
         "{\"provider\":{\"provider\":\"openai\",\"model\":\"old-model\"}}";
-    let drifted = "{\"provider\":{\"provider\":\"openai\",\"model\":\"new-model\"},\"references\":{}}";
+    let drifted =
+        "{\"provider\":{\"provider\":\"openai\",\"model\":\"new-model\"}}";
     let config = test_config(&root);
     write(&config, original).expect("config");
     let observed =
