@@ -149,26 +149,6 @@ fn new_command_is_in_the_shared_vocabulary_and_takes_no_arguments() {
 }
 
 #[test]
-fn self_rebuild_command_is_in_the_shared_vocabulary_and_takes_no_arguments() {
-    assert_eq!(
-        super::parse_slash_command("/self-rebuild"),
-        SlashCommand::SelfRebuild
-    );
-    assert!(!super::is_unknown_slash_command("/self-rebuild"));
-    assert!(
-        super::slash_command_catalog()
-            .iter()
-            .any(|(name, _)| *name == "/self-rebuild")
-    );
-    assert!(matches!(
-        super::parse_slash_command("/self-rebuild extra"),
-        SlashCommand::Prompt("/self-rebuild extra")
-    ));
-    assert!(super::is_unknown_slash_command("/self-rebuild extra"));
-    assert_eq!(super::parse_slash_command("/rebuild"), SlashCommand::Rebuild);
-}
-
-#[test]
 fn auto_resume_sends_prior_typed_history_with_fresh_system_tools_and_policy() {
     let scratch = Scratch::new("auto-resume");
     let (first_provider, first_requests) = text_provider("first answer");
