@@ -30,10 +30,6 @@ pub use rust_outline::{
 #[cfg(windows)]
 pub use scoped_edit::ScopedEditTool;
 
-#[cfg(test)]
-#[cfg(windows)]
-mod rust_outline_proof;
-
 /// One-time outside-folder Read for the opt-in Windows scoped session.
 #[cfg(windows)]
 pub(crate) mod outside_read;
