@@ -1074,7 +1074,6 @@ mod tests {
             id: "demo".to_owned(),
             path: "modules/demo".to_owned(),
             digest: Some(format!("sha256:{}", "a".repeat(64))),
-            build: None,
         }];
         let fixture = Fixture::new("modules");
         let context = FeedContext { modules: &modules, ..fixture.context() };
