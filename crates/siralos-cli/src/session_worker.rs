@@ -1121,14 +1121,8 @@ pub enum WorkerWait {
     Gone,
 }
 
-/// The dispatch outcome for one prompt.
-///
-/// A prompt can be refused before it reaches the worker's command channel:
-/// the shared command string bound rejects oversized text, and a command
-/// channel that is closed or momentarily full cannot take it. Frontends must
-/// report those reasons separately instead of collapsing them into one worker
-/// failure.
-#[cfg(any(windows, test))]
+/// The dispatch outcome for one prompt (test-only after desktop removal).
+#[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PromptDelivery {
     /// The prompt entered the worker command queue.
@@ -1184,9 +1178,8 @@ impl WorkerHandle {
         self.commands.try_send(command).is_ok()
     }
 
-    /// Queue one prompt, keeping the shared size refusal distinct from a
-    /// command the worker channel did not accept.
-    #[cfg(any(windows, test))]
+    /// Queue one prompt for tests, keeping size refusal distinct.
+    #[cfg(test)]
     pub(crate) fn send_prompt(&self, prompt: String) -> PromptDelivery {
         if prompt.len() > MAX_COMMAND_STRING_BYTES {
             return PromptDelivery::TooLong;
@@ -1238,15 +1231,6 @@ impl WorkerHandle {
     #[must_use]
     pub fn cancel_flag(&self) -> &CancelFlag {
         &self.cancel
-    }
-
-    /// Deliver approvals while the worker is blocked in the approval hook.
-    #[cfg(windows)]
-    #[must_use]
-    pub(crate) fn approval_exchange(
-        &self,
-    ) -> &crate::interactive::ApprovalExchange {
-        &self.approval_exchange
     }
 
     /// Compatibility wrapper for call sites that historically returned `()`.

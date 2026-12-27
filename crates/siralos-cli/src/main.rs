@@ -6,8 +6,6 @@
 use std::env;
 use std::process::ExitCode;
 
-#[cfg(windows)]
-use siralos_cli::desktop;
 use siralos_cli::{Command, parse_args};
 
 fn main() -> ExitCode {
@@ -68,28 +66,6 @@ fn main() -> ExitCode {
                             "siralos: {}",
                             siralos_cli::sanitize::sanitize_for_display(
                                 &error.to_string()
-                            )
-                        );
-                        ExitCode::from(1)
-                    }
-                }
-            }
-        }
-        Ok(Command::Desktop) => {
-            #[cfg(not(windows))]
-            {
-                eprintln!("siralos: --desktop requires Windows");
-                ExitCode::from(1)
-            }
-            #[cfg(windows)]
-            {
-                match desktop::run(approval_audit_root) {
-                    Ok(()) => ExitCode::SUCCESS,
-                    Err(error) => {
-                        eprintln!(
-                            "siralos: {}",
-                            siralos_cli::sanitize::sanitize_for_display(
-                                &error
                             )
                         );
                         ExitCode::from(1)
@@ -675,7 +651,6 @@ fn print_usage() -> ExitCode {
          USAGE:\n\
          \x20   siralos [--help | --version | --stdio]\n\
          \x20   siralos --permissions\n\
-         \x20   siralos --desktop\n\
          \x20   siralos --print <prompt> [--json] [--cwd <dir>]\n\
          \x20   siralos lock\n\
          \x20   siralos recovery report --stage <dir> [--write | --json]\n\
@@ -698,8 +673,6 @@ fn print_usage() -> ExitCode {
          \x20       --stdio     Force the stdio frontend even when stdout is a TTY (default is TUI on TTY, stdio silently otherwise; blocking provider rounds freeze the redraw — documented T1 limitation)\n\
          \x20       --permissions\n\
          \x20                   On Windows, open the Workspace Read permissions picker and start a scoped one-run session (also /permissions in the TUI)\n\
-         \x20       --desktop\n\
-         \x20                   On Windows, choose Read permissions and open the desktop window\n\
          \x20   -p, --print <prompt>\n\
          \x20                   Send one prompt, print the answer, and exit without an interactive frontend\n\
          \x20       --json      With --print, emit one structured record instead of the answer text\n\
@@ -737,7 +710,7 @@ fn print_usage() -> ExitCode {
          Interactive command: /skill <name> <task> loads one selected skill for the next turn (also accepted by --stdio and --print).\n\
          Interactive command: /new clears the current conversation and starts a new thread (unscoped TUI and --stdio; processed only while idle).\n\
          Interactive command: /self-rebuild (TUI only, while idle) builds Siralos with the same build as `siralos self build`, activates the new build, closes this session, and opens it in the same terminal; a failed build or refused activation reopens the last generation (the Siralos that was running) with the conversation carried over.\n\
-         Ordinary unscoped TUI/--stdio sessions resume their active conversation thread at startup; scoped, --permissions, --desktop, --print, headless, evaluation, harness, and health-probe runs never read or save threads.\n\
+         Ordinary unscoped TUI/--stdio sessions resume their active conversation thread at startup; scoped, --permissions, --print, headless, evaluation, harness, and health-probe runs never read or save threads.\n\
          \n\
          User state directory: (hidden)"
     );

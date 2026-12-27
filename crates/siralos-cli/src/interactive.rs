@@ -139,8 +139,7 @@ use commands::parse_slash_command;
 use commands::render_evolve_lines;
 pub use commands::slash_command_catalog;
 pub(crate) use commands::{
-    SKILL_USAGE, SkillInvocation, desktop_ui_preview_argument,
-    parse_skill_invocation,
+    SKILL_USAGE, SkillInvocation, parse_skill_invocation,
 };
 #[cfg(test)]
 use config::ReloadedConfig;
@@ -182,8 +181,6 @@ pub use model::InteractiveOptions;
 use model::SCOPED_SYSTEM_INSTRUCTIONS;
 use model::SIRALOS_SYSTEM_INSTRUCTIONS;
 use model::SessionProvider;
-#[cfg(windows)]
-pub(crate) use model::declare_desktop_composition;
 pub use model::{PermissionSelection, SessionScope};
 use modules::apply_declared_modules;
 use modules::module_ui_state;

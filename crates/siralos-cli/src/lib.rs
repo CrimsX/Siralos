@@ -13,8 +13,6 @@
 //! `git clone` builds the product without a sibling checkout.
 
 pub mod configuration;
-#[cfg(windows)]
-pub mod desktop;
 pub mod evaluation;
 pub mod headless;
 pub mod interactive;
@@ -43,9 +41,6 @@ pub enum Command {
     /// Open the one-run Windows Read permission picker before starting a
     /// scoped terminal session (`--permissions`).
     Permissions,
-    /// Open the opt-in Windows desktop proof after the same one-run Read
-    /// permission startup (`--desktop`).
-    Desktop,
     /// Print the version and exit successfully.
     Version,
     /// Print usage and exit successfully.
@@ -494,7 +489,6 @@ impl HeadlessArgs {
 /// ```text
 /// siralos [--help | --version | --stdio]
 /// siralos --permissions
-/// siralos --desktop
 /// siralos --print <prompt> [--json] [--cwd <dir>]
 /// siralos lock
 /// siralos recovery report --stage <dir> [--write | --json]
@@ -617,9 +611,6 @@ where
             "--permissions" => {
                 set_inspection(&mut inspection, Command::Permissions, text)?;
             }
-            "--desktop" => {
-                set_inspection(&mut inspection, Command::Desktop, text)?;
-            }
             "-p" | "--print" => {
                 if prompt.is_some() {
                     return Err(UsageError::new(
@@ -655,7 +646,7 @@ where
         && (prompt.is_some() || json || workspace_root.is_some())
     {
         return Err(UsageError::new(
-            "`--help`, `--version`, `--stdio`, `--permissions` and `--desktop` cannot be combined with `--print`, `--json` or `--cwd`",
+            "`--help`, `--version`, `--stdio` and `--permissions` cannot be combined with `--print`, `--json` or `--cwd`",
         ));
     }
     if let Some(command) = inspection {
@@ -1339,22 +1330,6 @@ mod tests {
             vec!["--permissions", "--cwd", "workspace"],
             vec!["--permissions", "--json"],
             vec!["--permissions", "--permissions"],
-        ] {
-            assert!(parse_args(args(&input)).is_err(), "{input:?}");
-        }
-    }
-
-    #[test]
-    fn desktop_flag_selects_the_opt_in_window() {
-        assert_eq!(
-            parse_args(args(&["--desktop"])).expect("valid"),
-            Command::Desktop
-        );
-        for input in [
-            vec!["--desktop", "--stdio"],
-            vec!["--desktop", "--permissions"],
-            vec!["--desktop", "--print", "prompt"],
-            vec!["--desktop", "--json"],
         ] {
             assert!(parse_args(args(&input)).is_err(), "{input:?}");
         }

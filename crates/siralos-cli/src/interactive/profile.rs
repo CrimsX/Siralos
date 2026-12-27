@@ -221,7 +221,7 @@ struct HostDeclaration {
 /// is deliberately absent: it is machine-local user text, and a lock two
 /// machines compare must not depend on it.
 fn lock_host_declaration() -> Result<HostDeclaration, String> {
-    let layout = declared_desktop_layout()?;
+    let layout: Option<DeclaredLayout> = None;
     Ok(HostDeclaration {
         identity: LockHostIdentity {
             host_version: env!("CARGO_PKG_VERSION").to_owned(),
@@ -244,36 +244,6 @@ pub(super) fn declared_layout_digest(
     layout: Option<&DeclaredLayout>,
 ) -> Option<String> {
     layout.map(|declared| declared.digest.clone())
-}
-
-/// The host's declared desktop layout, when the desktop has saved one.
-///
-/// The declaration is keyed by the one host layout token, so there is no
-/// profile dimension and no identity to derive, and it is read as bytes: the
-/// bound digest is the SHA-256 of exactly what is on disk. An unreadable or
-/// unsupported token is an error rather than a silent absence, because the
-/// lock must not claim "no layout" while one exists. Legacy digest-named
-/// tokens from the retired per-profile keying are not read at all.
-#[cfg(windows)]
-fn declared_desktop_layout() -> Result<Option<DeclaredLayout>, String> {
-    declared_desktop_layout_in(&crate::desktop::LayoutStore::load_default())
-}
-
-/// The same read against an explicit store.
-///
-/// Splitting the store out keeps the one-token rule checkable without
-/// touching the real user state directory.
-#[cfg(windows)]
-pub(super) fn declared_desktop_layout_in(
-    store: &crate::desktop::LayoutStore,
-) -> Result<Option<DeclaredLayout>, String> {
-    store.declared_layout()
-}
-
-/// No desktop renderer exists off Windows, so no layout can be declared.
-#[cfg(not(windows))]
-fn declared_desktop_layout() -> Result<Option<DeclaredLayout>, String> {
-    Ok(None)
 }
 
 /// Compute the lock the current authority, module records, and declared

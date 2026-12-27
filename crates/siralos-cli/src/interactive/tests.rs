@@ -2,7 +2,7 @@ use super::{
     ConfigWriteErrorKind, InteractiveOptions, SessionProvider, SlashCommand,
     ToolLoopEvent, TuiState, apply_model_switch,
     apply_provider_remove_confirmation, compose_session_without_audit,
-    desktop_ui_preview_argument, is_unknown_slash_command,
+    is_unknown_slash_command,
     parse_slash_command, persist_switched_model, remove_provider_config,
     render_evolve_lines, render_model_line, render_provider_line,
     run_interactive_session_with_options, slash_command_catalog,
@@ -1489,26 +1489,6 @@ fn the_refreshed_catalog_is_what_the_next_turns_project() {
         },
     )
     .expect("compose");
-    let _ = remove_dir_all(root);
-}
-
-#[test]
-fn the_layout_store_has_no_profile_dimension() {
-    // S4: the desktop layout is keyed by one host token. There is no
-    // composition identity to derive, so no caller can name a different key
-    // and a legacy digest-named token is never consulted.
-    let root = temporary_directory("layout-host-token");
-    let layout_root = root.join("desktop-layout");
-    std::fs::create_dir_all(&layout_root).expect("layout root");
-    let orphan = layout_root.join(format!("{}.width", "a".repeat(64)));
-    write(&orphan, b"wide").expect("orphan token");
-    let store = crate::desktop::LayoutStore::at(layout_root.clone());
-    assert_eq!(
-        store.read_width().expect("read"),
-        None,
-        "the profile-keyed token is an orphan, not a fallback",
-    );
-    assert_eq!(read(&orphan).expect("orphan bytes"), b"wide");
     let _ = remove_dir_all(root);
 }
 
@@ -4381,20 +4361,6 @@ fn slash_command_catalog_lists_provider_model_evolve() {
     assert!(names.contains(&"/skill <name> <task>"));
     assert!(names.contains(&"/cost"));
     assert_eq!(names.len(), 26);
-}
-
-#[test]
-fn desktop_preview_shares_only_the_tui_ui_preview_grammar() {
-    assert_eq!(desktop_ui_preview_argument("/ui-preview"), Some(None));
-    assert_eq!(
-        desktop_ui_preview_argument("/ui-preview catalog"),
-        Some(Some("catalog"))
-    );
-    // Anything else keeps the desktop prompt path, including unknown
-    // slash commands and near-miss command names.
-    assert_eq!(desktop_ui_preview_argument("ordinary prompt"), None);
-    assert_eq!(desktop_ui_preview_argument("/ui-list"), None);
-    assert_eq!(desktop_ui_preview_argument("/ui-previewer"), None);
 }
 
 #[test]
@@ -13655,61 +13621,6 @@ fn a_declaration_without_a_build_still_writes_version_four() {
     let _ = remove_dir_all(root);
 }
 
-#[cfg(windows)]
-#[test]
-fn the_declared_layout_is_read_from_the_one_host_token() {
-    use super::profile::declared_desktop_layout_in;
-    let root = temporary_directory("lock-declared-layout");
-    let layout_root = root.join("desktop-layout");
-    std::fs::create_dir_all(&layout_root).expect("layout root");
-    let store = crate::desktop::LayoutStore::at(layout_root.clone());
-    assert_eq!(
-        declared_desktop_layout_in(&store).expect("absent"),
-        None,
-        "an absent token declares nothing",
-    );
-    // An orphan from the retired per-profile keying is not a declaration:
-    // the product never reads what it cannot verify.
-    let orphan = layout_root.join(format!("{}.width", "a".repeat(64)));
-    std::fs::write(&orphan, b"wide").expect("orphan token");
-    assert_eq!(
-        declared_desktop_layout_in(&store).expect("orphan ignored"),
-        None,
-    );
-    // The declaration is keyed by the one host layout token, and its digest
-    // is the exact stored bytes.
-    let path = layout_root.join("host-default.width");
-    std::fs::write(&path, b"wide").expect("token");
-    let declared = declared_desktop_layout_in(&store)
-        .expect("declared")
-        .expect("a saved token is a declaration");
-    assert_eq!(declared.path, path);
-    assert_eq!(declared.digest, siralos_core::identity::sha256_hex(b"wide"));
-    assert_eq!(
-        std::fs::read(&orphan).expect("orphan bytes"),
-        b"wide",
-        "reading the declaration never rewrites the orphan",
-    );
-    let _ = remove_dir_all(root);
-}
-
-#[test]
-fn a_declared_layout_contributes_exactly_its_digest() {
-    use super::profile::declared_layout_digest;
-    use siralos_adapters::lockfile::DeclaredLayout;
-    let digest = "a".repeat(64);
-    let declared = DeclaredLayout {
-        path: std::path::PathBuf::from("host-default.width"),
-        digest: digest.clone(),
-    };
-    assert_eq!(declared_layout_digest(Some(&declared)), Some(digest));
-    assert_eq!(
-        declared_layout_digest(None),
-        None,
-        "an absent declaration binds no digest",
-    );
-}
-
 #[test]
 fn the_lock_binds_the_host_composition() {
     use super::profile::{current_lock_and_declaration, current_session_lock};
@@ -13744,29 +13655,6 @@ fn the_lock_binds_the_host_composition() {
         ),
         None => assert_eq!(declared.layout_digest, None),
     }
-    let _ = remove_dir_all(root);
-}
-
-#[test]
-fn the_desktop_composition_is_a_distinct_lock() {
-    use super::profile::{
-        current_lock_and_declaration, current_session_lock_with,
-    };
-    use siralos_core::composition::lock::LockRenderer;
-    let root = temporary_directory("lock-desktop-composition");
-    let (terminal, _) =
-        current_lock_and_declaration(&root, &[]).expect("pair");
-    let mut host = terminal.host.clone().expect("host composition");
-    host.renderer = Some(LockRenderer::Desktop);
-    let desktop = current_session_lock_with(&root, &[], &host).expect("lock");
-    assert_ne!(
-        terminal.lock_digest, desktop.lock_digest,
-        "the renderer is bound inside the one digest the user holds",
-    );
-    assert_eq!(
-        desktop.host.expect("host composition").renderer,
-        Some(LockRenderer::Desktop),
-    );
     let _ = remove_dir_all(root);
 }
 
