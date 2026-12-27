@@ -12,11 +12,10 @@ use super::{
     io, is_unknown_slash_command, model_listing_diagnostic,
     model_listing_gate, observe_config_for_write, parse_slash_command,
     read_approval_via_input_queue, render_context_segment,
-    render_cost_segment, render_evolve_lines, render_model_line,
-    render_modules, render_provider_line, render_startup_notices,
-    render_tools_segment, render_ui_list_text, render_ui_preview_text,
-    safe_alias_for_display, sanitize_for_display, slash_command_catalog,
-    verify_session_lock,
+    render_cost_segment, render_model_line, render_modules,
+    render_provider_line, render_startup_notices, render_tools_segment,
+    render_ui_list_text, render_ui_preview_text, safe_alias_for_display,
+    sanitize_for_display, slash_command_catalog, verify_session_lock,
 };
 /// Run the default interactive session over process stdin/stdout.
 ///
@@ -918,13 +917,6 @@ where
             writer
                 .borrow_mut()
                 .write_all(b"cost requires the session loop\n")
-                .map_err(InteractiveError::Io)?;
-        }
-        SlashCommand::Evolve => {
-            let rendered = sanitize_for_display(&render_evolve_lines());
-            writer
-                .borrow_mut()
-                .write_all(rendered.as_bytes())
                 .map_err(InteractiveError::Io)?;
         }
         SlashCommand::Permissions => {

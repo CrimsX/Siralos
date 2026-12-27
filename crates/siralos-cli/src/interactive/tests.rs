@@ -3,9 +3,9 @@ use super::{
     ToolLoopEvent, TuiState, apply_model_switch,
     apply_provider_remove_confirmation, compose_session_without_audit,
     is_unknown_slash_command, parse_slash_command, persist_switched_model,
-    remove_provider_config, render_evolve_lines, render_model_line,
-    render_provider_line, run_interactive_session_with_options,
-    slash_command_catalog, write_provider_config,
+    remove_provider_config, render_model_line, render_provider_line,
+    run_interactive_session_with_options, slash_command_catalog,
+    write_provider_config,
 };
 use std::cell::RefCell;
 use std::fs::{
@@ -4344,7 +4344,6 @@ fn slash_command_catalog_lists_provider_model_evolve() {
     assert!(names.contains(&"/model <id>"));
     assert!(names.contains(&"/models"));
     assert!(names.contains(&"/reload"));
-    assert!(names.contains(&"/evolve"));
     assert!(names.contains(&"/context"));
     assert!(names.contains(&"/permissions"));
     assert!(names.contains(&"/new"));
@@ -4358,7 +4357,7 @@ fn slash_command_catalog_lists_provider_model_evolve() {
     assert!(names.contains(&"/undo --last"));
     assert!(names.contains(&"/skill <name> <task>"));
     assert!(names.contains(&"/cost"));
-    assert_eq!(names.len(), 25);
+    assert_eq!(names.len(), 24);
 }
 
 #[test]
@@ -4385,7 +4384,6 @@ fn parse_slash_recognizes_provider_model_evolve() {
         SlashCommand::Prompt("/reload extra")
     ));
     assert!(is_unknown_slash_command("/reload extra"));
-    assert!(matches!(parse_slash_command("/evolve"), SlashCommand::Evolve));
     assert!(matches!(
         parse_slash_command("/permissions"),
         SlashCommand::Permissions
@@ -4440,17 +4438,11 @@ fn parse_slash_recognizes_provider_model_evolve() {
 
 #[test]
 fn provider_model_evolve_dispatch_stdio_and_tui() {
-    let root = temporary_directory("provider-model-evolve");
-    let output = run("/provider\n/model\n/evolve\n/exit\n", &root, None);
+    let root = temporary_directory("provider-model");
+    let output = run("/provider\n/model\n/exit\n", &root, None);
     assert!(output.contains("provider:"));
     assert!(output.contains("credential:"));
     assert!(output.contains("model:"));
-    assert!(output.contains("Stage 6 evolution surfaces"));
-    assert!(output.contains("corpus"));
-    assert!(output.contains("workflow"));
-    assert!(output.contains("proposal"));
-    assert!(output.contains("packaging"));
-    assert!(output.contains("host-gated"));
     let _ = remove_dir_all(root);
 }
 
@@ -5146,23 +5138,6 @@ fn reload_end_to_end_stdio_reports_without_mutating() {
         "live session must be unmutated by /reload, got: {output2:?}"
     );
     let _ = remove_dir_all(root);
-}
-
-#[test]
-fn evolve_lists_exactly_four_surfaces() {
-    let text = render_evolve_lines();
-    assert!(text.contains("corpus"));
-    assert!(text.contains("workflow"));
-    assert!(text.contains("proposal"));
-    assert!(text.contains("packaging"));
-    let count = ["corpus", "workflow", "proposal", "packaging"]
-        .iter()
-        .filter(|s| text.contains(**s))
-        .count();
-    assert_eq!(count, 4);
-    // Must state host-gated execution note
-    assert!(text.contains("host-gated"));
-    assert!(text.contains("Host-permission"));
 }
 
 #[test]

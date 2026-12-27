@@ -135,7 +135,6 @@ pub(crate) use approval::{ApprovalExchange, exchange_resolver};
 use commands::SlashCommand;
 pub use commands::is_unknown_slash_command;
 use commands::parse_slash_command;
-use commands::render_evolve_lines;
 pub use commands::slash_command_catalog;
 pub(crate) use commands::{
     SKILL_USAGE, SkillInvocation, parse_skill_invocation,

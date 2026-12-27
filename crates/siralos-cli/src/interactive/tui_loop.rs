@@ -12,11 +12,11 @@ use super::{
     load_sourced_user_specs, model_listing_diagnostic, model_listing_gate,
     observe_config_for_write, open_model_picker_via_worker,
     parse_slash_command, relay_suspended_turn, render_answer,
-    render_cost_segment, render_evolve_lines, render_model_line,
-    render_modules, render_provider_line_display, render_ui_list_text,
-    resolve_workspace_root, safe_alias_for_display, sanitize_for_display,
-    slash_command_catalog, spawn_tui_worker, switch_model_via_worker,
-    transient_status, write_provider_config_at,
+    render_cost_segment, render_model_line, render_modules,
+    render_provider_line_display, render_ui_list_text, resolve_workspace_root,
+    safe_alias_for_display, sanitize_for_display, slash_command_catalog,
+    spawn_tui_worker, switch_model_via_worker, transient_status,
+    write_provider_config_at,
 };
 
 /// Whether the running turn is suspended on trusted input or approval.
@@ -620,10 +620,6 @@ pub(super) fn dispatch_tui_command(
                     _ => {}
                 }
             }
-        }
-        SlashCommand::Evolve => {
-            let rendered = sanitize_for_display(&render_evolve_lines());
-            let _ = sink.write_all(rendered.as_bytes());
         }
         SlashCommand::Reload => {
             // The reload READS the profile, RECOMPOSES and moves the live

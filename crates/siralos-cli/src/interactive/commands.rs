@@ -58,8 +58,6 @@ pub(super) enum SlashCommand<'a> {
     Undo(Option<&'a str>),
     /// `/undo --last` — restore the most recent restorable checkpoint.
     UndoLast,
-    /// `/evolve` — display-only (U8).
-    Evolve,
     /// `/skill <name> <task>` — load one approved selected skill body for
     /// this turn, with the task kept separate from the guidance.
     Skill {
@@ -103,24 +101,9 @@ pub fn slash_command_catalog() -> Vec<(&'static str, &'static str)> {
         ("/undo", "List restorable checkpoints"),
         ("/undo <id>", "Restore a checkpoint preimage"),
         ("/undo --last", "Restore the most recent restorable checkpoint"),
-        ("/evolve", "Show Stage 6 evolution surfaces"),
         ("/skill <name> <task>", "Load one selected skill for this turn"),
         ("/exit", "Exit the session"),
     ]
-}
-
-/// Host-generated evolve discovery listing (U8) — four bounded Stage 6 surfaces.
-pub(super) fn render_evolve_lines() -> String {
-    let mut out = String::new();
-    out.push_str("Stage 6 evolution surfaces (bounded, host-gated):\n");
-    out.push_str("  corpus — evaluation corpus & baselines\n");
-    out.push_str(
-        "  workflow — baseline → candidate → evaluation → comparison\n",
-    );
-    out.push_str("  proposal — skill/module/host proposals\n");
-    out.push_str("  packaging — release stabilization\n");
-    out.push_str("Execution is host-gated (escalation Host-permission per Stage 6 design).\n");
-    out
 }
 
 /// Parse one trimmed input line into the shared [`SlashCommand`]
@@ -150,7 +133,6 @@ pub(super) fn parse_slash_command(input: &str) -> SlashCommand<'_> {
         "/model" => SlashCommand::Model(None),
         "/models" => SlashCommand::Models,
         "/reload" => SlashCommand::Reload,
-        "/evolve" => SlashCommand::Evolve,
         "/exit" => SlashCommand::Exit,
         _ => match parse_skill_invocation(input) {
             SkillInvocation::Skill { name, task } => {

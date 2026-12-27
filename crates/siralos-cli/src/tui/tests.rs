@@ -981,9 +981,6 @@ mod context_pane_tests {
         state3.update_palette();
         let palette3 = state3.palette.expect("palette for /re");
         assert!(palette3.iter().any(|(name, _)| name == "/rebuild"));
-        // catalog includes evolve
-        let catalog = command_catalog();
-        assert!(catalog.iter().any(|(name, _)| name == "/evolve"));
     }
 
     #[test]
@@ -1064,7 +1061,6 @@ mod context_pane_tests {
         assert!(names.contains(&"/model <id>"));
         assert!(names.contains(&"/models"));
         assert!(names.contains(&"/reload"));
-        assert!(names.contains(&"/evolve"));
         assert!(names.contains(&"/context"));
         assert!(names.contains(&"/permissions"));
         assert!(names.contains(&"/new"));
@@ -1079,7 +1075,7 @@ mod context_pane_tests {
         assert!(names.contains(&"/skill <name> <task>"));
         assert!(names.contains(&"/exit"));
         assert!(names.contains(&"/cost"));
-        assert_eq!(names.len(), 25);
+        assert_eq!(names.len(), 24);
     }
 
     #[test]
@@ -1088,7 +1084,7 @@ mod context_pane_tests {
         state.input = "/".to_owned();
         state.update_palette();
         let palette_len = state.palette.as_ref().expect("palette for /").len();
-        assert_eq!(palette_len, 25);
+        assert_eq!(palette_len, 24);
         // I3: palette shows ALL filtered entries, bounded by terminal height minus input/status rows; scroll indicator only if overflow.
         // At 80x24, available 21, 15 entries fit fully with no indicator.
         let buf = super::render(&state, 80, 24);
@@ -1133,7 +1129,6 @@ fn unknown_command_lists_catalog_names() {
         .join(", ");
     let msg = format!("unknown command - available: {names}");
     assert!(msg.contains("/provider"));
-    assert!(msg.contains("/evolve"));
     assert!(msg.starts_with("unknown command - available:"));
 }
 
@@ -1156,24 +1151,6 @@ fn latency_drained_batch_draws_once_shape() {
     let buf = render(&state, 80, 24);
     let content: String = buf.content().iter().map(|c| c.symbol()).collect();
     assert!(content.contains("/do") || content.contains("/modules"));
-}
-
-#[test]
-fn evolve_lists_exactly_four_surfaces_via_catalog() {
-    // I7: evolve discovery lists exactly the four bounded Stage 6 surfaces;
-    // the catalog lists it and render text contains each.
-    let catalog = command_catalog();
-    assert!(catalog.iter().any(|(name, _)| name == "/evolve"));
-    let evolve_text = "corpus — evaluation corpus & baselines\nworkflow — baseline → candidate → evaluation → comparison\nproposal — skill/module/host proposals\npackaging — release stabilization";
-    assert!(evolve_text.contains("corpus"));
-    assert!(evolve_text.contains("workflow"));
-    assert!(evolve_text.contains("proposal"));
-    assert!(evolve_text.contains("packaging"));
-    let count = ["corpus", "workflow", "proposal", "packaging"]
-        .iter()
-        .filter(|s| evolve_text.contains(**s))
-        .count();
-    assert_eq!(count, 4);
 }
 
 #[test]
@@ -1925,7 +1902,7 @@ fn palette_bounded_and_prefix_highlight() {
     state.input = "/".to_owned();
     state.update_palette();
     // Full catalog 25, palette shows all filtered entries
-    assert_eq!(state.palette.as_ref().unwrap().len(), 25);
+    assert_eq!(state.palette.as_ref().unwrap().len(), 24);
     let buf = render(&state, 80, 24);
     let content: String = buf.content().iter().map(|c| c.symbol()).collect();
     assert!(content.contains("/context"));
