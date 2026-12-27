@@ -13,9 +13,8 @@
 //! [`ComparisonTable::informational`] is `true` and there is no API that can make
 //! it anything else.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
-use crate::evolution::{CorpusValidationError, EvaluationCorpus};
 use crate::identity::{CanonicalValue, compute_artifact_digest};
 
 /// Maximum number of runs one comparison accepts.
@@ -318,7 +317,6 @@ fn optional_tokens(value: Option<u64>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::evolution::EvaluationCase;
 
     fn run(provider: &str, model: Option<&str>) -> RunOutcome {
         RunOutcome {
@@ -432,19 +430,6 @@ mod tests {
             task_set_digest(&corpus("other")).expect("digest"),
             "a changed expectation moves the task-set identity"
         );
-        // The answers are NOT part of this identity: two providers that
-        // answer the same corpus differently still share one task set.
-        let answered: BTreeMap<String, String> = BTreeMap::from([
-            ("a".to_owned(), "nope".to_owned()),
-            ("b".to_owned(), "e".to_owned()),
-        ]);
-        let (evidence, _) =
-            crate::evolution::create_corpus_evidence(&corpus("e"), &answered)
-                .expect("evidence");
-        assert_ne!(
-            evidence.corpus_digest, first,
-            "corpus evidence binds the answers, the task set does not"
-        );
     }
 
     #[test]
@@ -487,5 +472,152 @@ mod tests {
             error.message,
             "A comparison requires every run to share the same corpus digest; run 1 used a different corpus digest."
         );
+    }
+}
+
+/// Maximum corpus id length in UTF-8 bytes.
+pub(crate) const MAX_CORPUS_ID_BYTES: usize = 64;
+/// Maximum number of cases in one corpus.
+pub(crate) const MAX_CORPUS_CASES: usize = 64;
+/// Maximum case id length in UTF-8 bytes.
+pub(crate) const MAX_CASE_ID_BYTES: usize = 64;
+/// Maximum prompt length in UTF-8 bytes.
+pub(crate) const MAX_PROMPT_BYTES: usize = 1024;
+/// Maximum expected output length in UTF-8 bytes.
+pub(crate) const MAX_EXPECTED_BYTES: usize = 1024;
+
+/// One evaluation case: the model prompt and the expected output that
+/// defines the deterministic baseline for scoring.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EvaluationCase {
+    /// Stable case id (non-empty, bounded, NUL-free, unique within corpus).
+    pub id: String,
+    /// Prompt text (bounded).
+    pub prompt: String,
+    /// Expected output for exact-match scoring (bounded).
+    pub expected: String,
+}
+
+/// A bounded, declarative evaluation corpus.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EvaluationCorpus {
+    /// Stable corpus id (non-empty, bounded, NUL-free).
+    pub id: String,
+    /// Cases in declaration order (validation enforces sorted uniqueness).
+    pub cases: Vec<EvaluationCase>,
+}
+
+/// Typed validation failure for a malformed case or corpus.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CorpusValidationError {
+    /// Deterministic, human-readable reason.
+    pub message: String,
+}
+
+impl EvaluationCase {
+    /// Validate one case.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CorpusValidationError`] for empty/oversized ids, NUL bytes,
+    /// or oversized prompt/expected payloads.
+    pub fn validate(&self) -> Result<(), CorpusValidationError> {
+        if self.id.is_empty() {
+            return Err(CorpusValidationError {
+                message: "An evaluation case requires a non-empty id."
+                    .to_owned(),
+            });
+        }
+        if self.id.len() > MAX_CASE_ID_BYTES {
+            return Err(CorpusValidationError {
+                message: format!(
+                    "The case id exceeds the {MAX_CASE_ID_BYTES}-byte bound."
+                ),
+            });
+        }
+        if self.id.contains('\0') {
+            return Err(CorpusValidationError {
+                message: "A case id must not contain NUL.".to_owned(),
+            });
+        }
+        if self.prompt.len() > MAX_PROMPT_BYTES {
+            return Err(CorpusValidationError {
+                message: format!(
+                    "The case prompt exceeds the {MAX_PROMPT_BYTES}-byte bound."
+                ),
+            });
+        }
+        if self.prompt.contains('\0') {
+            return Err(CorpusValidationError {
+                message: "A case prompt must not contain NUL.".to_owned(),
+            });
+        }
+        if self.expected.len() > MAX_EXPECTED_BYTES {
+            return Err(CorpusValidationError {
+                message: format!(
+                    "The case expected output exceeds the {MAX_EXPECTED_BYTES}-byte bound."
+                ),
+            });
+        }
+        if self.expected.contains('\0') {
+            return Err(CorpusValidationError {
+                message: "A case expected output must not contain NUL."
+                    .to_owned(),
+            });
+        }
+        Ok(())
+    }
+}
+
+impl EvaluationCorpus {
+    /// Validate bounds and uniqueness. Deterministic order: id, then case
+    /// count, then per-case checks in declaration order, then duplicate
+    /// detection over sorted ids.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CorpusValidationError`] for malformed ids, oversized counts,
+    /// per-case failures, or duplicate case ids.
+    pub fn validate(&self) -> Result<(), CorpusValidationError> {
+        if self.id.is_empty() {
+            return Err(CorpusValidationError {
+                message: "An evaluation corpus requires a non-empty id."
+                    .to_owned(),
+            });
+        }
+        if self.id.len() > MAX_CORPUS_ID_BYTES {
+            return Err(CorpusValidationError {
+                message: format!(
+                    "The corpus id exceeds the {MAX_CORPUS_ID_BYTES}-byte bound."
+                ),
+            });
+        }
+        if self.id.contains('\0') {
+            return Err(CorpusValidationError {
+                message: "A corpus id must not contain NUL.".to_owned(),
+            });
+        }
+        if self.cases.len() > MAX_CORPUS_CASES {
+            return Err(CorpusValidationError {
+                message: format!(
+                    "The corpus exceeds the {MAX_CORPUS_CASES}-case bound."
+                ),
+            });
+        }
+        for case in &self.cases {
+            case.validate()?;
+        }
+        let mut seen = BTreeSet::new();
+        for case in &self.cases {
+            if !seen.insert(case.id.as_str()) {
+                return Err(CorpusValidationError {
+                    message: format!(
+                        "The corpus contains duplicate case id {:?}.",
+                        case.id
+                    ),
+                });
+            }
+        }
+        Ok(())
     }
 }

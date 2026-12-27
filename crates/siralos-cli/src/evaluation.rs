@@ -31,7 +31,7 @@ use siralos_core::evaluation::{
     ComparisonTable, MAX_FAILURE_BYTES, MAX_RUN_FAILURES, RunOutcome,
     compare_runs, render_comparison, task_set_digest,
 };
-use siralos_core::evolution::{EvaluationCase, EvaluationCorpus};
+use siralos_core::evaluation::{EvaluationCase, EvaluationCorpus};
 use siralos_core::tool::ToolLoopEvent;
 
 use crate::interactive::{
