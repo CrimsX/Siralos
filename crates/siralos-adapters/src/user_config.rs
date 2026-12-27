@@ -534,7 +534,7 @@ mod tests {
             model: "gpt-4o",
             credential: Some("key:literal-secret"),
             endpoint: Some("https://api.example.com/v1"),
-            protocol: Some(Protocol::OpenAiResponses),
+            protocol: Some(Protocol::AnthropicMessages),
             model_display_name: Some("Example Model"),
         }
     }
@@ -561,7 +561,7 @@ mod tests {
             config.provider.credential.as_deref(),
             Some("key:literal-secret")
         );
-        assert_eq!(config.provider.protocol, Protocol::OpenAiResponses);
+        assert_eq!(config.provider.protocol, Protocol::AnthropicMessages);
         let raw = std::fs::read_to_string(&path).expect("read");
         for key in [
             "\"provider\"",

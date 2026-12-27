@@ -168,7 +168,7 @@ pub fn write_provider_config_at(
     model_display_name: Option<&str>,
 ) -> Result<(), ConfigWriteError> {
     // The write boundary accepts exactly what the loader accepts and stores the
-    // canonical spelling. `Protocol::parse` owns the closed set (three canonical
+    // canonical spelling. `Protocol::parse` owns the closed set (two canonical
     // names plus the legacy aliases); a narrower set here would refuse a value
     // the loader reads back.
     let parsed_protocol = match protocol {
@@ -177,7 +177,7 @@ pub fn write_provider_config_at(
             None => {
                 return Err(config_error(
                     ConfigWriteErrorKind::InvalidConfig,
-                    "The protocol must be \"openai-completions\", \"openai-responses\", or \"anthropic-messages\".",
+                    "The protocol must be \"openai-completions\" or \"anthropic-messages\".",
                 ));
             }
         },
@@ -443,14 +443,14 @@ mod tests {
             "gpt-4o",
             None,
             Some("https://api.example.com/v1"),
-            Some("openai-responses"),
+            Some("anthropic-messages"),
             None,
         )
         .expect("a canonical protocol is accepted");
         let control_text =
             std::fs::read_to_string(&control_config).expect("read");
         assert!(
-            control_text.contains("\"protocol\": \"openai-responses\""),
+            control_text.contains("\"protocol\": \"anthropic-messages\""),
             "the canonical protocol is written: {control_text}"
         );
         let config_value =

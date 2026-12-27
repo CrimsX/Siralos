@@ -7,8 +7,7 @@
 //! The `ModelProvider` seam stays synchronous and Host-observed. When
 //! `endpoint` is `Some`, it is treated as a BASE URL: the chat POST URL is
 //! the base plus the protocol's path segment (`/chat/completions` for
-//! `openai-completions`, `/responses` for `openai-responses`, `/messages`
-//! for `anthropic-messages`). For backward compatibility, an endpoint that
+//! `openai-completions`, `/messages` for `anthropic-messages`). For backward compatibility, an endpoint that
 //! already ends with that protocol segment (trailing slashes tolerated) is
 //! used verbatim. Model listing stays `endpoint + "/models"`. The endpoint
 //! authority is host-configured (`https://`/`http://` per
@@ -112,9 +111,8 @@ impl GenericProvider {
 
     /// Set the API protocol selecting the chat POST path segment.
     /// The endpoint stays a base URL; `openai-completions` (default)
-    /// appends `/chat/completions`, `openai-responses` appends
-    /// `/responses`, and `anthropic-messages` appends `/messages`, unless
-    /// the endpoint already ends with that segment (trailing slashes
+    /// appends `/chat/completions`, and `anthropic-messages` appends
+    /// `/messages`, unless the endpoint already ends with that segment (trailing slashes
     /// tolerated), in which case it is used verbatim.
     #[must_use]
     pub fn with_protocol(self, protocol: Protocol) -> Self {
@@ -262,8 +260,8 @@ pub(crate) const GENERIC_PLACEHOLDER_MODEL: &str = "generic-model";
 /// Resolve the chat POST URL for a base `endpoint` and `protocol`.
 ///
 /// The endpoint is consistently a BASE URL: the protocol's path segment is
-/// appended (`/chat/completions` for `openai-completions`, `/responses` for
-/// `openai-responses`, `/messages` for `anthropic-messages`). For backward
+/// appended (`/chat/completions` for `openai-completions`, `/messages` for
+/// `anthropic-messages`). For backward
 /// compatibility, an endpoint that already ends with that segment (trailing
 /// slashes tolerated) is used verbatim (normalised without trailing
 /// slashes), so configurations that already store the full path keep
@@ -277,7 +275,6 @@ pub fn chat_url(endpoint: &str, protocol: Protocol) -> String {
     }
     let segment = match protocol {
         Protocol::OpenAiCompletions => "/chat/completions",
-        Protocol::OpenAiResponses => "/responses",
         Protocol::AnthropicMessages => "/messages",
     };
     // A query string rides along untouched: the segment is inserted into the
@@ -319,7 +316,7 @@ pub fn models_url(endpoint: &str) -> String {
     }
     let (path, query) = split_endpoint_query(endpoint);
     let trimmed = path.trim_end_matches('/');
-    let base = ["/chat/completions", "/responses", "/messages"]
+    let base = ["/chat/completions", "/messages"]
         .iter()
         .find_map(|suffix| trimmed.strip_suffix(suffix))
         .unwrap_or(trimmed);
@@ -490,7 +487,6 @@ impl GenericProvider {
             request.tools.iter().map(|tool| tool.name.as_str()),
         );
         let mut openai_messages = Vec::new();
-        let mut responses_input = Vec::new();
         let mut anthropic_conversation = Vec::new();
         if let Some(system) = &request.system {
             openai_messages.push(
@@ -502,10 +498,6 @@ impl GenericProvider {
                 siralos_core::provider::ConversationItem::UserMessage { content } => {
                     openai_messages
                         .push(serde_json::json!({"role": "user", "content": content}));
-                    responses_input.push(serde_json::json!({
-                        "role": "user",
-                        "content": [{"type": "input_text", "text": content}],
-                    }));
                     anthropic_conversation.push(serde_json::json!({
                         "role": "user",
                         "content": [{"type": "text", "text": content}],
@@ -515,10 +507,6 @@ impl GenericProvider {
                     openai_messages.push(serde_json::json!({
                         "role": "assistant",
                         "content": content,
-                    }));
-                    responses_input.push(serde_json::json!({
-                        "role": "assistant",
-                        "content": [{"type": "output_text", "text": content}],
                     }));
                     anthropic_conversation.push(serde_json::json!({
                         "role": "assistant",
@@ -543,12 +531,6 @@ impl GenericProvider {
                             "type": "function",
                             "function": {"name": name, "arguments": args},
                         }],
-                    }));
-                    responses_input.push(serde_json::json!({
-                        "type": "function_call",
-                        "call_id": call_id,
-                        "name": name,
-                        "arguments": args,
                     }));
                     anthropic_conversation.push(serde_json::json!({
                         "role": "assistant",
@@ -584,11 +566,6 @@ impl GenericProvider {
                         "tool_call_id": call_id,
                         "content": content,
                     }));
-                    responses_input.push(serde_json::json!({
-                        "type": "function_call_output",
-                        "call_id": call_id,
-                        "output": content,
-                    }));
                     anthropic_conversation.push(serde_json::json!({
                         "role": "user",
                         "content": [{
@@ -605,12 +582,6 @@ impl GenericProvider {
         for tool in &request.tools {
             let name = tool_names.alias(&tool.name);
             tools_json.push(match protocol {
-                Protocol::OpenAiResponses => serde_json::json!({
-                    "type": "function",
-                    "name": name,
-                    "description": tool.description,
-                    "parameters": tool.input_schema,
-                }),
                 Protocol::AnthropicMessages => serde_json::json!({
                     "name": name,
                     "description": tool.description,
@@ -646,16 +617,6 @@ impl GenericProvider {
                 // same cache namespace. The value is a stable literal, so
                 // identical conversations still assemble identical bodies.
                 value["prompt_cache_key"] = json!("siralos");
-                value
-            }
-            Protocol::OpenAiResponses => {
-                let mut value = serde_json::json!({
-                    "model": model,
-                    "input": responses_input,
-                });
-                if let Some(system) = &request.system {
-                    value["instructions"] = Value::String(system.clone());
-                }
                 value
             }
             Protocol::AnthropicMessages => {
@@ -790,9 +751,8 @@ impl GenericProvider {
             return CallOutcome::Events(events);
         }
         if protocol != Protocol::OpenAiCompletions {
-            // The responses and messages protocols stream DIFFERENT event
-            // shapes, so they keep the whole-body path byte-unchanged
-            // (no `stream: true` was sent for them).
+            // The Anthropic messages protocol streams a different event shape,
+            // so it keeps the whole-body path (no `stream: true` was sent).
             let text = match crate::provider::bounded_body_text_raw(
                 response,
                 credential.as_deref(),
@@ -2106,9 +2066,7 @@ mod tests {
             (AssistantToolCallInput::Present(json!(true)), "true"),
             (AssistantToolCallInput::Omitted, "{}"),
         ];
-        for protocol in
-            [Protocol::OpenAiCompletions, Protocol::OpenAiResponses]
-        {
+        for protocol in [Protocol::OpenAiCompletions] {
             for (input, expected) in &cases {
                 let body = recorded_request_body_for(
                     &tool_call_request(input.clone()),
@@ -2118,9 +2076,6 @@ mod tests {
                 let arguments = match protocol {
                     Protocol::OpenAiCompletions => {
                         &body["messages"][0]["tool_calls"][0]["function"]["arguments"]
-                    }
-                    Protocol::OpenAiResponses => {
-                        &body["input"][0]["arguments"]
                     }
                     Protocol::AnthropicMessages => {
                         unreachable!("Anthropic is not an OpenAI protocol")
@@ -2283,7 +2238,7 @@ mod tests {
             "probe-vendor",
             "probe-model",
             &buffered.base_url,
-            Protocol::OpenAiResponses,
+            Protocol::AnthropicMessages,
             Some("test-cred".to_owned()),
             &probe_request(),
             None,
@@ -3081,15 +3036,6 @@ mod tests {
     }
 
     #[test]
-    fn chat_url_appends_responses_for_base_openai_responses() {
-        let url = super::chat_url(
-            "https://api.example.com/v1",
-            siralos_core::composition::Protocol::OpenAiResponses,
-        );
-        assert_eq!(url, "https://api.example.com/v1/responses");
-    }
-
-    #[test]
     fn chat_url_appends_messages_for_base_anthropic_messages() {
         let url = super::chat_url(
             "https://api.example.com/v1",
@@ -3112,16 +3058,6 @@ mod tests {
                 "https://api.example.com/v1/chat/completions/",
                 siralos_core::composition::Protocol::OpenAiCompletions,
                 "https://api.example.com/v1/chat/completions",
-            ),
-            (
-                "https://api.example.com/v1/responses",
-                siralos_core::composition::Protocol::OpenAiResponses,
-                "https://api.example.com/v1/responses",
-            ),
-            (
-                "https://api.example.com/v1/responses/",
-                siralos_core::composition::Protocol::OpenAiResponses,
-                "https://api.example.com/v1/responses",
             ),
             (
                 "https://api.example.com/v1/messages",
@@ -3195,10 +3131,6 @@ mod tests {
             ),
             (
                 "https://api.example.com/v1/chat/completions",
-                "https://api.example.com/v1/models",
-            ),
-            (
-                "https://api.example.com/v1/responses",
                 "https://api.example.com/v1/models",
             ),
             (

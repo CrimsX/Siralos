@@ -3207,9 +3207,7 @@ fn field_descriptions_render() {
         "display name description missing"
     );
     assert!(
-        joined.contains(
-            "openai-completions, openai-responses, or anthropic-messages"
-        ),
+        joined.contains("openai-completions or anthropic-messages"),
         "api protocol description missing"
     );
     assert!(joined.contains("the model id"), "model description missing");
@@ -3872,13 +3870,13 @@ fn derivation_prefill_on_display_name() {
 #[test]
 fn protocol_validation() {
     assert!(validate_api_protocol("openai-completions").is_ok());
-    assert!(validate_api_protocol("openai-responses").is_ok());
     assert!(validate_api_protocol("anthropic-messages").is_ok());
+    assert!(validate_api_protocol("openai-responses").is_err());
     assert!(validate_api_protocol("gopher").is_err());
     let err = validate_api_protocol("gopher").unwrap_err();
     assert!(err.contains("openai-completions"));
-    assert!(err.contains("openai-responses"));
     assert!(err.contains("anthropic-messages"));
+    assert!(!err.contains("openai-responses"));
 }
 
 #[test]
@@ -4120,7 +4118,7 @@ fn verbatim_credential_down_advance_also_verbatim() {
 }
 
 #[test]
-fn protocol_picker_opens_with_three_items_default_zero() {
+fn protocol_picker_opens_with_two_items_default_zero() {
     let mut state = TuiState::new();
     open_provider_add_form(&mut state);
     t108_enter(&mut state);
@@ -4131,14 +4129,10 @@ fn protocol_picker_opens_with_three_items_default_zero() {
     let form = state.provider_add_form.as_ref().unwrap();
     assert_eq!(form.field, ProviderAddField::ApiProtocol);
     let picker = form.protocol_picker.as_ref().expect("picker open");
-    assert_eq!(picker.items.len(), 3);
+    assert_eq!(picker.items.len(), 2);
     assert_eq!(
         picker.items,
-        vec![
-            "openai-completions".to_owned(),
-            "openai-responses".to_owned(),
-            "anthropic-messages".to_owned()
-        ]
+        vec!["openai-completions".to_owned(), "anthropic-messages".to_owned()]
     );
     assert_eq!(picker.selected, 0);
 }
@@ -4152,9 +4146,7 @@ fn protocol_picker_up_down_wrap() {
     t108_enter(&mut state);
     t108_type(&mut state, "OPENAI_API_KEY");
     t108_enter(&mut state);
-    // Down wraps
-    handle_key(&mut state, t108_key(crossterm::event::KeyCode::Down), 10);
-    assert_eq!(
+    let selected = |state: &TuiState| {
         state
             .provider_add_form
             .as_ref()
@@ -4162,46 +4154,16 @@ fn protocol_picker_up_down_wrap() {
             .protocol_picker
             .as_ref()
             .unwrap()
-            .selected,
-        1
-    );
+            .selected
+    };
     handle_key(&mut state, t108_key(crossterm::event::KeyCode::Down), 10);
-    assert_eq!(
-        state
-            .provider_add_form
-            .as_ref()
-            .unwrap()
-            .protocol_picker
-            .as_ref()
-            .unwrap()
-            .selected,
-        2
-    );
+    assert_eq!(selected(&state), 1);
     handle_key(&mut state, t108_key(crossterm::event::KeyCode::Down), 10);
-    assert_eq!(
-        state
-            .provider_add_form
-            .as_ref()
-            .unwrap()
-            .protocol_picker
-            .as_ref()
-            .unwrap()
-            .selected,
-        0
-    );
-    // Up wraps
+    assert_eq!(selected(&state), 0);
+    handle_key(&mut state, t108_key(crossterm::event::KeyCode::Down), 10);
+    assert_eq!(selected(&state), 1);
     handle_key(&mut state, t108_key(crossterm::event::KeyCode::Up), 10);
-    assert_eq!(
-        state
-            .provider_add_form
-            .as_ref()
-            .unwrap()
-            .protocol_picker
-            .as_ref()
-            .unwrap()
-            .selected,
-        2
-    );
+    assert_eq!(selected(&state), 0);
 }
 
 #[test]
@@ -4213,8 +4175,7 @@ fn protocol_picker_enter_selects() {
     t108_enter(&mut state);
     t108_type(&mut state, "OPENAI_API_KEY");
     t108_enter(&mut state);
-    // Navigate to anthropic-messages (index 2) and select
-    handle_key(&mut state, t108_key(crossterm::event::KeyCode::Down), 10);
+    // Navigate to anthropic-messages (index 1) and select
     handle_key(&mut state, t108_key(crossterm::event::KeyCode::Down), 10);
     t108_enter(&mut state);
     let form = state.provider_add_form.as_ref().unwrap();
@@ -4237,15 +4198,15 @@ fn protocol_picker_esc_fallback_to_free_text() {
     let form = state.provider_add_form.as_ref().unwrap();
     assert!(form.protocol_picker.is_none());
     // Now free-text entry validated against closed set
-    t108_type(&mut state, "openai-responses");
+    t108_type(&mut state, "anthropic-messages");
     t108_enter(&mut state);
     let form = state.provider_add_form.as_ref().unwrap();
-    assert_eq!(form.protocol.as_deref(), Some("openai-responses"));
+    assert_eq!(form.protocol.as_deref(), Some("anthropic-messages"));
     assert_eq!(form.field, ProviderAddField::Model);
 }
 
 #[test]
-fn protocol_invalid_free_text_errors_with_three_values() {
+fn protocol_invalid_free_text_errors_with_two_values() {
     let mut state = TuiState::new();
     open_provider_add_form(&mut state);
     t108_enter(&mut state);
@@ -4260,8 +4221,8 @@ fn protocol_invalid_free_text_errors_with_three_values() {
     assert_eq!(form.field, ProviderAddField::ApiProtocol);
     let err = form.error.as_deref().unwrap_or("");
     assert!(err.contains("openai-completions"));
-    assert!(err.contains("openai-responses"));
     assert!(err.contains("anthropic-messages"));
+    assert!(!err.contains("openai-responses"));
 }
 
 #[test]
@@ -4280,7 +4241,6 @@ fn protocol_picker_preselects_stored_value_on_back() {
     }
     // Select anthropic-messages
     handle_key(&mut state, t108_key(crossterm::event::KeyCode::Down), 10);
-    handle_key(&mut state, t108_key(crossterm::event::KeyCode::Down), 10);
     t108_enter(&mut state);
     assert_eq!(
         state.provider_add_form.as_ref().unwrap().protocol.as_deref(),
@@ -4291,8 +4251,8 @@ fn protocol_picker_preselects_stored_value_on_back() {
     let form = state.provider_add_form.as_ref().unwrap();
     assert_eq!(form.field, ProviderAddField::ApiProtocol);
     let picker = form.protocol_picker.as_ref().expect("picker reopened");
-    assert_eq!(picker.selected, 2);
-    assert_eq!(picker.items[2], "anthropic-messages");
+    assert_eq!(picker.selected, 1);
+    assert_eq!(picker.items[1], "anthropic-messages");
 }
 
 #[test]
@@ -4329,7 +4289,6 @@ fn protocol_picker_viewport_position_indicator() {
     form.protocol_picker = Some(ProtocolPicker {
         items: vec![
             "openai-completions".to_owned(),
-            "openai-responses".to_owned(),
             "anthropic-messages".to_owned(),
         ],
         selected: 1,
@@ -4338,8 +4297,8 @@ fn protocol_picker_viewport_position_indicator() {
     let rendered =
         lines.iter().map(|l| l.to_string()).collect::<Vec<_>>().join("\n");
     assert!(
-        rendered.contains("2/3"),
-        "protocol picker indicator 2/3 must render"
+        rendered.contains("2/2"),
+        "protocol picker indicator 2/2 must render"
     );
 }
 
@@ -4722,7 +4681,7 @@ fn down_only_flow_normalizes_url_derived_openai_and_anthropic() {
             "openai",
             Protocol::OpenAiCompletions,
             true,
-            "openai-responses",
+            "anthropic-messages",
         ),
         (
             "https://api.anthropic.com/v1",
@@ -4767,7 +4726,7 @@ fn down_completion_normalizes_explicit_named_providers_with_overrides() {
     for (provider, protocol, expected, expect_openai, display) in [
         (
             "openai",
-            "openai-responses",
+            "anthropic-messages",
             Protocol::OpenAiCompletions,
             true,
             "Explicit OpenAI Display",
@@ -4811,7 +4770,7 @@ fn down_completion_lowercases_a_mixed_case_named_provider_state() {
     let mut form = ProviderAddForm::new();
     form.provider = Some("OpenAI".to_owned());
     form.endpoint = Some("https://api.openai.com/v1".to_owned());
-    form.protocol = Some("openai-responses".to_owned());
+    form.protocol = Some("anthropic-messages".to_owned());
     form.model = Some("gpt-4o".to_owned());
     form.model_display_name = Some("Mixed Case Display".to_owned());
     form.field = ProviderAddField::ModelDisplayName;

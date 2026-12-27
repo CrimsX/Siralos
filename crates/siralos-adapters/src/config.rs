@@ -441,7 +441,7 @@ fn parse_provider(value: &Value) -> Result<ProviderRoute, ConfigError> {
         let Some(protocol) = Protocol::parse(text) else {
             return Err(ConfigError::new(
                 ConfigErrorCategory::InvalidValue,
-                "provider.protocol must be \"openai-completions\", \"openai-responses\", or \"anthropic-messages\".",
+                "provider.protocol must be \"openai-completions\" or \"anthropic-messages\".",
             ));
         };
         route.protocol = protocol;

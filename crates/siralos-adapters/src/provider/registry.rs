@@ -652,7 +652,7 @@ mod tests {
             "https://other.example.com/v2".to_owned(),
         ));
         provider.set_live_protocol(
-            siralos_core::composition::Protocol::OpenAiResponses,
+            siralos_core::composition::Protocol::AnthropicMessages,
         );
         assert_eq!(
             provider.live_endpoint().as_deref(),
@@ -660,14 +660,14 @@ mod tests {
         );
         assert_eq!(
             provider.live_protocol(),
-            Some(siralos_core::composition::Protocol::OpenAiResponses)
+            Some(siralos_core::composition::Protocol::AnthropicMessages)
         );
         // The URL the next request posts to follows both cells.
         let url = crate::provider::generic::chat_url(
             &provider.live_endpoint().expect("endpoint is configured"),
             provider.live_protocol().expect("generic resolves a protocol"),
         );
-        assert_eq!(url, "https://other.example.com/v2/responses");
+        assert_eq!(url, "https://other.example.com/v2/messages");
         // A provider without a configurable endpoint reports none, and a
         // switch against it is a no-op rather than an error.
         let fake = super::HostProvider::from_provider_str_with_protocol(
@@ -684,7 +684,7 @@ mod tests {
             "https://other.example.com/v2".to_owned(),
         ));
         fake.set_live_protocol(
-            siralos_core::composition::Protocol::OpenAiResponses,
+            siralos_core::composition::Protocol::AnthropicMessages,
         );
         assert_eq!(fake.live_endpoint(), None);
         assert_eq!(fake.live_protocol(), None);

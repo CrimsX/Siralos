@@ -101,7 +101,7 @@ pub enum ProviderAddField {
     Url,
     /// API key text: a literal key (stored locally) or an env-var name.
     ApiKey,
-    /// API protocol (openai-completions, openai-responses, or anthropic-messages).
+    /// API protocol (openai-completions or anthropic-messages).
     ApiProtocol,
     /// Model id (picker on fetch success, free text otherwise).
     Model,
@@ -131,7 +131,7 @@ impl ProviderAddField {
             }
             Self::DisplayName => "the name shown for this provider",
             Self::ApiProtocol => {
-                "openai-completions, openai-responses, or anthropic-messages (Up/Down to pick)"
+                "openai-completions or anthropic-messages (Up/Down to pick)"
             }
             Self::Model => "the model id",
             Self::ModelDisplayName => {
@@ -248,10 +248,10 @@ pub fn model_picker_lines(picker: &ModelPicker) -> Vec<Line<'static>> {
     lines
 }
 
-/// Protocol picker state — 3-item picker over the real wire protocols (decision 137/138).
+/// Protocol picker state — 2-item picker over the real wire protocols (decision 137/138).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProtocolPicker {
-    /// Protocol options in order: openai-completions, openai-responses, anthropic-messages.
+    /// Protocol options in order: openai-completions, anthropic-messages.
     pub items: Vec<String>,
     /// Currently selected index (Up/Down wraps).
     pub selected: usize,
@@ -764,7 +764,7 @@ pub(super) fn validate_provider_name(value: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Validate api protocol against `Protocol::parse`: the three canonical names
+/// Validate api protocol against `Protocol::parse`: the two canonical names
 /// plus the legacy aliases the loader reads back.
 pub(super) fn validate_api_protocol(value: &str) -> Result<(), String> {
     // `Protocol::parse` is the one closed set; it also accepts the legacy
@@ -773,16 +773,12 @@ pub(super) fn validate_api_protocol(value: &str) -> Result<(), String> {
     if siralos_core::composition::Protocol::parse(value).is_some() {
         return Ok(());
     }
-    Err("The api protocol must be \"openai-completions\", \"openai-responses\", or \"anthropic-messages\"."
+    Err("The api protocol must be \"openai-completions\" or \"anthropic-messages\"."
         .to_owned())
 }
 
 fn protocol_picker_items() -> Vec<String> {
-    vec![
-        "openai-completions".to_owned(),
-        "openai-responses".to_owned(),
-        "anthropic-messages".to_owned(),
-    ]
+    vec!["openai-completions".to_owned(), "anthropic-messages".to_owned()]
 }
 
 pub(super) fn open_protocol_picker(form: &mut ProviderAddForm) {

@@ -203,19 +203,16 @@ pub enum Protocol {
     /// OpenAI chat completions — POST {base}/chat/completions with Bearer auth (default).
     #[default]
     OpenAiCompletions,
-    /// OpenAI responses — POST {base}/responses with Bearer auth.
-    OpenAiResponses,
     /// Anthropic messages — POST {base}/v1/messages with x-api-key + anthropic-version.
     AnthropicMessages,
 }
 
 impl Protocol {
-    /// Parse a protocol string — closed set: openai-completions, openai-responses, anthropic-messages.
+    /// Parse a protocol string — closed set: openai-completions, anthropic-messages.
     /// Legacy aliases accepted: "openai-compatible" -> OpenAiCompletions, "anthropic" -> AnthropicMessages.
     pub fn parse(value: &str) -> Option<Self> {
         match value {
             "openai-completions" => Some(Self::OpenAiCompletions),
-            "openai-responses" => Some(Self::OpenAiResponses),
             "anthropic-messages" => Some(Self::AnthropicMessages),
             "openai-compatible" => Some(Self::OpenAiCompletions),
             "anthropic" => Some(Self::AnthropicMessages),
@@ -228,7 +225,6 @@ impl Protocol {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::OpenAiCompletions => "openai-completions",
-            Self::OpenAiResponses => "openai-responses",
             Self::AnthropicMessages => "anthropic-messages",
         }
     }

@@ -3096,7 +3096,7 @@ fn reload_applies_the_recomposed_model_to_the_live_session() {
     let root = temporary_directory("reload-apply-model");
     route_config(
         &root,
-        "\"provider\":\"example-vendor\",\"model\":\"example/model-b\",\"modelDisplayName\":\"New Display\",\"endpoint\":\"https://api.example.com/v1\",\"protocol\":\"openai-responses\",\"credential\":\"key:example-test-value\"",
+        "\"provider\":\"example-vendor\",\"model\":\"example/model-b\",\"modelDisplayName\":\"New Display\",\"endpoint\":\"https://api.example.com/v1\",\"protocol\":\"anthropic-messages\",\"credential\":\"key:example-test-value\"",
     );
     let session = switch_test_provider("example/model-a");
     let mut model = Some("example/model-a".to_owned());
@@ -3139,14 +3139,14 @@ fn reload_applies_the_recomposed_model_to_the_live_session() {
         session.live_endpoint().as_deref(),
         Some("https://api.example.com/v1")
     );
-    assert_eq!(protocol_str, "openai-responses");
+    assert_eq!(protocol_str, "anthropic-messages");
     assert_eq!(
         session.live_protocol(),
-        Some(siralos_core::composition::Protocol::OpenAiResponses)
+        Some(siralos_core::composition::Protocol::AnthropicMessages)
     );
     assert!(
         report.contains(
-            "applied: protocol openai-completions -> openai-responses (live, no restart)"
+            "applied: protocol openai-completions -> anthropic-messages (live, no restart)"
         ),
         "the report must name the live protocol apply, got: {report:?}"
     );
@@ -4770,7 +4770,7 @@ fn persist_switched_model_clears_display_name_only() {
     let config = test_config(&root);
     write(
         &config,
-        "{\"provider\":{\"provider\":\"example-vendor\",\"model\":\"example/model-a\",\"modelDisplayName\":\"Example A\",\"credential\":\"env:EXAMPLE_API_KEY\",\"endpoint\":\"https://api.example.com/v1\",\"protocol\":\"openai-responses\"}}",
+        "{\"provider\":{\"provider\":\"example-vendor\",\"model\":\"example/model-a\",\"modelDisplayName\":\"Example A\",\"credential\":\"env:EXAMPLE_API_KEY\",\"endpoint\":\"https://api.example.com/v1\",\"protocol\":\"anthropic-messages\"}}",
     )
     .expect("fixture");
     let message = persist_switched_model(
@@ -4795,7 +4795,7 @@ fn persist_switched_model_clears_display_name_only() {
     );
     assert_eq!(
         stored.provider.protocol,
-        siralos_core::composition::Protocol::OpenAiResponses
+        siralos_core::composition::Protocol::AnthropicMessages
     );
     assert!(mutation_temps(&root).is_empty());
     let _ = remove_dir_all(root);
