@@ -398,10 +398,10 @@ fn string_value<'a>(
 
 /// Parse the trusted provider route (S3.1).
 ///
-/// Every value goes through the SAME core validators, bounds, and mutual
-/// exclusion the retired `[profile]` route fields used, so a route that is
-/// accepted here is one the session could previously have applied. A malformed
-/// value refuses the whole section, and no diagnostic echoes a value.
+/// Every value goes through the SAME core validators and bounds the retired
+/// `[profile]` route fields used, so a route that is accepted here is one the
+/// session could previously have applied. A malformed value refuses the whole
+/// section, and no diagnostic echoes a value.
 fn parse_provider(value: &Value) -> Result<ProviderRoute, ConfigError> {
     let object = object(value, "Siralos configuration section \"provider\"")?;
     reject_unknown(
@@ -413,8 +413,6 @@ fn parse_provider(value: &Value) -> Result<ProviderRoute, ConfigError> {
             "endpoint",
             "protocol",
             "modelDisplayName",
-            "recordReplay",
-            "replay",
         ],
         "Siralos provider configuration",
     )?;
@@ -448,25 +446,10 @@ fn parse_provider(value: &Value) -> Result<ProviderRoute, ConfigError> {
         };
         route.protocol = protocol;
     }
-    if let Some(value) = object.get("recordReplay") {
-        route.record_replay = boolean_value(value, "provider.recordReplay")?;
-    }
-    if let Some(value) = object.get("replay") {
-        route.replay = boolean_value(value, "provider.replay")?;
-    }
     route.validate().map_err(|error| {
         ConfigError::new(ConfigErrorCategory::InvalidValue, error.message)
     })?;
     Ok(route)
-}
-
-fn boolean_value(value: &Value, subject: &str) -> Result<bool, ConfigError> {
-    value.as_bool().ok_or_else(|| {
-        ConfigError::new(
-            ConfigErrorCategory::InvalidValue,
-            format!("{subject} must be a boolean."),
-        )
-    })
 }
 
 #[cfg(test)]
@@ -503,9 +486,9 @@ mod tests {
     }
 
     /// S3.1: the provider section parses through the same core validators the
-    /// retired profile fields used, including the record/replay exclusion.
+    /// retired profile fields used, and no diagnostic echoes the credential.
     #[test]
-    fn provider_section_parses_and_rejects_contradictory_replay_flags() {
+    fn provider_section_parses_and_does_not_echo_secrets() {
         let config = parse_user_config(&json!({
             "provider": {
                 "provider": "openai",
@@ -513,8 +496,7 @@ mod tests {
                 "credential": "key:literal-secret",
                 "endpoint": "https://api.example.com/v1",
                 "protocol": "anthropic",
-                "modelDisplayName": "Example",
-                "recordReplay": true
+                "modelDisplayName": "Example"
             }
         }))
         .expect("valid route");
@@ -523,21 +505,18 @@ mod tests {
             config.provider.protocol,
             siralos_core::composition::Protocol::AnthropicMessages
         );
-        assert!(config.provider.record_replay);
         // Neither the Debug projection nor a validation diagnostic echoes it.
         assert!(!format!("{config:?}").contains("literal-secret"));
         let error = parse_user_config(&json!({
-            "provider": {
-                "provider": "openai",
-                "recordReplay": true,
-                "replay": true
-            }
+            "provider": { "provider": "openai", "replay": true }
         }))
-        .expect_err("contradictory flags refused");
-        assert!(error.message().contains("both recordReplay and replay"));
+        .expect_err("retired replay flag refused");
+        assert_eq!(
+            error.message(),
+            "Unknown Siralos provider configuration key."
+        );
         assert!(!error.message().contains("literal-secret"));
     }
-
     #[test]
     fn absent_configuration_is_default_and_does_not_create_a_file() {
         let path = temp_path("missing").join("config.json");

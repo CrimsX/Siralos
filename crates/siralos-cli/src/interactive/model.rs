@@ -1,17 +1,16 @@
 //! Session model types shared across the interactive frontends:
-//! the replay/record session provider bridge, the composed system
+//! the session provider bridge, the composed system
 //! instructions, entry options, and the frontend error type.
 
 use super::{
-    ConfigurationError, HostCredential, HostProvider, Path,
-    RecordedReplayProvider, ToolRegistryError, WorkspaceRootError, fmt, io,
+    ConfigurationError, HostCredential, HostProvider, Path, ToolRegistryError,
+    WorkspaceRootError, fmt, io,
 };
 use siralos_core::tool::permission::{PathGrant, PermissionRule, ReadPolicy};
 
-/// Session provider enum for B2 replay/record composition.
+/// Session provider enum.
 pub(super) enum SessionProvider {
     Host(HostProvider),
-    Replay(RecordedReplayProvider),
     /// Test-only scripted provider used to drive a composed scoped session
     /// through the same registration and policy path the product uses.
     #[cfg(test)]
@@ -112,9 +111,6 @@ impl SessionProvider {
     pub(super) fn fetch_models(&self) -> Result<Vec<String>, String> {
         match self {
             Self::Host(provider) => provider.fetch_models(),
-            Self::Replay(_) => {
-                Err("replay provider has no remote model listing".to_owned())
-            }
             #[cfg(test)]
             Self::Test(_) => {
                 Err("scripted provider has no remote model listing".to_owned())
@@ -130,9 +126,6 @@ impl SessionProvider {
             Self::Host(provider) => {
                 provider.fetch_models_cancellable(cancelled)
             }
-            Self::Replay(_) => {
-                Err("replay provider has no remote model listing".to_owned())
-            }
             #[cfg(test)]
             Self::Test(_) => {
                 Err("scripted provider has no remote model listing".to_owned())
@@ -143,12 +136,6 @@ impl SessionProvider {
     pub(super) fn supports_live_model(&self) -> bool {
         match self {
             Self::Host(provider) => provider.supports_live_model(),
-            // A recorded subject never re-matches on the model, but its
-            // REQUEST/display label is intentionally relabelable (the
-            // provider's own `set_model` contract). The three paths -- stdio
-            // `/model`, the TUI `/model` and `/reload` -- therefore agree
-            // that a replay label can move live.
-            Self::Replay(_) => true,
             #[cfg(test)]
             Self::Test(_) => false,
         }
@@ -157,7 +144,6 @@ impl SessionProvider {
     pub(super) fn supports_live_endpoint(&self) -> bool {
         match self {
             Self::Host(provider) => provider.supports_live_endpoint(),
-            Self::Replay(_) => false,
             #[cfg(test)]
             Self::Test(_) => false,
         }
@@ -166,7 +152,6 @@ impl SessionProvider {
     pub(super) fn supports_live_protocol(&self) -> bool {
         match self {
             Self::Host(provider) => provider.supports_live_protocol(),
-            Self::Replay(_) => false,
             #[cfg(test)]
             Self::Test(_) => false,
         }
@@ -175,7 +160,6 @@ impl SessionProvider {
     pub(super) fn supports_live_credential(&self) -> bool {
         match self {
             Self::Host(provider) => provider.supports_live_credential(),
-            Self::Replay(_) => false,
             #[cfg(test)]
             Self::Test(_) => false,
         }
@@ -183,7 +167,7 @@ impl SessionProvider {
 
     /// True only for typed HTTP adapters whose URL/protocol is fixed by the
     /// adapter. Cosmetic profile fields may be ignored for these routes;
-    /// Fake and Replay have no live route at all and must be refused.
+    /// Fake has no live route at all and must be refused.
     pub(super) fn fixed_typed_route(&self) -> bool {
         matches!(
             self,
@@ -194,12 +178,6 @@ impl SessionProvider {
     pub(super) fn set_live_model(&self, model: &str) -> bool {
         match self {
             Self::Host(provider) => provider.set_live_model(model),
-            // Replay recordings remain bound to the recorded response, while
-            // the displayed/request label is intentionally relabelable.
-            Self::Replay(provider) => {
-                provider.set_model(model.to_owned());
-                true
-            }
             #[cfg(test)]
             Self::Test(_) => false,
         }
@@ -214,7 +192,6 @@ impl SessionProvider {
     pub(super) fn live_model(&self) -> Option<String> {
         match self {
             Self::Host(provider) => provider.live_model(),
-            Self::Replay(provider) => Some(provider.live_model()),
             #[cfg(test)]
             Self::Test(_) => None,
         }
@@ -222,12 +199,10 @@ impl SessionProvider {
 
     /// Replace the live endpoint base for the NEXT provider request (a
     /// session-level `/reload`). Only the Host provider is endpoint-
-    /// configurable; the replay provider serves a fixed recording and
-    /// ignores the switch.
+    /// configurable.
     pub(super) fn set_live_endpoint(&self, endpoint: Option<String>) -> bool {
         match self {
             Self::Host(provider) => provider.set_live_endpoint(endpoint),
-            Self::Replay(_) => false,
             #[cfg(test)]
             Self::Test(_) => false,
         }
@@ -241,7 +216,6 @@ impl SessionProvider {
     pub(super) fn live_endpoint(&self) -> Option<String> {
         match self {
             Self::Host(provider) => provider.live_endpoint(),
-            Self::Replay(_) => None,
             #[cfg(test)]
             Self::Test(_) => None,
         }
@@ -250,7 +224,6 @@ impl SessionProvider {
     pub(super) fn effective_endpoint(&self) -> Option<String> {
         match self {
             Self::Host(provider) => provider.effective_endpoint(),
-            Self::Replay(_) => None,
             #[cfg(test)]
             Self::Test(_) => None,
         }
@@ -261,7 +234,6 @@ impl SessionProvider {
     ) -> siralos_core::composition::Protocol {
         match self {
             Self::Host(provider) => provider.effective_protocol(),
-            Self::Replay(_) => siralos_core::composition::Protocol::default(),
             #[cfg(test)]
             Self::Test(_) => siralos_core::composition::Protocol::default(),
         }
@@ -274,7 +246,6 @@ impl SessionProvider {
     ) -> bool {
         match self {
             Self::Host(provider) => provider.set_live_protocol(protocol),
-            Self::Replay(_) => false,
             #[cfg(test)]
             Self::Test(_) => false,
         }
@@ -289,7 +260,6 @@ impl SessionProvider {
     ) -> Option<siralos_core::composition::Protocol> {
         match self {
             Self::Host(provider) => provider.live_protocol(),
-            Self::Replay(_) => None,
             #[cfg(test)]
             Self::Test(_) => None,
         }
@@ -304,9 +274,6 @@ impl SessionProvider {
     ) -> bool {
         match self {
             Self::Host(provider) => provider.set_live_credential(credential),
-            // A replay stream authenticates nothing: it replays recorded
-            // outcomes, so there is no cell to move.
-            Self::Replay(_) => false,
             #[cfg(test)]
             Self::Test(_) => false,
         }
@@ -319,7 +286,6 @@ impl SessionProvider {
     pub(super) fn live_credential(&self) -> Option<HostCredential> {
         match self {
             Self::Host(provider) => provider.live_credential(),
-            Self::Replay(_) => None,
             #[cfg(test)]
             Self::Test(_) => None,
         }
@@ -336,22 +302,17 @@ impl SessionProvider {
     > {
         match self {
             Self::Host(provider) => provider.take_usage_observation(),
-            // A replayed recording carries the recorded usage, which the
-            // replay provider surfaces like a live call would.
-            Self::Replay(provider) => provider.take_usage_observation(),
             #[cfg(test)]
             Self::Test(_) => None,
         }
     }
 
-    /// Take the display-only wall time of the last replayable provider
-    /// round, milliseconds. A replay round is instant and measured by no
-    /// real clock, so it reports `None` rather than a fabricated zero.
+    /// Take the display-only wall time of the last provider round,
+    /// milliseconds.
     #[must_use]
     pub(super) fn take_round_millis(&self) -> Option<u64> {
         match self {
             Self::Host(provider) => provider.take_round_millis(),
-            Self::Replay(_) => None,
             #[cfg(test)]
             Self::Test(_) => None,
         }
@@ -387,7 +348,6 @@ impl siralos_core::provider::ModelProvider for SessionProvider {
     fn id(&self) -> &str {
         match self {
             Self::Host(p) => p.id(),
-            Self::Replay(p) => p.id(),
             #[cfg(test)]
             Self::Test(p) => p.id(),
         }
@@ -400,7 +360,6 @@ impl siralos_core::provider::ModelProvider for SessionProvider {
     ) -> Self::Stream<'a> {
         match self {
             Self::Host(p) => Box::new(p.stream(request, cancellation)),
-            Self::Replay(p) => Box::new(p.stream(request, cancellation)),
             #[cfg(test)]
             Self::Test(p) => {
                 Box::new(siralos_core::provider::ModelProvider::stream(
@@ -419,7 +378,6 @@ impl siralos_core::provider::ModelProvider for SessionProvider {
     {
         match self {
             Self::Host(p) => p.open_stream(request),
-            Self::Replay(p) => p.open_stream(request),
             #[cfg(test)]
             Self::Test(p) => p.open_stream(request),
         }
@@ -433,9 +391,6 @@ impl siralos_core::provider::ModelProvider for SessionProvider {
     {
         match self {
             Self::Host(p) => {
-                p.open_stream_with_cancel_flag(request, cancel_flag)
-            }
-            Self::Replay(p) => {
                 p.open_stream_with_cancel_flag(request, cancel_flag)
             }
             #[cfg(test)]

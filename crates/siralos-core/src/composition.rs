@@ -236,12 +236,12 @@ impl Protocol {
 
 /// The provider route the trusted user configuration declares (S3.1).
 ///
-/// The route — provider, model, credential, endpoint, protocol, model display
-/// name, and the replay flags — moved out of the workspace `[profile]` table
-/// into `~/.siralos/config.json` (ADR 0045, S3.1). This is the ONE validated
-/// shape both boundaries reuse: the user-config parser builds it, and
-/// [`ProviderRoute::validate`] applies the same bounds and the same
-/// record/replay mutual exclusion the retired profile fields used.
+/// The route — provider, model, credential, endpoint, protocol, and model
+/// display name — moved out of the workspace `[profile]` table into
+/// `~/.siralos/config.json` (ADR 0045, S3.1). This is the ONE validated shape
+/// both boundaries reuse: the user-config parser builds it, and
+/// [`ProviderRoute::validate`] applies the same bounds the retired profile
+/// fields used.
 ///
 /// `Debug` never renders the credential — it prints `[REDACTED]` — and no
 /// diagnostic derived from this value may echo it.
@@ -260,10 +260,6 @@ pub struct ProviderRoute {
     pub protocol: Protocol,
     /// Optional bounded, printable model display name.
     pub model_display_name: Option<String>,
-    /// Whether the session records provider traffic to the workspace store.
-    pub record_replay: bool,
-    /// Whether the session composes a replay provider over that store.
-    pub replay: bool,
 }
 
 impl fmt::Debug for ProviderRoute {
@@ -282,8 +278,6 @@ impl fmt::Debug for ProviderRoute {
                 "model_display_name",
                 &self.model_display_name.as_ref().map(|_| "[PROJECTED]"),
             )
-            .field("record_replay", &self.record_replay)
-            .field("replay", &self.replay)
             .finish()
     }
 }
@@ -295,8 +289,7 @@ impl Default for ProviderRoute {
 }
 
 impl ProviderRoute {
-    /// The absent route: nothing declared, the default protocol, and both
-    /// replay flags off.
+    /// The absent route: nothing declared and the default protocol.
     #[must_use]
     pub fn absent() -> Self {
         Self {
@@ -306,8 +299,6 @@ impl ProviderRoute {
             endpoint: None,
             protocol: Protocol::default(),
             model_display_name: None,
-            record_replay: false,
-            replay: false,
         }
     }
 
@@ -320,8 +311,6 @@ impl ProviderRoute {
             && self.endpoint.is_none()
             && self.protocol == Protocol::default()
             && self.model_display_name.is_none()
-            && !self.record_replay
-            && !self.replay
     }
 
     /// Validate every route field with the same bounds, shapes, and mutual
@@ -330,19 +319,13 @@ impl ProviderRoute {
     /// # Errors
     ///
     /// Returns [`CompositionValidationError`] for an empty/oversized/malformed
-    /// provider, model, credential, endpoint, or display name, and for a
-    /// route that sets both `recordReplay` and `replay`.
+    /// provider, model, credential, endpoint, or display name.
     pub fn validate(&self) -> Result<(), CompositionValidationError> {
         validate_provider_field(&self.provider)?;
         validate_model_field(&self.model)?;
         validate_credential_field(&self.credential)?;
         validate_endpoint_field(&self.endpoint)?;
         validate_model_display_name_field(&self.model_display_name)?;
-        if self.record_replay && self.replay {
-            return Err(CompositionValidationError {
-                message: "The provider route cannot set both recordReplay and replay; they are contradictory.".to_owned(),
-            });
-        }
         Ok(())
     }
 }
@@ -771,25 +754,6 @@ mod tests {
         assert!(!is_valid_http_endpoint("https://user:pass@example.com/v1"));
         assert!(!is_valid_http_endpoint("https://example.com/v1#frag"));
         assert!(!is_valid_http_endpoint("https://example.com/v1?a=1#frag"));
-    }
-
-    #[test]
-    fn provider_route_rejects_record_and_replay_together() {
-        // The mutual exclusion moved with the fields: the route is the one
-        // validated shape, so a route that sets both flags is refused here.
-        let route = ProviderRoute {
-            provider: Some("example".to_owned()),
-            model: Some("example/model".to_owned()),
-            record_replay: true,
-            replay: true,
-            ..ProviderRoute::absent()
-        };
-        let error = route.validate().expect_err("contradictory flags refused");
-        assert!(
-            error.message.contains("both recordReplay and replay"),
-            "{}",
-            error.message
-        );
     }
 
     #[test]

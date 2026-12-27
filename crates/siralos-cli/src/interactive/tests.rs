@@ -937,63 +937,6 @@ fn a_model_switch_is_refused_before_it_is_persisted_when_the_session_cannot_move
     let _ = remove_dir_all(root);
 }
 
-#[test]
-fn replay_model_relabelling_is_accepted_by_every_path() {
-    // One contract for all three paths: a recorded subject never re-matches on
-    // the model, but its request/display label is relabelable. stdio `/model`
-    // gates on `supports_live_model`, the TUI gates on the worker's
-    // `set_model`, and `/reload` gates on the same capability -- they must not
-    // disagree about a replay label.
-    use super::{ReloadedConfig, SessionProvider, apply_reloaded_config};
-    use siralos_adapters::provider::RecordedReplayProvider;
-    use siralos_core::composition::Protocol;
-
-    let replay = RecordedReplayProvider::new_with_route(
-        "replay-subject".to_owned(),
-        "replay-model".to_owned(),
-        "https://recorded.invalid/v1".to_owned(),
-        "openai-completions".to_owned(),
-        Vec::new(),
-    );
-    let replay = SessionProvider::Replay(replay);
-    assert!(
-        replay.supports_live_model(),
-        "a replay label is relabelable by contract"
-    );
-    let mut model = Some("replay-model".to_owned());
-    let mut display = None;
-    let mut endpoint = Some("https://recorded.invalid/v1".to_owned());
-    let mut protocol = "openai-completions".to_owned();
-    let mut credential = None;
-    let mut credential_raw = None;
-    let mut report = String::new();
-    let relabel = ReloadedConfig {
-        provider: Some("replay-subject".to_owned()),
-        model: Some("replay-model-b".to_owned()),
-        display_name: None,
-        endpoint: Some("https://recorded.invalid/v1".to_owned()),
-        protocol: Protocol::OpenAiCompletions,
-        credential_raw: None,
-    };
-    assert!(
-        apply_reloaded_config(
-            &replay,
-            Some("replay-subject"),
-            Some("replay-model"),
-            &mut model,
-            &mut display,
-            &mut endpoint,
-            &mut protocol,
-            &mut credential,
-            &mut credential_raw,
-            Some(relabel),
-            &mut report,
-        ),
-        "a replay relabel is a live transition, got: {report:?}"
-    );
-    assert_eq!(model.as_deref(), Some("replay-model-b"));
-}
-
 /// Turn a TestBackend frame into text rows (the harness renders frames the
 /// same way: cell symbols, row by row, trailing blanks trimmed).
 fn frame_rows(
@@ -2030,8 +1973,6 @@ fn migrate_legacy_profile_route(root: &Path) -> Option<PathBuf> {
             "endpoint",
             "protocol",
             "model_display_name",
-            "record-replay",
-            "replay",
         ] {
             if let Some(item) = profile.remove(key) {
                 route.push((key.to_owned(), item));
@@ -2051,7 +1992,6 @@ fn migrate_legacy_profile_route(root: &Path) -> Option<PathBuf> {
     for (key, item) in &route {
         let json_key = match key.as_str() {
             "model_display_name" => "modelDisplayName",
-            "record-replay" => "recordReplay",
             other => other,
         };
         // Fixture values are simple strings and booleans; a value that needed
@@ -3035,485 +2975,6 @@ fn t4_compose_session_is_the_single_shared_definition() {
 }
 
 #[test]
-fn a_composed_session_releases_its_provider_on_teardown() {
-    // Phase 1 A: the provider and the registry are owned by the composition
-    // frame, never leaked. The retaining recorder is cloned INTO the provider
-    // (`with_replay_support`), so a weak handle to the session's recorder
-    // verifies release of the provider's recorder clone; registry teardown
-    // follows from the same scoped ownership. A generic provider is required —
-    // the deterministic fake never holds the recorder, so it would pass
-    // without proving anything.
-    //
-    // Coverage note: the Weak probe observes the recorder's release, which is
-    // the direct evidence. The old `Box::leak` composition kept the provider
-    // (and its clone) alive for the process, so the upgrade would have
-    // succeeded — that effect is inferred from the source, not observed by
-    // reverting the fix here.
-    let root = temporary_directory("session-teardown");
-    write(
-        root.join("siralos.toml"),
-        "[profile]\nname = \"default\"\nprovider = \"example-vendor\"\nmodel = \"example/model-a\"\nprotocol = \"openai-completions\"\nrecord-replay = true\n",
-    )
-    .expect("profile");
-    // `record-replay` is a dangerous field: materialize the test-only trust.
-    let config = write_test_trusted_config(&root);
-    // Compose twice: each session runs a real turn that cancels before the
-    // first provider poll (`Duration::ZERO`), so teardown is exercised on
-    // live, cancelled session state — no server, sleeps, or new hooks.
-    for attempt in 0..2 {
-        let recorder = compose_session_without_audit(
-            InteractiveOptions {
-                workspace_root: Some(&root),
-                config_path: Some(&config),
-            },
-            |mut session| {
-                let weak = {
-                    let recorder = session
-                        .record_recorder
-                        .as_ref()
-                        .expect("a record-replay profile installs a recorder");
-                    // Self-validating premise: the provider holds its OWN clone
-                    // of the recorder, so teardown has something real to
-                    // release. Without this the weak check below could pass
-                    // even if nothing but the bundle ever held the recorder.
-                    assert!(
-                        Rc::strong_count(recorder) >= 2,
-                        "the provider must hold a recorder clone, else this proves nothing"
-                    );
-                    Rc::downgrade(recorder)
-                };
-                let outcome = crate::turn_runner::drive_turn(
-                    &mut session,
-                    "hello",
-                    std::time::Duration::ZERO,
-                )
-                .expect("a zero-timeout turn still settles");
-                assert!(
-                    outcome.cancelled,
-                    "attempt {attempt}: a zero-timeout turn must cancel before the first poll"
-                );
-                weak
-            },
-        )
-        .expect("compose");
-        assert!(
-            recorder.upgrade().is_none(),
-            "attempt {attempt}: composition must drop its provider (and that \
-             provider's recorder clone) on scope exit; a live handle is the old leak"
-        );
-    }
-    let _ = remove_dir_all(root);
-}
-#[test]
-fn a_replayed_round_populates_the_footer_metrics_without_inventing_time() {
-    // The footer's token/time readout reads what the SESSION observed. A
-    // replay round is a real provider round through the same poll seam, so
-    // its tokens surface; wall time is never replayed, so tps stays absent
-    // rather than fabricated (decision 102's rule).
-    use crate::session_worker::WorkerSession;
-    use siralos_adapters::replay_store::write_replay_store;
-    use siralos_core::determinism::{
-        ProviderResponseIdentity, ReplayRecording,
-    };
-
-    let root = temporary_directory("footer-replay-metrics");
-    write(
-        root.join("siralos.toml"),
-        "[profile]\nname = \"default\"\nprovider = \"example-vendor\"\nmodel = \"example/model-a\"\nprotocol = \"openai-completions\"\nreplay = true\n",
-    )
-    .expect("profile");
-    // The replay flag is a dangerous field: materialize the test-only trust.
-    let config = write_test_trusted_config(&root);
-    let body = r#"{"choices":[{"message":{"content":"hello back"}}],"usage":{"prompt_tokens":10,"completion_tokens":4}}"#;
-    let recs = vec![ReplayRecording {
-        identity: ProviderResponseIdentity {
-            provider_id: "example-vendor".to_owned(),
-            model: "example/model-a".to_owned(),
-            status: Some(200),
-            body_sha256: siralos_core::identity::sha256_hex(body.as_bytes()),
-            body_bytes: body.len() as u64,
-            observed_at_ms: Some(1000),
-            input_tokens: Some(10),
-            output_tokens: Some(4),
-            cached_tokens: None,
-        },
-        body: body.to_owned(),
-        request_sha256: None,
-    }];
-    let store_path = root.join(".siralos").join("replay-store.json");
-    std::fs::create_dir_all(store_path.parent().expect("parent"))
-        .expect("mkdir");
-    write_replay_store(&store_path, &recs).expect("write");
-
-    compose_session_without_audit(
-        InteractiveOptions {
-            workspace_root: Some(&root),
-            config_path: Some(&config),
-        },
-        |mut session| {
-            session.send_prompt("hello").expect("prompt");
-            while session.poll_event().is_some() {}
-
-            let metrics = session.status().metrics;
-            assert_eq!(metrics.input_tokens, Some(10));
-            assert_eq!(metrics.output_tokens, Some(4));
-            assert_eq!(metrics.cached_tokens, None);
-            assert_eq!(
-                metrics.tokens_segment().as_deref(),
-                Some("10/4"),
-                "both reported counts render as the pair"
-            );
-            assert_eq!(
-                metrics.provider_millis, 0,
-                "no round time was observed, so none is invented"
-            );
-            assert_eq!(
-                metrics.tokens_per_second(),
-                None,
-                "tps without a measured round would be fabricated"
-            );
-        },
-    )
-    .expect("compose");
-    let _ = remove_dir_all(root);
-}
-#[test]
-fn an_approved_replay_session_refuses_scoped_permissions_but_keeps_context() {
-    // The frontend asks this BEFORE it cancels queued prompts or stops the
-    // worker. A replay session must report the incompatibility locally and
-    // remain intact: its conversation and /context still answer.
-    use crate::session_worker::WorkerSession;
-    use siralos_adapters::replay_store::write_replay_store;
-    use siralos_core::determinism::{
-        ProviderResponseIdentity, ReplayRecording,
-    };
-
-    let root = temporary_directory("scoped-replay-refusal-live");
-    write(
-        root.join("siralos.toml"),
-        "[profile]\nname = \"default\"\nprovider = \"example-vendor\"\nmodel = \"example/model-a\"\nprotocol = \"openai-completions\"\nreplay = true\n",
-    )
-    .expect("profile");
-    let config = write_test_trusted_config(&root);
-    let body = r#"{"choices":[{"message":{"content":"hello back"}}]}"#;
-    let recs = vec![ReplayRecording {
-        identity: ProviderResponseIdentity {
-            provider_id: "example-vendor".to_owned(),
-            model: "example/model-a".to_owned(),
-            status: Some(200),
-            body_sha256: siralos_core::identity::sha256_hex(body.as_bytes()),
-            body_bytes: body.len() as u64,
-            observed_at_ms: Some(1000),
-            input_tokens: None,
-            output_tokens: None,
-            cached_tokens: None,
-        },
-        body: body.to_owned(),
-        request_sha256: None,
-    }];
-    let store_path = root.join(".siralos").join("replay-store.json");
-    std::fs::create_dir_all(store_path.parent().expect("parent"))
-        .expect("mkdir");
-    write_replay_store(&store_path, &recs).expect("write");
-
-    compose_session_without_audit(
-        InteractiveOptions {
-            workspace_root: Some(&root),
-            config_path: Some(&config),
-        },
-        |mut session| {
-            session.send_prompt("hello").expect("replay prompt");
-            while session.poll_event().is_some() {}
-
-            let refusal = session
-                .scoped_replacement_refusal()
-                .expect("a replay session must refuse a scoped replacement");
-            assert!(
-                refusal.contains("cannot start a scoped session"),
-                "{refusal}"
-            );
-            assert!(
-                refusal.contains("current session is unchanged"),
-                "{refusal}"
-            );
-            assert!(refusal.contains("/context still answers"), "{refusal}");
-
-            // The SAME session, after the check, still answers /context.
-            let report = session.context_report();
-            assert!(!report.is_empty(), "the inspector must answer");
-        },
-    )
-    .expect("compose");
-    let _ = remove_dir_all(root);
-}
-
-#[test]
-fn a_multi_round_tool_turn_accumulates_every_round_of_usage() {
-    // The multi-round attribution gate (decision 181 §4): two provider
-    // rounds completing within one poll would leave the take-once cell
-    // carrying only the LAST round, and the footer would silently
-    // undercount. This drives a REAL two-round tool turn through the real
-    // composition -- round 1 replays a workspace tool call, the host
-    // executes it, round 2 replays the final answer -- so the totals must
-    // read BOTH rounds. Only the last round would read 3/2.
-    use crate::session_worker::WorkerSession;
-    use siralos_adapters::replay_store::write_replay_store;
-    use siralos_core::determinism::{
-        ProviderResponseIdentity, ReplayRecording,
-    };
-    fn recording(
-        body: &str,
-        input: Option<u64>,
-        output: Option<u64>,
-    ) -> ReplayRecording {
-        ReplayRecording {
-            identity: ProviderResponseIdentity {
-                provider_id: "example-vendor".to_owned(),
-                model: "example/model-a".to_owned(),
-                status: Some(200),
-                body_sha256: siralos_core::identity::sha256_hex(
-                    body.as_bytes(),
-                ),
-                body_bytes: body.len() as u64,
-                observed_at_ms: Some(1000),
-                input_tokens: input,
-                output_tokens: output,
-                cached_tokens: None,
-            },
-            body: body.to_owned(),
-            request_sha256: None,
-        }
-    }
-    let root = temporary_directory("footer-replay-two-rounds");
-    write(
-        root.join("siralos.toml"),
-        "[profile]\nname = \"default\"\nprovider = \"example-vendor\"\nmodel = \"example/model-a\"\nprotocol = \"openai-completions\"\nreplay = true\n",
-    )
-    .expect("profile");
-    // The replay flag is a dangerous field: materialize the test-only trust.
-    let config = write_test_trusted_config(&root);
-    // Wired tool names carry the provider alias; restore_events maps it back.
-    let tool_body = r#"{"choices":[{"message":{"tool_calls":[{"id":"call_1","type":"function","function":{"name":"workspace_list","arguments":"{}"}}]}}],"usage":{"prompt_tokens":10,"completion_tokens":4}}"#;
-    let final_body = r#"{"choices":[{"message":{"content":"final answer"}}],"usage":{"prompt_tokens":3,"completion_tokens":2}}"#;
-    let recs = vec![
-        recording(tool_body, Some(10), Some(4)),
-        recording(final_body, Some(3), Some(2)),
-    ];
-    let store_path = root.join(".siralos").join("replay-store.json");
-    std::fs::create_dir_all(store_path.parent().expect("parent"))
-        .expect("mkdir");
-    write_replay_store(&store_path, &recs).expect("write");
-
-    compose_session_without_audit(
-        InteractiveOptions {
-            workspace_root: Some(&root),
-            config_path: Some(&config),
-        },
-        |mut session| {
-            session.send_prompt("list the workspace").expect("prompt");
-            let mut events = Vec::new();
-            while let Some(event) = session.poll_event() {
-                events.push(event);
-            }
-            assert!(
-        events.iter().any(|event| matches!(
-            event,
-            siralos_core::tool::ToolLoopEvent::ToolCompleted { tool_name, .. }
-                if tool_name == "workspace.list"
-        )),
-        "the read-only tool must execute approval-free: {events:?}"
-    );
-            let metrics = session.status().metrics;
-            assert_eq!(
-                metrics.input_tokens,
-                Some(13),
-                "round 1 + round 2, never the last round alone"
-            );
-            assert_eq!(metrics.output_tokens, Some(6));
-            assert_eq!(metrics.cached_tokens, None);
-            assert_eq!(
-                metrics.tokens_segment().as_deref(),
-                Some("13/6"),
-                "both rounds render as the pair"
-            );
-            assert_eq!(
-                metrics.provider_millis, 0,
-                "replay verifies the totals without inventing wall time"
-            );
-            assert_eq!(metrics.tokens_per_second(), None);
-        },
-    )
-    .expect("compose");
-    let _ = remove_dir_all(root);
-}
-
-/// One recorded provider response plus its accounting identity (W5.2).
-///
-/// The body's usage object and the identity's token fields are the TWO
-/// accounting inputs the recorder persists; the reconciliation test asserts
-/// they agree rather than assuming it (the replay provider reports from the
-/// body, so a hand-written record can carry both).
-fn cost_recording(
-    body: &str,
-    input: Option<u64>,
-    output: Option<u64>,
-    cached: Option<u64>,
-) -> siralos_core::determinism::ReplayRecording {
-    use siralos_core::determinism::{
-        ProviderResponseIdentity, ReplayRecording,
-    };
-    ReplayRecording {
-        identity: ProviderResponseIdentity {
-            provider_id: "example-vendor".to_owned(),
-            model: "example/model-a".to_owned(),
-            status: Some(200),
-            body_sha256: siralos_core::identity::sha256_hex(body.as_bytes()),
-            body_bytes: body.len() as u64,
-            observed_at_ms: Some(1000),
-            input_tokens: input,
-            output_tokens: output,
-            cached_tokens: cached,
-        },
-        body: body.to_owned(),
-        request_sha256: None,
-    }
-}
-
-/// A replay workspace whose store serves `recordings` (W5.2 fixtures).
-fn cost_replay_workspace(
-    label: &str,
-    recordings: &[siralos_core::determinism::ReplayRecording],
-) -> PathBuf {
-    let root = temporary_directory(label);
-    write(
-        root.join("siralos.toml"),
-        "[profile]\nname = \"default\"\nprovider = \"example-vendor\"\nmodel = \"example/model-a\"\nprotocol = \"openai-completions\"\nreplay = true\n",
-    )
-    .expect("profile");
-    let store_path = root.join(".siralos").join("replay-store.json");
-    create_dir_all(store_path.parent().expect("parent")).expect("mkdir");
-    siralos_adapters::replay_store::write_replay_store(
-        &store_path,
-        recordings,
-    )
-    .expect("write");
-    root
-}
-
-/// The exact `/cost` bytes for the two-round fixture (13 in, 6 out, no cache).
-const COST_REPORT_13_6: &str = "Session accounting (provider-reported tokens):\n  input  13\n  output 6\n  cached not reported\ntokens, not currency: no pricing table is configured\n";
-
-#[test]
-fn the_cost_report_reaches_stdio_from_the_session_totals() {
-    // W5.2 red-first gate: the SAME two-round turn
-    // `a_multi_round_tool_turn_accumulates_every_round_of_usage` proves at the
-    // composition seam (10/4 then 3/2), driven through the REAL stdio loop.
-    // The stdio frontend drains events through `SiralosApplication`, which
-    // cannot see the provider's take-once usage cell, so this test is also
-    // the accounting regression for that frontend: the numbers must reach
-    // `/cost` from the same accumulator the footer renders.
-    let tool_body = r#"{"choices":[{"message":{"tool_calls":[{"id":"call_1","type":"function","function":{"name":"workspace_list","arguments":"{}"}}]}}],"usage":{"prompt_tokens":10,"completion_tokens":4}}"#;
-    let final_body = r#"{"choices":[{"message":{"content":"final answer"}}],"usage":{"prompt_tokens":3,"completion_tokens":2}}"#;
-    let recs = vec![
-        cost_recording(tool_body, Some(10), Some(4), None),
-        cost_recording(final_body, Some(3), Some(2), None),
-    ];
-    let root = cost_replay_workspace("stdio-cost-report", &recs);
-
-    let output = run("list the workspace\n/cost\n/exit\n", &root, None);
-    assert!(
-        output.contains("Session accounting"),
-        "the /cost report is missing from the stdio output: {output}"
-    );
-    assert!(
-        output.contains("  input  13\n"),
-        "both rounds must reconcile (10 + 3), got: {output}"
-    );
-    assert!(
-        output.contains("  output 6\n"),
-        "both rounds must reconcile (4 + 2), got: {output}"
-    );
-    assert!(
-        output.contains("  cached not reported\n"),
-        "an unreported dimension stays literal, got: {output}"
-    );
-    assert!(
-        !output.contains("unknown command"),
-        "the command must be dispatched, not refused: {output}"
-    );
-    let _ = remove_dir_all(root);
-}
-
-#[test]
-fn a_cost_report_reconciles_with_the_reported_rounds() {
-    // W5.2 acceptance: the report IS the accounting. The fixture declares two
-    // rounds; the provider parses their bodies; the recorder would persist
-    // their identities. All three must agree, and the renderer must print
-    // exactly that total -- never the last round alone.
-    use crate::session_worker::WorkerSession;
-    use siralos_core::determinism::provider_replay::parse_provider_usage_observation;
-
-    let tool_body = r#"{"choices":[{"message":{"tool_calls":[{"id":"call_1","type":"function","function":{"name":"workspace_list","arguments":"{}"}}]}}],"usage":{"prompt_tokens":10,"completion_tokens":4}}"#;
-    let final_body = r#"{"choices":[{"message":{"content":"final answer"}}],"usage":{"prompt_tokens":3,"completion_tokens":2}}"#;
-    let rows =
-        [(tool_body, Some(10), Some(4)), (final_body, Some(3), Some(2))];
-    let recs: Vec<_> = rows
-        .iter()
-        .map(|(body, input, output)| {
-            cost_recording(body, *input, *output, None)
-        })
-        .collect();
-
-    // (1) The declared fixture rows are what the provider's parser sees. The
-    // expected totals are PLAIN ARITHMETIC on those declarations, deliberately
-    // not the product's own accumulator, so this cannot be satisfied by
-    // reusing the code under test.
-    let expected = crate::tui::SessionMetrics {
-        input_tokens: Some(10 + 3),
-        output_tokens: Some(4 + 2),
-        cached_tokens: None,
-        ..crate::tui::SessionMetrics::default()
-    };
-    for (body, input, output) in rows {
-        let observed = parse_provider_usage_observation(body)
-            .expect("a fixture body carries its usage object");
-        assert_eq!(observed.input_tokens, input, "fixture input: {body}");
-        assert_eq!(observed.output_tokens, output, "fixture output: {body}");
-    }
-    // (2) The persisted identities agree with those parsed bodies.
-    for recording in &recs {
-        let parsed = parse_provider_usage_observation(&recording.body)
-            .expect("a fixture body carries its usage object");
-        assert_eq!(recording.identity.input_tokens, parsed.input_tokens);
-        assert_eq!(recording.identity.output_tokens, parsed.output_tokens);
-    }
-
-    let root = cost_replay_workspace("cost-reconcile", &recs);
-    let config = write_test_trusted_config(&root);
-    compose_session_without_audit(
-        InteractiveOptions {
-            workspace_root: Some(&root),
-            config_path: Some(&config),
-        },
-        |mut session| {
-            session.send_prompt("list the workspace").expect("prompt");
-            while session.poll_event().is_some() {}
-            let metrics = session.status().metrics;
-            assert_eq!(metrics.input_tokens, expected.input_tokens);
-            assert_eq!(metrics.output_tokens, expected.output_tokens);
-            assert_eq!(metrics.cached_tokens, expected.cached_tokens);
-            assert_eq!(
-                super::render_cost_segment(&metrics),
-                COST_REPORT_13_6,
-                "the report must be exactly the reconciled totals"
-            );
-        },
-    )
-    .expect("compose");
-    let _ = remove_dir_all(root);
-}
-
-#[test]
 fn cost_reports_no_usage_without_inventing_a_zero() {
     let report =
         super::render_cost_segment(&crate::tui::SessionMetrics::default());
@@ -3618,38 +3079,6 @@ fn a_round_that_reported_nothing_leaves_the_totals_untouched() {
 }
 
 #[test]
-fn a_failed_second_turn_keeps_the_first_rounds_accounting() {
-    // The provider-error path with a REAL provider seam: the replay store
-    // serves one recording, so the second turn fails ("recording exhausted")
-    // and its call clears the take-once cell. The first round's reported
-    // usage must stand -- no reset, and no fabricated round for the failure.
-    let body = r#"{"choices":[{"message":{"content":"first answer"}}],"usage":{"prompt_tokens":10,"completion_tokens":4}}"#;
-    let root = cost_replay_workspace(
-        "cost-failed-turn",
-        &[cost_recording(body, Some(10), Some(4), None)],
-    );
-    let output =
-        run("first question\nsecond question\n/cost\n/exit\n", &root, None);
-    assert!(
-        output.contains("Response failed"),
-        "the second turn must fail, not silently pass: {output}"
-    );
-    assert!(
-        output.contains("  input  10\n"),
-        "the first round stands: {output}"
-    );
-    assert!(
-        output.contains("  output 4\n"),
-        "the first round stands: {output}"
-    );
-    assert!(
-        !output.contains("  input  11\n") && !output.contains("  input  20\n"),
-        "a failed round adds nothing: {output}"
-    );
-    let _ = remove_dir_all(root);
-}
-
-#[test]
 fn the_tui_cost_report_renders_the_same_numbers_as_the_footer() {
     let root = temporary_directory("tui-cost-report");
     let mut tui = ScriptedTui::new();
@@ -3690,125 +3119,6 @@ fn the_tui_cost_report_renders_the_same_numbers_as_the_footer() {
         "the footer compacts the same numbers: {footer_text}"
     );
     let _ = remove_dir_all(root);
-}
-
-#[test]
-fn session_replay_store_hermetic() {
-    use siralos_adapters::replay_store::{
-        load_replay_store, write_replay_store,
-    };
-    use siralos_core::determinism::{
-        ProviderResponseIdentity, ReplayRecorder, ReplayRecording,
-        RetainingReplayRecorder,
-    };
-    use siralos_core::provider::{
-        CancellationToken, ModelProvider, ModelRequest,
-    };
-    fn recording(body: &str) -> ReplayRecording {
-        let sha = siralos_core::identity::sha256_hex(body.as_bytes());
-        ReplayRecording {
-            identity: ProviderResponseIdentity {
-                provider_id: "replay-subject".to_owned(),
-                model: "replay-model".to_owned(),
-                status: Some(200),
-                body_sha256: sha,
-                body_bytes: body.len() as u64,
-                observed_at_ms: Some(1000),
-                input_tokens: None,
-                output_tokens: None,
-                cached_tokens: None,
-            },
-            body: body.to_owned(),
-            request_sha256: None,
-        }
-    }
-    // Seeded store replays recordings.
-    let root = temporary_directory("replay-seeded");
-    let store_path = root.join(".siralos").join("replay-store.json");
-    std::fs::create_dir_all(store_path.parent().expect("parent"))
-        .expect("mkdir");
-    let body1 = r#"{"choices":[{"message":{"content":"alpha"}}]}"#;
-    let body2 = r#"{"choices":[{"message":{"content":"beta"}}]}"#;
-    let recs = vec![recording(body1), recording(body2)];
-    let persisted = write_replay_store(&store_path, &recs).expect("write");
-    assert_eq!(persisted, 2);
-    let loaded = load_replay_store(&store_path).expect("load");
-    assert_eq!(loaded.recordings.len(), 2);
-    let provider =
-        siralos_adapters::provider::replay::RecordedReplayProvider::new(
-            "replay-subject".to_owned(),
-            "replay-model".to_owned(),
-            loaded.recordings.clone(),
-        );
-    let req = ModelRequest { messages: vec![], tools: vec![], system: None };
-    let t1: Vec<_> =
-        provider.stream(&req, CancellationToken::new().signal()).collect();
-    assert!(t1.iter().any(|e| format!("{e:?}").contains("alpha")));
-    let t2: Vec<_> =
-        provider.stream(&req, CancellationToken::new().signal()).collect();
-    assert!(t2.iter().any(|e| format!("{e:?}").contains("beta")));
-    let t3: Vec<_> =
-        provider.stream(&req, CancellationToken::new().signal()).collect();
-    assert!(t3.iter().any(|e| format!("{e:?}").contains("exhausted")));
-    let _ = remove_dir_all(root);
-    // Absent store -> typed diagnostic + exhausted provider (hermetic).
-    let root2 = temporary_directory("replay-absent");
-    let absent_path = root2.join(".siralos").join("replay-store.json");
-    let err = load_replay_store(&absent_path).expect_err("absent");
-    assert!(matches!(
-        err,
-        siralos_adapters::replay_store::ReplayStoreLoadError::NotFound
-    ));
-    let empty_provider =
-        siralos_adapters::provider::replay::RecordedReplayProvider::new(
-            "replay-subject".to_owned(),
-            "replay-model".to_owned(),
-            vec![],
-        );
-    let t: Vec<_> = empty_provider
-        .stream(&req, CancellationToken::new().signal())
-        .collect();
-    assert!(t.iter().any(|e| format!("{e:?}").contains("exhausted")));
-    let _ = remove_dir_all(root2);
-    // Untrusted store -> fail-closed (UntrustedDigest).
-    let root3 = temporary_directory("replay-untrusted");
-    let p3 = root3.join(".siralos").join("replay-store.json");
-    std::fs::create_dir_all(p3.parent().expect("parent")).expect("mkdir");
-    write_replay_store(&p3, &recs).expect("write");
-    let mut raw = std::fs::read_to_string(&p3).expect("read");
-    raw = raw.replacen("alpha", "AlpHa", 1);
-    std::fs::write(&p3, raw).expect("tamper");
-    let err = load_replay_store(&p3).expect_err("untrusted");
-    assert!(matches!(
-        err,
-        siralos_adapters::replay_store::ReplayStoreLoadError::UntrustedDigest
-    ));
-    let _ = remove_dir_all(root3);
-    // Record-replay exit-flush writes a store that load verifies (hermetic).
-    let root4 = temporary_directory("replay-record-flush");
-    let p4 = root4.join(".siralos").join("replay-store.json");
-    std::fs::create_dir_all(p4.parent().expect("parent")).expect("mkdir");
-    let recorder = RetainingReplayRecorder::new();
-    let id1 = ProviderResponseIdentity {
-        provider_id: "x".to_owned(),
-        model: "m".to_owned(),
-        status: Some(200),
-        body_sha256: siralos_core::identity::sha256_hex(body1.as_bytes()),
-        body_bytes: body1.len() as u64,
-        observed_at_ms: Some(1),
-        input_tokens: None,
-        output_tokens: None,
-        cached_tokens: None,
-    };
-    recorder.record_provider_response(&id1);
-    recorder.record_provider_response_with_body(&id1, body1);
-    let snap = recorder.records_snapshot();
-    let persisted = write_replay_store(&p4, &snap).expect("flush write");
-    assert_eq!(persisted, 1);
-    let loaded = load_replay_store(&p4).expect("flush load verifies");
-    assert_eq!(loaded.recordings.len(), 1);
-    assert_eq!(loaded.recordings[0].body, body1);
-    let _ = remove_dir_all(root4);
 }
 
 #[test]
@@ -4311,9 +3621,9 @@ fn reload_ignores_cosmetic_endpoint_changes_for_a_typed_provider() {
 }
 
 #[test]
-fn reload_refuses_route_changes_for_fake_and_replay_providers() {
+fn reload_refuses_route_changes_for_a_provider_without_live_route() {
     use super::{ReloadedConfig, SessionProvider, apply_reloaded_config};
-    use siralos_adapters::provider::{HostProvider, RecordedReplayProvider};
+    use siralos_adapters::provider::HostProvider;
     use siralos_core::composition::Protocol;
 
     let fake = HostProvider::from_provider_str(
@@ -4354,74 +3664,21 @@ fn reload_refuses_route_changes_for_fake_and_replay_providers() {
     ));
     assert!(report.contains("no live route"));
 
-    let replay = RecordedReplayProvider::new_with_route(
-        "replay-subject".to_owned(),
-        "replay-model".to_owned(),
-        "https://recorded.invalid/v1".to_owned(),
-        "openai-completions".to_owned(),
-        Vec::new(),
-    );
-    let replay = SessionProvider::Replay(replay);
-    let mut model = Some("replay-model".to_owned());
-    let mut display = None;
-    let mut endpoint = Some("https://recorded.invalid/v1".to_owned());
-    let mut protocol = "openai-completions".to_owned();
-    let mut credential = None;
-    let mut credential_raw = None;
-    let mut report = String::new();
-    let replay_reload = ReloadedConfig {
-        provider: Some("replay-subject".to_owned()),
-        model: Some("replay-model".to_owned()),
-        display_name: None,
-        endpoint: Some("https://different.invalid/v1".to_owned()),
-        protocol: Protocol::OpenAiCompletions,
-        credential_raw: None,
-    };
-    assert!(!apply_reloaded_config(
-        &replay,
-        Some("replay-subject"),
-        Some("replay-model"),
-        &mut model,
-        &mut display,
-        &mut endpoint,
-        &mut protocol,
-        &mut credential,
-        &mut credential_raw,
-        Some(replay_reload),
-        &mut report,
-    ));
-    assert!(report.contains("no live route"));
-
     // The refusal is a PREFLIGHT: a route the provider cannot move must not
     // let a same-reload model change land first and leave a half-applied
     // composition behind.
-    let replay = RecordedReplayProvider::new_with_route(
-        "replay-subject".to_owned(),
-        "replay-model".to_owned(),
-        "https://recorded.invalid/v1".to_owned(),
-        "openai-completions".to_owned(),
-        Vec::new(),
-    );
-    let replay = SessionProvider::Replay(replay);
-    let mut model = Some("replay-model".to_owned());
-    let mut display = None;
-    let mut endpoint = Some("https://recorded.invalid/v1".to_owned());
-    let mut protocol = "openai-completions".to_owned();
-    let mut credential = None;
-    let mut credential_raw = None;
-    let mut report = String::new();
     let model_and_route_reload = ReloadedConfig {
-        provider: Some("replay-subject".to_owned()),
-        model: Some("replay-model-changed".to_owned()),
+        provider: Some("deterministic-fake".to_owned()),
+        model: Some("changed-model".to_owned()),
         display_name: None,
         endpoint: Some("https://different.invalid/v1".to_owned()),
         protocol: Protocol::OpenAiCompletions,
         credential_raw: None,
     };
     assert!(!apply_reloaded_config(
-        &replay,
-        Some("replay-subject"),
-        Some("replay-model"),
+        &fake,
+        Some("deterministic-fake"),
+        None,
         &mut model,
         &mut display,
         &mut endpoint,
@@ -4433,7 +3690,7 @@ fn reload_refuses_route_changes_for_fake_and_replay_providers() {
     ));
     assert_eq!(
         model.as_deref(),
-        Some("replay-model"),
+        None,
         "a refused route must not leave the model half-applied"
     );
     assert!(
@@ -6773,12 +6030,15 @@ fn stdio_prompt_approves_write_end_to_end() {
             Rc::clone(&writer),
         ))
         .expect("idle session accepts a resolver");
-    let live_provider = super::SessionProvider::Replay(
-        siralos_adapters::provider::replay::RecordedReplayProvider::new(
-            "test".to_owned(),
-            "test".to_owned(),
-            Vec::new(),
-        ),
+    let live_provider = super::SessionProvider::Host(
+        siralos_adapters::provider::HostProvider::from_provider_str_with_protocol(
+            "deterministic-fake",
+            None,
+            None,
+            None,
+            siralos_core::composition::Protocol::default(),
+        )
+        .expect("deterministic fake host"),
     );
     let exit = dispatch_prompt(
         &root,
@@ -6841,12 +6101,15 @@ fn stdio_prompt_deny_leaves_the_workspace_untouched() {
             Rc::clone(&writer),
         ))
         .expect("idle session accepts a resolver");
-    let live_provider = super::SessionProvider::Replay(
-        siralos_adapters::provider::replay::RecordedReplayProvider::new(
-            "test".to_owned(),
-            "test".to_owned(),
-            Vec::new(),
-        ),
+    let live_provider = super::SessionProvider::Host(
+        siralos_adapters::provider::HostProvider::from_provider_str_with_protocol(
+            "deterministic-fake",
+            None,
+            None,
+            None,
+            siralos_core::composition::Protocol::default(),
+        )
+        .expect("deterministic fake host"),
     );
     let exit = dispatch_prompt(
         &root,
@@ -7009,12 +6272,15 @@ fn bash_approval_for_one_command_never_authorizes_another() {
         Rc::new(RefCell::new(Cursor::new(Vec::new())));
     let writer: Rc<RefCell<SharedOutput>> =
         Rc::new(RefCell::new(SharedOutput::default()));
-    let live_provider = super::SessionProvider::Replay(
-        siralos_adapters::provider::replay::RecordedReplayProvider::new(
-            "test".to_owned(),
-            "test".to_owned(),
-            Vec::new(),
-        ),
+    let live_provider = super::SessionProvider::Host(
+        siralos_adapters::provider::HostProvider::from_provider_str_with_protocol(
+            "deterministic-fake",
+            None,
+            None,
+            None,
+            siralos_core::composition::Protocol::default(),
+        )
+        .expect("deterministic fake host"),
     );
     let exit = dispatch_prompt(
         &root,
@@ -7090,12 +6356,15 @@ fn bash_task_revision_bump_after_grant_denies() {
         Rc::new(RefCell::new(Cursor::new(Vec::new())));
     let writer: Rc<RefCell<SharedOutput>> =
         Rc::new(RefCell::new(SharedOutput::default()));
-    let live_provider = super::SessionProvider::Replay(
-        siralos_adapters::provider::replay::RecordedReplayProvider::new(
-            "test".to_owned(),
-            "test".to_owned(),
-            Vec::new(),
-        ),
+    let live_provider = super::SessionProvider::Host(
+        siralos_adapters::provider::HostProvider::from_provider_str_with_protocol(
+            "deterministic-fake",
+            None,
+            None,
+            None,
+            siralos_core::composition::Protocol::default(),
+        )
+        .expect("deterministic fake host"),
     );
     let exit = dispatch_prompt(
         &root,
@@ -7168,12 +6437,15 @@ fn bash_shell_swap_after_approval_denies_before_launch() {
         Rc::new(RefCell::new(Cursor::new(Vec::new())));
     let writer: Rc<RefCell<SharedOutput>> =
         Rc::new(RefCell::new(SharedOutput::default()));
-    let live_provider = super::SessionProvider::Replay(
-        siralos_adapters::provider::replay::RecordedReplayProvider::new(
-            "test".to_owned(),
-            "test".to_owned(),
-            Vec::new(),
-        ),
+    let live_provider = super::SessionProvider::Host(
+        siralos_adapters::provider::HostProvider::from_provider_str_with_protocol(
+            "deterministic-fake",
+            None,
+            None,
+            None,
+            siralos_core::composition::Protocol::default(),
+        )
+        .expect("deterministic fake host"),
     );
     let exit = dispatch_prompt(
         &root,
@@ -7236,12 +6508,15 @@ fn bash_without_approval_never_reaches_the_backend() {
         Rc::new(RefCell::new(Cursor::new(Vec::new())));
     let writer: Rc<RefCell<SharedOutput>> =
         Rc::new(RefCell::new(SharedOutput::default()));
-    let live_provider = super::SessionProvider::Replay(
-        siralos_adapters::provider::replay::RecordedReplayProvider::new(
-            "test".to_owned(),
-            "test".to_owned(),
-            Vec::new(),
-        ),
+    let live_provider = super::SessionProvider::Host(
+        siralos_adapters::provider::HostProvider::from_provider_str_with_protocol(
+            "deterministic-fake",
+            None,
+            None,
+            None,
+            siralos_core::composition::Protocol::default(),
+        )
+        .expect("deterministic fake host"),
     );
     let exit = dispatch_prompt(
         &root,
@@ -7296,12 +6571,15 @@ fn bash_approved_call_still_refuses_without_enforcement() {
             Rc::clone(&writer),
         ))
         .expect("idle session accepts a resolver");
-    let live_provider = super::SessionProvider::Replay(
-        siralos_adapters::provider::replay::RecordedReplayProvider::new(
-            "test".to_owned(),
-            "test".to_owned(),
-            Vec::new(),
-        ),
+    let live_provider = super::SessionProvider::Host(
+        siralos_adapters::provider::HostProvider::from_provider_str_with_protocol(
+            "deterministic-fake",
+            None,
+            None,
+            None,
+            siralos_core::composition::Protocol::default(),
+        )
+        .expect("deterministic fake host"),
     );
     let exit = dispatch_prompt(
         &root,
@@ -7989,72 +7267,6 @@ fn cancelled_approval_audit_write_failure_is_reported_not_dropped() {
     let _ = remove_dir_all(&root);
 }
 
-/// Write an approved workspace profile whose replay store drives one
-/// `bash` approval and then completes the turn.
-///
-/// The production composition consumes this through its real replay
-/// provider seam, so the test has no scripted-provider test wrapper in the
-/// loop: the audit install block it exercises is the one production runs.
-fn approval_replay_profile(root: &Path, command: &str) -> PathBuf {
-    use siralos_adapters::replay_store::write_replay_store;
-    use siralos_core::determinism::{
-        ProviderResponseIdentity, ReplayRecording,
-    };
-
-    write(
-        root.join("siralos.toml"),
-        "[profile]\nname = \"default\"\nprovider = \"example-vendor\"\nmodel = \"example/model-a\"\nprotocol = \"openai-completions\"\nreplay = true\n",
-    )
-    .expect("profile");
-    let config = write_test_trusted_config(root);
-    let call_body = serde_json::json!({
-        "choices": [{
-            "message": {
-                "content": serde_json::Value::Null,
-                "tool_calls": [{
-                    "id": "c1",
-                    "type": "function",
-                    "function": {
-                        "name": "bash",
-                        "arguments": serde_json::json!({
-                            "command": command
-                        })
-                        .to_string()
-                    }
-                }]
-            }
-        }]
-    })
-    .to_string();
-    let final_body =
-        r#"{"choices":[{"message":{"content":"done"}}]}"#.to_owned();
-    let recordings = [call_body, final_body]
-        .into_iter()
-        .map(|body| ReplayRecording {
-            identity: ProviderResponseIdentity {
-                provider_id: "example-vendor".to_owned(),
-                model: "example/model-a".to_owned(),
-                status: Some(200),
-                body_sha256: siralos_core::identity::sha256_hex(
-                    body.as_bytes(),
-                ),
-                body_bytes: body.len() as u64,
-                observed_at_ms: Some(1000),
-                input_tokens: None,
-                output_tokens: None,
-                cached_tokens: None,
-            },
-            body,
-            request_sha256: None,
-        })
-        .collect::<Vec<_>>();
-    let store_path = root.join(".siralos").join("replay-store.json");
-    std::fs::create_dir_all(store_path.parent().expect("parent"))
-        .expect("mkdir");
-    write_replay_store(&store_path, &recordings).expect("write replay");
-    config
-}
-
 /// A prepared action whose execution reports cancellation, so the
 /// post-grant audit path observes a cancelled terminal status.
 struct CancelledExecutionAction;
@@ -8216,166 +7428,6 @@ fn cancelled_execution_audit_write_failure_is_reported_not_dropped() {
         "approval audit record could not be written: audit storage unavailable",
         "the ledger carries the exact audit reason"
     );
-}
-
-#[test]
-fn production_composition_writes_the_approval_audit_to_the_resolved_root() {
-    // The PRODUCTION entry runs here with the same resolved-root parameter
-    // every CLI boundary supplies. If the composition
-    // stopped forwarding that value (or resolved the real state directory
-    // itself), no record would land in this temporary root and this test
-    // would fail. The temporary root is the only sink source here, so the
-    // real trusted state directory is never read or written.
-    use siralos_core::tool::{ApprovalVerdict, SharedApprovalResolver};
-    let root = temporary_directory("audit-composition");
-    let audit_root = temporary_directory("audit-composition-state");
-    write(root.join("README.md"), "# Siralos\n").expect("readme");
-    let config = approval_replay_profile(&root, "echo composed");
-    super::compose_session(
-        InteractiveOptions {
-            workspace_root: Some(&root),
-            config_path: Some(&config),
-        },
-        Some(audit_root.clone()),
-        |mut session| {
-            session
-                .set_approval_resolver(SharedApprovalResolver::new(|_| {
-                    ApprovalVerdict::Approve
-                }))
-                .expect("resolver");
-            crate::session_worker::WorkerSession::send_prompt(
-                &mut session,
-                "run it",
-            )
-            .expect("prompt");
-            while crate::session_worker::WorkerSession::poll_event(
-                &mut session,
-            )
-            .is_some()
-            {}
-        },
-    )
-    .expect("composition");
-    let path = audit_root
-        .join(siralos_adapters::tool::approval_audit::APPROVAL_AUDIT_DIR)
-        .join(siralos_adapters::tool::approval_audit::APPROVAL_AUDIT_FILE);
-    let text = std::fs::read_to_string(&path)
-        .expect("the production composition wrote the audit record");
-    let records: Vec<serde_json::Value> = text
-        .lines()
-        .map(|line| serde_json::from_str(line).expect("audit line is json"))
-        .collect();
-    assert_eq!(records.len(), 1, "one record: {records:?}");
-    assert_eq!(records[0]["tool"], "bash");
-    assert_eq!(records[0]["verdict"], "approved");
-    assert!(
-        records[0]["plan_digest"].is_string(),
-        "the plan digest is bound: {records:?}"
-    );
-    let _ = remove_dir_all(&root);
-    let _ = remove_dir_all(&audit_root);
-}
-
-#[test]
-fn stdio_boundary_writes_the_approval_audit_to_the_injected_root() {
-    // The binary entry resolves the trusted root once and calls this same
-    // production stdio function with it. The reader below scripts the prompt
-    // and the production StdioApprovalPrompter verdict, so the whole stdio
-    // boundary runs: composition, approval, execution, audit. If the boundary
-    // stopped forwarding the parameter (or forwarded None), no record would
-    // land beneath the temporary root and this test would fail. The temporary
-    // root is the only sink source here, so the real state directory is never
-    // read or written.
-    let root = temporary_directory("audit-stdio-boundary");
-    let audit_root = temporary_directory("audit-stdio-boundary-state");
-    write(root.join("README.md"), "# Siralos\n").expect("readme");
-    let config = approval_replay_profile(&root, "echo stdio-audited");
-    let output = SharedOutput::default();
-    run_interactive_session_with_options(
-        Cursor::new(b"run it\ny\n".to_vec()),
-        output.clone(),
-        InteractiveOptions {
-            workspace_root: Some(&root),
-            config_path: Some(&config),
-        },
-        Some(audit_root.clone()),
-    )
-    .expect("the stdio boundary composes and drains the scripted turn");
-    let rendered = String::from_utf8(output.bytes()).expect("utf8 output");
-    assert!(
-        rendered.contains("Approve? (y/N)"),
-        "the production prompter asked for the injected approval: {rendered}"
-    );
-    let (path, records) = audit_records(&audit_root);
-    assert_eq!(records.len(), 1, "exactly one record: {records:?}");
-    assert_eq!(records[0]["tool"], "bash");
-    assert_eq!(records[0]["verdict"], "approved");
-    assert_eq!(records[0]["terminal_status"], "success");
-    assert!(
-        records[0]["plan_digest"].is_string(),
-        "the plan digest is bound: {records:?}"
-    );
-    assert_no_audit_secret(&path, &root);
-    let _ = remove_dir_all(&root);
-    let _ = remove_dir_all(&audit_root);
-}
-
-#[cfg(windows)]
-#[test]
-fn the_production_composition_selects_the_permission_only_backend() {
-    // Selection evidence on the shipping platform: the real composition
-    // path (session.rs), not the harness or a test seam, runs the
-    // approved command through the permission-only backend. The marker
-    // file can only exist if a child actually spawned; the audit record
-    // carries the successful terminal status, never a refusal.
-    use siralos_core::tool::{ApprovalVerdict, SharedApprovalResolver};
-    let root = temporary_directory("bash-permission-selected");
-    let audit_root = temporary_directory("bash-permission-selected-state");
-    write(root.join("README.md"), "# Siralos\n").expect("readme");
-    let config = approval_replay_profile(&root, "echo selected>selected.txt");
-    super::compose_session(
-        InteractiveOptions {
-            workspace_root: Some(&root),
-            config_path: Some(&config),
-        },
-        Some(audit_root.clone()),
-        |mut session| {
-            session
-                .set_approval_resolver(SharedApprovalResolver::new(|_| {
-                    ApprovalVerdict::Approve
-                }))
-                .expect("resolver");
-            crate::session_worker::WorkerSession::send_prompt(
-                &mut session,
-                "run it",
-            )
-            .expect("prompt");
-            while crate::session_worker::WorkerSession::poll_event(
-                &mut session,
-            )
-            .is_some()
-            {}
-        },
-    )
-    .expect("composition");
-    assert!(
-        root.join("selected.txt").exists(),
-        "the production selection spawned the approved command"
-    );
-    let path = audit_root
-        .join(siralos_adapters::tool::approval_audit::APPROVAL_AUDIT_DIR)
-        .join(siralos_adapters::tool::approval_audit::APPROVAL_AUDIT_FILE);
-    let text =
-        std::fs::read_to_string(&path).expect("the audit record exists");
-    let records: Vec<serde_json::Value> = text
-        .lines()
-        .map(|line| serde_json::from_str(line).expect("audit line is json"))
-        .collect();
-    assert_eq!(records.len(), 1, "one record: {records:?}");
-    assert_eq!(records[0]["verdict"], "approved");
-    assert_eq!(records[0]["terminal_status"], "success");
-    let _ = remove_dir_all(&root);
-    let _ = remove_dir_all(&audit_root);
 }
 
 #[test]
@@ -9902,12 +8954,15 @@ fn shown_preview_and_executed_bytes_stay_bound() {
         Rc::new(RefCell::new(Cursor::new(b"".to_vec())));
     let writer: Rc<RefCell<SharedOutput>> =
         Rc::new(RefCell::new(SharedOutput::default()));
-    let live_provider = super::SessionProvider::Replay(
-        siralos_adapters::provider::replay::RecordedReplayProvider::new(
-            "test".to_owned(),
-            "test".to_owned(),
-            Vec::new(),
-        ),
+    let live_provider = super::SessionProvider::Host(
+        siralos_adapters::provider::HostProvider::from_provider_str_with_protocol(
+            "deterministic-fake",
+            None,
+            None,
+            None,
+            siralos_core::composition::Protocol::default(),
+        )
+        .expect("deterministic fake host"),
     );
     let exit = dispatch_prompt(
         &root,
@@ -11013,44 +10068,6 @@ mod scoped_read_permissions {
     }
 
     #[test]
-    fn scoped_composition_refuses_an_applied_replay_profile() {
-        // An approved profile with replay = true must not silently select a
-        // live provider in a scoped session. The refusal happens before any
-        // credential/provider work, so the session callback never runs.
-        let root = fixture("scoped-replay-refusal");
-        // S3.1: replay is a trusted-route flag, not a profile field.
-        let config = route_config(
-            &root,
-            "\"provider\":\"example-vendor\",\"model\":\"replay\",\"replay\":true",
-        );
-        let entered = std::cell::Cell::new(false);
-        let error = super::super::compose_session_with_scope(
-            InteractiveOptions {
-                workspace_root: Some(&root),
-                config_path: Some(&config),
-            },
-            Some(super::super::SessionScope {
-                denied_items: 0,
-                edit_grant: PathGrant::none(),
-                edit_items: 0,
-                policy: siralos_core::tool::permission::ReadPolicy::allow_all(
-                ),
-            }),
-            None,
-            |_session| {
-                entered.set(true);
-            },
-        )
-        .expect_err("a scoped replay profile must refuse");
-        assert!(!entered.get(), "the session callback must not be entered");
-        assert_eq!(
-            error.to_string(),
-            "read-scope session: replay is not available for this run; remove \"replay\" from the trusted provider route or start without --permissions"
-        );
-        let _ = remove_dir_all(root);
-    }
-
-    #[test]
     fn scoped_composition_applies_the_picker_policy_to_its_tools() {
         let root = fixture("scoped-permissions-composition");
         create_dir_all(root.join("private")).expect("private folder");
@@ -11161,7 +10178,6 @@ mod scoped_read_permissions {
                 assert!(session.hosts.is_empty());
                 assert!(session.hostless.is_empty());
                 assert!(session.manifests.is_empty());
-                assert!(session.record_recorder.is_none());
                 assert_eq!(
                     session
                         .scope

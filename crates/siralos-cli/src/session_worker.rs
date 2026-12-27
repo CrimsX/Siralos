@@ -3139,56 +3139,6 @@ mod loop_tests {
     }
 
     #[test]
-    fn the_recordings_flush_exactly_once_before_the_terminal_guard_releases() {
-        // Step 4's real question is not "was flush called" but "has the store
-        // been written by the time the frontend restores the terminal". This
-        // drives the REAL worker on a workspace that opted into record-replay
-        // and observes the store on disk after the guard drops.
-        let dir = std::env::temp_dir().join(format!(
-            "siralos-worker-flush-{}-{:?}",
-            std::process::id(),
-            std::thread::current().id()
-        ));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).expect("temp workspace");
-        std::fs::write(dir.join("siralos.toml"), "").expect("document");
-        // S3.1: the route, the endpoint, and the record-replay flag live in the
-        // trusted user configuration, so no workspace approval is involved.
-        let config = dir.join(".test-user-config.json");
-        std::fs::write(
-            &config,
-            "{\"provider\":{\"provider\":\"example-vendor\",\"model\":\"example/model-a\",\"endpoint\":\"https://api.example.com/v1\",\"protocol\":\"openai-completions\",\"recordReplay\":true}}",
-        )
-        .expect("write test route config");
-        let store = dir.join(".siralos").join("replay-store.json");
-        assert!(!store.exists(), "nothing is written before the shutdown");
-
-        {
-            let mut guard = super::WorkerGuard::new(super::WorkerSource::new(
-                super::spawn_worker(
-                    Some(dir.clone()),
-                    Some(config.clone()),
-                    Some(dir.join(".test-approval-audit")),
-                ),
-            ));
-            // The worker composes before it answers, so waiting for the header
-            // makes the drop below a shutdown of a COMPOSED session.
-            assert!(
-                matches!(
-                    guard.source().wait(std::time::Duration::from_secs(60)),
-                    super::WorkerWait::Event(WorkerEvent::Ready(_))
-                ),
-                "the worker composed a session and announced its header"
-            );
-        }
-        assert!(
-            store.exists(),
-            "the guard joined the worker, so the recordings were flushed"
-        );
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    #[test]
     fn shutdown_flushes_exactly_once_and_a_closed_channel_flushes_anyway() {
         let mut session = FakeSession::default();
         run(vec![WorkerCommand::Shutdown], &mut session, &CancelFlag::new());

@@ -190,8 +190,6 @@ pub fn write_provider_config_at(
         model_display_name: model_display_name
             .filter(|value| !value.is_empty())
             .map(str::to_owned),
-        record_replay: false,
-        replay: false,
     };
     candidate.validate().map_err(|error| {
         config_error(ConfigWriteErrorKind::InvalidConfig, error.message)

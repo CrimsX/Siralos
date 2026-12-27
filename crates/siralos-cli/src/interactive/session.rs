@@ -9,14 +9,12 @@ use super::{
     FlushError, FlushOutcome, HostCredential, HostProvider, InteractiveError,
     InteractiveOptions, ModuleHost, ModuleLifecycle, ModuleManifest,
     PermissionPolicy, PermissionRule, PolicyRule, ProjectionService, Rc,
-    ReadTool, RecordedReplayProvider, ReplayStoreLoadError,
-    RetainingReplayRecorder, SCOPED_SYSTEM_INSTRUCTIONS,
-    SIRALOS_SYSTEM_INSTRUCTIONS, SKILL_CATALOG_SEGMENT_ID, SegmentInput,
-    SessionProvider, SessionScope, SiralosApplication, Stability,
-    ToolLoopEvent, ToolRegistry, UiFeedInputs, WorkspaceDocumentLoad,
-    WorkspaceListTool, WorkspaceSearchTool, WriteTool, apply_reloaded_config,
-    compose_skill_turn_segment, compose_skills_segment,
-    effective_profile_protocol, evaluate_context_claim, load_replay_store,
+    ReadTool, SCOPED_SYSTEM_INSTRUCTIONS, SIRALOS_SYSTEM_INSTRUCTIONS,
+    SKILL_CATALOG_SEGMENT_ID, SegmentInput, SessionProvider, SessionScope,
+    SiralosApplication, Stability, ToolLoopEvent, ToolRegistry, UiFeedInputs,
+    WorkspaceDocumentLoad, WorkspaceListTool, WorkspaceSearchTool, WriteTool,
+    apply_reloaded_config, compose_skill_turn_segment, compose_skills_segment,
+    effective_profile_protocol, evaluate_context_claim,
     load_sourced_user_specs, load_user_configuration, load_workspace_document,
     load_workspace_document_snapshot, module_ui_state, non_live_state_digest,
     redact_skill_text, redacted_credential_display,
@@ -24,7 +22,6 @@ use super::{
     render_tools_segment, render_ui_preview_text, resolve_spec_content,
     resolve_workspace_root, safe_alias_for_display, safe_profile_diagnostic,
     safe_report_text, session_host_rules, skill_catalog_segment,
-    write_replay_store,
 };
 
 #[cfg(test)]
@@ -34,34 +31,6 @@ use std::path::PathBuf;
 
 use crate::configuration::{UserPromptLoad, load_user_prompt};
 use siralos_adapters::workspace::checkpoint::CheckpointStore;
-
-/// Flush the retaining record-replay recorder at session exit — the SINGLE
-/// function both loops call (T4 consolidation; decision 78 B2).
-pub(super) fn flush_record_replay(
-    record_recorder: Option<Rc<RetainingReplayRecorder>>,
-    replay_store_path: &std::path::Path,
-) -> Result<FlushOutcome, FlushError> {
-    let Some(recorder) = record_recorder else {
-        return Ok(FlushOutcome::NoRecorder);
-    };
-    let snapshot = recorder.replayable_records_snapshot();
-    let persistable =
-        siralos_adapters::provider::replay::replayable_recording_snapshot(
-            &snapshot,
-        );
-    match write_replay_store(replay_store_path, &persistable) {
-        Ok(count) => {
-            eprintln!("siralos: replay store persisted: {count}");
-            Ok(FlushOutcome::Persisted { recordings: count })
-        }
-        Err(_err) => {
-            eprintln!("siralos: replay store not persisted (details hidden)");
-            Err(FlushError::Persistence(
-                "replay store write failed (details hidden)".to_owned(),
-            ))
-        }
-    }
-}
 
 /// On-demand selected-skill state for one session.
 ///
@@ -296,10 +265,6 @@ pub(crate) struct SessionComposition<'a> {
     /// accumulated provider round time, exactly as the session observed
     /// them. Display-only; never recorded, digested, or replayed.
     pub(super) session_metrics: crate::tui::SessionMetrics,
-    /// Retaining replay recorder for the record-replay flush, if any.
-    pub(super) record_recorder: Option<Rc<RetainingReplayRecorder>>,
-    /// Replay-store path for load + flush.
-    pub(super) replay_store_path: std::path::PathBuf,
     /// Applied provider name from the composed profile (U5/U7).
     pub(super) applied_provider: Option<String>,
     /// Applied model name from the composed profile (U5/U7).
@@ -535,19 +500,6 @@ impl crate::session_worker::WorkerSession for SessionComposition<'_> {
 
     fn is_responding(&self) -> bool {
         self.application.is_responding()
-    }
-
-    fn scoped_replacement_refusal(&self) -> Option<String> {
-        // A scoped composition refuses replay before it starts (the provider
-        // would otherwise have no live route). Detect the same condition here
-        // so `/permissions` leaves this session intact instead of stopping it.
-        if matches!(self.live_provider, SessionProvider::Replay(_)) {
-            return Some(
-                "permissions: not applied: this approved replay route cannot start a scoped session; the current session is unchanged and /context still answers"
-                    .to_owned(),
-            );
-        }
-        None
     }
 
     fn context_use(&self) -> Option<crate::tui::ContextUse> {
@@ -1001,19 +953,13 @@ impl crate::session_worker::WorkerSession for SessionComposition<'_> {
     }
 
     fn flush(&mut self) {
-        // Legacy compatibility wrapper. The worker uses `flush_result` so a
-        // persistence failure cannot be reported as a successful stop.
-        let _ = self.flush_result();
+        // No replay recorder exists; the worker shields its typed legacy seam.
     }
 
     fn flush_result(&mut self) -> Result<FlushOutcome, FlushError> {
-        // Exactly once, by the single owner (decision 78). `take` is what
-        // makes that mechanical: a second flush finds nothing to flush.
-        let recorder = self.record_recorder.take();
-        flush_record_replay(recorder, &self.replay_store_path)
+        Ok(FlushOutcome::NoRecorder)
     }
 }
-
 impl SessionComposition<'_> {
     /// The Live/Pinned/Frozen decision over the complete inspector claim.
     ///
@@ -1080,12 +1026,9 @@ impl SessionComposition<'_> {
         let _ = self.live_provider.set_live_endpoint(None);
     }
 
-    /// Flush the optional retaining recorder exactly once. Frontends that own
-    /// a worker call its flush; synchronous callers use this at every return
-    /// path so early failures cannot drop record-replay evidence.
+    /// No replay recorder exists to flush.
     pub(crate) fn flush_replay(&mut self) -> Result<FlushOutcome, FlushError> {
-        let recorder = self.record_recorder.take();
-        flush_record_replay(recorder, &self.replay_store_path)
+        Ok(FlushOutcome::NoRecorder)
     }
 
     /// Install the synchronous approval resolver (worker thread setup
@@ -1439,23 +1382,6 @@ pub(super) fn composed_host_rules(scoped: bool) -> Vec<PolicyRule> {
     host_rules
 }
 
-/// Why a scoped session must refuse the trusted route, if anything.
-///
-/// The explicit `siralos lock` command and scoped startup both call this so
-/// the lock describes a configuration startup would actually accept.
-pub(super) fn scoped_route_refusal(
-    route: &siralos_core::composition::ProviderRoute,
-) -> Option<String> {
-    if route.replay {
-        Some(
-            "read-scope session: replay is not available for this run; remove \"replay\" from the trusted provider route or start without --permissions"
-                .to_owned(),
-        )
-    } else {
-        None
-    }
-}
-
 struct CompositionControls {
     test_provider: Option<SessionProvider>,
     approval_audit: bool,
@@ -1628,22 +1554,7 @@ fn compose_session_with_scope_inner<R>(
         );
     }
     let policy_rules = host_rules.clone();
-    // Stage 8 B2: additive trusted-route record-replay / replay wiring
-    let replay_store_path =
-        workspace_root.join(".siralos").join("replay-store.json");
     let route = &composed.config.provider;
-    let (want_record_replay, want_replay) = if scoped {
-        // A scoped session must never fall through to a live provider because
-        // the trusted route asked for replay. Refuse before any credential is
-        // resolved, any provider is constructed, or readiness is announced.
-        // `record-replay` alone remains disabled as before.
-        if let Some(reason) = scoped_route_refusal(route) {
-            return Err(InteractiveError::Permissions(reason));
-        }
-        (false, false)
-    } else {
-        (route.record_replay, route.replay)
-    };
     let (provider_name_owned, model_opt, credential_opt, endpoint_opt) = {
         let cred = match route.credential.as_deref() {
             Some(c) => {
@@ -1694,148 +1605,8 @@ fn compose_session_with_scope_inner<R>(
             route.credential.clone(),
         )
     };
-    let mut live_host_provider: Option<HostProvider> = None;
-    let mut replay_provider_holder: Option<RecordedReplayProvider> = None;
-    let mut record_recorder: Option<Rc<RetainingReplayRecorder>> = None;
-    if want_replay {
-        let pid = provider_name_owned.clone();
-        let model =
-            model_opt.clone().unwrap_or_else(|| "generic-model".to_owned());
-        match load_replay_store(&replay_store_path) {
-            Ok(store) => {
-                let digest = siralos_core::determinism::replay_store::compute_replay_store_digest(&store.recordings);
-                eprintln!(
-                    "siralos: replay store loaded: digest {digest} count {}",
-                    store.recordings.len()
-                );
-                let store_recordings = store.recordings;
-                let had_store_recordings = !store_recordings.is_empty();
-                let (route_recordings, legacy_recordings): (Vec<_>, Vec<_>) =
-                    store_recordings
-                        .into_iter()
-                        .filter(|recording| {
-                            recording.identity.provider_id == pid
-                        })
-                        .partition(|recording| {
-                            recording.request_sha256.is_some()
-                        });
-                if route_recordings.is_empty()
-                    && legacy_recordings.is_empty()
-                    && had_store_recordings
-                {
-                    return Err(InteractiveError::Provider(
-                        "replay store has no recordings for the active provider"
-                            .to_owned(),
-                    ));
-                }
-                replay_provider_holder = Some(
-                    if route_recordings.is_empty() {
-                        // An all-legacy cache has no route binding to verify; use
-                        // the explicit legacy constructor rather than weakening
-                        // the strict route-bound contract.
-                        RecordedReplayProvider::new(
-                            pid,
-                            model,
-                            legacy_recordings,
-                        )
-                    } else {
-                        // Mixed caches use the route-bound subset. Legacy entries
-                        // remain available through the legacy constructor but are
-                        // never replayed under an unrelated active route.
-                        // The named OpenAI/Anthropic adapters ignore the
-                        // profile endpoint and always bind their fixed wire
-                        // route. Replay must use that same effective route;
-                        // otherwise a valid live recording is rejected merely
-                        // because the profile selected a cosmetic endpoint or
-                        // protocol. Generic providers, in contrast, use the
-                        // configured endpoint and canonical applied protocol.
-                        let (replay_endpoint, replay_protocol) =
-                            match provider_name_owned.as_str() {
-                                "openai" => (
-                                    "https://api.openai.com/v1".to_owned(),
-                                    "openai-completions".to_owned(),
-                                ),
-                                "anthropic" => (
-                                    "https://api.anthropic.com/v1".to_owned(),
-                                    "anthropic-messages".to_owned(),
-                                ),
-                                "deterministic-fake" => (
-                                    "https://deterministic-fake.invalid/v1"
-                                        .to_owned(),
-                                    applied_protocol.as_str().to_owned(),
-                                ),
-                                _ => {
-                                    let endpoint = endpoint_opt.clone().ok_or_else(
-                                        || {
-                                            InteractiveError::Provider(
-                                                "replay route requires an endpoint"
-                                                    .to_owned(),
-                                            )
-                                        },
-                                    )?;
-                                    (
-                                        endpoint,
-                                        applied_protocol.as_str().to_owned(),
-                                    )
-                                }
-                            };
-                        RecordedReplayProvider::new_with_route(
-                            pid,
-                            model,
-                            replay_endpoint,
-                            replay_protocol,
-                            route_recordings,
-                        )
-                    },
-                );
-            }
-            Err(ReplayStoreLoadError::NotFound) => {
-                return Err(InteractiveError::Provider(
-                    "replay store requested but not found".to_owned(),
-                ));
-            }
-            Err(err) => {
-                let msg = match &err {
-                    ReplayStoreLoadError::UntrustedDigest => {
-                        "replay store untrusted: digest mismatch".to_owned()
-                    }
-                    ReplayStoreLoadError::Malformed(r) => {
-                        format!("replay store malformed: {r}")
-                    }
-                    ReplayStoreLoadError::Bounds(e) => {
-                        format!("replay store bounds: {e}")
-                    }
-                    ReplayStoreLoadError::Io(m) => {
-                        format!("replay store I/O: {m}")
-                    }
-                    ReplayStoreLoadError::NotFound => unreachable!(),
-                };
-                return Err(InteractiveError::Provider(msg));
-            }
-        }
-    } else if want_record_replay {
-        let raw = match HostProvider::from_provider_str_with_protocol(
-            &provider_name_owned,
-            model_opt.clone(),
-            credential_opt,
-            endpoint_opt.clone(),
-            applied_protocol,
-        ) {
-            Ok(p) => p,
-            Err(err) => {
-                return Err(InteractiveError::Provider(format!(
-                    "provider composition refused: {err}"
-                )));
-            }
-        };
-        let recorder = Rc::new(RetainingReplayRecorder::new());
-        let clock: Rc<dyn siralos_core::determinism::Clock> =
-            Rc::new(siralos_core::determinism::SystemClock);
-        let with = raw.with_replay_support(clock, recorder.clone());
-        record_recorder = Some(recorder);
-        live_host_provider = Some(with);
-    } else {
-        let raw = match HostProvider::from_provider_str_with_protocol(
+    let live_host_provider =
+        match HostProvider::from_provider_str_with_protocol(
             &provider_name_owned,
             model_opt,
             credential_opt,
@@ -1849,8 +1620,6 @@ fn compose_session_with_scope_inner<R>(
                 )));
             }
         };
-        live_host_provider = Some(raw);
-    }
     // Stage 5.8 (decision 54), S3.2/S3.3 (ADR 0045): the context control is
     // a top-level document key. It applies whenever the document validates;
     // an invalid document (or a scoped session, which composes no workspace
@@ -1936,19 +1705,14 @@ fn compose_session_with_scope_inner<R>(
         segments,
         ..ApplicationProjectionConfig::default()
     };
-    // Choose the provider for this session based on B2 flags. Both owners are
-    // ordinary locals of this frame: the application and the returned bundle
-    // borrow them, and `run` runs inside their scope. Nothing is leaked, so a
-    // finished session releases its provider (including the retaining replay
-    // recorder clone) and its registry with every boxed tool.
+    // Choose the provider for this session. Both owners are ordinary locals of
+    // this frame: the application and the returned bundle borrow them, and
+    // `run` runs inside their scope. Nothing is leaked, so a finished session
+    // releases its provider and its registry with every boxed tool.
     let session_provider = if let Some(provider) = test_provider {
         provider
-    } else if let Some(rp) = replay_provider_holder {
-        SessionProvider::Replay(rp)
-    } else if let Some(hp) = live_host_provider {
-        SessionProvider::Host(hp)
     } else {
-        unreachable!("session provider must be present");
+        SessionProvider::Host(live_host_provider)
     };
     // Registries are immutable after construction, so this snapshot is
     // byte-equal to any later `registry.definitions()`.
@@ -2061,8 +1825,6 @@ fn compose_session_with_scope_inner<R>(
         manifests,
         context_control,
         session_metrics: crate::tui::SessionMetrics::default(),
-        record_recorder,
-        replay_store_path,
         applied_provider,
         applied_model,
         applied_model_display_name,

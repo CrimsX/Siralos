@@ -75,9 +75,7 @@ fn stale() -> UserConfigWriteError {
     )
 }
 
-/// The route fields an add/edit form writes. The replay flags are deliberately
-/// absent: a form never turns recording or replay on, so an existing value is
-/// preserved.
+/// The route fields an add/edit form writes.
 #[derive(Debug, Clone)]
 pub struct ProviderRouteWrite<'a> {
     /// Provider id (required by the form).
@@ -170,14 +168,6 @@ pub fn write_provider_route_at(
                 .model_display_name
                 .filter(|value| !value.is_empty())
                 .map(str::to_owned),
-            record_replay: existing
-                .get("recordReplay")
-                .and_then(Value::as_bool)
-                .unwrap_or(false),
-            replay: existing
-                .get("replay")
-                .and_then(Value::as_bool)
-                .unwrap_or(false),
         };
         candidate.validate().map_err(|error| {
             failure(UserConfigWriteErrorKind::InvalidValue, error.message)

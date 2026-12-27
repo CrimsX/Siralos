@@ -22,12 +22,7 @@ use siralos_adapters::workspace_config::{
     load_workspace_document_snapshot,
 };
 
-use siralos_adapters::provider::{
-    HostCredential, HostProvider, replay::RecordedReplayProvider,
-};
-use siralos_adapters::replay_store::{
-    ReplayStoreLoadError, load_replay_store, write_replay_store,
-};
+use siralos_adapters::provider::{HostCredential, HostProvider};
 use siralos_adapters::tool::{
     BashTool, EditTool, ReadTool, WorkspaceListTool, WorkspaceSearchTool,
     WriteTool,
@@ -37,7 +32,6 @@ use siralos_adapters::workspace::root::{
 };
 use siralos_core::composition::decide_context_control;
 use siralos_core::context::ContextPolicy;
-use siralos_core::determinism::RetainingReplayRecorder;
 use siralos_core::module::CapabilityGrant;
 use siralos_core::module::capability::HostAuthority;
 use siralos_core::module::failure::ModuleFailure;

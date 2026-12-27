@@ -18,7 +18,6 @@ pub mod observed_write;
 pub mod paths;
 pub mod process;
 pub mod provider;
-pub mod replay_store;
 pub mod skills_loader;
 pub mod threads;
 pub mod tool;
