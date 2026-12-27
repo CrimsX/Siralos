@@ -163,7 +163,7 @@ pub fn is_model_protected_workspace_path(
 
     let folded_last = fold_path_component(last, fold);
     if is_protected_component(&folded_last)
-        || matches!(last, "AGENTS.md" | "siralos.toml" | "siralos.lock")
+        || matches!(last, "AGENTS.md" | "siralos.toml")
     {
         return true;
     }
@@ -174,10 +174,7 @@ pub fn is_model_protected_workspace_path(
     {
         let folded = fold_path_component(component, fold);
         if is_protected_component(&folded)
-            || matches!(
-                component,
-                "AGENTS.md" | "siralos.toml" | "siralos.lock"
-            )
+            || matches!(component, "AGENTS.md" | "siralos.toml")
         {
             return true;
         }
@@ -187,7 +184,6 @@ pub fn is_model_protected_workspace_path(
 
 fn is_protected_component(folded: &str) -> bool {
     folded == "siralos.toml"
-        || folded == "siralos.lock"
         || folded == "agents.md"
         || folded.starts_with(".env")
         || folded == ".npmrc"

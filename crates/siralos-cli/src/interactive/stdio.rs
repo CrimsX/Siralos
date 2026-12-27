@@ -12,7 +12,7 @@ use super::{
     render_context_segment, render_cost_segment, render_model_line,
     render_modules, render_provider_line, render_startup_notices,
     render_tools_segment, safe_alias_for_display, sanitize_for_display,
-    slash_command_catalog, verify_session_lock,
+    slash_command_catalog,
 };
 /// Run the default interactive session over process stdin/stdout.
 ///
@@ -510,13 +510,7 @@ where
                 hostless,
                 manifests,
             );
-            let lock_decision =
-                verify_session_lock(workspace_root, &outcome.records);
-            let mut report = outcome.render();
-            if let Some(reason) = &lock_decision.reason {
-                report.push_str(&format!("lock: {reason}\n"));
-            }
-            let rendered = sanitize_for_display(&report);
+            let rendered = sanitize_for_display(&outcome.render());
             writer
                 .borrow_mut()
                 .write_all(rendered.as_bytes())

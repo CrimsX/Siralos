@@ -24,7 +24,7 @@ use super::{
     render_tools_segment, render_ui_preview_text, resolve_spec_content,
     resolve_workspace_root, safe_alias_for_display, safe_profile_diagnostic,
     safe_report_text, session_host_rules, skill_catalog_segment,
-    verify_session_lock, write_replay_store,
+    write_replay_store,
 };
 
 #[cfg(test)]
@@ -272,14 +272,6 @@ pub(crate) struct SessionComposition<'a> {
     /// tests. The model-facing tools hold their own copies of the Read policy
     /// and edit grant; this copy never grants anything.
     pub(super) scope: Option<SessionScope>,
-    /// The resolved module record for an approved scoped prebuilt plugin.
-    pub(super) scoped_module: Option<siralos_adapters::module::ModuleRecord>,
-    /// The advisory lock decision computed from that record at startup.
-    pub(super) scoped_lock:
-        Option<siralos_core::composition::LockVerificationDecision>,
-    /// The advisory build state computed at startup from the same declared
-    /// build set the lock binds. Presentation only; it grants nothing.
-    pub(super) scoped_build: Option<super::BuildStatus>,
     /// The shared host for the opt-in one-time outside read.
     #[cfg(windows)]
     pub(super) outside_host: Option<siralos_adapters::tool::OutsideReadHost>,
@@ -613,16 +605,7 @@ impl crate::session_worker::WorkerSession for SessionComposition<'_> {
     }
 
     fn modules_report(&self) -> String {
-        // A scoped session reports the record resolved at activation, never the
-        // declaration currently on disk. The lock decision was computed from
-        // that same record at startup and is advisory.
-        super::modules_report(
-            self.scoped,
-            &self.workspace_root,
-            self.scoped_module.as_ref(),
-            self.scoped_build.as_ref(),
-            self.scoped_lock.as_ref(),
-        )
+        super::modules_report(self.scoped, &self.workspace_root)
     }
 
     fn set_model(&mut self, model: &str) -> Result<(), String> {
@@ -688,13 +671,7 @@ impl crate::session_worker::WorkerSession for SessionComposition<'_> {
             &mut self.hostless,
             &mut self.manifests,
         );
-        let lock_decision =
-            verify_session_lock(&self.workspace_root, &outcome.records);
-        let mut report = outcome.render();
-        if let Some(reason) = &lock_decision.reason {
-            report.push_str(&format!("lock: {reason}\n"));
-        }
-        Ok(report)
+        Ok(outcome.render())
     }
 
     fn ui_preview(&self, id: &str) -> String {
@@ -1475,38 +1452,6 @@ pub(crate) fn compose_session_with_scope_provider_and_state_for_test<R>(
     )
 }
 
-/// One activated scoped tool plus the resolved record it reports.
-#[cfg(windows)]
-type ActivatedOutlineTool = (
-    Box<dyn siralos_core::tool::Tool>,
-    siralos_adapters::module::ModuleRecord,
-);
-
-/// Activate at most one Host-approved prebuilt outline plugin.
-///
-/// The workspace declaration requests the selection; the trusted user
-/// configuration's exact `(id, ABI, digest)` approval authorizes it. A missing
-/// or mismatched approval, an absent declaration, or an incompatible artifact
-/// leaves the tool out of the scoped session.
-#[cfg(windows)]
-fn approved_outline_tool(
-    workspace_root: &std::path::Path,
-    scope: &SessionScope,
-    approval: Option<&siralos_adapters::config::ModuleApproval>,
-) -> Result<Option<ActivatedOutlineTool>, String> {
-    use siralos_adapters::tool::rust_outline::activate_prebuilt_outline;
-
-    match activate_prebuilt_outline(
-        workspace_root,
-        approval,
-        scope.policy.clone(),
-    ) {
-        Ok(Some((tool, record))) => Ok(Some((Box::new(tool), record))),
-        Ok(None) => Ok(None),
-        Err(reason) => Err(format!("siralos: {reason}; tool omitted")),
-    }
-}
-
 /// The Host rules for one session shape: the ordinary posture, plus the
 /// scoped session's outside-read preparation/read pair.
 pub(super) fn composed_host_rules(scoped: bool) -> Vec<PolicyRule> {
@@ -1582,11 +1527,6 @@ fn compose_session_with_scope_inner<R>(
     let workspace_root = resolve_workspace_root(&workspace_root)?;
     #[cfg(windows)]
     let mut outside_host = None;
-    #[cfg(windows)]
-    let mut scoped_module: Option<siralos_adapters::module::ModuleRecord> =
-        None;
-    #[cfg(not(windows))]
-    let scoped_module: Option<siralos_adapters::module::ModuleRecord> = None;
     let mut startup_notices = Vec::new();
     #[cfg(windows)]
     let mut scoped_edit_registered = false;
@@ -1638,22 +1578,6 @@ fn compose_session_with_scope_inner<R>(
                             );
                     }
                 }
-            }
-            // One prebuilt outline component may be requested through the
-            // existing Module manifest flow. The trusted user config's
-            // exact (id, ABI, digest) approval authorizes it; any other
-            // module is not applied in a scoped session.
-            match approved_outline_tool(
-                &workspace_root,
-                scope,
-                composed.config.module_approval.as_ref(),
-            ) {
-                Ok(Some((tool, record))) => {
-                    tools.push(tool);
-                    scoped_module = Some(record);
-                }
-                Ok(None) => {}
-                Err(notice) => startup_notices.push(notice),
             }
             tools
         }
@@ -2002,37 +1926,6 @@ fn compose_session_with_scope_inner<R>(
     };
     if let Some(outcome) = &module_outcome {
         startup_notices.extend(outcome.failures.iter().cloned());
-        // Stage 5.9 (decision 55): verify the on-disk `siralos.lock` against
-        // the recomputed current lock. The lock never gates authority: the
-        // session always proceeds on live Host state and reports drift or
-        // untrusted content truthfully as a host-side startup diagnostic.
-        let lock_decision =
-            verify_session_lock(&workspace_root, &outcome.records);
-        if let Some(reason) = &lock_decision.reason {
-            eprintln!("siralos: lock not trusted: {reason}");
-        }
-    }
-    // A scoped session applies no generic modules, but an approved prebuilt
-    // plugin still contributes its resolved record to the same advisory lock
-    // check. Verify with the actual active record set, including the empty
-    // set when approval is absent, so `/modules` can report a stale or
-    // invalid lock instead of hiding it. The decision is retained for
-    // `/modules`, so the display cannot drift with an edited declaration or
-    // lock file.
-    // ONE derivation: the lock decision and the advisory build state describe
-    // the same build set, and the workspace document is read once.
-    let (scoped_lock, scoped_build) = if scoped {
-        let records: Vec<_> = scoped_module.iter().cloned().collect();
-        let (decision, build) =
-            super::scoped_lock_and_build(&workspace_root, &records);
-        (Some(decision), build)
-    } else {
-        (None, None)
-    };
-    if let Some(decision) = &scoped_lock {
-        if let Some(reason) = &decision.reason {
-            eprintln!("siralos: lock not trusted: {reason}");
-        }
     }
     // Stage 5.10 (decision 56), S3.2 (ADR 0045): an ordinary session
     // advertises the document's eligible selected skill names whenever the
@@ -2198,9 +2091,6 @@ fn compose_session_with_scope_inner<R>(
         policy,
         scoped,
         scope,
-        scoped_module,
-        scoped_lock,
-        scoped_build,
         #[cfg(windows)]
         outside_host,
         application,

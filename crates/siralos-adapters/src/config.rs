@@ -20,30 +20,6 @@ use siralos_core::composition::{Protocol, ProviderRoute};
 
 /// Maximum complete configuration-file size, including the JSON bytes.
 pub const MAX_CONFIG_FILE_BYTES: usize = 1024 * 1024;
-/// Module approval binds an exact 64-character SHA-256 digest.
-pub const MODULE_APPROVAL_DIGEST_LENGTH: usize = 64;
-/// Maximum module id length in one Host-owned module approval.
-pub const MAX_MODULE_APPROVAL_ID_LENGTH: usize = 64;
-
-/// Maximum module ABI length in one Host-owned module approval.
-pub const MAX_MODULE_APPROVAL_ABI_LENGTH: usize = 128;
-
-/// Host-owned approval for one prebuilt module artifact.
-///
-/// The workspace `[modules]` declaration is only the requested selection:
-/// the module approval binds one module tuple and deliberately excludes the
-/// authorizing an artifact requires this exact `(id, abi, digest)` tuple in
-/// the trusted user configuration.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ModuleApproval {
-    /// Exact module id the approval binds.
-    pub id: String,
-    /// Exact module ABI version the approval binds.
-    pub abi: String,
-    /// Exact component SHA-256 (hex, without the `sha256:` prefix).
-    pub digest: String,
-}
-
 /// Parsed user configuration with all absent sections materialized to their
 /// deterministic defaults.
 #[derive(Clone, PartialEq, Eq)]
@@ -52,8 +28,6 @@ pub struct UserConfig {
     /// endpoint, protocol, display name, and the replay flags. A workspace can
     /// no longer express any of these.
     pub provider: ProviderRoute,
-    /// Optional exact tuple approval for one prebuilt module artifact.
-    pub module_approval: Option<ModuleApproval>,
 }
 
 impl fmt::Debug for UserConfig {
@@ -61,17 +35,13 @@ impl fmt::Debug for UserConfig {
         formatter
             .debug_struct("UserConfig")
             .field("provider", &self.provider)
-            .field(
-                "module_approval",
-                &self.module_approval.as_ref().map(|_| "[APPROVED]"),
-            )
             .finish()
     }
 }
 
 impl Default for UserConfig {
     fn default() -> Self {
-        Self { provider: ProviderRoute::absent(), module_approval: None }
+        Self { provider: ProviderRoute::absent() }
     }
 }
 
@@ -364,7 +334,7 @@ pub fn read_configuration_diagnostics(
 /// Parse the JSON representation without accessing the filesystem.
 pub fn parse_user_config(value: &Value) -> Result<UserConfig, ConfigError> {
     let root = object(value, "Siralos configuration")?;
-    if first_unknown(root, &["provider", "moduleApproval"]).is_some() {
+    if first_unknown(root, &["provider"]).is_some() {
         return Err(ConfigError::new(
             ConfigErrorCategory::InvalidValue,
             "Unknown Siralos configuration section.".to_owned(),
@@ -374,10 +344,6 @@ pub fn parse_user_config(value: &Value) -> Result<UserConfig, ConfigError> {
         provider: match root.get("provider") {
             Some(value) => parse_provider(value)?,
             None => ProviderRoute::absent(),
-        },
-        module_approval: match root.get("moduleApproval") {
-            None | Some(Value::Null) => None,
-            Some(value) => Some(parse_module_approval(value)?),
         },
     })
 }
@@ -503,64 +469,6 @@ fn boolean_value(value: &Value, subject: &str) -> Result<bool, ConfigError> {
     })
 }
 
-fn parse_module_approval(
-    value: &Value,
-) -> Result<ModuleApproval, ConfigError> {
-    let object = object(value, "moduleApproval")?;
-    reject_unknown(object, &["id", "abi", "digest"], "moduleApproval")?;
-    let id = module_approval_field(object, "id")?;
-    if id.is_empty() || id.len() > MAX_MODULE_APPROVAL_ID_LENGTH {
-        return Err(ConfigError::new(
-            ConfigErrorCategory::InvalidValue,
-            format!(
-                "moduleApproval.id must be 1-{MAX_MODULE_APPROVAL_ID_LENGTH} characters."
-            ),
-        ));
-    }
-    let abi = module_approval_field(object, "abi")?;
-    if abi.is_empty() || abi.len() > MAX_MODULE_APPROVAL_ABI_LENGTH {
-        return Err(ConfigError::new(
-            ConfigErrorCategory::InvalidValue,
-            format!(
-                "moduleApproval.abi must be 1-{MAX_MODULE_APPROVAL_ABI_LENGTH} characters."
-            ),
-        ));
-    }
-    let digest = module_approval_field(object, "digest")?;
-    let digest = digest.strip_prefix("sha256:").unwrap_or(digest);
-    if digest.len() != MODULE_APPROVAL_DIGEST_LENGTH
-        || !digest.bytes().all(|byte| byte.is_ascii_hexdigit())
-    {
-        return Err(ConfigError::new(
-            ConfigErrorCategory::InvalidValue,
-            "moduleApproval.digest must be 64 hexadecimal SHA-256 characters with an optional lowercase sha256: prefix.",
-        ));
-    }
-    Ok(ModuleApproval {
-        id: id.to_owned(),
-        abi: abi.to_owned(),
-        digest: digest.to_ascii_lowercase(),
-    })
-}
-
-fn module_approval_field<'a>(
-    object: &'a Map<String, Value>,
-    key: &str,
-) -> Result<&'a str, ConfigError> {
-    let value = object.get(key).ok_or_else(|| {
-        ConfigError::new(
-            ConfigErrorCategory::InvalidValue,
-            format!("moduleApproval requires \"{key}\"."),
-        )
-    })?;
-    value.as_str().ok_or_else(|| {
-        ConfigError::new(
-            ConfigErrorCategory::InvalidValue,
-            format!("moduleApproval.{key} must be a string."),
-        )
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::{
@@ -642,55 +550,6 @@ mod tests {
     fn default_path_is_user_state_config_without_creation() {
         let path = default_user_config_path().expect("home path");
         assert!(path.ends_with(PathBuf::from(".siralos").join("config.json")));
-    }
-
-    #[test]
-    fn module_approval_binds_one_exact_tuple() {
-        let digest = "A".repeat(64);
-        let config = parse_user_config(&json!({
-            "moduleApproval": {
-                "id": "rust-outline",
-                "abi": "siralos:rust-source-outline@0.1.0",
-                "digest": format!("sha256:{}", digest.to_ascii_lowercase()),
-            }
-        }))
-        .expect("valid module approval");
-        let approval = config.module_approval.expect("approval is present");
-        assert_eq!(approval.id, "rust-outline");
-        assert_eq!(approval.abi, "siralos:rust-source-outline@0.1.0");
-        assert_eq!(approval.digest, digest.to_ascii_lowercase());
-        assert!(
-            parse_user_config(&json!({ "moduleApproval": null }))
-                .expect("null approval")
-                .module_approval
-                .is_none()
-        );
-    }
-
-    #[test]
-    fn module_approval_rejects_incomplete_or_malformed_tuples() {
-        let digest = "a".repeat(64);
-        for approval in [
-            json!({ "abi": "abi", "digest": digest.clone() }),
-            json!({ "id": "id", "digest": digest.clone() }),
-            json!({ "id": "id", "abi": "abi" }),
-            json!({ "id": "", "abi": "abi", "digest": digest.clone() }),
-            json!({ "id": "id", "abi": "", "digest": digest.clone() }),
-            json!({ "id": "id", "abi": "abi", "digest": "a".repeat(63) }),
-            json!({ "id": "id", "abi": "abi", "digest": "z".repeat(64) }),
-            json!({
-                "id": "id",
-                "abi": "abi",
-                "digest": digest.clone(),
-                "extra": true
-            }),
-            json!({ "id": 7, "abi": "abi", "digest": digest.clone() }),
-        ] {
-            assert!(
-                parse_user_config(&json!({ "moduleApproval": approval }))
-                    .is_err()
-            );
-        }
     }
 
     #[test]

@@ -11,18 +11,12 @@
 //! `Enable`/`Activate` remain Host-gated and are not implemented here.
 //!
 //! Decision 114 Q4 — approved atomic-writer surfaces (documented):
-//! the five approved temp+verify+rename writers are `siralos.lock`
-//! (`crates/siralos-adapters/src/lockfile.rs` `write_workspace_lock` and its
-//! install-time `rewrite_workspace_lock`),
 //! checkpoint storage (`crates/siralos-adapters/src/workspace/checkpoint.rs`),
 //! replay store (`crates/siralos-adapters/src/replay_store.rs`
 //! `write_replay_store`), module manifest records
-//! (`crates/siralos-adapters/src/module/manifest.rs`
-//! `write_record_document` at ~558–596), and the profile config
-//! (`crates/siralos-cli/src/interactive.rs` `write_provider_config`
-//! per decision 122 C2) — each with conflict/symlink refusal tests
-//! (manifest: `record_conflict_is_refused`,
-//! `crafted_record_with_absolute_path_is_refused` and symlink checks at
+//! (`crates/siralos-adapters/src/module/manifest.rs`), and the profile config
+//! (`crates/siralos-cli/src/interactive.rs` `write_provider_config` per
+//! decision 122 C2), each with conflict/symlink refusal tests.
 //! ~640–656, 572–580).
 
 use crate::module::host::ModuleHost;
@@ -31,10 +25,6 @@ use crate::workspace::fs::{
     BoundedFileRead, MUTATION_TEMP_PREFIX, is_model_protected_workspace_path,
     read_complete_file_bounded,
 };
-use siralos_core::composition::lock::{
-    LockBuildIdentity, LockBuildInput, MAX_LOCK_BUILD_FIELD_BYTES,
-    MAX_LOCK_BUILD_INPUTS, MAX_LOCK_PATH_BYTES,
-};
 use siralos_core::identity::sha256_hex;
 use siralos_core::module::capability::HostAuthority;
 use siralos_core::module::failure::ModuleFailure as CoreModuleFailure;
@@ -42,6 +32,12 @@ use siralos_core::module::package::{ModulePackage, ModulePackageId};
 
 const MAX_MODULE_RECORDS: usize = 128;
 const MAX_MODULE_FIELD_BYTES: usize = 4096;
+/// Maximum declared build field (recipe, toolchain, target) length.
+const MAX_LOCK_BUILD_FIELD_BYTES: usize = 128;
+/// Maximum number of declared build inputs in one build declaration.
+const MAX_LOCK_BUILD_INPUTS: usize = 64;
+/// Maximum declared build path length in UTF-8 bytes.
+const MAX_LOCK_PATH_BYTES: usize = 256;
 
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -1143,114 +1139,81 @@ fn is_build_path(path: &str) -> bool {
         && siralos_core::workspace::path::validate_relative_path(path).is_ok()
 }
 
-/// Validate one declared build identity's bounded shape.
+/// Validate one declared build's bounded shape.
 ///
-/// The conversion owns every rule, so parse time and lock time cannot drift:
-/// this is the same check, run earlier so a bad declaration never becomes a
+/// The declaration layer is deliberately strict: every field is bounded and
+/// every path must be a safe workspace-relative path before it becomes a
 /// `ModuleDeclaration`.
 fn validate_build(
     build: &BuildDeclaration,
 ) -> Result<(), ModuleManifestFailure> {
-    LockBuildIdentity::try_from(build).map(|_identity| ())
-}
-
-/// Convert one parsed declaration into the lock's identity shape.
-///
-/// This is the single conversion: it owns the `sha256:` prefix strip and the
-/// shape checks, so no caller re-implements them.
-///
-/// The declaration layer is deliberately stricter than the lock's own path
-/// rule: it also refuses `:` and `\\` because the declaration is untrusted
-/// text that becomes an operating-system path, while the lock only has to
-/// round-trip a path it was handed.
-impl TryFrom<&BuildDeclaration> for LockBuildIdentity {
-    type Error = ModuleManifestFailure;
-
-    fn try_from(
-        build: &BuildDeclaration,
-    ) -> Result<Self, ModuleManifestFailure> {
-        let invalid = |message: String| {
-            ModuleManifestFailure::BuildDeclarationInvalid(message)
-        };
-        for (value, name) in [
-            (&build.recipe, "recipe"),
-            (&build.toolchain, "toolchain"),
-            (&build.target, "target"),
-        ] {
-            if value.is_empty()
-                || value.len() > MAX_LOCK_BUILD_FIELD_BYTES
-                || value.chars().any(char::is_control)
-            {
-                return Err(invalid(format!(
-                    "the build {name} must be 1..={MAX_LOCK_BUILD_FIELD_BYTES} bytes without controls"
-                )));
-            }
+    let invalid = |message: String| {
+        ModuleManifestFailure::BuildDeclarationInvalid(message)
+    };
+    for (value, name) in [
+        (&build.recipe, "recipe"),
+        (&build.toolchain, "toolchain"),
+        (&build.target, "target"),
+    ] {
+        if value.is_empty()
+            || value.len() > MAX_LOCK_BUILD_FIELD_BYTES
+            || value.chars().any(char::is_control)
+        {
+            return Err(invalid(format!(
+                "the build {name} must be 1..={MAX_LOCK_BUILD_FIELD_BYTES} bytes without controls"
+            )));
         }
-        if build.inputs.len() > MAX_LOCK_BUILD_INPUTS {
-            return Err(invalid(
-                "the build input count exceeds the safety bound".to_owned(),
-            ));
-        }
-        let strip = |digest: &str| -> Option<String> {
-            digest
-                .strip_prefix("sha256:")
-                .and_then(|hex| is_hex64(hex).then(|| hex.to_owned()))
-        };
-        let mut inputs = Vec::with_capacity(build.inputs.len());
-        for (index, input) in build.inputs.iter().enumerate() {
-            if !is_build_path(&input.path) {
-                return Err(invalid(
-                    "a build input path must be a bounded workspace-relative path"
-                        .to_owned(),
-                ));
-            }
-            let Some(digest) = strip(&input.digest) else {
-                return Err(invalid(
-                    "a build input digest must be spelled sha256:<64 lowercase hex>"
-                        .to_owned(),
-                ));
-            };
-            if build.inputs[..index]
-                .iter()
-                .any(|earlier| earlier.path == input.path)
-            {
-                return Err(invalid(format!(
-                    "the build declares input path {} more than once",
-                    input.path
-                )));
-            }
-            inputs.push(LockBuildInput { path: input.path.clone(), digest });
-        }
-        if !is_build_path(&build.output_path) {
-            return Err(invalid(
-                "the build output path must be a bounded workspace-relative path"
-                    .to_owned(),
-            ));
-        }
-        let Some(output_digest) = strip(&build.output_digest) else {
-            return Err(invalid(
-                "the build output digest must be spelled sha256:<64 lowercase hex>"
-                    .to_owned(),
-            ));
-        };
-        if build.inputs.iter().any(|input| input.path == build.output_path) {
-            return Err(invalid(
-                "the build output must not also be one of its inputs"
-                    .to_owned(),
-            ));
-        }
-        Ok(LockBuildIdentity {
-            module_id: String::new(),
-            recipe: build.recipe.clone(),
-            toolchain: build.toolchain.clone(),
-            target: build.target.clone(),
-            inputs,
-            output_path: build.output_path.clone(),
-            output_digest,
-        })
     }
+    if build.inputs.len() > MAX_LOCK_BUILD_INPUTS {
+        return Err(invalid(
+            "the build input count exceeds the safety bound".to_owned(),
+        ));
+    }
+    let valid_digest = |digest: &str| {
+        digest.strip_prefix("sha256:").is_some_and(|hex| is_hex64(hex))
+    };
+    for (index, input) in build.inputs.iter().enumerate() {
+        if !is_build_path(&input.path) {
+            return Err(invalid(
+                "a build input path must be a bounded workspace-relative path"
+                    .to_owned(),
+            ));
+        }
+        if !valid_digest(&input.digest) {
+            return Err(invalid(
+                "a build input digest must be spelled sha256:<64 lowercase hex>"
+                    .to_owned(),
+            ));
+        }
+        if build.inputs[..index]
+            .iter()
+            .any(|earlier| earlier.path == input.path)
+        {
+            return Err(invalid(format!(
+                "the build declares input path {} more than once",
+                input.path
+            )));
+        }
+    }
+    if !is_build_path(&build.output_path) {
+        return Err(invalid(
+            "the build output path must be a bounded workspace-relative path"
+                .to_owned(),
+        ));
+    }
+    if !valid_digest(&build.output_digest) {
+        return Err(invalid(
+            "the build output digest must be spelled sha256:<64 lowercase hex>"
+                .to_owned(),
+        ));
+    }
+    if build.inputs.iter().any(|input| input.path == build.output_path) {
+        return Err(invalid(
+            "the build output must not also be one of its inputs".to_owned(),
+        ));
+    }
+    Ok(())
 }
-
 /// Validate one declaration's bounded shape without resolving it.
 fn validate_declaration(
     id: &str,
@@ -2764,39 +2727,6 @@ mod build_declaration_tests {
         let loaded = load_module_declarations(&root).expect("loads");
         let _ = remove_dir_all(root);
         loaded
-    }
-
-    #[test]
-    fn every_parsed_build_declaration_converts_to_a_lock_identity() {
-        let loaded = load(&document(&valid_build()));
-        assert!(loaded.failures.is_empty(), "{:#?}", loaded.failures);
-        let declaration = &loaded.declarations[0];
-        let build = declaration.build.as_ref().expect("declared build");
-        let identity = LockBuildIdentity::try_from(build)
-            .expect("a declaration that parsed must convert");
-        assert_eq!(identity.recipe, build.recipe);
-        assert_eq!(identity.toolchain, build.toolchain);
-        assert_eq!(identity.target, build.target);
-        assert_eq!(
-            identity
-                .inputs
-                .iter()
-                .map(|input| (input.path.as_str(), input.digest.as_str()))
-                .collect::<Vec<_>>(),
-            [
-                ("Cargo.toml", hex(0x11).as_str()),
-                ("Cargo.lock", hex(0x22).as_str()),
-            ],
-            "the conversion strips the sha256: prefix and keeps input order",
-        );
-        assert_eq!(identity.output_path, build.output_path);
-        assert_eq!(identity.output_digest, hex(0x33));
-        // `validate` is the lock boundary; only the module id is filled by the
-        // caller, so a converted identity is lockable once that is set.
-        let mut with_id = identity.clone();
-        assert!(with_id.validate().is_err(), "empty module id is refused");
-        with_id.module_id = declaration.id.clone();
-        assert!(with_id.validate().is_ok(), "{with_id:?}");
     }
 
     #[test]

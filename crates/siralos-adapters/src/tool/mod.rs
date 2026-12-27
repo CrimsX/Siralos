@@ -16,17 +16,9 @@ pub mod bash_tool;
 pub mod mutation_tools;
 pub mod workspace_tools;
 
-#[cfg(windows)]
-pub mod rust_outline;
-
 /// Reviewed scoped edit preparation and its scoped `edit` Tool registration.
 #[cfg(windows)]
 pub mod scoped_edit;
-#[cfg(windows)]
-pub use rust_outline::{
-    PrebuiltOutline, RUST_OUTLINE_ABI, RUST_OUTLINE_TOOL_NAME,
-    RustOutlineTool, activate_prebuilt_outline, select_prebuilt_outline,
-};
 #[cfg(windows)]
 pub use scoped_edit::ScopedEditTool;
 

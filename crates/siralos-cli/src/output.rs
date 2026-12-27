@@ -4,7 +4,7 @@
 //! and permission decisions are calculated by the existing core services;
 //! the formatter never creates authority or changes an approved surface.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use siralos_adapters::module::ModuleDeclaration;
 use siralos_core::projection::LastProjection;
@@ -349,16 +349,8 @@ pub(crate) fn safe_module_label(value: &str) -> String {
 }
 
 /// Render the installed modules view (`/modules`): the deterministic
-/// empty state, or the recorded module list sorted by id, with the advisory
-/// build state of each declaration that declares one.
-///
-/// A declaration without a build block emits no build line, so the view is
-/// byte-identical to a build-less rendering when the caller passes an empty
-/// map.
-pub fn format_modules_with_build_status(
-    declarations: &[ModuleDeclaration],
-    build_status: &BTreeMap<String, String>,
-) -> String {
+/// empty state, or the recorded module list sorted by id.
+pub fn format_modules(declarations: &[ModuleDeclaration]) -> String {
     if declarations.is_empty() {
         return "No modules declared.\nDeclare [modules.<id>] in siralos.toml, then run /rebuild.\n"
             .to_owned();
@@ -377,22 +369,16 @@ pub fn format_modules_with_build_status(
                         .collect::<String>()
                 },
             );
-            let mut line = format!(
+            format!(
                 "  {} (digest {}, path {})",
                 safe_module_label(&declaration.id),
                 digest,
                 safe_module_label(&declaration.path),
-            );
-            if let Some(status) = build_status.get(&declaration.id) {
-                line.push_str("\n    build: ");
-                line.push_str(&sanitize_for_display(status));
-            }
-            line
+            )
         })
         .collect::<Vec<_>>();
     format!("Modules declared:\n{}\n", lines.join("\n"))
 }
-
 #[cfg(test)]
 mod tests {
     use super::{

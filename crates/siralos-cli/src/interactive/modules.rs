@@ -6,26 +6,18 @@
 use std::collections::BTreeSet;
 
 use super::{
-    ActivationRequest, BTreeMap, BuildStatus, CapabilityGrant, HostAuthority,
-    LifecycleState, ModuleDeclaration, ModuleFailure, ModuleHost,
-    ModuleHostBounds, ModuleLifecycle, ModuleManifest, ModuleRecord, Path,
-    RuntimeCheckResult, build_status_of, format_modules_with_build_status,
+    ActivationRequest, BTreeMap, CapabilityGrant, HostAuthority,
+    LifecycleState, ModuleFailure, ModuleHost, ModuleHostBounds,
+    ModuleLifecycle, ModuleManifest, Path, RuntimeCheckResult, format_modules,
     load_module_declarations, resolve_module_declaration,
     sanitize_for_display,
 };
 use crate::sanitize::sanitize_path_for_display;
-use siralos_core::composition::{
-    LockVerificationDecision, LockVerificationOutcome,
-};
 
 /// One declarative apply pass. Lines are user-facing success/change
 /// observations; failures are startup notices or `/rebuild` diagnostics.
 #[derive(Debug, Default)]
 pub(super) struct DeclaredModuleOutcome {
-    /// Resolved records, including modules whose apply step failed. Lock
-    /// verification uses this list so a failed activation still leaves a
-    /// truthful identity to compare.
-    pub(super) records: Vec<ModuleRecord>,
     /// Declarations successfully resolved this pass.
     pub(super) declared: usize,
     /// Modules currently applied (unchanged or newly successful).
@@ -79,34 +71,12 @@ fn safe_declaration_id(id: &str) -> String {
     sanitize_for_display(&sanitize_path_for_display(Some(id)))
 }
 
-/// The advisory build state of every declaration that declares a build.
-///
-/// Keyed by module id and rendered once, so the view never re-derives what the
-/// session already computed.
-fn declared_build_statuses(
-    workspace_root: &Path,
-    declarations: &[ModuleDeclaration],
-) -> BTreeMap<String, String> {
-    let mut statuses = BTreeMap::new();
-    for declaration in declarations {
-        if let Some(status) = build_status_of(workspace_root, declaration) {
-            statuses.insert(declaration.id.clone(), status.render());
-        }
-    }
-    statuses
-}
-
 /// Render the `/modules` declaration view. Runtime state is deliberately
 /// not claimed here: the next rebuild is the source of truth.
 pub(super) fn render_modules(workspace_root: &Path) -> String {
     match load_module_declarations(workspace_root) {
         Ok(loaded) => {
-            let statuses =
-                declared_build_statuses(workspace_root, &loaded.declarations);
-            let mut rendered = format_modules_with_build_status(
-                &loaded.declarations,
-                &statuses,
-            );
+            let mut rendered = format_modules(&loaded.declarations);
             for failure in &loaded.failures {
                 rendered.push_str(&format!(
                     "  {} (declaration rejected, code {})\n",
@@ -124,86 +94,17 @@ pub(super) fn render_modules(workspace_root: &Path) -> String {
         }
     }
 }
-
-/// Render the advisory lock line shared by active and empty scoped views.
-fn render_lock_status(lock: &LockVerificationDecision) -> String {
-    let mut rendered = format!("lock: {} (advisory)", lock.outcome.as_str());
-    if let Some(reason) = &lock.reason {
-        rendered.push_str(": ");
-        rendered.push_str(&sanitize_for_display(reason));
-    }
-    rendered.push('\n');
-    rendered
-}
-
-/// Render the scoped session's active module from session state.
-///
-/// The declaration on disk is never re-read here, so an edited
-/// `siralos.toml` cannot change what this session reports as active. The lock
-/// decision is advisory and comes from the session's startup verification.
-pub(super) fn render_scoped_modules(
-    record: &ModuleRecord,
-    build: Option<&BuildStatus>,
-    lock: &LockVerificationDecision,
-) -> String {
-    let digest =
-        record.digest.strip_prefix("sha256:").unwrap_or(&record.digest);
-    let short: String = digest.chars().take(8).collect();
-    let mut rendered = format!(
-        "Modules active (session):\n  {} (digest {}, path {})\n",
-        crate::output::safe_module_label(&record.id),
-        short,
-        crate::output::safe_module_label(&record.path),
-    );
-    if let Some(build) = build {
-        rendered.push_str(&format!("  build: {}\n", build.render()));
-    }
-    rendered.push_str(&render_lock_status(lock));
-    rendered
-}
-
-/// Render a scoped session with no active module but an on-disk lock.
-///
-/// The lock decision is the one startup computed from the active record set
-/// (empty here), so a removed approval or inactive module reports drift
-/// instead of hiding the advisory outcome.
-fn render_scoped_without_module(lock: &LockVerificationDecision) -> String {
-    let mut rendered =
-        "read-scope session: no modules are loaded\n".to_owned();
-    rendered.push_str(&render_lock_status(lock));
-    rendered
-}
-
 /// Render `/modules` from the session's own state.
 ///
-/// A scoped session reports the active module and its startup lock decision.
-/// With no active module it still reports a non-missing lock outcome; only a
-/// session with neither a module nor an on-disk lock keeps the simple message.
-/// Only an ordinary session re-reads the declarations on disk.
-pub(super) fn modules_report(
-    scoped: bool,
-    workspace_root: &Path,
-    scoped_module: Option<&ModuleRecord>,
-    scoped_build: Option<&BuildStatus>,
-    scoped_lock: Option<&LockVerificationDecision>,
-) -> String {
+/// A scoped session applies no modules at all; an ordinary session re-reads
+/// the declarations on disk.
+pub(super) fn modules_report(scoped: bool, workspace_root: &Path) -> String {
     if scoped {
-        match (scoped_module, scoped_lock) {
-            (Some(record), Some(lock)) => {
-                render_scoped_modules(record, scoped_build, lock)
-            }
-            (None, Some(lock))
-                if lock.outcome != LockVerificationOutcome::Missing =>
-            {
-                render_scoped_without_module(lock)
-            }
-            _ => "read-scope session: no modules are loaded\n".to_owned(),
-        }
+        "read-scope session: no modules are loaded\n".to_owned()
     } else {
         render_modules(workspace_root)
     }
 }
-
 /// Apply the desired `[modules.<id>]` set to the session's live maps.
 ///
 /// Resolution happens before any mutation, so a malformed replacement can
@@ -248,20 +149,6 @@ pub(super) fn apply_declared_modules(
     for declaration in loaded.declarations {
         match resolve_module_declaration(workspace_root, &declaration) {
             Ok(resolved) => {
-                // The outline ABI is reserved for the approved scoped loader:
-                // the generic path must reject it after manifest resolution
-                // and before any activation, for startup and /rebuild alike.
-                if resolved.manifest.package().abi().as_str()
-                    == siralos_adapters::module::RUST_OUTLINE_ABI
-                {
-                    blocked.insert(declaration.id.clone());
-                    outcome.failures.push(format!(
-                        "module {} is reserved for the approved scoped loader and was not applied",
-                        sanitize_for_display(&declaration.id)
-                    ));
-                    continue;
-                }
-                outcome.records.push(resolved.record.clone());
                 desired.insert(declaration.id, resolved);
             }
             Err(failure) => {

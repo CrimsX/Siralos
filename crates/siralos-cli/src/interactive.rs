@@ -13,12 +13,9 @@ use std::path::Path;
 use std::collections::{BTreeMap, VecDeque};
 
 use siralos_adapters::atomic::ObservedWriteToken;
-use siralos_adapters::build_identity::verify_build_identity;
-use siralos_adapters::lockfile::{LockVerification, verify_workspace_lock};
 use siralos_adapters::module::{
-    ModuleDeclaration, ModuleHost, ModuleHostBounds, ModuleManifest,
-    ModuleRecord, ResolvedModuleDeclaration, load_module_declarations,
-    resolve_module_declaration,
+    ModuleHost, ModuleHostBounds, ModuleManifest, ResolvedModuleDeclaration,
+    load_module_declarations, resolve_module_declaration,
 };
 use siralos_adapters::workspace_config::{
     WorkspaceDocumentLoad, load_workspace_document,
@@ -38,12 +35,7 @@ use siralos_adapters::tool::{
 use siralos_adapters::workspace::root::{
     WorkspaceRootError, resolve_workspace_root,
 };
-use siralos_core::composition::lock::{LockBuildIdentity, LockModuleIdentity};
-
-use siralos_core::composition::{
-    LockVerificationDecision, StoredLockDigest, decide_context_control,
-    decide_lock_verification,
-};
+use siralos_core::composition::decide_context_control;
 use siralos_core::context::ContextPolicy;
 use siralos_core::determinism::RetainingReplayRecorder;
 use siralos_core::module::CapabilityGrant;
@@ -68,8 +60,8 @@ use crate::configuration::{
     ComposedUserConfig, ConfigurationError, load_user_configuration,
 };
 use crate::output::{
-    format_context_status, format_modules_with_build_status,
-    format_tool_projection, format_tools,
+    format_context_status, format_modules, format_tool_projection,
+    format_tools,
 };
 use crate::tui::TuiState;
 // `EventSource` is imported for its `cancel`: the relay cancels through the
@@ -84,9 +76,6 @@ use crate::session_worker::{
 // public surface at `crate::interactive::*` through explicit
 // re-exports below.
 mod approval;
-pub(crate) use profile::{
-    BuildStatus, build_status_of, scoped_lock_and_build,
-};
 mod commands;
 mod config;
 mod display;
@@ -195,7 +184,6 @@ pub use profile::remove_provider_config;
 pub use profile::remove_provider_config_at;
 #[cfg(test)]
 use profile::unique_scratch_name;
-use profile::verify_session_lock;
 pub use profile::write_provider_config;
 pub use profile::write_provider_config_at;
 pub use profile::{ConfigWriteError, ConfigWriteErrorKind};
@@ -210,19 +198,6 @@ pub use stdio::run_interactive_session;
 pub use stdio::run_interactive_session_with_options;
 pub use stdio::run_interactive_stdio;
 
-/// Write the advisory `siralos.lock` for the current working directory.
-///
-/// Windows only: the reference prebuilt outline plugin is Windows-only, and
-/// this command reuses the scoped startup's validated module record. The
-/// workspace root is the current directory.
-#[cfg(windows)]
-pub fn run_lock() -> Result<(), String> {
-    let current =
-        std::env::current_dir().map_err(|error| error.to_string())?;
-    let root =
-        resolve_workspace_root(&current).map_err(|error| error.to_string())?;
-    profile::lock_workspace_at(&root, None)
-}
 pub use tui_loop::TuiRunOutcome;
 #[cfg(test)]
 use tui_loop::deliver_tool_approval_verdict;

@@ -10,11 +10,9 @@
 //! (enforced by `npm run check:rust`).
 
 pub mod atomic;
-pub mod build_identity;
 pub mod config;
 mod credential_shape;
 pub mod language;
-pub mod lockfile;
 pub mod module;
 pub mod observed_write;
 pub mod paths;

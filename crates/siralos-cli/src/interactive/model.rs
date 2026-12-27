@@ -6,13 +6,7 @@ use super::{
     ConfigurationError, HostCredential, HostProvider, Path,
     RecordedReplayProvider, ToolRegistryError, WorkspaceRootError, fmt, io,
 };
-use siralos_core::composition::lock::LockRenderer;
 use siralos_core::tool::permission::{PathGrant, PermissionRule, ReadPolicy};
-
-/// The renderer this process composes through (terminal only).
-pub(crate) fn composition_renderer() -> LockRenderer {
-    LockRenderer::Tui
-}
 
 /// Session provider enum for B2 replay/record composition.
 pub(super) enum SessionProvider {

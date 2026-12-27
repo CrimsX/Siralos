@@ -1,22 +1,15 @@
 //! Composition boundaries the Host still owns after ADR 0045 S3.3.
 //!
 //! The workspace profile is gone: composition owns the provider route the
-//! trusted user configuration declares, the context-control and
-//! lock-verification decisions, skill consumption, and digest-bound evidence
-//! for each. Declarative module records are applied by the CLI directly.
+//! trusted user configuration declares, the context-control decisions, skill
+//! consumption, and digest-bound evidence for each. Declarative module records
+//! are applied by the CLI directly.
 //!
 //! Every value here is pure data: no network, no spawn, no live probing, no
 //! wall clock.
 
 use std::collections::BTreeMap;
 use std::fmt;
-
-pub mod lock;
-
-pub use lock::{
-    LockHostIdentity, LockModuleIdentity, LockRenderer, WorkspaceLock,
-    create_workspace_lock, create_workspace_lock_v3,
-};
 
 use crate::context::{
     ContextControlOutcome, ContextPolicy, evaluate_context_policy,
@@ -627,159 +620,6 @@ pub fn render_context_control_decision(
     }
 }
 
-/// What the loading side learned about the on-disk lock (Stage 5.9,
-/// decision 55): missing (no lock file), trusted (a well-formed lock
-/// whose re-derived digest is carried), or untrusted (the adapter
-/// refused the lock; the truthful reason is carried).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum StoredLockDigest {
-    /// No lock file exists.
-    Missing,
-    /// A well-formed stored lock; its re-derived digest.
-    Trusted(String),
-    /// The stored lock is not trusted; the truthful reason.
-    Untrusted(String),
-}
-
-/// The typed lock-verification outcome.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum LockVerificationOutcome {
-    /// No on-disk lock: verification is transparent.
-    Missing,
-    /// The stored digest matches the recomputed one.
-    Current,
-    /// The stored digest drifted from the recomputed one.
-    Stale,
-    /// The stored lock is untrusted (corrupt or out of bounds).
-    Invalid,
-}
-
-impl LockVerificationOutcome {
-    /// Stable disposition token for evidence and wire output.
-    #[must_use]
-    pub fn as_str(&self) -> &'static str {
-        match self {
-            Self::Missing => "missing",
-            Self::Current => "current",
-            Self::Stale => "stale",
-            Self::Invalid => "invalid",
-        }
-    }
-}
-
-/// The result of verifying the on-disk lock against the recomputed
-/// current lock. The lock never gates authority: every outcome is
-/// advisory, and the session proceeds on live Host state.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LockVerificationDecision {
-    /// The typed outcome.
-    pub outcome: LockVerificationOutcome,
-    /// Truthful, report-safe reason; `None` when missing/current.
-    pub reason: Option<String>,
-}
-
-/// Decide the session's lock verification. `Missing` is transparent;
-/// a trusted digest equal to the recomputed one is current; any other
-/// trusted digest is stale with expected/actual; an untrusted lock is
-/// invalid with the adapter's truthful reason.
-#[must_use]
-pub fn decide_lock_verification(
-    stored: StoredLockDigest,
-    current_digest: &str,
-) -> LockVerificationDecision {
-    match stored {
-        StoredLockDigest::Missing => LockVerificationDecision {
-            outcome: LockVerificationOutcome::Missing,
-            reason: None,
-        },
-        StoredLockDigest::Untrusted(reason) => LockVerificationDecision {
-            outcome: LockVerificationOutcome::Invalid,
-            reason: Some(format!(
-                "the on-disk lock could not be trusted: {reason}"
-            )),
-        },
-        StoredLockDigest::Trusted(digest) => {
-            if digest == current_digest {
-                LockVerificationDecision {
-                    outcome: LockVerificationOutcome::Current,
-                    reason: None,
-                }
-            } else {
-                LockVerificationDecision {
-                    outcome: LockVerificationOutcome::Stale,
-                    reason: Some(format!(
-                        "the on-disk lock does not match the recomputed workspace lock: expected {current_digest}, actual {digest}"
-                    )),
-                }
-            }
-        }
-    }
-}
-
-/// Digest-bound evidence for one lock-verification decision.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LockVerificationEvidence {
-    /// The typed decision string.
-    pub decision: String,
-    /// The recomputed current lock digest.
-    pub lock_digest: String,
-    /// Truthful reason; `None` when missing/current.
-    pub reason: Option<String>,
-    /// The bound decision digest.
-    pub verification_digest: String,
-}
-
-/// Create digest-bound evidence for a lock-verification decision.
-///
-/// # Errors
-///
-/// Returns [`CompositionValidationError`] when the digest primitive fails.
-pub fn create_lock_verification_evidence(
-    decision: &LockVerificationDecision,
-    current_digest: &str,
-) -> Result<LockVerificationEvidence, CompositionValidationError> {
-    let payload = CanonicalValue::Object(BTreeMap::from([
-        (
-            "decision".to_owned(),
-            CanonicalValue::Str(decision.outcome.as_str().to_owned()),
-        ),
-        (
-            "reason".to_owned(),
-            match &decision.reason {
-                Some(reason) => CanonicalValue::Str(reason.clone()),
-                None => CanonicalValue::Null,
-            },
-        ),
-    ]));
-    let verification_digest =
-        compute_artifact_digest("LockVerificationEvidence", 1, &payload)
-            .map_err(|error| CompositionValidationError {
-                message: error.message,
-            })?
-            .value;
-    Ok(LockVerificationEvidence {
-        decision: decision.outcome.as_str().to_owned(),
-        lock_digest: current_digest.to_owned(),
-        reason: decision.reason.clone(),
-        verification_digest,
-    })
-}
-
-/// Deterministic report-safe rendering of lock-verification evidence.
-#[must_use]
-pub fn render_lock_verification_evidence(
-    evidence: &LockVerificationEvidence,
-) -> String {
-    match evidence.decision.as_str() {
-        "missing" => "lock verification missing (transparent)".to_owned(),
-        "current" => "lock verified current".to_owned(),
-        other => match &evidence.reason {
-            Some(reason) => format!("lock {other} ({reason})"),
-            None => format!("lock {other}"),
-        },
-    }
-}
-
 /// The session-side skill-catalog state fed to the consumption
 /// decision (Stage 5.10, decision 56): the workspace declares no
 /// skills directory, or it loads a validated catalog.
@@ -996,72 +836,6 @@ mod tests {
     }
 
     #[test]
-    fn lock_resolution_is_deterministic_and_sorted() {
-        let mk = |id: &str, digest: &str| super::lock::LockModuleIdentity {
-            id: id.to_owned(),
-            path: format!("{id}.wasm"),
-            digest: digest.to_owned(),
-        };
-        let low = "a".repeat(64);
-        let high = "b".repeat(64);
-        let profile = "c".repeat(64);
-        let first = super::lock::create_workspace_lock(
-            Some(&profile),
-            &[mk("zeta", &low), mk("alpha", &high)],
-        )
-        .expect("lock");
-        let second = super::lock::create_workspace_lock(
-            Some(&profile),
-            &[mk("alpha", &high), mk("zeta", &low)],
-        )
-        .expect("lock");
-        assert_eq!(first.lock_digest, second.lock_digest);
-        assert_eq!(first.modules[0].id, "alpha");
-        assert_eq!(first.modules[1].id, "zeta");
-        assert_eq!(first.profile_digest.as_deref(), Some(profile.as_str()));
-        let absent =
-            super::lock::create_workspace_lock(None, &[]).expect("lock");
-        assert_eq!(absent.modules.len(), 0);
-        assert!(absent.profile_digest.is_none());
-        assert_ne!(absent.lock_digest, first.lock_digest);
-    }
-
-    #[test]
-    fn lock_rejects_malformed_identities() {
-        let good = "a".repeat(64);
-        let error = super::lock::create_workspace_lock(Some("nothex"), &[])
-            .expect_err("profile digest refused");
-        assert!(error.message.contains("64 lowercase hex"));
-        let error = super::lock::create_workspace_lock(
-            None,
-            &[
-                super::lock::LockModuleIdentity {
-                    id: "dup".to_owned(),
-                    path: "a.wasm".to_owned(),
-                    digest: good.clone(),
-                },
-                super::lock::LockModuleIdentity {
-                    id: "dup".to_owned(),
-                    path: "b.wasm".to_owned(),
-                    digest: good.clone(),
-                },
-            ],
-        )
-        .expect_err("duplicate refused");
-        assert!(error.message.contains("more than once"));
-        let error = super::lock::create_workspace_lock(
-            None,
-            &[super::lock::LockModuleIdentity {
-                id: String::new(),
-                path: "a.wasm".to_owned(),
-                digest: good,
-            }],
-        )
-        .expect_err("empty id refused");
-        assert!(error.message.contains("1..=64 bytes"));
-    }
-
-    #[test]
     fn skill_consumption_binds_guidance_only_and_transparently() {
         use super::{
             SkillCatalogState, SkillConsumptionOutcome,
@@ -1132,95 +906,6 @@ mod tests {
         assert_eq!(
             render_skill_consumption_evidence(&evidence),
             "skills bound bound skills=2 (guidance only)"
-        );
-    }
-    #[test]
-    fn lock_verification_never_gates_and_reports_truthfully() {
-        use super::{
-            LockVerificationOutcome, StoredLockDigest,
-            create_lock_verification_evidence, decide_lock_verification,
-            render_lock_verification_evidence,
-        };
-        let current = "a".repeat(64);
-        let drifted = "b".repeat(64);
-
-        // Missing is transparent; the session proceeds unchanged.
-        let missing =
-            decide_lock_verification(StoredLockDigest::Missing, &current);
-        assert_eq!(missing.outcome, LockVerificationOutcome::Missing);
-        assert_eq!(missing.reason, None);
-
-        // A matching trusted digest is current.
-        let current_outcome = decide_lock_verification(
-            StoredLockDigest::Trusted(current.clone()),
-            &current,
-        );
-        assert_eq!(current_outcome.outcome, LockVerificationOutcome::Current);
-        assert_eq!(current_outcome.reason, None);
-
-        // Any other trusted digest is stale with expected/actual.
-        let stale = decide_lock_verification(
-            StoredLockDigest::Trusted(drifted.clone()),
-            &current,
-        );
-        assert_eq!(stale.outcome, LockVerificationOutcome::Stale);
-        assert!(stale
-            .reason
-            .as_deref()
-            .is_some_and(|reason| {
-                reason.starts_with("the on-disk lock does not match the recomputed workspace lock: expected ")
-                    && reason.ends_with(&format!("actual {drifted}"))
-            }));
-
-        // An untrusted lock is invalid with the truthful reason.
-        let invalid = decide_lock_verification(
-            StoredLockDigest::Untrusted("corrupt".to_owned()),
-            &current,
-        );
-        assert_eq!(invalid.outcome, LockVerificationOutcome::Invalid);
-        assert_eq!(
-            invalid.reason.as_deref(),
-            Some("the on-disk lock could not be trusted: corrupt")
-        );
-
-        // Evidence is digest-bound and renders deterministically.
-        let evidence = create_lock_verification_evidence(&stale, &current)
-            .expect("evidence");
-        assert_eq!(evidence.decision, "stale");
-        assert_eq!(evidence.lock_digest, current);
-        assert_eq!(
-            evidence.verification_digest,
-            create_lock_verification_evidence(&stale, &current)
-                .expect("evidence")
-                .verification_digest
-        );
-        let moved = decide_lock_verification(
-            StoredLockDigest::Trusted("c".repeat(64)),
-            &current,
-        );
-        assert_ne!(
-            evidence.verification_digest,
-            create_lock_verification_evidence(&moved, &current)
-                .expect("evidence")
-                .verification_digest
-        );
-        assert_eq!(
-            render_lock_verification_evidence(
-                &create_lock_verification_evidence(&missing, &current)
-                    .expect("evidence"),
-            ),
-            "lock verification missing (transparent)"
-        );
-        assert_eq!(
-            render_lock_verification_evidence(
-                &create_lock_verification_evidence(&current_outcome, &current)
-                    .expect("evidence"),
-            ),
-            "lock verified current"
-        );
-        assert!(
-            render_lock_verification_evidence(&evidence)
-                .starts_with("lock stale (the on-disk lock does not match")
         );
     }
     #[test]

@@ -609,7 +609,7 @@ mod tests {
         let observed = observe_user_config(&path).expect("observation");
         std::fs::write(
             &path,
-            br#"{"moduleApproval":{"id":"a","abi":"b","digest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}"#,
+            br#"{"provider":{"provider":"openai","model":"gpt-4o","credential":"env:OPENAI_API_KEY","endpoint":"https://api.example.com/v1"}}"#,
         )
         .expect("intervening");
         std::fs::remove_file(&path).expect("remove");
@@ -637,11 +637,7 @@ mod tests {
     fn writer_switches_the_model_and_removes_the_route() {
         let root = scratch("switch");
         let path = root.join("config.json");
-        std::fs::write(
-            &path,
-            br#"{"moduleApproval":{"id":"a","abi":"b","digest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}"#,
-        )
-        .expect("seed");
+        std::fs::write(&path, br#"{}"#).expect("seed");
         let observed = observe_user_config(&path).expect("observation");
         write_provider_route_at(&path, &observed, &route()).expect("write");
         let observed = observe_user_config(&path).expect("observation");
@@ -655,7 +651,6 @@ mod tests {
         remove_provider_route_at(&path, &observed).expect("remove");
         let config = parsed(&path);
         assert!(config.provider.is_absent());
-        assert!(config.module_approval.is_some());
         // Removing again is a truthful no-op only under a fresh observation.
         let observed = observe_user_config(&path).expect("observation");
         remove_provider_route_at(&path, &observed).expect("no-op");
