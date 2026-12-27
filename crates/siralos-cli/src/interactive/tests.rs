@@ -5594,7 +5594,7 @@ fn remove_provider_route_strips_section_preserving_rest() {
     // validator startup uses, and no temporary file remains.
     let root = temporary_directory("remove-strips");
     let config = test_config(&root);
-    let original = "{\"godot\":{\"discoverOnPath\":false},\"provider\":{\"provider\":\"openai\",\"model\":\"gpt-4o\",\"credential\":\"env:OPENAI_API_KEY\",\"endpoint\":\"https://api.example.com/v1\"},\"quality\":{\"reviewProvider\":\"deterministic-fake\"}}";
+    let original = "{\"provider\":{\"provider\":\"openai\",\"model\":\"gpt-4o\",\"credential\":\"env:OPENAI_API_KEY\",\"endpoint\":\"https://api.example.com/v1\"},\"quality\":{\"reviewProvider\":\"deterministic-fake\"}}";
     write(&config, original).expect("fixture");
     remove_provider_config(&config).expect("remove");
     let after = std::fs::read_to_string(&config).expect("read back");
@@ -5607,17 +5607,12 @@ fn remove_provider_route_strips_section_preserving_rest() {
         "no route value may survive, got: {after:?}"
     );
     assert!(
-        after.contains("\"discoverOnPath\": false"),
-        "the godot section must survive, got: {after:?}"
-    );
-    assert!(
         after.contains("\"deterministic-fake\""),
         "the quality section must survive, got: {after:?}"
     );
     let config_value = siralos_adapters::config::load_user_config(&config)
         .expect("the remaining configuration parses");
     assert!(config_value.provider.is_absent());
-    assert!(!config_value.godot.discover_on_path);
     assert_eq!(
         config_value.quality.review_provider.as_deref(),
         Some("deterministic-fake")
@@ -5631,7 +5626,7 @@ fn remove_provider_route_absent_noop_leaves_bytes_untouched() {
     // No provider section: succeed WITHOUT rewriting the file.
     let root = temporary_directory("remove-noop");
     let config = test_config(&root);
-    let original = "{\"godot\":{}}";
+    let original = "{}";
     write(&config, original).expect("fixture");
     remove_provider_config(&config).expect("no-op succeeds");
     let after = read(&config).expect("read back");
@@ -5667,7 +5662,7 @@ fn remove_provider_route_refuses_symlink_and_leaves_no_temp() {
     // A symlinked target is refused: observing it cannot bind a write.
     let root = temporary_directory("remove-symlink");
     let config = test_config(&root);
-    write(root.join("real.json"), "{\"godot\":{}}").expect("target");
+    write(root.join("real.json"), "{}").expect("target");
     let linked = {
         #[cfg(unix)]
         {
@@ -6134,7 +6129,7 @@ fn switch_test_provider(initial_model: &str) -> SessionProvider {
 fn switch_test_profile(root: &std::path::Path) {
     write(
         test_config(root),
-        "{\"godot\":{\"discoverOnPath\":false},\"provider\":{\"provider\":\"example-vendor\",\"model\":\"example/model-a\",\"modelDisplayName\":\"Old Display\",\"endpoint\":\"https://api.example.com/v1\"}}",
+        "{\"provider\":{\"provider\":\"example-vendor\",\"model\":\"example/model-a\",\"modelDisplayName\":\"Old Display\",\"endpoint\":\"https://api.example.com/v1\"}}",
     )
     .expect("fixture");
 }
@@ -6180,12 +6175,6 @@ fn model_switch_explicit_id_updates_live_and_persisted_config() {
     assert_eq!(
         stored.provider.endpoint.as_deref(),
         Some("https://api.example.com/v1")
-    );
-    // Sections outside `provider` survive the rewrite; no temp remains.
-    let after = std::fs::read_to_string(&config).expect("read");
-    assert!(
-        after.contains("\"discoverOnPath\": false"),
-        "surrounding sections must survive, got: {after:?}"
     );
     assert!(mutation_temps(&root).is_empty());
     // The switching message is sanitizer-clean.
@@ -7010,7 +6999,7 @@ fn observation_bound_removal_refuses_caller_drift() {
     let root = temporary_directory("profile-remove-drift");
     let original =
         "{\"provider\":{\"provider\":\"openai\",\"model\":\"old-model\"}}";
-    let drifted = "{\"provider\":{\"provider\":\"openai\",\"model\":\"new-model\"},\"godot\":{\"discoverOnPath\":false}}";
+    let drifted = "{\"provider\":{\"provider\":\"openai\",\"model\":\"new-model\"},\"quality\":{\"reviewProvider\":\"deterministic-fake\"}}";
     let config = test_config(&root);
     write(&config, original).expect("config");
     let observed =

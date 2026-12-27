@@ -47,74 +47,6 @@ pub const MAX_COMMIT_LENGTH: usize = 64;
 /// Maximum tag and branch pin length.
 pub const MAX_TAG_OR_BRANCH_LENGTH: usize = 128;
 
-/// User-supplied Godot edition hint. It is only a hint and is not engine
-/// discovery or semantic edition selection.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum UserGodotEditionHint {
-    /// Standard Godot edition hint.
-    Standard,
-    /// .NET Godot edition hint.
-    Dotnet,
-    /// No edition hint.
-    Unknown,
-}
-
-impl UserGodotEditionHint {
-    /// Return the external configuration spelling.
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Standard => "standard",
-            Self::Dotnet => "dotnet",
-            Self::Unknown => "unknown",
-        }
-    }
-}
-
-/// One structurally valid configured installation.
-#[derive(Clone, PartialEq, Eq)]
-pub struct UserGodotInstallationConfig {
-    /// Absolute installation path as supplied by the user.
-    pub path: String,
-    /// Non-authoritative edition hint.
-    pub edition_hint: UserGodotEditionHint,
-}
-
-impl fmt::Debug for UserGodotInstallationConfig {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("UserGodotInstallationConfig")
-            .field("path", &"[PATH HIDDEN]")
-            .field("edition_hint", &self.edition_hint)
-            .finish()
-    }
-}
-
-/// Generic Godot configuration envelope. R8/R9 own semantic selection and
-/// PATH/engine behavior; this type deliberately does not implement them.
-#[derive(Clone, PartialEq, Eq)]
-pub struct UserGodotConfig {
-    /// Optional configured installation id.
-    pub active_installation: Option<String>,
-    /// Configured installation map in deterministic key order.
-    pub installations: BTreeMap<String, UserGodotInstallationConfig>,
-    /// Whether the future Godot adapter may use fixed-name PATH discovery.
-    pub discover_on_path: bool,
-}
-
-impl fmt::Debug for UserGodotConfig {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("UserGodotConfig")
-            .field(
-                "active_installation",
-                &self.active_installation.as_ref().map(|_| "[CONFIGURED]"),
-            )
-            .field("installation_count", &self.installations.len())
-            .field("discover_on_path", &self.discover_on_path)
-            .finish()
-    }
-}
-
 /// Quality configuration accepted at R7.4.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UserQualityConfig {
@@ -231,8 +163,6 @@ pub struct ModuleApproval {
 /// deterministic defaults.
 #[derive(Clone, PartialEq, Eq)]
 pub struct UserConfig {
-    /// Generic Godot envelope.
-    pub godot: UserGodotConfig,
     /// Quality provider selection.
     pub quality: UserQualityConfig,
     /// External reference declarations.
@@ -249,7 +179,6 @@ impl fmt::Debug for UserConfig {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
             .debug_struct("UserConfig")
-            .field("godot", &self.godot)
             .field("quality", &self.quality)
             .field("reference_count", &self.references.len())
             .field("provider", &self.provider)
@@ -264,11 +193,6 @@ impl fmt::Debug for UserConfig {
 impl Default for UserConfig {
     fn default() -> Self {
         Self {
-            godot: UserGodotConfig {
-                active_installation: None,
-                installations: BTreeMap::new(),
-                discover_on_path: true,
-            },
             quality: UserQualityConfig { review_provider: None },
             references: BTreeMap::new(),
             provider: ProviderRoute::absent(),
@@ -535,7 +459,6 @@ pub fn read_configuration_diagnostics(
     // supersessions, so the list always names exactly the sections the parser
     // accepts.
     let mut sections = [
-        ConfigurationSectionPresence { name: "godot", present: false },
         ConfigurationSectionPresence { name: "quality", present: false },
         ConfigurationSectionPresence { name: "references", present: false },
         ConfigurationSectionPresence { name: "provider", present: false },
@@ -572,7 +495,7 @@ pub fn parse_user_config(value: &Value) -> Result<UserConfig, ConfigError> {
     let root = object(value, "Siralos configuration")?;
     if first_unknown(
         root,
-        &["godot", "quality", "references", "provider", "moduleApproval"],
+        &["quality", "references", "provider", "moduleApproval"],
     )
     .is_some()
     {
@@ -582,10 +505,6 @@ pub fn parse_user_config(value: &Value) -> Result<UserConfig, ConfigError> {
         ));
     }
     Ok(UserConfig {
-        godot: match root.get("godot") {
-            Some(value) => parse_godot(value)?,
-            None => UserConfig::default().godot,
-        },
         quality: match root.get("quality") {
             Some(value) => parse_quality(value)?,
             None => UserConfig::default().quality,
@@ -811,143 +730,6 @@ fn module_approval_field<'a>(
             format!("moduleApproval.{key} must be a string."),
         )
     })
-}
-
-fn parse_godot(value: &Value) -> Result<UserGodotConfig, ConfigError> {
-    let object = object(value, "Siralos configuration section \"godot\"")?;
-    reject_unknown(
-        object,
-        &["activeInstallation", "installations", "discoverOnPath"],
-        "Siralos godot configuration",
-    )?;
-    let active_installation = match object.get("activeInstallation") {
-        None | Some(Value::Null) => None,
-        Some(value) => {
-            let id = string_value(value, "godot.activeInstallation")?;
-            if id.is_empty()
-                || id.chars().count() > MAX_IDENTIFIER_LENGTH
-                || id.chars().any(char::is_control)
-            {
-                return Err(ConfigError::new(
-                    ConfigErrorCategory::InvalidValue,
-                    format!(
-                        "godot.activeInstallation must be a non-empty string of at most {MAX_IDENTIFIER_LENGTH} characters."
-                    ),
-                ));
-            }
-            Some(id.to_owned())
-        }
-    };
-    let discover_on_path = match object.get("discoverOnPath") {
-        None => true,
-        Some(value) => value.as_bool().ok_or_else(|| {
-            ConfigError::new(
-                ConfigErrorCategory::InvalidValue,
-                "godot.discoverOnPath must be a boolean.",
-            )
-        })?,
-    };
-    let installations = match object.get("installations") {
-        None | Some(Value::Null) => BTreeMap::new(),
-        Some(value) => parse_installations(value)?,
-    };
-    Ok(UserGodotConfig {
-        active_installation,
-        installations,
-        discover_on_path,
-    })
-}
-
-fn parse_installations(
-    value: &Value,
-) -> Result<BTreeMap<String, UserGodotInstallationConfig>, ConfigError> {
-    let entries = object(
-        value,
-        "Siralos configuration section \"godot.installations\"",
-    )?;
-    if entries.len() > MAX_GODOT_INSTALLATIONS {
-        return Err(ConfigError::new(
-            ConfigErrorCategory::InvalidValue,
-            format!(
-                "godot.installations is limited to {MAX_GODOT_INSTALLATIONS} entries."
-            ),
-        ));
-    }
-    let mut installations = BTreeMap::new();
-    for (id, value) in entries {
-        if id.is_empty()
-            || id.chars().count() > MAX_IDENTIFIER_LENGTH
-            || id.chars().any(char::is_control)
-        {
-            return Err(ConfigError::new(
-                ConfigErrorCategory::InvalidValue,
-                "Godot installation ids must be non-empty, bounded, and control-free."
-                    .to_owned(),
-            ));
-        }
-        let installation = object(value, "Godot installation")?;
-        if first_unknown(installation, &["path", "editionHint"]).is_some() {
-            return Err(ConfigError::new(
-                ConfigErrorCategory::InvalidValue,
-                "Unknown Godot installation key.".to_owned(),
-            ));
-        }
-        let path = match installation.get("path") {
-            Some(value) => string_value(value, "Godot installation path")?,
-            None => {
-                return Err(ConfigError::new(
-                    ConfigErrorCategory::InvalidValue,
-                    "Godot installation requires an absolute path.".to_owned(),
-                ));
-            }
-        };
-        if path.is_empty() {
-            return Err(ConfigError::new(
-                ConfigErrorCategory::InvalidValue,
-                format!(
-                    "Godot installation \"{id}\" requires an absolute path."
-                ),
-            ));
-        }
-        if path.chars().any(char::is_control) {
-            return Err(ConfigError::new(
-                ConfigErrorCategory::InvalidValue,
-                "Godot installation paths must not contain control characters."
-                    .to_owned(),
-            ));
-        }
-        if !is_absolute_path(path) {
-            return Err(ConfigError::new(
-                ConfigErrorCategory::InvalidValue,
-                "Godot installation path must be absolute.".to_owned(),
-            ));
-        }
-        let edition_hint = match installation.get("editionHint") {
-            None => UserGodotEditionHint::Unknown,
-            Some(value) => {
-                match string_value(value, "godot.installations.editionHint")? {
-                    "standard" => UserGodotEditionHint::Standard,
-                    "dotnet" => UserGodotEditionHint::Dotnet,
-                    "unknown" => UserGodotEditionHint::Unknown,
-                    _other => {
-                        return Err(ConfigError::new(
-                            ConfigErrorCategory::InvalidValue,
-                            "Unknown Godot edition hint; expected standard, dotnet, or unknown."
-                                .to_owned(),
-                        ));
-                    }
-                }
-            }
-        };
-        installations.insert(
-            id.clone(),
-            UserGodotInstallationConfig {
-                path: path.to_owned(),
-                edition_hint,
-            },
-        );
-    }
-    Ok(installations)
 }
 
 fn parse_references(
@@ -1405,13 +1187,6 @@ mod tests {
     #[test]
     fn parses_full_config_and_keeps_deterministic_maps() {
         let config = parse_user_config(&json!({
-            "godot": {
-                "activeInstallation": "stable",
-                "discoverOnPath": false,
-                "installations": {
-                    "stable": { "path": "C:\\\\Godot.exe", "editionHint": "standard" }
-                }
-            },
             "quality": { "reviewProvider": "deterministic-fake" },
             "references": {
                 "engine-src": {
@@ -1423,7 +1198,6 @@ mod tests {
             }
         }))
         .expect("valid config");
-        assert_eq!(config.godot.installations.len(), 1);
         assert_eq!(
             config.quality.review_provider.as_deref(),
             Some("deterministic-fake")
