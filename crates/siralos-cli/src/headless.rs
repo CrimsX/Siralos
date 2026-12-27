@@ -27,7 +27,7 @@ use crate::interactive::{
     parse_skill_invocation, render_startup_notices, safe_alias_for_display,
 };
 use crate::sanitize::sanitize_for_display;
-use crate::session_worker::{FlushError, FlushOutcome, WorkerSession};
+use crate::session_worker::WorkerSession;
 use crate::turn_runner::{
     DEFAULT_TURN_TIMEOUT, TurnOutcome, TurnRunError, bounded_failure,
     drive_started_turn, drive_turn, json_optional_string, json_string,
@@ -47,19 +47,14 @@ pub enum HeadlessError {
     /// The response did not reach a terminal state before the bounded
     /// quiesce window expired.
     Quiesce(String),
-    /// Replay evidence could not be persisted.
-    ReplayFlush(String),
-    /// Two or more of the finalizer's observations failed. Every cause is
-    /// retained instead of letting one erase another: the turn's own failure,
-    /// an output-write failure, and a replay-persistence failure are
-    /// independent observations, and the caller sees all of them.
+    /// Two finalizer observations failed. Both causes are retained instead of
+    /// letting one erase the other: the turn's own failure and an output-write
+    /// failure are independent observations.
     Finalization {
         /// The turn's own failure or cancellation.
         turn: Option<Box<HeadlessError>>,
         /// The output-write failure, when the rendered answer did not land.
         output: Option<Box<HeadlessError>>,
-        /// The persistence failure observed by the same finalizer.
-        flush: Option<Box<HeadlessError>>,
     },
 }
 
@@ -87,11 +82,8 @@ impl std::fmt::Display for HeadlessError {
                     "headless response did not quiesce: {detail}"
                 )
             }
-            Self::ReplayFlush(detail) => {
-                write!(formatter, "headless replay persistence: {detail}")
-            }
-            Self::Finalization { turn, output, flush } => {
-                let causes: Vec<String> = [turn, output, flush]
+            Self::Finalization { turn, output } => {
+                let causes: Vec<String> = [turn, output]
                     .iter()
                     .filter_map(|cause| {
                         cause.as_ref().map(|cause| cause.to_string())
@@ -179,9 +171,8 @@ pub fn run_headless_with_config<W: Write>(
                 .clone()
                 .unwrap_or_else(|| "(unconfigured)".to_owned());
             let model = status.model.clone();
-            // The turn and the finalizer are independent observations. Always attempt
-            // the single replay flush, then preserve both causes if either side
-            // failed; a persistence error must not erase a turn/quiesce diagnostic.
+            // The turn and the finalizer are independent observations; preserve
+            // both causes if either side failed.
             let turn_result = match headless_skill_invocation(prompt) {
                 SkillInvocation::Skill { name, task } => {
                     match session.invoke_skill(name, task) {
@@ -213,12 +204,11 @@ pub fn run_headless_with_config<W: Write>(
                     drive_turn(&mut session, prompt, DEFAULT_TURN_TIMEOUT)
                 }
             };
-            let flush_error = replay_flush_error(session.flush_replay());
             let turn = match turn_result {
                 Ok(turn) => turn,
                 Err(error) => {
                     let turn_error = map_turn_error(error);
-                    return final_causes(Some(turn_error), None, flush_error);
+                    return final_causes(Some(turn_error), None);
                 }
             };
             // The turn's OWN outcome is read before anything else can fail. A broken
@@ -242,14 +232,10 @@ pub fn run_headless_with_config<W: Write>(
                 out.write_all(rendered.as_bytes()).and_then(|()| out.flush())
             {
                 let output_error = HeadlessError::Prompt(error.to_string());
-                return final_causes(
-                    turn_error,
-                    Some(output_error),
-                    flush_error,
-                );
+                return final_causes(turn_error, Some(output_error));
             }
 
-            final_causes(turn_error, None, flush_error)
+            final_causes(turn_error, None)
         },
     )
     .map_err(|error| HeadlessError::Composition(error.to_string()))
@@ -317,17 +303,14 @@ fn write_skill_refusal<W: Write>(
 fn final_causes(
     turn: Option<HeadlessError>,
     output: Option<HeadlessError>,
-    flush: Option<HeadlessError>,
 ) -> Result<(), HeadlessError> {
-    match (turn, output, flush) {
-        (None, None, None) => Ok(()),
-        (Some(error), None, None) => Err(error),
-        (None, Some(error), None) => Err(error),
-        (None, None, Some(error)) => Err(error),
-        (turn, output, flush) => Err(HeadlessError::Finalization {
+    match (turn, output) {
+        (None, None) => Ok(()),
+        (Some(error), None) => Err(error),
+        (None, Some(error)) => Err(error),
+        (turn, output) => Err(HeadlessError::Finalization {
             turn: turn.map(Box::new),
             output: output.map(Box::new),
-            flush: flush.map(Box::new),
         }),
     }
 }
@@ -337,21 +320,6 @@ fn map_turn_error(error: TurnRunError) -> HeadlessError {
     match error {
         TurnRunError::Prompt(detail) => HeadlessError::Prompt(detail),
         TurnRunError::Quiesce(detail) => HeadlessError::Quiesce(detail),
-    }
-}
-
-/// Treat only typed, evidence-bearing replay outcomes as success. A legacy
-/// void flush is intentionally not success evidence for this frontend.
-fn replay_flush_error(
-    result: Result<FlushOutcome, FlushError>,
-) -> Option<HeadlessError> {
-    match result {
-        Ok(FlushOutcome::NoRecorder | FlushOutcome::Persisted { .. }) => None,
-        Ok(FlushOutcome::Legacy) => Some(HeadlessError::ReplayFlush(
-            "replay flush outcome is unavailable; typed persistence evidence is missing"
-                .to_owned(),
-        )),
-        Err(error) => Some(HeadlessError::ReplayFlush(error.to_string())),
     }
 }
 
@@ -393,10 +361,7 @@ fn record(
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        HeadlessError, final_causes, replay_flush_error,
-        run_headless_with_config,
-    };
+    use super::{HeadlessError, final_causes, run_headless_with_config};
     use std::path::{Path, PathBuf};
 
     /// A workspace whose trusted route selects the deterministic fake
@@ -760,22 +725,15 @@ mod tests {
     }
 
     #[test]
-    fn finalization_preserves_both_turn_and_flush_causes() {
+    fn finalization_preserves_turn_and_output_causes() {
         let result = final_causes(
             Some(HeadlessError::Quiesce("provider stayed active".to_owned())),
-            None,
-            Some(HeadlessError::ReplayFlush(
-                "replay store write failed".to_owned(),
-            )),
+            Some(HeadlessError::Prompt("broken pipe".to_owned())),
         );
         match result {
-            Err(HeadlessError::Finalization { turn, output, flush }) => {
-                assert!(output.is_none());
+            Err(HeadlessError::Finalization { turn, output }) => {
                 assert!(matches!(*turn.unwrap(), HeadlessError::Quiesce(_)));
-                assert!(matches!(
-                    *flush.unwrap(),
-                    HeadlessError::ReplayFlush(_)
-                ));
+                assert!(matches!(*output.unwrap(), HeadlessError::Prompt(_)));
             }
             other => panic!("expected typed finalization, got {other:?}"),
         }
@@ -783,22 +741,16 @@ mod tests {
 
     #[test]
     fn a_failed_output_write_does_not_erase_the_turn_failure() {
-        // Three independent observations failed: the turn reported a failure,
-        // the answer could not be written, and the replay could not be
-        // persisted. The caller must be able to see all three.
+        // Two independent observations failed: the turn reported a failure and
+        // the answer could not be written. The caller must see both.
         let result = final_causes(
             Some(HeadlessError::Turn("provider refused".to_owned())),
             Some(HeadlessError::Prompt("broken pipe".to_owned())),
-            Some(HeadlessError::ReplayFlush("store read-only".to_owned())),
         );
         match result {
-            Err(HeadlessError::Finalization { turn, output, flush }) => {
+            Err(HeadlessError::Finalization { turn, output }) => {
                 assert!(matches!(*turn.unwrap(), HeadlessError::Turn(_)));
                 assert!(matches!(*output.unwrap(), HeadlessError::Prompt(_)));
-                assert!(matches!(
-                    *flush.unwrap(),
-                    HeadlessError::ReplayFlush(_)
-                ));
             }
             other => panic!("expected typed finalization, got {other:?}"),
         }
@@ -807,10 +759,10 @@ mod tests {
     #[test]
     fn a_single_cause_stays_itself() {
         assert!(matches!(
-            final_causes(None, None, Some(HeadlessError::Cancelled)),
+            final_causes(None, Some(HeadlessError::Cancelled)),
             Err(HeadlessError::Cancelled)
         ));
-        assert!(final_causes(None, None, None).is_ok());
+        assert!(final_causes(None, None).is_ok());
     }
 
     #[test]
@@ -841,25 +793,6 @@ mod tests {
             "the output cause must survive: {rendered}"
         );
         let _ = std::fs::remove_dir_all(root);
-    }
-
-    #[test]
-    fn a_legacy_flush_is_not_treated_as_persistence_evidence() {
-        let error = replay_flush_error(Ok(
-            crate::session_worker::FlushOutcome::Legacy,
-        ))
-        .expect("legacy evidence is insufficient");
-        assert!(matches!(error, HeadlessError::ReplayFlush(_)));
-    }
-
-    #[test]
-    fn a_successful_no_recorder_flush_is_accepted() {
-        assert!(
-            replay_flush_error(Ok(
-                crate::session_worker::FlushOutcome::NoRecorder,
-            ))
-            .is_none()
-        );
     }
 
     fn directory_entries(root: &Path) -> Vec<String> {

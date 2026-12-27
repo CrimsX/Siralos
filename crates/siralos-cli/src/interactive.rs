@@ -62,8 +62,8 @@ use crate::tui::TuiState;
 // same seam the shared drain uses, so one request covers both channels.
 use crate::sanitize::{TerminalSanitizer, sanitize_for_display};
 use crate::session_worker::{
-    EventSource, FlushError, FlushOutcome, WorkerCommand, WorkerEvent,
-    WorkerGuard, WorkerSource, WorkerWait,
+    EventSource, WorkerCommand, WorkerEvent, WorkerGuard, WorkerSource,
+    WorkerWait,
 };
 
 // Submodules hold the implementation; this module root keeps the

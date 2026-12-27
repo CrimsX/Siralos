@@ -299,77 +299,20 @@ const _: () = {
     assert_send::<CancelFlag>();
 };
 
-/// The result of the worker's single replay-flush operation.
-///
-/// `Legacy` is the compatibility result for an implementation that still only
-/// provides the old void [`WorkerSession::flush`] method. A real composition
-/// overrides the typed seam and reports either no recorder or the exact
-/// persisted recording count. It is deliberately not represented as a
-/// boolean: a successful flush and a session with nothing to flush are
-/// different evidence.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FlushOutcome {
-    /// The legacy void flush ran; no count is available.
-    Legacy,
-    /// This session has no retaining recorder, so no store was expected.
-    NoRecorder,
-    /// The bounded replay store was written with this many recordings.
-    Persisted {
-        /// Number of validated recordings written to the store.
-        recordings: usize,
-    },
-}
-
-/// A typed replay persistence failure.
-///
-/// The detail is required to be report-safe by implementors: it may name a
-/// bounded error class, but must not contain a credential, raw provider body,
-/// or an absolute path. The worker sanitizes the rendered event again at the
-/// frontend boundary, while the typed variant keeps the failure class visible
-/// to the owner.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum FlushError {
-    /// The replay store could not be persisted.
-    Persistence(String),
-}
-
-impl std::fmt::Display for FlushError {
-    fn fmt(
-        &self,
-        formatter: &mut std::fmt::Formatter<'_>,
-    ) -> std::fmt::Result {
-        match self {
-            Self::Persistence(message) => {
-                write!(formatter, "replay persistence failed: {message}")
-            }
-        }
-    }
-}
-
-impl std::error::Error for FlushError {}
-
 /// What a worker actually did when it stopped.
 ///
-/// This is returned by the typed shutdown seam instead of an empty success.
-/// A flush failure still means the thread has stopped, but it is not a
-/// successful stop and must never be folded into `Flushed`.
+/// A stop that could not prove the response quiesced is not folded into a
+/// clean `Stopped`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WorkerStopOutcome {
     /// There was no live worker to join (for example, a scripted handle).
     AlreadyStopped,
-    /// The worker stopped after a successful flush.
-    Flushed(FlushOutcome),
-    /// The worker stopped, but its replay flush failed.
-    FlushFailed(FlushError),
-    /// The legacy void flush ran without typed persistence evidence.
-    FlushEvidenceMissing,
-    /// The worker stopped before quiescing; the single flush attempt is included
-    /// so recorded evidence is never silently discarded.
+    /// The worker stopped cleanly.
+    Stopped,
+    /// The worker stopped before quiescing.
     QuiesceFailed {
         /// Bounded diagnostic explaining why the response remained active.
         detail: String,
-        /// Result of the one persistence attempt made after the failed drain.
-        flush: Result<FlushOutcome, FlushError>,
     },
 }
 
@@ -500,19 +443,6 @@ pub trait WorkerSession {
     fn status(&self) -> SessionStatus;
     /// Host cancellation authority.
     fn cancel(&mut self);
-    /// Legacy void flush, called exactly once on shutdown. New implementations
-    /// should override [`WorkerSession::flush_result`] so persistence evidence
-    /// is typed rather than inferred from a log line.
-    fn flush(&mut self);
-    /// Typed replay-flush seam. The default keeps existing synchronous and test
-    /// implementations source-compatible while making the compatibility case
-    /// explicit. A composed session that owns a replay recorder must override
-    /// this method and return [`FlushOutcome::NoRecorder`] or
-    /// [`FlushOutcome::Persisted`], or return [`FlushError::Persistence`].
-    fn flush_result(&mut self) -> Result<FlushOutcome, FlushError> {
-        self.flush();
-        Ok(FlushOutcome::Legacy)
-    }
     /// Turn on the keep-alive ticks (C2 step 3). Only a frontend that repaints
     /// while it waits wants them: the worker's session belongs to the TUI, so
     /// the WORKER turns them on, and stdio's session must not get them.
@@ -549,10 +479,8 @@ pub trait EventSource {
 /// an external read remains a transport-seam responsibility; this module does
 /// not claim to interrupt that call.
 ///
-/// `flush_result` is called exactly once, on shutdown, which is decision 78's
-/// single-owner rule made mechanical. The legacy wrapper discards the typed
-/// result for source compatibility; lifecycle owners should use
-/// [`run_worker_loop_typed`] or [`WorkerHandle::shutdown_typed`].
+/// Lifecycle owners should use [`run_worker_loop_typed`] or
+/// [`WorkerHandle::shutdown_typed`] to observe the stop outcome.
 pub fn run_worker_loop<S: WorkerSession>(
     commands: &std::sync::mpsc::Receiver<WorkerCommand>,
     events: &std::sync::mpsc::SyncSender<WorkerEvent>,
@@ -708,14 +636,13 @@ fn offer_final_failures<S: WorkerSession>(
     *published = latest;
 }
 
-fn flush_and_stop<S: WorkerSession>(
+fn stop_worker<S: WorkerSession>(
     session: &mut S,
     events: &StopAwareEvents<'_>,
     failures: &mut Option<u64>,
 ) -> WorkerStopOutcome {
     // Every exit path reaches the same cancellation point, including a
-    // command-channel or event-channel disconnect. Do not let a provider keep
-    // running while its owning session is being flushed.
+    // command-channel or event-channel disconnect.
     let was_responding = session.is_responding();
     if was_responding {
         session.cancel();
@@ -724,28 +651,17 @@ fn flush_and_stop<S: WorkerSession>(
         && !drain_until_settled(session, SHUTDOWN_QUIESCE_TIMEOUT)
     {
         // Repeat the cancellation request at the cleanup boundary before
-        // taking the persistence snapshot; some transports observe it there.
+        // taking the final failure snapshot; some transports observe it there.
         session.cancel();
         let detail = format!(
             "cancelled response did not quiesce within {} ms",
             SHUTDOWN_QUIESCE_TIMEOUT.as_millis()
         );
-        // Persistence remains a single-owner responsibility even when cleanup
-        // could not prove quiescence. Make one bounded attempt and retain both
-        // failure classes in the typed outcome instead of dropping recordings.
-        let flush = session.flush_result();
-        let message = match &flush {
-            Ok(FlushOutcome::Legacy) => format!(
-                "{detail}; replay flush outcome is unavailable; typed persistence evidence is missing"
-            ),
-            Ok(_) => detail.clone(),
-            Err(error) => format!("{detail}; replay flush failed: {error}"),
-        };
-        let safe = crate::sanitize::sanitize_for_display(&message);
+        let safe = crate::sanitize::sanitize_for_display(&detail);
         events.send_terminal(WorkerEvent::Failed(safe.clone()));
         offer_final_failures(session, events, failures);
         events.send_terminal(WorkerEvent::Stopped);
-        return WorkerStopOutcome::QuiesceFailed { detail: safe, flush };
+        return WorkerStopOutcome::QuiesceFailed { detail: safe };
     }
     if was_responding {
         // The demand loop runs only after the terminal sentinel has restored
@@ -756,28 +672,9 @@ fn flush_and_stop<S: WorkerSession>(
             events.send_terminal(WorkerEvent::Report(format!("{notice}\n")));
         }
     }
-    let outcome = match session.flush_result() {
-        Ok(FlushOutcome::Legacy) => WorkerStopOutcome::FlushEvidenceMissing,
-        Ok(outcome) => WorkerStopOutcome::Flushed(outcome),
-        Err(error) => WorkerStopOutcome::FlushFailed(error),
-    };
-    match &outcome {
-        WorkerStopOutcome::FlushFailed(error) => {
-            let message = format!("replay flush failed: {error}");
-            let safe = crate::sanitize::sanitize_for_display(&message);
-            events.send_terminal(WorkerEvent::Failed(safe));
-        }
-        WorkerStopOutcome::FlushEvidenceMissing => {
-            events.send_terminal(WorkerEvent::Failed(
-                "replay flush outcome is unavailable; typed persistence evidence is missing"
-                    .to_owned(),
-            ));
-        }
-        _ => {}
-    }
     offer_final_failures(session, events, failures);
     events.send_terminal(WorkerEvent::Stopped);
-    outcome
+    WorkerStopOutcome::Stopped
 }
 
 /// Publish the application's failure snapshot when the ledger moved.
@@ -874,19 +771,19 @@ fn run_worker_loop_with_stop<S: WorkerSession>(
     // header would make the first frame a race.
     if let Some(pane) = session.pane() {
         if events.send(WorkerEvent::Pane(pane)).is_err() {
-            return flush_and_stop(session, &events, &mut failures);
+            return stop_worker(session, &events, &mut failures);
         }
     }
     // The frontend cannot derive its header any more: it arrives before any
     // command, and again whenever a command moves the composition under it.
     if events.send(WorkerEvent::Ready(Box::new(session.status()))).is_err() {
-        return flush_and_stop(session, &events, &mut failures);
+        return stop_worker(session, &events, &mut failures);
     }
     let restored = session.restored_transcript();
     if !restored.is_empty()
         && events.send(WorkerEvent::ConversationRestored(restored)).is_err()
     {
-        return flush_and_stop(session, &events, &mut failures);
+        return stop_worker(session, &events, &mut failures);
     }
     loop {
         if stop.load(std::sync::atomic::Ordering::SeqCst) {
@@ -1077,13 +974,13 @@ fn run_worker_loop_with_stop<S: WorkerSession>(
                 }
             },
             WorkerCommand::Shutdown => {
-                return flush_and_stop(session, &events, &mut failures);
+                return stop_worker(session, &events, &mut failures);
             }
         }
     }
     // The command channel closed without a Shutdown: flush once anyway, so a
     // vanished UI cannot lose the recordings silently.
-    flush_and_stop(session, &events, &mut failures)
+    stop_worker(session, &events, &mut failures)
 }
 
 /// One bounded wait on the worker (C2 step 3).
@@ -1268,29 +1165,14 @@ impl WorkerHandle {
         timeout: std::time::Duration,
     ) -> Result<(), String> {
         let outcome = match self.shutdown_typed(timeout) {
-            Ok(WorkerStopOutcome::AlreadyStopped) => Ok(()),
-            Ok(WorkerStopOutcome::FlushEvidenceMissing) => Err(
-                "replay flush outcome is unavailable; typed persistence evidence is missing"
-                    .to_owned(),
-            ),
-            Ok(WorkerStopOutcome::Flushed(_)) => Ok(()),
-            Ok(WorkerStopOutcome::FlushFailed(error)) => {
-                Err(format!("replay flush failed: {error}"))
-            }
-            Ok(WorkerStopOutcome::QuiesceFailed { detail, flush }) => {
-                let flush_detail = match flush {
-                    Ok(FlushOutcome::Legacy) => "; replay flush outcome is unavailable"
-                        .to_owned(),
-                    Ok(_) => String::new(),
-                    Err(error) => format!("; replay flush failed: {error}"),
-                };
-                Err(format!(
-                    "worker response did not quiesce: {detail}{flush_detail}"
-                ))
+            Ok(
+                WorkerStopOutcome::AlreadyStopped | WorkerStopOutcome::Stopped,
+            ) => Ok(()),
+            Ok(WorkerStopOutcome::QuiesceFailed { detail }) => {
+                Err(format!("worker response did not quiesce: {detail}"))
             }
             Err(WorkerShutdownError::TimedOut) => {
-                Err("worker shutdown timed out; recordings may be incomplete"
-                    .to_owned())
+                Err("worker shutdown timed out".to_owned())
             }
             Err(WorkerShutdownError::ThreadPanicked) => {
                 Err("worker thread panicked during shutdown".to_owned())
@@ -1508,30 +1390,17 @@ impl WorkerGuard {
 
     /// Stop the worker once and return any bounded-shutdown or flush failure.
     pub fn shutdown_result(&mut self) -> Result<(), String> {
-        let outcome = match self.shutdown_typed(std::time::Duration::from_secs(2)) {
-            Ok(WorkerStopOutcome::AlreadyStopped) => Ok(()),
-            Ok(WorkerStopOutcome::FlushEvidenceMissing) => Err(
-                "replay flush outcome is unavailable; typed persistence evidence is missing"
-                    .to_owned(),
-            ),
-            Ok(WorkerStopOutcome::Flushed(_)) => Ok(()),
-            Ok(WorkerStopOutcome::FlushFailed(error)) => {
-                Err(format!("replay flush failed: {error}"))
-            }
-            Ok(WorkerStopOutcome::QuiesceFailed { detail, flush }) => {
-                let flush_detail = match flush {
-                    Ok(FlushOutcome::Legacy) => "; replay flush outcome is unavailable"
-                        .to_owned(),
-                    Ok(_) => String::new(),
-                    Err(error) => format!("; replay flush failed: {error}"),
-                };
-                Err(format!(
-                    "worker response did not quiesce: {detail}{flush_detail}"
-                ))
+        let outcome = match self
+            .shutdown_typed(std::time::Duration::from_secs(2))
+        {
+            Ok(
+                WorkerStopOutcome::AlreadyStopped | WorkerStopOutcome::Stopped,
+            ) => Ok(()),
+            Ok(WorkerStopOutcome::QuiesceFailed { detail }) => {
+                Err(format!("worker response did not quiesce: {detail}"))
             }
             Err(WorkerShutdownError::TimedOut) => {
-                Err("worker shutdown timed out; recordings may be incomplete"
-                    .to_owned())
+                Err("worker shutdown timed out".to_owned())
             }
             Err(WorkerShutdownError::ThreadPanicked) => {
                 Err("worker thread panicked during shutdown".to_owned())
@@ -2435,10 +2304,9 @@ mod loop_tests {
     }
 
     use super::{
-        ApprovalExchange, CancelFlag, FlushError, FlushOutcome, SessionStatus,
-        StopAwareEvents, WorkerCommand, WorkerEvent, WorkerHandle,
-        WorkerSession, WorkerStopOutcome, run_started_turn, run_worker_loop,
-        run_worker_loop_typed, run_worker_loop_with_stop,
+        CancelFlag, SessionStatus, StopAwareEvents, WorkerCommand,
+        WorkerEvent, WorkerSession, WorkerStopOutcome, run_started_turn,
+        run_worker_loop, run_worker_loop_typed,
     };
     use siralos_core::tool::ToolLoopEvent;
 
@@ -2450,7 +2318,6 @@ mod loop_tests {
         skills: Vec<(String, String)>,
         skill_refusal: Option<String>,
         cancels: usize,
-        flushes: usize,
         refuse: Option<String>,
         responding: bool,
         stays_responding_after_cancel: bool,
@@ -2459,7 +2326,6 @@ mod loop_tests {
         reload_refusal: Option<String>,
         settled: usize,
         pane: Option<crate::tui::ContextPaneData>,
-        flush_result: Option<Result<FlushOutcome, FlushError>>,
         /// What `status()` reports AFTER its first call: simulates a turn
         /// that observed provider facts mid-session.
         metrics_after_first_status: Option<crate::tui::SessionMetrics>,
@@ -2628,16 +2494,6 @@ mod loop_tests {
             }
         }
         fn enable_progress_ticks(&mut self) {}
-        fn flush(&mut self) {
-            self.flushes += 1;
-        }
-        fn flush_result(&mut self) -> Result<FlushOutcome, FlushError> {
-            self.flushes += 1;
-            // A scripted session has no retaining recorder, which is typed
-            // evidence in its own right -- not the LEGACY "a void flush ran"
-            // ambiguity. The legacy path is pinned by its own test below.
-            self.flush_result.take().unwrap_or(Ok(FlushOutcome::NoRecorder))
-        }
     }
 
     fn run(
@@ -3128,75 +2984,7 @@ mod loop_tests {
     }
 
     #[test]
-    fn a_second_shutdown_never_flushes_a_second_time() {
-        let mut session = FakeSession::default();
-        run(
-            vec![WorkerCommand::Shutdown, WorkerCommand::Shutdown],
-            &mut session,
-            &CancelFlag::new(),
-        );
-        assert_eq!(session.flushes, 1, "the loop returns on the first one");
-    }
-
-    #[test]
-    fn shutdown_flushes_exactly_once_and_a_closed_channel_flushes_anyway() {
-        let mut session = FakeSession::default();
-        run(vec![WorkerCommand::Shutdown], &mut session, &CancelFlag::new());
-        assert_eq!(session.flushes, 1, "one owner, one flush");
-
-        let mut session = FakeSession::default();
-        run(Vec::new(), &mut session, &CancelFlag::new());
-        assert_eq!(
-            session.flushes, 1,
-            "a channel that closes without a Shutdown still flushes once"
-        );
-    }
-
-    #[test]
-    fn a_flush_failure_is_a_typed_stop_failure_and_an_explicit_event() {
-        let mut session = FakeSession {
-            flush_result: Some(Err(FlushError::Persistence(
-                "disk unavailable".to_owned(),
-            ))),
-            ..FakeSession::default()
-        };
-        let (command_tx, command_rx) =
-            std::sync::mpsc::sync_channel::<WorkerCommand>(8);
-        let (event_tx, event_rx) =
-            std::sync::mpsc::sync_channel::<WorkerEvent>(8);
-        command_tx.send(WorkerCommand::Shutdown).expect("shutdown");
-        drop(command_tx);
-        let cancel = CancelFlag::new();
-        let stop =
-            std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let outcome = run_worker_loop_with_stop(
-            &command_rx,
-            &event_tx,
-            &cancel,
-            &stop,
-            &mut session,
-        );
-        assert_eq!(
-            outcome,
-            WorkerStopOutcome::FlushFailed(FlushError::Persistence(
-                "disk unavailable".to_owned()
-            ))
-        );
-        let mut events = Vec::new();
-        while let Ok(event) = event_rx.try_recv() {
-            events.push(event);
-        }
-        assert!(events.iter().any(|event| matches!(
-            event,
-            WorkerEvent::Failed(message)
-                if message.contains("replay flush failed")
-                    && message.contains("disk unavailable")
-        )));
-        assert_eq!(events.last(), Some(&WorkerEvent::Stopped));
-    }
-
-    #[test]
-    fn a_stop_that_cannot_quiesce_still_attempts_and_reports_the_flush() {
+    fn a_stop_that_cannot_quiesce_is_a_typed_failure_and_explicit_event() {
         let (command_tx, command_rx) =
             std::sync::mpsc::sync_channel::<WorkerCommand>(2);
         let (event_tx, event_rx) =
@@ -3205,9 +2993,6 @@ mod loop_tests {
         let mut session = FakeSession {
             responding: true,
             stays_responding_after_cancel: true,
-            flush_result: Some(Err(FlushError::Persistence(
-                "store is read-only".to_owned(),
-            ))),
             ..FakeSession::default()
         };
         let cancel = CancelFlag::new();
@@ -3218,23 +3003,15 @@ mod loop_tests {
             &mut session,
         );
         assert!(
-            matches!(
-                &outcome,
-                WorkerStopOutcome::QuiesceFailed {
-                    flush: Err(FlushError::Persistence(message)),
-                    ..
-                } if message.contains("read-only")
-            ),
+            matches!(&outcome, WorkerStopOutcome::QuiesceFailed { detail } if detail.contains("did not quiesce")),
             "got {outcome:?}"
         );
-        assert_eq!(session.flushes, 1, "the single flush is still attempted");
         let mut saw_failure = false;
         let mut saw_stop = false;
         while let Ok(event) = event_rx.try_recv() {
             match event {
                 WorkerEvent::Failed(message) => {
-                    saw_failure |= message.contains("did not quiesce")
-                        && message.contains("replay flush failed");
+                    saw_failure |= message.contains("did not quiesce");
                 }
                 WorkerEvent::Stopped => saw_stop = true,
                 _ => {}
@@ -3244,88 +3021,11 @@ mod loop_tests {
     }
 
     #[test]
-    fn the_handle_surfaces_flush_failure_instead_of_empty_shutdown_success() {
-        let (command_tx, command_rx) =
-            std::sync::mpsc::sync_channel::<WorkerCommand>(8);
-        let (event_tx, event_rx) =
-            std::sync::mpsc::sync_channel::<WorkerEvent>(8);
-        let cancel = CancelFlag::new();
-        let thread_cancel = cancel.clone();
-        let stop =
-            std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let thread_stop = std::sync::Arc::clone(&stop);
-        let join = std::thread::spawn(move || {
-            let mut session = FakeSession {
-                flush_result: Some(Err(FlushError::Persistence(
-                    "store is read-only".to_owned(),
-                ))),
-                ..FakeSession::default()
-            };
-            run_worker_loop_with_stop(
-                &command_rx,
-                &event_tx,
-                &thread_cancel,
-                &thread_stop,
-                &mut session,
-            )
-        });
-        let mut handle = WorkerHandle {
-            commands: command_tx,
-            events: event_rx,
-            cancel,
-            stop,
-            join: Some(join),
-            approval_exchange: ApprovalExchange::detached(),
-        };
-
-        assert!(matches!(
-            handle.shutdown_bounded(std::time::Duration::from_secs(1)),
-            Err(message) if message.contains("replay flush failed")
-        ));
-    }
-
-    #[test]
-    fn a_legacy_flush_reports_missing_typed_evidence_once() {
-        let (command_tx, command_rx) =
-            std::sync::mpsc::sync_channel::<WorkerCommand>(2);
-        let (event_tx, event_rx) =
-            std::sync::mpsc::sync_channel::<WorkerEvent>(8);
-        command_tx.send(WorkerCommand::Shutdown).expect("queue shutdown");
-        let mut session = FakeSession {
-            flush_result: Some(Ok(FlushOutcome::Legacy)),
-            ..FakeSession::default()
-        };
-        let cancel = CancelFlag::new();
-        let outcome = run_worker_loop_typed(
-            &command_rx,
-            &event_tx,
-            &cancel,
-            &mut session,
-        );
-        assert_eq!(outcome, WorkerStopOutcome::FlushEvidenceMissing);
-        let mut events = Vec::new();
-        while let Ok(event) = event_rx.try_recv() {
-            events.push(event);
-        }
-        let missing = events
-            .iter()
-            .filter(|event| {
-                matches!(event, WorkerEvent::Failed(message) if message
-                    .contains("typed persistence evidence is missing"))
-            })
-            .count();
-        assert_eq!(missing, 1, "reported exactly once, got: {events:?}");
-        assert_eq!(events.last(), Some(&WorkerEvent::Stopped));
-    }
-
-    #[test]
     fn shutdown_details_are_single_line_bounded_and_secret_free() {
         // A plain lifecycle reason survives: the failure must stay visible.
         assert_eq!(
-            super::safe_shutdown_detail(
-                "worker shutdown timed out; recordings may be incomplete"
-            ),
-            "worker shutdown timed out; recordings may be incomplete"
+            super::safe_shutdown_detail("worker shutdown timed out"),
+            "worker shutdown timed out"
         );
         // A secret, a URL, and an absolute workspace path do not.
         for hidden in [
@@ -3499,7 +3199,6 @@ mod loop_tests {
                 .push(std::time::Instant::now());
         }
         fn enable_progress_ticks(&mut self) {}
-        fn flush(&mut self) {}
     }
 
     #[test]

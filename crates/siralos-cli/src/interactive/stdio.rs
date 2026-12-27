@@ -359,21 +359,7 @@ where
                 }
                 Ok(())
             })();
-            // Decision 78 B2: the shared record-replay flush both loops call. It is
-            // attempted even when the frontend closure failed.
-            let flush_result = session.flush_replay();
-            match (loop_result, flush_result) {
-                (Err(primary), Err(flush)) => {
-                    Err(InteractiveError::ReplayFlush(format!(
-                        "{primary}; {flush}"
-                    )))
-                }
-                (Err(primary), Ok(_)) => Err(primary),
-                (Ok(()), Err(flush)) => {
-                    Err(InteractiveError::ReplayFlush(flush.to_string()))
-                }
-                (Ok(()), Ok(_)) => Ok(()),
-            }
+            loop_result
         },
     )?
 }

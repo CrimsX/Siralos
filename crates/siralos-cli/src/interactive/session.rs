@@ -6,10 +6,10 @@ use super::apply_declared_modules;
 use super::{
     ApplicationProjectionConfig, BTreeMap, BashTool, ComposedSkills,
     ContextCapacity, ContextClaimDecision, ContextPolicy, EditTool,
-    FlushError, FlushOutcome, HostCredential, HostProvider, InteractiveError,
-    InteractiveOptions, ModuleHost, ModuleLifecycle, ModuleManifest,
-    PermissionPolicy, PermissionRule, PolicyRule, ProjectionService, Rc,
-    ReadTool, SCOPED_SYSTEM_INSTRUCTIONS, SIRALOS_SYSTEM_INSTRUCTIONS,
+    HostCredential, HostProvider, InteractiveError, InteractiveOptions,
+    ModuleHost, ModuleLifecycle, ModuleManifest, PermissionPolicy,
+    PermissionRule, PolicyRule, ProjectionService, Rc, ReadTool,
+    SCOPED_SYSTEM_INSTRUCTIONS, SIRALOS_SYSTEM_INSTRUCTIONS,
     SKILL_CATALOG_SEGMENT_ID, SegmentInput, SessionProvider, SessionScope,
     SiralosApplication, Stability, ToolLoopEvent, ToolRegistry, UiFeedInputs,
     WorkspaceDocumentLoad, WorkspaceListTool, WorkspaceSearchTool, WriteTool,
@@ -951,14 +951,6 @@ impl crate::session_worker::WorkerSession for SessionComposition<'_> {
     fn enable_progress_ticks(&mut self) {
         self.application.enable_provider_progress_ticks();
     }
-
-    fn flush(&mut self) {
-        // No replay recorder exists; the worker shields its typed legacy seam.
-    }
-
-    fn flush_result(&mut self) -> Result<FlushOutcome, FlushError> {
-        Ok(FlushOutcome::NoRecorder)
-    }
 }
 impl SessionComposition<'_> {
     /// The Live/Pinned/Frozen decision over the complete inspector claim.
@@ -1024,11 +1016,6 @@ impl SessionComposition<'_> {
         self.applied_provider = None;
         let _ = self.live_provider.set_live_credential(None);
         let _ = self.live_provider.set_live_endpoint(None);
-    }
-
-    /// No replay recorder exists to flush.
-    pub(crate) fn flush_replay(&mut self) -> Result<FlushOutcome, FlushError> {
-        Ok(FlushOutcome::NoRecorder)
     }
 
     /// Install the synchronous approval resolver (worker thread setup

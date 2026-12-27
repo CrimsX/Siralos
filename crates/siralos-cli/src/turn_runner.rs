@@ -498,7 +498,6 @@ mod tests {
                 self.responding = false;
             }
         }
-        fn flush(&mut self) {}
         fn enable_progress_ticks(&mut self) {}
     }
 

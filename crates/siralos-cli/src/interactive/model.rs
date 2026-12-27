@@ -520,8 +520,6 @@ pub enum InteractiveError {
     /// composition error relayed verbatim, so a frontend that shows the
     /// worker's own wording shows exactly what a local composition would have.
     Worker(String),
-    /// Replay evidence could not be persisted at session exit.
-    ReplayFlush(String),
     /// The permission picker or scoped-session setup refused.
     Permissions(String),
 }
@@ -548,9 +546,6 @@ impl fmt::Display for InteractiveError {
             // and re-wrapping it would change a diagnostic a user may be
             // pasting into a bug report.
             Self::Worker(message) => write!(formatter, "{message}"),
-            Self::ReplayFlush(message) => {
-                write!(formatter, "replay persistence failed: {message}")
-            }
             Self::Permissions(message) => write!(formatter, "{message}"),
         }
     }
