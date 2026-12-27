@@ -297,9 +297,7 @@ impl SessionProvider {
     #[must_use]
     pub(super) fn take_usage_observation(
         &self,
-    ) -> Option<
-        siralos_core::determinism::provider_replay::ProviderUsageObservation,
-    > {
+    ) -> Option<siralos_core::provider::ProviderUsageObservation> {
         match self {
             Self::Host(provider) => provider.take_usage_observation(),
             #[cfg(test)]

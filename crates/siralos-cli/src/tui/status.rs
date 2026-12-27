@@ -155,7 +155,7 @@ impl SessionMetrics {
     pub fn accumulate_round(
         &mut self,
         round_millis: Option<u64>,
-        usage: &siralos_core::determinism::provider_replay::ProviderUsageObservation,
+        usage: &siralos_core::provider::ProviderUsageObservation,
     ) {
         if let Some(millis) = round_millis {
             self.provider_millis = self.provider_millis.saturating_add(millis);

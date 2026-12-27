@@ -2133,7 +2133,7 @@ fn usage_metrics_format_real_values_and_drop_order() {
 
 #[test]
 fn accumulate_round_adds_only_observed_fields() {
-    use siralos_core::determinism::provider_replay::ProviderUsageObservation;
+    use siralos_core::provider::ProviderUsageObservation;
     let mut metrics = SessionMetrics::default();
     // A round that reports every field adds each one.
     metrics.accumulate_round(
@@ -2226,7 +2226,7 @@ fn accumulate_round_adds_only_observed_fields() {
 
 #[test]
 fn two_turn_observation_surfaces_cache_reads_on_the_second_turn() {
-    use siralos_core::determinism::provider_replay::ProviderUsageObservation;
+    use siralos_core::provider::ProviderUsageObservation;
     // Turn 1: caching is now requested on the wire (owner 2026-10-18, the
     // provider footer ticket), but the prefix was below the cacheable
     // minimum — the provider reports a zero cache read, and a reported

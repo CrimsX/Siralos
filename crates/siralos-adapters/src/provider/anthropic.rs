@@ -12,14 +12,10 @@ use crate::provider::credential::HostCredential;
 use crate::provider::tool_names::ToolNames;
 use crate::provider::{
     ANTHROPIC_VERSION, CANCELLED_BEFORE_HTTP_CALL, CANCELLED_BEFORE_HTTP_SEND,
-    CANCELLED_BEFORE_PROVIDER_START, NO_PROVIDER_RESPONSE_OBSERVED,
-    ReplayHooks, record_outcome,
+    CANCELLED_BEFORE_PROVIDER_START, ObservationHooks, observe_outcome,
 };
 use serde_json::{Value, json};
-use siralos_core::determinism::provider_replay::ProviderUsageObservation;
-use siralos_core::determinism::{
-    Clock, ProviderReplayAvailability, ReplayRecorder,
-};
+use siralos_core::provider::ProviderUsageObservation;
 use siralos_core::provider::{
     AssistantToolCallInput, CancellationSignal, ConversationItem, ModelEvent,
     ModelProvider, ModelRequest, ProviderEvent,
@@ -40,9 +36,7 @@ pub struct AnthropicProvider {
     /// Model identifier (bounded, validated at the `ProviderRoute` boundary).
     model: Rc<RefCell<String>>,
     /// Replay hooks for determinism recording.
-    hooks: ReplayHooks,
-    /// Last replay availability, set on each terminal outcome.
-    last_replay: RefCell<ProviderReplayAvailability>,
+    hooks: ObservationHooks,
 }
 
 impl std::fmt::Debug for AnthropicProvider {
@@ -55,7 +49,6 @@ impl std::fmt::Debug for AnthropicProvider {
             .field("model", &"[CONFIGURED]")
             .field("credential", &"[REDACTED]")
             .field("hooks", &self.hooks)
-            .field("last_replay", &self.last_replay)
             .finish()
     }
 }
@@ -72,39 +65,8 @@ impl AnthropicProvider {
         Self {
             credential,
             model: Rc::new(RefCell::new(model)),
-            hooks: ReplayHooks::default(),
-            last_replay: RefCell::new(
-                ProviderReplayAvailability::Unavailable {
-                    reason: NO_PROVIDER_RESPONSE_OBSERVED.to_owned(),
-                },
-            ),
+            hooks: ObservationHooks::default(),
         }
-    }
-
-    /// Attach replay support via an explicit clock and recorder.
-    #[must_use]
-    pub fn with_replay_support(
-        mut self,
-        clock: Rc<dyn Clock>,
-        recorder: Rc<dyn ReplayRecorder>,
-    ) -> Self {
-        self.hooks = ReplayHooks {
-            clock: Some(clock),
-            recorder: Some(recorder),
-            request_sha256: core::cell::RefCell::new(None),
-            usage_observation: core::cell::RefCell::new(None),
-            round_started: core::cell::Cell::new(None),
-            round_millis: core::cell::Cell::new(None),
-        };
-        self
-    }
-
-    /// Take the last replay availability, resetting it to unavailable.
-    #[must_use]
-    pub fn take_last_replay_availability(&self) -> ProviderReplayAvailability {
-        self.last_replay.replace(ProviderReplayAvailability::Unavailable {
-            reason: NO_PROVIDER_RESPONSE_OBSERVED.to_owned(),
-        })
     }
 
     /// Take the display-only usage observation from the last terminal call.
@@ -178,22 +140,11 @@ impl ModelProvider for AnthropicProvider {
         request: &'a ModelRequest,
         cancellation: CancellationSignal<'a>,
     ) -> Self::Stream<'a> {
-        *self.last_replay.borrow_mut() =
-            ProviderReplayAvailability::Unavailable {
-                reason: "stream has not completed".to_owned(),
-            };
         if cancellation.is_cancelled() {
             return Box::new(std::iter::once(ProviderEvent::Cancelled {
                 message: CANCELLED_BEFORE_PROVIDER_START.to_owned(),
             }));
         }
-        *self.hooks.request_sha256.borrow_mut() =
-            Some(crate::provider::request_sha256_for_route(
-                request,
-                "anthropic",
-                MESSAGES_BASE_URL,
-                "anthropic-messages",
-            ));
         let model = self.model.borrow().clone();
         let credential =
             String::from_utf8_lossy(self.credential.as_bytes()).to_string();
@@ -205,14 +156,9 @@ impl ModelProvider for AnthropicProvider {
             &request,
             cancellation,
             &self.hooks,
-            &self.last_replay,
         );
         if events.iter().any(|event| matches!(event, ProviderEvent::Failed(_)))
         {
-            *self.last_replay.borrow_mut() =
-                ProviderReplayAvailability::Unavailable {
-                    reason: "response contained a terminal failure".to_owned(),
-                };
         }
         Box::new(events.into_iter())
     }
@@ -287,14 +233,9 @@ impl AnthropicProvider {
         credential: &str,
         request: &ModelRequest,
         cancellation: CancellationSignal<'_>,
-        hooks: &ReplayHooks,
-        last_replay: &RefCell<ProviderReplayAvailability>,
+        hooks: &ObservationHooks,
     ) -> Vec<ProviderEvent> {
         if cancellation.is_cancelled() {
-            *last_replay.borrow_mut() =
-                ProviderReplayAvailability::Unavailable {
-                    reason: "call cancelled before HTTP request".to_owned(),
-                };
             return vec![ProviderEvent::Cancelled {
                 message: CANCELLED_BEFORE_HTTP_CALL.to_owned(),
             }];
@@ -327,14 +268,7 @@ impl AnthropicProvider {
                 let events = vec![ProviderEvent::Failed(
                     "anthropic client build failed".to_owned(),
                 )];
-                record_outcome(
-                    hooks,
-                    last_replay,
-                    "anthropic",
-                    model,
-                    None,
-                    "",
-                );
+                observe_outcome(hooks, None, "");
                 return events;
             }
         };
@@ -420,17 +354,12 @@ impl AnthropicProvider {
         }
         apply_prompt_cache_breakpoints(&mut body);
         if cancellation.is_cancelled() {
-            *last_replay.borrow_mut() =
-                ProviderReplayAvailability::Unavailable {
-                    reason: "call cancelled before HTTP send".to_owned(),
-                };
             return vec![ProviderEvent::Cancelled {
                 message: CANCELLED_BEFORE_HTTP_SEND.to_owned(),
             }];
         }
         let pipeline = crate::provider::run_chat_pipeline(
             "anthropic",
-            model,
             &messages_url(base_url),
             client
                 .post(messages_url(base_url))
@@ -441,7 +370,6 @@ impl AnthropicProvider {
             Some(credential),
             cancellation,
             hooks,
-            last_replay,
         );
         let (status, text, value) = match pipeline {
             crate::provider::ChatPipelineOutcome::Events(events) => {
@@ -454,15 +382,7 @@ impl AnthropicProvider {
             } => (status, text, value),
         };
         if value.get("error").is_some() {
-            crate::provider::record_evidence_outcome_with_secret(
-                hooks,
-                last_replay,
-                "anthropic",
-                model,
-                Some(status.as_u16()),
-                &text,
-                Some(credential),
-            );
+            crate::provider::observe_evidence_outcome(hooks);
             return vec![ProviderEvent::Failed(
                 "anthropic response contains an explicit error".to_owned(),
             )];
@@ -470,30 +390,14 @@ impl AnthropicProvider {
         let mut events = Vec::new();
         let mut saw_usable_event = false;
         let reject = |reason: &'static str| {
-            crate::provider::record_evidence_outcome_with_secret(
-                hooks,
-                last_replay,
-                "anthropic",
-                model,
-                Some(status.as_u16()),
-                &text,
-                Some(credential),
-            );
+            crate::provider::observe_evidence_outcome(hooks);
             vec![ProviderEvent::Failed(reason.to_owned())]
         };
         let content_arr = match value.get("content").and_then(|v| v.as_array())
         {
             Some(content) if !content.is_empty() => content,
             _ => {
-                crate::provider::record_evidence_outcome_with_secret(
-                    hooks,
-                    last_replay,
-                    "anthropic",
-                    model,
-                    Some(status.as_u16()),
-                    &text,
-                    Some(credential),
-                );
+                crate::provider::observe_evidence_outcome(hooks);
                 return vec![ProviderEvent::Failed(
                     "anthropic response did not contain a usable completion"
                         .to_owned(),
@@ -606,15 +510,7 @@ impl AnthropicProvider {
             }
         }
         if !saw_usable_event {
-            crate::provider::record_evidence_outcome_with_secret(
-                hooks,
-                last_replay,
-                "anthropic",
-                model,
-                Some(status.as_u16()),
-                &text,
-                Some(credential),
-            );
+            crate::provider::observe_evidence_outcome(hooks);
             return vec![ProviderEvent::Failed(
                 "anthropic response did not contain a usable completion"
                     .to_owned(),
@@ -633,11 +529,8 @@ impl AnthropicProvider {
             }));
         }
         events.push(ProviderEvent::Event(ModelEvent::Completed));
-        crate::provider::record_outcome_with_secret(
+        crate::provider::observe_outcome_with_secret(
             hooks,
-            last_replay,
-            "anthropic",
-            model,
             Some(status.as_u16()),
             &text,
             Some(credential),
@@ -718,13 +611,11 @@ mod tests {
     use super::{
         AnthropicProvider, HostCredential, MESSAGES_BASE_URL, messages_url,
     };
-    use crate::provider::ReplayHooks;
+    use crate::provider::ObservationHooks;
     use crate::provider::probe::{
-        ERROR_STATUSES, Fixture, error_bodies, retaining_hooks, serve,
-        serve_truncated,
+        ERROR_STATUSES, Fixture, error_bodies, serve, serve_truncated,
     };
     use serde_json::{Value, json};
-    use siralos_core::determinism::ProviderReplayAvailability;
     use siralos_core::provider::{
         AssistantToolCallInput, CancellationSignal, CancellationToken,
         ConversationItem, ModelEvent, ModelProvider, ModelRequest,
@@ -770,8 +661,7 @@ mod tests {
             "test-cred",
             request,
             CancellationToken::new().signal(),
-            &ReplayHooks::default(),
-            &probe_replay(),
+            &ObservationHooks::default(),
         );
         let recorded = server.recorded();
         serde_json::from_str(&recorded.body).expect("json request body")
@@ -790,18 +680,11 @@ mod tests {
         }
     }
 
-    /// Fresh per-call replay availability; the call path takes it by reference.
-    fn probe_replay() -> std::cell::RefCell<ProviderReplayAvailability> {
-        std::cell::RefCell::new(ProviderReplayAvailability::Unavailable {
-            reason: "no provider response observed yet".to_owned(),
-        })
-    }
-
     /// Drive the real `call_anthropic` path at `base_url` with recorder hooks.
     fn drive_with(
         base_url: &str,
         cancellation: CancellationSignal<'_>,
-        hooks: &ReplayHooks,
+        hooks: &ObservationHooks,
     ) -> Vec<ProviderEvent> {
         AnthropicProvider::call_anthropic(
             "claude-3-5-sonnet",
@@ -810,7 +693,6 @@ mod tests {
             &probe_request(),
             cancellation,
             hooks,
-            &probe_replay(),
         )
     }
 
@@ -819,7 +701,7 @@ mod tests {
         base_url: &str,
         cancellation: CancellationSignal<'_>,
     ) -> Vec<ProviderEvent> {
-        drive_with(base_url, cancellation, &ReplayHooks::default())
+        drive_with(base_url, cancellation, &ObservationHooks::default())
     }
 
     /// The single `Failed` message an error fixture produces.
@@ -962,8 +844,7 @@ mod tests {
                 "test-cred",
                 &tool_call_request(AssistantToolCallInput::Present(value)),
                 CancellationToken::new().signal(),
-                &ReplayHooks::default(),
-                &probe_replay(),
+                &ObservationHooks::default(),
             );
             let message = failed_message(&events);
             assert_eq!(
@@ -1174,76 +1055,11 @@ mod tests {
     }
 
     #[test]
-    fn probe_records_what_replay_records_at_each_outcome() {
-        // Recorded baseline, not an approved-parity claim. `record_outcome`'s
-        // arguments are invisible in every `ProviderEvent`, so they are pinned
-        // here: a later extraction could hand the recorder the 512-character
-        // message snippet instead of the whole bounded body, and every visible
-        // assertion would still pass.
-        let (hooks, recorder) = retaining_hooks();
-
-        // Pre-response failure: no status, empty body.
-        let _ = drive_with(
-            "http://127.0.0.1:1",
-            CancellationToken::new().signal(),
-            &hooks,
-        );
-
-        // HTTP error: the whole bounded body reaches the recorder, while the
-        // event message stays at the 512-character snippet.
-        let long_body = format!("{}tail", "e".repeat(700));
-        let error = serve(Fixture { status: 404, body: long_body.clone() });
-        let events = drive_with(
-            &error.base_url,
-            CancellationToken::new().signal(),
-            &hooks,
-        );
-        let _ = error.recorded();
-        let message = failed_message(&events);
-        assert!(
-            message.len() < long_body.len(),
-            "the message is the bounded snippet: {} bytes",
-            message.len()
-        );
-
-        // Parse failure on a 2xx: still the whole body.
-        let unparseable = "not json ".repeat(100);
-        let raw = serve(Fixture { status: 200, body: unparseable.clone() });
-        let _ = drive_with(
-            &raw.base_url,
-            CancellationToken::new().signal(),
-            &hooks,
-        );
-        let _ = raw.recorded();
-
-        // Success: the status and the body of the response that parsed.
-        let ok_body = r#"{"content":[{"type":"text","text":"hi"}]}"#;
-        let ok = serve(Fixture { status: 200, body: ok_body.to_owned() });
-        let _ = drive_with(
-            &ok.base_url,
-            CancellationToken::new().signal(),
-            &hooks,
-        );
-        let _ = ok.recorded();
-
-        let records = recorder.records_snapshot();
-        assert_eq!(records.len(), 4, "one recording per terminal outcome");
-        assert_eq!(records[0].identity.status, None);
-        assert_eq!(records[0].body, "");
-        assert_eq!(records[1].identity.status, Some(404));
-        assert_eq!(records[1].body, long_body);
-        assert_eq!(records[2].identity.status, Some(200));
-        assert_eq!(records[2].body, unparseable);
-        assert_eq!(records[3].identity.status, Some(200));
-        assert_eq!(records[3].body, ok_body);
-    }
-
-    #[test]
-    fn probe_records_the_204_empty_body_as_a_parse_failure() {
+    fn probe_204_empty_body_is_a_parse_failure() {
         // Recorded baseline, not an approved-parity claim. A 204 is a 2xx, so it
         // takes the parse path; the matrix's 200-only successes leave that
         // `is_success` boundary unpinned.
-        let (hooks, recorder) = retaining_hooks();
+        let hooks = ObservationHooks::default();
         let server = serve(Fixture { status: 204, body: String::new() });
         let events = drive_with(
             &server.base_url,
@@ -1260,9 +1076,6 @@ mod tests {
             !message.contains("anthropic error"),
             "204 is a success status, so this is not the error branch: {message}"
         );
-        let records = recorder.records_snapshot();
-        assert_eq!(records[0].identity.status, Some(204));
-        assert_eq!(records[0].body, "");
     }
 
     #[test]

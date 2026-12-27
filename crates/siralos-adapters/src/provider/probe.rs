@@ -198,28 +198,6 @@ pub(crate) fn serve_truncated(declared: usize, body: &str) -> Server {
     Server { base_url: format!("http://127.0.0.1:{port}"), handle, stop }
 }
 
-/// Hooks wired to a recorder that retains what `record_outcome` is handed.
-///
-/// The recorder is the crate's existing retaining one; the probe only reads
-/// its snapshot afterwards, so the observation path is the production one.
-pub(crate) fn retaining_hooks() -> (
-    crate::provider::ReplayHooks,
-    std::rc::Rc<siralos_core::determinism::RetainingReplayRecorder>,
-) {
-    let recorder = std::rc::Rc::new(
-        siralos_core::determinism::RetainingReplayRecorder::new(),
-    );
-    let hooks = crate::provider::ReplayHooks {
-        clock: None,
-        recorder: Some(recorder.clone()),
-        request_sha256: core::cell::RefCell::new(None),
-        usage_observation: core::cell::RefCell::new(None),
-        round_started: core::cell::Cell::new(None),
-        round_millis: core::cell::Cell::new(None),
-    };
-    (hooks, recorder)
-}
-
 /// Accept one connection, or `None` once the deadline passes.
 fn accept(listener: &TcpListener, stop: &AtomicBool) -> Option<TcpStream> {
     listener.set_nonblocking(true).expect("nonblocking accept");

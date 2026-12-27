@@ -843,128 +843,10 @@ fn strict_external_validation_uses_the_production_validator() {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn generic_replay_records_transport_failure_with_typed_availability() {
-    use siralos_core::determinism::{CollectingReplayRecorder, FixedClock};
-    use std::rc::Rc;
-    let clock = Rc::new(FixedClock::new(1234));
-    let recorder = Rc::new(CollectingReplayRecorder::new());
-    let cred = super::credential::HostCredential::from_bytes_for_test(
-        b"sk-secret-123".to_vec(),
-    );
-    let provider = super::generic::GenericProvider::new(
-        "my-provider".to_owned(),
-        "my-model".to_owned(),
-        Some("http://127.0.0.1:1/invalid".to_owned()),
-        Some(cred),
-    )
-    .with_replay_support(clock, recorder.clone());
-    let request =
-        ModelRequest { messages: vec![], tools: vec![], system: None };
-    let token = CancellationToken::new();
-    let events: Vec<_> = provider.stream(&request, token.signal()).collect();
-    assert_eq!(events.len(), 1);
-    assert!(matches!(events[0], ProviderEvent::Failed(_)));
-    let snapshot = recorder.records_snapshot();
-    assert_eq!(snapshot.len(), 1);
-    let (identity, digest) = &snapshot[0];
-    assert_eq!(identity.status, None);
-    assert_eq!(identity.body_bytes, 0);
-    assert_eq!(identity.observed_at_ms, Some(1234));
-    assert_eq!(digest.len(), 64);
-    assert!(digest.chars().all(|c| c.is_ascii_hexdigit()));
-    // Second identical stream produces the same digest (deterministic replay).
-    let token2 = CancellationToken::new();
-    let events2: Vec<_> = provider.stream(&request, token2.signal()).collect();
-    assert!(matches!(events2[0], ProviderEvent::Failed(_)));
-    let snapshot2 = recorder.records_snapshot();
-    assert_eq!(snapshot2.len(), 2);
-    assert_eq!(snapshot2[1].1, *digest);
-    // Identity collection alone is not replay availability: no body was
-    // retained, so the evidence must say Unavailable rather than Recorded.
-    let availability = provider.take_last_replay_availability();
-    match availability {
-        siralos_core::determinism::ProviderReplayAvailability::Unavailable {
-            reason,
-        } => assert_eq!(reason, "replay body was not retained"),
-        other => panic!("expected truthful Unavailable, got {other:?}"),
-    }
-    let second = provider.take_last_replay_availability();
-    match second {
-        siralos_core::determinism::ProviderReplayAvailability::Unavailable { reason } => {
-            assert_eq!(reason, "no provider response observed yet");
-        }
-        other => panic!("expected Unavailable reset, got {other:?}"),
-    }
-}
-
-#[test]
-fn terminal_evidence_survives_replay_saturation() {
-    use siralos_core::determinism::{
-        ProviderReplayAvailability, RetainingReplayRecorder,
-        provider_replay::MAX_RETAINED_REPLAY_RECORDINGS,
-    };
-    use std::cell::RefCell;
-    use std::rc::Rc;
-
-    let recorder = Rc::new(RetainingReplayRecorder::new());
-    let hooks = super::ReplayHooks {
-        clock: None,
-        recorder: Some(recorder.clone()),
-        request_sha256: RefCell::new(None),
-        usage_observation: RefCell::new(None),
-        round_started: core::cell::Cell::new(None),
-        round_millis: core::cell::Cell::new(None),
-    };
-    let last_replay = RefCell::new(ProviderReplayAvailability::Unavailable {
-        reason: "not initialized".to_owned(),
-    });
-    let successful_body = r#"{"choices":[{"message":{"content":"ok"}}]}"#;
-    for _ in 0..MAX_RETAINED_REPLAY_RECORDINGS {
-        super::record_outcome(
-            &hooks,
-            &last_replay,
-            "provider",
-            "model",
-            Some(200),
-            successful_body,
-        );
-    }
-    let terminal_body = r#"{"error":"upstream unavailable"}"#;
-    super::record_outcome(
-        &hooks,
-        &last_replay,
-        "provider",
-        "model",
-        Some(503),
-        terminal_body,
-    );
-    let snapshot = recorder.records_snapshot();
-    assert_eq!(snapshot.len(), MAX_RETAINED_REPLAY_RECORDINGS + 1);
-    assert_eq!(snapshot.last().expect("evidence").body, terminal_body);
-    assert!(matches!(
-        &*last_replay.borrow(),
-        ProviderReplayAvailability::Unavailable { .. }
-    ));
-}
-
-#[test]
 fn usage_observation_is_set_on_success_and_cleared_on_other_terminals() {
-    use siralos_core::determinism::ProviderReplayAvailability;
-    use std::cell::RefCell;
-
-    let hooks = super::ReplayHooks::default();
-    let last_replay = RefCell::new(ProviderReplayAvailability::Unavailable {
-        reason: "not initialized".to_owned(),
-    });
+    let hooks = super::ObservationHooks::default();
     let success_body = r#"{"choices":[{"message":{"content":"ok"}}],"usage":{"prompt_tokens":100,"completion_tokens":20,"prompt_tokens_details":{"cached_tokens":40}}}"#;
-    super::record_outcome(
-        &hooks,
-        &last_replay,
-        "provider",
-        "model",
-        Some(200),
-        success_body,
-    );
+    super::observe_outcome(&hooks, Some(200), success_body);
     let observation = hooks.take_usage_observation().expect("observation");
     assert_eq!(observation.input_tokens, Some(100));
     assert_eq!(observation.output_tokens, Some(20));
@@ -973,96 +855,38 @@ fn usage_observation_is_set_on_success_and_cleared_on_other_terminals() {
 
     // A later terminal failure clears a stale success observation instead of
     // leaving it to be attributed to the failed round.
-    super::record_outcome(
+    super::observe_outcome(&hooks, Some(200), success_body);
+    super::observe_outcome(
         &hooks,
-        &last_replay,
-        "provider",
-        "model",
-        Some(200),
-        success_body,
-    );
-    super::record_outcome(
-        &hooks,
-        &last_replay,
-        "provider",
-        "model",
         Some(503),
         r#"{"error":"upstream unavailable"}"#,
     );
     assert_eq!(hooks.take_usage_observation(), None);
 
     // A 2xx whose body is not a replayable completion is also not observed.
-    super::record_outcome(
-        &hooks,
-        &last_replay,
-        "provider",
-        "model",
-        Some(200),
-        success_body,
-    );
-    super::record_outcome(
-        &hooks,
-        &last_replay,
-        "provider",
-        "model",
-        Some(200),
-        "not json",
-    );
+    super::observe_outcome(&hooks, Some(200), success_body);
+    super::observe_outcome(&hooks, Some(200), "not json");
     assert_eq!(hooks.take_usage_observation(), None);
 
     // The evidence path (protocol/validation failures) clears as well.
-    super::record_outcome(
-        &hooks,
-        &last_replay,
-        "provider",
-        "model",
-        Some(200),
-        success_body,
-    );
-    super::record_evidence_outcome(
-        &hooks,
-        &last_replay,
-        "provider",
-        "model",
-        Some(200),
-        success_body,
-    );
+    super::observe_outcome(&hooks, Some(200), success_body);
+    super::observe_evidence_outcome(&hooks);
     assert_eq!(hooks.take_usage_observation(), None);
 }
 
 #[test]
 fn round_millis_records_with_usage_and_clears_on_other_terminals() {
-    use siralos_core::determinism::ProviderReplayAvailability;
-    use std::cell::RefCell;
-
-    let hooks = super::ReplayHooks::default();
-    let last_replay = RefCell::new(ProviderReplayAvailability::Unavailable {
-        reason: "not initialized".to_owned(),
-    });
+    let hooks = super::ObservationHooks::default();
     let success_body = r#"{"choices":[{"message":{"content":"ok"}}],"usage":{"prompt_tokens":100,"completion_tokens":20}}"#;
     // A round that never began records no time: nothing is fabricated from
     // a missing start.
-    super::record_outcome(
-        &hooks,
-        &last_replay,
-        "provider",
-        "model",
-        Some(200),
-        success_body,
-    );
+    super::observe_outcome(&hooks, Some(200), success_body);
     assert_eq!(hooks.take_round_millis(), None);
     assert!(hooks.take_usage_observation().is_some());
 
     // A replayable round consumes its start time and reports it once.
     hooks.begin_round();
-    super::record_outcome(
-        &hooks,
-        &last_replay,
-        "provider",
-        "model",
-        Some(200),
-        success_body,
-    );
+    super::observe_outcome(&hooks, Some(200), success_body);
     assert!(hooks.take_round_millis().is_some());
     assert_eq!(
         hooks.take_round_millis(),
@@ -1072,11 +896,8 @@ fn round_millis_records_with_usage_and_clears_on_other_terminals() {
 
     // A failed round consumes the start and records nothing.
     hooks.begin_round();
-    super::record_outcome(
+    super::observe_outcome(
         &hooks,
-        &last_replay,
-        "provider",
-        "model",
         Some(503),
         r#"{"error":"upstream unavailable"}"#,
     );
@@ -1084,144 +905,7 @@ fn round_millis_records_with_usage_and_clears_on_other_terminals() {
 
     // The evidence path clears a recorded time alongside the observation.
     hooks.begin_round();
-    super::record_outcome(
-        &hooks,
-        &last_replay,
-        "provider",
-        "model",
-        Some(200),
-        success_body,
-    );
-    super::record_evidence_outcome(
-        &hooks,
-        &last_replay,
-        "provider",
-        "model",
-        Some(200),
-        success_body,
-    );
+    super::observe_outcome(&hooks, Some(200), success_body);
+    super::observe_evidence_outcome(&hooks);
     assert_eq!(hooks.take_round_millis(), None);
-}
-
-#[test]
-fn generic_without_replay_support_is_unavailable_not_recorded() {
-    let cred = super::credential::HostCredential::from_bytes_for_test(
-        b"sk-secret-xyz".to_vec(),
-    );
-    let provider = super::generic::GenericProvider::new(
-        "my-provider".to_owned(),
-        "my-model".to_owned(),
-        Some("http://127.0.0.1:1/invalid".to_owned()),
-        Some(cred),
-    );
-    let request =
-        ModelRequest { messages: vec![], tools: vec![], system: None };
-    let token = CancellationToken::new();
-    let events: Vec<_> = provider.stream(&request, token.signal()).collect();
-    assert!(matches!(events[0], ProviderEvent::Failed(_)));
-    let availability = provider.take_last_replay_availability();
-    match availability {
-        siralos_core::determinism::ProviderReplayAvailability::Unavailable { reason } => {
-            assert!(
-                reason.contains("not recorded"),
-                "reason {reason:?} should contain 'not recorded'"
-            );
-        }
-        other => panic!("expected Unavailable, got {other:?}"),
-    }
-}
-
-#[test]
-fn replay_record_debug_does_not_contain_credential_bytes() {
-    use siralos_core::determinism::{CollectingReplayRecorder, FixedClock};
-    use std::rc::Rc;
-    let credential_bytes = b"sk-super-secret-credential-999";
-    let clock = Rc::new(FixedClock::new(1234));
-    let recorder = Rc::new(CollectingReplayRecorder::new());
-    let cred = super::credential::HostCredential::from_bytes_for_test(
-        credential_bytes.to_vec(),
-    );
-    let provider = super::generic::GenericProvider::new(
-        "my-provider".to_owned(),
-        "my-model".to_owned(),
-        Some("http://127.0.0.1:1/invalid".to_owned()),
-        Some(cred),
-    )
-    .with_replay_support(clock, recorder.clone());
-    let request =
-        ModelRequest { messages: vec![], tools: vec![], system: None };
-    let token = CancellationToken::new();
-    let _ = provider.stream(&request, token.signal()).collect::<Vec<_>>();
-    let snapshot = recorder.records_snapshot();
-    assert_eq!(snapshot.len(), 1);
-    let debug = format!("{:?}", snapshot[0]);
-    let credential_str = String::from_utf8_lossy(credential_bytes);
-    assert!(
-        !debug.contains(credential_str.as_ref()),
-        "record debug must not contain credential"
-    );
-    assert!(
-        !debug.contains("super-secret"),
-        "record debug must not leak credential fragments"
-    );
-}
-
-#[test]
-fn provider_request_digest_keeps_every_tool_input_shape_distinct() {
-    let inputs = [
-        AssistantToolCallInput::Present(json!({"limit": 2})),
-        AssistantToolCallInput::Present(json!("read notes")),
-        AssistantToolCallInput::Present(Value::Null),
-        AssistantToolCallInput::Present(json!(["a", 1, null])),
-        AssistantToolCallInput::Present(json!(17)),
-        AssistantToolCallInput::Present(json!(true)),
-        AssistantToolCallInput::Omitted,
-    ];
-    let request_for = |input: &AssistantToolCallInput| ModelRequest {
-        messages: vec![ConversationItem::AssistantToolCall {
-            call_id: "call-1".to_owned(),
-            tool_name: "workspace.read".to_owned(),
-            input: input.clone(),
-        }],
-        tools: vec![],
-        system: None,
-    };
-    let mut plain = Vec::new();
-    let mut routed = Vec::new();
-    for input in &inputs {
-        let request = request_for(input);
-        let digest = super::request_sha256(&request);
-        assert_eq!(
-            digest,
-            super::request_sha256(&request_for(input)),
-            "the request digest must be deterministic"
-        );
-        plain.push(digest);
-        routed.push(super::request_sha256_for_route(
-            &request,
-            "openai",
-            "http://127.0.0.1:9",
-            "openai-completions",
-        ));
-    }
-    for (index, digest) in plain.iter().enumerate() {
-        for (other_index, other) in plain.iter().enumerate() {
-            if index != other_index {
-                assert_ne!(
-                    digest, other,
-                    "tool input shapes {index} and {other_index} must not share a replay identity"
-                );
-            }
-        }
-    }
-    for (index, digest) in routed.iter().enumerate() {
-        for (other_index, other) in routed.iter().enumerate() {
-            if index != other_index {
-                assert_ne!(
-                    digest, other,
-                    "route-bound tool input shapes {index} and {other_index} must not share a replay identity"
-                );
-            }
-        }
-    }
 }

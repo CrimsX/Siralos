@@ -20,8 +20,8 @@ pub mod strict_turn;
 pub mod tool_names;
 
 mod constants;
+mod observation;
 mod pipeline;
-mod record;
 mod redaction;
 
 #[cfg(test)]
@@ -52,25 +52,19 @@ pub(crate) use constants::{
     ANTHROPIC_VERSION, CANCELLED_AFTER_HTTP_RESPONSE,
     CANCELLED_BEFORE_HTTP_CALL, CANCELLED_BEFORE_HTTP_SEND,
     CANCELLED_BEFORE_PROVIDER_START, MAX_RESPONSE_BYTES,
-    NO_PROVIDER_RESPONSE_OBSERVED,
+};
+pub(crate) use observation::{
+    ObservationHooks, observe_evidence_outcome, observe_outcome,
+    observe_outcome_with_secret,
 };
 pub(crate) use pipeline::{
     ChatPipelineOutcome, bounded_body_text_raw, build_http_client,
     run_chat_pipeline,
 };
-pub(crate) use record::{
-    ReplayHooks, record_evidence_outcome_with_secret, record_outcome,
-    record_outcome_with_secret, record_outcome_with_secret_and_request_digest,
-    request_sha256_for_route,
-};
 pub(crate) use redaction::{StreamingSecretRedactor, redact_sensitive};
 
 // Test-only seams kept at their historical `crate::provider::` paths for
 // the unit suites; production callers use the defining modules directly.
-#[cfg(test)]
-pub(crate) use record::record_evidence_outcome;
-#[cfg(test)]
-pub(crate) use record::request_sha256;
 #[cfg(test)]
 pub(crate) use redaction::redact_body_with_secret;
 

@@ -9,7 +9,9 @@
 //! bounded read through the shared `bounded_body_text_from_bytes`.
 
 use super::constants::{CANCELLED_AFTER_HTTP_RESPONSE, MAX_RESPONSE_BYTES};
-use super::record::{ReplayHooks, record_outcome, record_outcome_with_secret};
+use super::observation::{
+    ObservationHooks, observe_outcome, observe_outcome_with_secret,
+};
 use super::redaction::{redact_sensitive, safe_endpoint_for_output};
 
 pub(super) fn bounded_body_text_from_bytes(
@@ -96,27 +98,21 @@ pub(crate) enum ChatPipelineOutcome {
 /// headers and body differ per client — and its own post-parse extraction. This
 /// owns the send and its failure mapping, the post-response cancellation check,
 /// the bounded read and its failure, the non-success mapping, and the JSON parse
-/// and its failure, recording each terminal outcome through [`record_outcome`].
+/// and its failure, reporting each terminal outcome through [`observe_outcome`].
 ///
 /// The two terminal error paths do not reflect provider-controlled response
-/// bodies. Their bounded bodies are still passed to the replay recorder for
-/// exact, credential-redacted persistence; only the user/event message carries
-/// provider/status classification.
+/// bodies; only the user/event message carries provider/status classification.
 // The shared boundary intentionally keeps the request builder, secret redaction,
 // cancellation, replay hooks, and state cell as distinct arguments rather than
 // hiding them in a broad context object.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_chat_pipeline(
     provider: &str,
-    model: &str,
     url: &str,
     request: reqwest::blocking::RequestBuilder,
     secret: Option<&str>,
     cancellation: siralos_core::provider::CancellationSignal<'_>,
-    hooks: &ReplayHooks,
-    last_replay: &core::cell::RefCell<
-        siralos_core::determinism::ProviderReplayAvailability,
-    >,
+    hooks: &ObservationHooks,
 ) -> ChatPipelineOutcome {
     use siralos_core::provider::ProviderEvent;
     // Do not echo reqwest's transport error: it can contain the complete
@@ -132,15 +128,11 @@ pub(crate) fn run_chat_pipeline(
                 ),
                 secret,
             ))];
-            record_outcome(hooks, last_replay, provider, model, None, "");
+            observe_outcome(hooks, None, "");
             return ChatPipelineOutcome::Events(events);
         }
     };
     if cancellation.is_cancelled() {
-        *last_replay.borrow_mut() =
-            siralos_core::determinism::ProviderReplayAvailability::Unavailable {
-                reason: "call cancelled".to_owned(),
-            };
         return ChatPipelineOutcome::Events(vec![ProviderEvent::Cancelled {
             message: CANCELLED_AFTER_HTTP_RESPONSE.to_owned(),
         }]);
@@ -158,14 +150,7 @@ pub(crate) fn run_chat_pipeline(
                 let events = vec![ProviderEvent::Failed(format!(
                     "{provider} response read failed"
                 ))];
-                record_outcome(
-                    hooks,
-                    last_replay,
-                    provider,
-                    model,
-                    Some(status.as_u16()),
-                    "",
-                );
+                observe_outcome(hooks, Some(status.as_u16()), "");
                 return ChatPipelineOutcome::Events(events);
             }
         }
@@ -176,11 +161,8 @@ pub(crate) fn run_chat_pipeline(
         // replay recorder through the typed hook below.
         let events =
             vec![ProviderEvent::Failed(format!("{provider} error {status}"))];
-        record_outcome_with_secret(
+        observe_outcome_with_secret(
             hooks,
-            last_replay,
-            provider,
-            model,
             Some(status.as_u16()),
             &text,
             secret,
@@ -193,11 +175,8 @@ pub(crate) fn run_chat_pipeline(
             let events = vec![ProviderEvent::Failed(format!(
                 "{provider} response JSON parse failed"
             ))];
-            record_outcome_with_secret(
+            observe_outcome_with_secret(
                 hooks,
-                last_replay,
-                provider,
-                model,
                 Some(status.as_u16()),
                 &text,
                 secret,

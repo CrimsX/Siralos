@@ -31,6 +31,7 @@ pub mod conversation;
 pub mod event;
 pub mod result;
 pub mod turn;
+pub mod usage;
 
 #[cfg(test)]
 mod tests;
@@ -52,3 +53,4 @@ pub use turn::{
     BoundedTurnState, ProviderTurnCollector, TurnOutcome, TurnStep,
     TurnToolCall, collect_provider_turn, open_provider_turn,
 };
+pub use usage::{ProviderUsageObservation, parse_provider_usage_observation};

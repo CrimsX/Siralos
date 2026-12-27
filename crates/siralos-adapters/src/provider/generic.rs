@@ -28,16 +28,12 @@ use crate::provider::tool_names::ToolNames;
 use crate::provider::{
     ANTHROPIC_VERSION, CANCELLED_AFTER_HTTP_RESPONSE,
     CANCELLED_BEFORE_HTTP_CALL, CANCELLED_BEFORE_HTTP_SEND,
-    CANCELLED_BEFORE_PROVIDER_START, NO_PROVIDER_RESPONSE_OBSERVED,
-    ReplayHooks, record_evidence_outcome_with_secret, record_outcome,
-    record_outcome_with_secret,
+    CANCELLED_BEFORE_PROVIDER_START, ObservationHooks,
+    observe_evidence_outcome, observe_outcome, observe_outcome_with_secret,
 };
 use serde_json::{Value, json};
 use siralos_core::composition::Protocol;
-use siralos_core::determinism::provider_replay::ProviderUsageObservation;
-use siralos_core::determinism::{
-    Clock, ProviderReplayAvailability, ReplayRecorder,
-};
+use siralos_core::provider::ProviderUsageObservation;
 use siralos_core::provider::{
     AssistantToolCallInput, CancellationSignal, ConversationItem,
     ModelProvider, ModelRequest, OwnedCancellationSignal, ProviderEvent,
@@ -67,9 +63,7 @@ pub struct GenericProvider {
     /// `/reload` replaces it in place and the NEXT `stream()` reads it.
     protocol: Rc<RefCell<Protocol>>,
     /// Replay hooks for determinism recording.
-    hooks: ReplayHooks,
-    /// Last replay availability, set on each terminal outcome.
-    last_replay: RefCell<ProviderReplayAvailability>,
+    hooks: ObservationHooks,
 }
 
 impl std::fmt::Debug for GenericProvider {
@@ -112,31 +106,8 @@ impl GenericProvider {
             endpoint: Rc::new(RefCell::new(endpoint)),
             credential: Rc::new(RefCell::new(credential)),
             protocol: Rc::new(RefCell::new(Protocol::default())),
-            hooks: ReplayHooks::default(),
-            last_replay: RefCell::new(
-                ProviderReplayAvailability::Unavailable {
-                    reason: NO_PROVIDER_RESPONSE_OBSERVED.to_owned(),
-                },
-            ),
+            hooks: ObservationHooks::default(),
         }
-    }
-
-    /// Attach replay support via an explicit clock and recorder.
-    #[must_use]
-    pub fn with_replay_support(
-        mut self,
-        clock: Rc<dyn Clock>,
-        recorder: Rc<dyn ReplayRecorder>,
-    ) -> Self {
-        self.hooks = ReplayHooks {
-            clock: Some(clock),
-            recorder: Some(recorder),
-            request_sha256: core::cell::RefCell::new(None),
-            usage_observation: core::cell::RefCell::new(None),
-            round_started: core::cell::Cell::new(None),
-            round_millis: core::cell::Cell::new(None),
-        };
-        self
     }
 
     /// Set the API protocol selecting the chat POST path segment.
@@ -149,14 +120,6 @@ impl GenericProvider {
     pub fn with_protocol(self, protocol: Protocol) -> Self {
         *self.protocol.borrow_mut() = protocol;
         self
-    }
-
-    /// Take the last replay availability, resetting it to unavailable.
-    #[must_use]
-    pub fn take_last_replay_availability(&self) -> ProviderReplayAvailability {
-        self.last_replay.replace(ProviderReplayAvailability::Unavailable {
-            reason: NO_PROVIDER_RESPONSE_OBSERVED.to_owned(),
-        })
     }
 
     /// Take the display-only usage observation from the last terminal call.
@@ -416,10 +379,6 @@ impl GenericProvider {
         cancellation: Option<CancellationSignal<'a>>,
         external_cancel: Option<OwnedCancellationSignal>,
     ) -> Box<dyn Iterator<Item = ProviderEvent> + 'a> {
-        *self.last_replay.borrow_mut() =
-            ProviderReplayAvailability::Unavailable {
-                reason: "stream has not completed".to_owned(),
-            };
         if cancellation.is_some_and(|signal| signal.is_cancelled()) {
             return Box::new(std::iter::once(ProviderEvent::Cancelled {
                 message: CANCELLED_BEFORE_PROVIDER_START.to_owned(),
@@ -442,13 +401,6 @@ impl GenericProvider {
             })
         };
         let protocol = *self.protocol.borrow();
-        let request_sha256 = crate::provider::request_sha256_for_route(
-            &request,
-            &provider,
-            &endpoint,
-            protocol.as_str(),
-        );
-        *self.hooks.request_sha256.borrow_mut() = Some(request_sha256.clone());
         // Host-observed, bounded HTTP call. The completions path is async so
         // a cancellation can end the response; the whole-body protocols stay
         // on `reqwest::blocking` with connect/read timeouts. No hidden
@@ -464,15 +416,9 @@ impl GenericProvider {
             cancellation,
             external_cancel.clone(),
             &self.hooks,
-            &self.last_replay,
         ) {
             CallOutcome::Events(events) => {
                 let events = if events.is_empty() {
-                    *self.last_replay.borrow_mut() =
-                        ProviderReplayAvailability::Unavailable {
-                            reason: "provider returned no completion event"
-                                .to_owned(),
-                        };
                     vec![ProviderEvent::Failed(
                         "provider returned no completion event".to_owned(),
                     )]
@@ -486,10 +432,7 @@ impl GenericProvider {
                     transport,
                     status,
                     provider,
-                    model,
-                    Some(request_sha256),
                     &self.hooks,
-                    &self.last_replay,
                     cancellation,
                     external_cancel,
                     tool_names,
@@ -515,14 +458,9 @@ impl GenericProvider {
         request: &ModelRequest,
         cancellation: Option<CancellationSignal<'_>>,
         external_cancel: Option<OwnedCancellationSignal>,
-        hooks: &ReplayHooks,
-        last_replay: &RefCell<ProviderReplayAvailability>,
+        hooks: &ObservationHooks,
     ) -> CallOutcome {
         if cancellation.is_some_and(|signal| signal.is_cancelled()) {
-            *last_replay.borrow_mut() =
-                ProviderReplayAvailability::Unavailable {
-                    reason: "call cancelled before HTTP request".to_owned(),
-                };
             return CallOutcome::Events(vec![ProviderEvent::Cancelled {
                 message: CANCELLED_BEFORE_HTTP_CALL.to_owned(),
             }]);
@@ -740,10 +678,6 @@ impl GenericProvider {
             body["tools"] = Value::Array(tools_json);
         }
         if cancellation.is_some_and(|signal| signal.is_cancelled()) {
-            *last_replay.borrow_mut() =
-                ProviderReplayAvailability::Unavailable {
-                    reason: "call cancelled before HTTP send".to_owned(),
-                };
             return CallOutcome::Events(vec![ProviderEvent::Cancelled {
                 message: CANCELLED_BEFORE_HTTP_SEND.to_owned(),
             }]);
@@ -757,25 +691,18 @@ impl GenericProvider {
                 .as_ref()
                 .is_some_and(OwnedCancellationSignal::is_cancelled)
             {
-                *last_replay.borrow_mut() =
-                    ProviderReplayAvailability::Unavailable {
-                        reason: "call cancelled before HTTP request"
-                            .to_owned(),
-                    };
                 return CallOutcome::Events(vec![ProviderEvent::Cancelled {
                     message: CANCELLED_BEFORE_HTTP_CALL.to_owned(),
                 }]);
             }
             return Self::stream_completions_async(
                 provider,
-                model,
                 &url,
                 &body,
                 credential.as_deref(),
                 cancellation,
                 external_cancel,
                 hooks,
-                last_replay,
                 tool_names,
             );
         }
@@ -788,7 +715,7 @@ impl GenericProvider {
                 let events = vec![ProviderEvent::Failed(format!(
                     "{provider} client build failed"
                 ))];
-                record_outcome(hooks, last_replay, provider, model, None, "");
+                observe_outcome(hooks, None, "");
                 return CallOutcome::Events(events);
             }
         };
@@ -816,15 +743,11 @@ impl GenericProvider {
                         credential.as_deref(),
                     ),
                 )];
-                record_outcome(hooks, last_replay, provider, model, None, "");
+                observe_outcome(hooks, None, "");
                 return CallOutcome::Events(events);
             }
         };
         if cancellation.is_some_and(|signal| signal.is_cancelled()) {
-            *last_replay.borrow_mut() =
-                ProviderReplayAvailability::Unavailable {
-                    reason: "call cancelled after HTTP response".to_owned(),
-                };
             return CallOutcome::Events(vec![ProviderEvent::Cancelled {
                 message: CANCELLED_AFTER_HTTP_RESPONSE.to_owned(),
             }]);
@@ -844,14 +767,7 @@ impl GenericProvider {
                     ))];
                     // The observed status is evidence even when the body could
                     // not be read; recording `None` would lose it.
-                    record_outcome(
-                        hooks,
-                        last_replay,
-                        provider,
-                        model,
-                        Some(status.as_u16()),
-                        "",
-                    );
+                    observe_outcome(hooks, Some(status.as_u16()), "");
                     return CallOutcome::Events(events);
                 }
             };
@@ -865,11 +781,8 @@ impl GenericProvider {
             // handled on the async completions path; this branch only serves
             // the two whole-body protocols, which send no `stream_options`.
             let events = vec![ProviderEvent::Failed(message)];
-            record_outcome_with_secret(
+            observe_outcome_with_secret(
                 hooks,
-                last_replay,
-                provider,
-                model,
                 Some(status.as_u16()),
                 &text,
                 credential.as_deref(),
@@ -891,14 +804,7 @@ impl GenericProvider {
                     ))];
                     // The observed status is evidence even when the body could
                     // not be read; recording `None` would lose it.
-                    record_outcome(
-                        hooks,
-                        last_replay,
-                        provider,
-                        model,
-                        Some(status.as_u16()),
-                        "",
-                    );
+                    observe_outcome(hooks, Some(status.as_u16()), "");
                     return CallOutcome::Events(events);
                 }
             };
@@ -908,11 +814,8 @@ impl GenericProvider {
                     let events = vec![ProviderEvent::Failed(format!(
                         "{provider} response JSON parse failed"
                     ))];
-                    record_outcome_with_secret(
+                    observe_outcome_with_secret(
                         hooks,
-                        last_replay,
-                        provider,
-                        model,
                         Some(status.as_u16()),
                         &text,
                         credential.as_deref(),
@@ -948,21 +851,10 @@ impl GenericProvider {
                 .iter()
                 .any(|event| matches!(event, ProviderEvent::Failed(_)))
             {
-                record_evidence_outcome_with_secret(
-                    hooks,
-                    last_replay,
-                    provider,
-                    model,
-                    Some(status.as_u16()),
-                    &text,
-                    credential.as_deref(),
-                );
+                observe_evidence_outcome(hooks);
             } else {
-                record_outcome_with_secret(
+                observe_outcome_with_secret(
                     hooks,
-                    last_replay,
-                    provider,
-                    model,
                     Some(status.as_u16()),
                     &text,
                     credential.as_deref(),
@@ -982,14 +874,12 @@ impl GenericProvider {
     #[allow(clippy::too_many_arguments)]
     fn stream_completions_async(
         provider: &str,
-        model: &str,
         url: &str,
         body: &Value,
         credential: Option<&str>,
         cancellation: Option<CancellationSignal<'_>>,
         external_cancel: Option<OwnedCancellationSignal>,
-        hooks: &ReplayHooks,
-        last_replay: &RefCell<ProviderReplayAvailability>,
+        hooks: &ObservationHooks,
         tool_names: ToolNames,
     ) -> CallOutcome {
         let runtime = match tokio::runtime::Builder::new_current_thread()
@@ -1001,7 +891,7 @@ impl GenericProvider {
                 let events = vec![ProviderEvent::Failed(format!(
                     "{provider} transport runtime unavailable"
                 ))];
-                record_outcome(hooks, last_replay, provider, model, None, "");
+                observe_outcome(hooks, None, "");
                 return CallOutcome::Events(events);
             }
         };
@@ -1019,7 +909,7 @@ impl GenericProvider {
                 let events = vec![ProviderEvent::Failed(format!(
                     "{provider} client build failed"
                 ))];
-                record_outcome(hooks, last_replay, provider, model, None, "");
+                observe_outcome(hooks, None, "");
                 return CallOutcome::Events(events);
             }
         };
@@ -1058,15 +948,11 @@ impl GenericProvider {
                         credential,
                     ),
                 )];
-                record_outcome(hooks, last_replay, provider, model, None, "");
+                observe_outcome(hooks, None, "");
                 return CallOutcome::Events(events);
             }
         };
         if cancel_requested(cancellation, external_cancel.as_ref()) {
-            *last_replay.borrow_mut() =
-                ProviderReplayAvailability::Unavailable {
-                    reason: "call cancelled after HTTP response".to_owned(),
-                };
             return CallOutcome::Events(vec![ProviderEvent::Cancelled {
                 message: CANCELLED_AFTER_HTTP_RESPONSE.to_owned(),
             }]);
@@ -1082,11 +968,6 @@ impl GenericProvider {
             ) {
                 Ok(Some(text)) => text,
                 Ok(None) => {
-                    *last_replay.borrow_mut() =
-                        ProviderReplayAvailability::Unavailable {
-                            reason: "call cancelled after HTTP response"
-                                .to_owned(),
-                        };
                     return CallOutcome::Events(vec![
                         ProviderEvent::Cancelled {
                             message: CANCELLED_AFTER_HTTP_RESPONSE.to_owned(),
@@ -1097,14 +978,7 @@ impl GenericProvider {
                     let events = vec![ProviderEvent::Failed(format!(
                         "{provider} response read failed before completion"
                     ))];
-                    record_outcome(
-                        hooks,
-                        last_replay,
-                        provider,
-                        model,
-                        Some(status.as_u16()),
-                        "",
-                    );
+                    observe_outcome(hooks, Some(status.as_u16()), "");
                     return CallOutcome::Events(events);
                 }
             };
@@ -1123,11 +997,8 @@ impl GenericProvider {
                 );
             }
             let events = vec![ProviderEvent::Failed(message)];
-            record_outcome_with_secret(
+            observe_outcome_with_secret(
                 hooks,
-                last_replay,
-                provider,
-                model,
                 Some(status.as_u16()),
                 &text,
                 credential,
@@ -1236,10 +1107,7 @@ struct StreamingTurn<'a> {
     runtime: Option<tokio::runtime::Runtime>,
     status: u16,
     provider: String,
-    model: String,
-    request_sha256: Option<String>,
-    hooks: &'a ReplayHooks,
-    last_replay: &'a RefCell<ProviderReplayAvailability>,
+    hooks: &'a ObservationHooks,
     cancellation: Option<CancellationSignal<'a>>,
     external_cancel: Option<OwnedCancellationSignal>,
     tool_names: ToolNames,
@@ -1266,10 +1134,7 @@ impl<'a> StreamingTurn<'a> {
         transport: Box<StreamTransport>,
         status: u16,
         provider: String,
-        model: String,
-        request_sha256: Option<String>,
-        hooks: &'a ReplayHooks,
-        last_replay: &'a RefCell<ProviderReplayAvailability>,
+        hooks: &'a ObservationHooks,
         cancellation: Option<CancellationSignal<'a>>,
         external_cancel: Option<OwnedCancellationSignal>,
         tool_names: ToolNames,
@@ -1284,10 +1149,7 @@ impl<'a> StreamingTurn<'a> {
             runtime: Some(runtime),
             status,
             provider,
-            model,
-            request_sha256,
             hooks,
-            last_replay,
             cancellation,
             external_cancel,
             tool_names,
@@ -1332,32 +1194,8 @@ impl<'a> StreamingTurn<'a> {
         }
     }
 
-    /// replay store keeps its body-shaped contract.
-    fn mark_unavailable(&self, reason: &'static str) {
-        *self.last_replay.borrow_mut() =
-            ProviderReplayAvailability::Unavailable {
-                reason: reason.to_owned(),
-            };
-    }
-
-    fn record_evidence_unavailable(&self, reason: &'static str) {
-        let body =
-            self.assembler.plain_body().map(str::to_owned).unwrap_or_else(
-                || self.assembler.assembled_body().to_string(),
-            );
-        record_evidence_outcome_with_secret(
-            self.hooks,
-            self.last_replay,
-            &self.provider,
-            &self.model,
-            Some(self.status),
-            &body,
-            self.redaction.as_deref(),
-        );
-        *self.last_replay.borrow_mut() =
-            ProviderReplayAvailability::Unavailable {
-                reason: reason.to_owned(),
-            };
+    fn record_evidence_unavailable(&self, _reason: &'static str) {
+        observe_evidence_outcome(self.hooks);
     }
 
     fn record_once(&mut self) {
@@ -1404,28 +1242,12 @@ impl<'a> StreamingTurn<'a> {
                 self.assembler.assembled_body().to_string()
             }
         };
-        if let Some(request_sha256) = self.request_sha256.as_deref() {
-            crate::provider::record_outcome_with_secret_and_request_digest(
-                self.hooks,
-                self.last_replay,
-                &self.provider,
-                &self.model,
-                Some(self.status),
-                &body,
-                self.redaction.as_deref(),
-                request_sha256,
-            );
-        } else {
-            record_outcome_with_secret(
-                self.hooks,
-                self.last_replay,
-                &self.provider,
-                &self.model,
-                Some(self.status),
-                &body,
-                self.redaction.as_deref(),
-            );
-        }
+        observe_outcome_with_secret(
+            self.hooks,
+            Some(self.status),
+            &body,
+            self.redaction.as_deref(),
+        );
     }
 
     /// Decode the bytes read so far, keeping an incomplete trailing UTF-8
@@ -1468,7 +1290,6 @@ impl<'a> StreamingTurn<'a> {
         // shuts that task down and closes the socket synchronously, so the
         // peer observes the client end before the cancel event is returned.
         self.runtime = None;
-        self.mark_unavailable("stream cancelled");
         self.state = StreamState::Done;
         self.queued.clear();
         ProviderEvent::Cancelled {
@@ -1989,14 +1810,12 @@ impl std::fmt::Display for GenericProvider {
 #[cfg(test)]
 mod tests {
     use super::{CallOutcome, GenericProvider, HostCredential};
-    use crate::provider::ReplayHooks;
+    use crate::provider::ObservationHooks;
     use crate::provider::probe::{
-        ERROR_STATUSES, Fixture, error_bodies, retaining_hooks, serve,
-        serve_truncated,
+        ERROR_STATUSES, Fixture, error_bodies, serve, serve_truncated,
     };
     use serde_json::{Value, json};
     use siralos_core::composition::Protocol;
-    use siralos_core::determinism::ProviderReplayAvailability;
     use siralos_core::provider::{
         AssistantToolCallInput, CancellationSignal, CancellationToken,
         ConversationItem, ModelEvent, ModelProvider, ModelRequest,
@@ -2059,8 +1878,7 @@ mod tests {
             request,
             None,
             None,
-            &ReplayHooks::default(),
-            &probe_replay(),
+            &ObservationHooks::default(),
         );
         // The protocol's 2xx handling may stream; the recorded request body
         // exists before any of it is consumed, so the outcome is dropped
@@ -2070,20 +1888,13 @@ mod tests {
         serde_json::from_str(&recorded.body).expect("json request body")
     }
 
-    /// Fresh per-call replay availability; the call path takes it by reference.
-    fn probe_replay() -> std::cell::RefCell<ProviderReplayAvailability> {
-        std::cell::RefCell::new(ProviderReplayAvailability::Unavailable {
-            reason: "no provider response observed yet".to_owned(),
-        })
-    }
-
     /// Drive the real `call_generic` path at `endpoint` with recorder hooks.
     fn drive_named_with(
         provider: &str,
         endpoint: &str,
         protocol: Protocol,
         cancellation: Option<CancellationSignal<'_>>,
-        hooks: &ReplayHooks,
+        hooks: &ObservationHooks,
     ) -> Vec<ProviderEvent> {
         match GenericProvider::call_generic(
             provider,
@@ -2095,7 +1906,6 @@ mod tests {
             cancellation,
             None,
             hooks,
-            &probe_replay(),
         ) {
             CallOutcome::Events(events) => events,
             CallOutcome::Streaming { .. } => {
@@ -2116,7 +1926,7 @@ mod tests {
             endpoint,
             protocol,
             cancellation,
-            &ReplayHooks::default(),
+            &ObservationHooks::default(),
         )
     }
 
@@ -2182,35 +1992,6 @@ mod tests {
             ),
             "{message}"
         );
-    }
-
-    #[test]
-    fn completions_error_body_is_bounded_and_recorded_on_the_async_path() {
-        // The async completions transport owns its own non-2xx body read.
-        // Pin that it still caps the body at MAX_RESPONSE_BYTES + 1 and
-        // records the bounded, truncated text, not the full response.
-        let (hooks, recorder) = retaining_hooks();
-        let body = format!(
-            "{}{}",
-            "e".repeat(crate::provider::MAX_RESPONSE_BYTES + 64),
-            "tail"
-        );
-        let server = serve(Fixture { status: 400, body: body.clone() });
-        let events = drive_named_with(
-            "probe-vendor",
-            &server.base_url,
-            Protocol::OpenAiCompletions,
-            None,
-            &hooks,
-        );
-        let _ = server.recorded();
-        let message = failed_message(&events);
-        assert!(message.starts_with("response failed: 400 at "), "{message}");
-        let records = recorder.records_snapshot();
-        assert_eq!(records.len(), 1);
-        assert_eq!(records[0].identity.status, Some(400));
-        assert!(records[0].body.ends_with("...[truncated]"));
-        assert!(records[0].body.len() < body.len());
     }
 
     #[test]
@@ -2489,8 +2270,7 @@ mod tests {
             &probe_request(),
             None,
             None,
-            &ReplayHooks::default(),
-            &probe_replay(),
+            &ObservationHooks::default(),
         );
         let _ = streaming.recorded();
         assert!(matches!(outcome, CallOutcome::Streaming { .. }));
@@ -2508,8 +2288,7 @@ mod tests {
             &probe_request(),
             None,
             None,
-            &ReplayHooks::default(),
-            &probe_replay(),
+            &ObservationHooks::default(),
         );
         let _ = buffered.recorded();
         assert!(matches!(outcome, CallOutcome::Events(_)));
@@ -2664,8 +2443,7 @@ mod tests {
             &probe_request(),
             None,
             None,
-            &ReplayHooks::default(),
-            &probe_replay(),
+            &ObservationHooks::default(),
         );
         let recorded = streaming.recorded();
         assert!(matches!(outcome, CallOutcome::Streaming { .. }));
@@ -2729,7 +2507,7 @@ mod tests {
 
     #[test]
     fn buffered_anthropic_usage_is_normalized_into_the_observation() {
-        let (hooks, _recorder) = retaining_hooks();
+        let hooks = ObservationHooks::default();
         let server = serve(Fixture {
             status: 200,
             body: r#"{"content":[{"type":"text","text":"hi"}],"usage":{"input_tokens":10,"output_tokens":2,"cache_read_input_tokens":30,"cache_creation_input_tokens":4}}"#
@@ -2873,82 +2651,11 @@ mod tests {
     }
 
     #[test]
-    fn probe_records_what_replay_records_at_each_outcome() {
-        // Recorded baseline, not an approved-parity claim. The non-completions
-        // protocols parse the whole body inline, so this drives
-        // `AnthropicMessages` and pins what `record_outcome` receives, which no
-        // `ProviderEvent` shows.
-        let (hooks, recorder) = retaining_hooks();
-
-        // Pre-response failure: no status, empty body.
-        let _ = drive_named_with(
-            "probe-vendor",
-            "http://127.0.0.1:1",
-            Protocol::OpenAiCompletions,
-            None,
-            &hooks,
-        );
-
-        // HTTP error: the whole bounded body reaches the recorder.
-        let long_body = format!("{}tail", "e".repeat(700));
-        let error = serve(Fixture { status: 404, body: long_body.clone() });
-        let events = drive_named_with(
-            "probe-vendor",
-            &error.base_url,
-            Protocol::AnthropicMessages,
-            None,
-            &hooks,
-        );
-        let _ = error.recorded();
-        let message = failed_message(&events);
-        assert!(
-            message.len() < long_body.len(),
-            "the message is the bounded snippet: {} bytes",
-            message.len()
-        );
-
-        // Parse failure on a 2xx: still the whole body.
-        let unparseable = "not json ".repeat(100);
-        let raw = serve(Fixture { status: 200, body: unparseable.clone() });
-        let _ = drive_named_with(
-            "probe-vendor",
-            &raw.base_url,
-            Protocol::AnthropicMessages,
-            None,
-            &hooks,
-        );
-        let _ = raw.recorded();
-
-        // Success: the status and the body of the response that parsed.
-        let ok_body = r#"{"content":[{"type":"text","text":"hi"}]}"#;
-        let ok = serve(Fixture { status: 200, body: ok_body.to_owned() });
-        let _ = drive_named_with(
-            "probe-vendor",
-            &ok.base_url,
-            Protocol::AnthropicMessages,
-            None,
-            &hooks,
-        );
-        let _ = ok.recorded();
-
-        let records = recorder.records_snapshot();
-        assert_eq!(records.len(), 4, "one recording per terminal outcome");
-        assert_eq!(records[0].identity.status, None);
-        assert_eq!(records[0].body, "");
-        assert_eq!(records[1].identity.status, Some(404));
-        assert_eq!(records[1].body, long_body);
-        assert_eq!(records[2].identity.status, Some(200));
-        assert_eq!(records[2].body, unparseable);
-        assert_eq!(records[3].identity.status, Some(200));
-        assert_eq!(records[3].body, ok_body);
-    }
-
-    #[test]
-    fn probe_records_the_204_empty_body_as_a_parse_failure() {
+    fn probe_204_empty_body_is_a_parse_failure() {
         // Recorded baseline, not an approved-parity claim. A 204 is a 2xx, so it
         // takes the parse path; the matrix's 200-only successes leave that
         // `is_success` boundary unpinned.
-        let (hooks, recorder) = retaining_hooks();
+        let hooks = ObservationHooks::default();
         let server = serve(Fixture { status: 204, body: String::new() });
         let events = drive_named_with(
             "probe-vendor",
@@ -2967,9 +2674,6 @@ mod tests {
             !message.contains("response failed: 204"),
             "204 is a success status, so this is not the error branch: {message}"
         );
-        let records = recorder.records_snapshot();
-        assert_eq!(records[0].identity.status, Some(204));
-        assert_eq!(records[0].body, "");
     }
 
     #[test]

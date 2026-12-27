@@ -22,12 +22,5 @@ pub(crate) const CANCELLED_AFTER_HTTP_RESPONSE: &str =
 /// The `anthropic-version` header value every Anthropic-shaped path sends.
 pub(crate) const ANTHROPIC_VERSION: &str = "2023-06-01";
 
-/// The replay reason before any provider response has been observed.
-///
-/// It is the initial `last_replay` value and the one restored by
-/// `take_last_replay_availability`; the probe asserts this exact text.
-pub(crate) const NO_PROVIDER_RESPONSE_OBSERVED: &str =
-    "no provider response observed yet";
-
 /// Maximum provider response body bytes accepted before truncation.
 pub(crate) const MAX_RESPONSE_BYTES: usize = 1024 * 1024;
