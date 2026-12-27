@@ -2,9 +2,8 @@
 //! pending-reply draining, and the shared event drain.
 
 use super::{
-    EventSource, InteractiveError, ModelListingGate, Path, Rc, RefCell,
-    TuiState, WorkerCommand, WorkerEvent, WorkerSource, WorkerWait, Write,
-    model_listing_diagnostic, model_listing_gate, persist_switched_model,
+    EventSource, InteractiveError, Path, Rc, RefCell, TuiState, WorkerCommand,
+    WorkerEvent, WorkerSource, WorkerWait, Write, persist_switched_model,
     safe_profile_diagnostic, sanitize_for_display,
 };
 #[cfg(test)]
@@ -475,32 +474,6 @@ pub(super) fn open_model_picker_via_worker(
     progress: &mut dyn FnMut() -> bool,
     reasoning: &mut dyn FnMut(&str),
 ) -> Result<(), InteractiveError> {
-    let (provider, endpoint, credential_display, credential_resolved) = {
-        let state = state.borrow();
-        (
-            state.provider.clone(),
-            state.endpoint.clone(),
-            state.credential_display.clone(),
-            state.credential_resolved,
-        )
-    };
-    let gate = model_listing_gate(
-        provider.as_deref(),
-        endpoint.as_deref(),
-        credential_display.is_some(),
-        credential_resolved,
-    );
-    if gate != ModelListingGate::Ready {
-        let mut message = model_listing_diagnostic(gate).to_owned();
-        if gate == ModelListingGate::NoProvider {
-            message.push_str(
-                "pass /model <id> to switch once a provider is set, or add one with /provider\n",
-            );
-        }
-        let message = sanitize_for_display(&message);
-        sink.write_all(message.as_bytes()).map_err(InteractiveError::Io)?;
-        return Ok(());
-    }
     let answer = ask_worker(
         worker,
         sink,

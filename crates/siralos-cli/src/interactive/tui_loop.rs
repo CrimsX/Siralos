@@ -2,12 +2,11 @@
 //! terminal-loop runner that drives the shared worker session.
 
 use super::{
-    InteractiveError, InteractiveOptions, ModelListingGate, Path, Rc, RefCell,
-    SlashCommand, TuiState, Until, VecDeque, WorkerCommand, WorkerEvent,
-    WorkerGuard, WorkerSource, Write, ask_worker, ask_worker_effects,
-    await_worker_ready, drain_pending_worker,
-    handle_pending_approval_key_outcome, io, is_unknown_slash_command,
-    model_listing_diagnostic, model_listing_gate, observe_config_for_write,
+    InteractiveError, InteractiveOptions, Path, Rc, RefCell, SlashCommand,
+    TuiState, Until, VecDeque, WorkerCommand, WorkerEvent, WorkerGuard,
+    WorkerSource, Write, ask_worker, ask_worker_effects, await_worker_ready,
+    drain_pending_worker, handle_pending_approval_key_outcome, io,
+    is_unknown_slash_command, observe_config_for_write,
     open_model_picker_via_worker, parse_slash_command, relay_suspended_turn,
     render_answer, render_cost_segment, render_model_line, render_modules,
     render_provider_line_display, resolve_workspace_root,
@@ -305,61 +304,38 @@ pub(super) fn dispatch_tui_command(
             }
         }
         SlashCommand::Models => {
-            // I6: the fetch reads the endpoint and the credential, so it runs
-            // where they live (decision 168 R2) and only the ids cross. The
-            // gate is shared with stdio: an absent credential is valid for a
-            // public Generic endpoint, while a declared-but-unresolved one is
-            // a distinct refusal rather than an anonymous request.
-            let gate = {
-                let state = state.borrow();
-                model_listing_gate(
-                    state.provider.as_deref(),
-                    state.endpoint.as_deref(),
-                    state.credential_display.is_some(),
-                    state.credential_resolved,
-                )
-            };
-            if gate != ModelListingGate::Ready {
-                let sanitized =
-                    sanitize_for_display(model_listing_diagnostic(gate));
-                let _ = sink.write_all(sanitized.as_bytes());
-            } else {
-                let answer = ask_worker(
-                    worker,
-                    sink,
-                    state,
-                    pane,
-                    progress,
-                    reasoning,
-                    WorkerCommand::ModelsFetch,
-                    Until::Answer,
-                )?;
-                match answer {
-                    Some(WorkerEvent::Models(models)) => {
-                        if models.is_empty() {
-                            let line = "no models returned\n";
-                            let _ = sink.write_all(
-                                sanitize_for_display(line).as_bytes(),
-                            );
-                        } else {
-                            for id in models {
-                                let line = format!(
-                                    "{}\n",
-                                    safe_alias_for_display(&id)
-                                );
-                                let sanitized = sanitize_for_display(&line);
-                                let _ = sink.write_all(sanitized.as_bytes());
-                            }
+            let answer = ask_worker(
+                worker,
+                sink,
+                state,
+                pane,
+                progress,
+                reasoning,
+                WorkerCommand::ModelsFetch,
+                Until::Answer,
+            )?;
+            match answer {
+                Some(WorkerEvent::Models(models)) => {
+                    if models.is_empty() {
+                        let line = "no models returned\n";
+                        let _ = sink
+                            .write_all(sanitize_for_display(line).as_bytes());
+                    } else {
+                        for id in models {
+                            let line =
+                                format!("{}\n", safe_alias_for_display(&id));
+                            let sanitized = sanitize_for_display(&line);
+                            let _ = sink.write_all(sanitized.as_bytes());
                         }
                     }
-                    Some(WorkerEvent::Failed(_message)) => {
-                        let line = "models fetch error (details hidden)\n";
-                        let sanitized = sanitize_for_display(line);
-                        let _ = sink.write_all(sanitized.as_bytes());
-                    }
-                    // The relay has already reported a worker that stopped.
-                    _ => {}
                 }
+                Some(WorkerEvent::Failed(_message)) => {
+                    let line = "models fetch error (details hidden)\n";
+                    let sanitized = sanitize_for_display(line);
+                    let _ = sink.write_all(sanitized.as_bytes());
+                }
+                // The relay has already reported a worker that stopped.
+                _ => {}
             }
         }
         SlashCommand::Prompt(prompt) => {

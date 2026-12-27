@@ -3,11 +3,10 @@
 use super::apply_declared_modules;
 use super::{
     BTreeMap, BufRead, ContextPolicy, HostCredential, InteractiveError,
-    InteractiveOptions, ModelListingGate, ModuleHost, ModuleLifecycle,
-    ModuleManifest, Path, PermissionPolicy, Rc, RefCell, SessionProvider,
-    SiralosApplication, SlashCommand, StdioApprovalPrompter, Write,
-    apply_model_switch, compose_session_with_threads, drain_events, io,
-    is_unknown_slash_command, model_listing_diagnostic, model_listing_gate,
+    InteractiveOptions, ModuleHost, ModuleLifecycle, ModuleManifest, Path,
+    PermissionPolicy, Rc, RefCell, SessionProvider, SiralosApplication,
+    SlashCommand, StdioApprovalPrompter, Write, apply_model_switch,
+    compose_session_with_threads, drain_events, io, is_unknown_slash_command,
     parse_slash_command, read_approval_via_input_queue,
     render_context_segment, render_cost_segment, render_model_line,
     render_modules, render_provider_line, render_startup_notices,
@@ -534,53 +533,19 @@ where
                 }
             }
         }
-        SlashCommand::Models => {
-            // I6 blocking fetch — route through the effective provider so
-            // named providers never use a workspace endpoint/credential. The
-            // gate is shared with the TUI: absent credentials are valid for a
-            // public Generic endpoint, while a declared-but-unresolved
-            // credential must not silently fall back to an unauthenticated
-            // request.
-            let gate = model_listing_gate(
-                provider,
-                live_provider.effective_endpoint().as_deref(),
-                applied_credential_raw.is_some(),
-                applied_credential.is_some(),
-            );
-            if gate != ModelListingGate::Ready {
-                let line = model_listing_diagnostic(gate);
-                writer
-                    .borrow_mut()
-                    .write_all(sanitize_for_display(line).as_bytes())
-                    .map_err(InteractiveError::Io)?;
-            } else {
-                match live_provider.fetch_models() {
-                    Ok(models) => {
-                        if models.is_empty() {
-                            let line = "no models returned\n";
-                            writer
-                                .borrow_mut()
-                                .write_all(
-                                    sanitize_for_display(line).as_bytes(),
-                                )
-                                .map_err(InteractiveError::Io)?;
-                        } else {
-                            for id in models {
-                                let line = format!(
-                                    "{}\n",
-                                    safe_alias_for_display(&id)
-                                );
-                                let sanitized = sanitize_for_display(&line);
-                                writer
-                                    .borrow_mut()
-                                    .write_all(sanitized.as_bytes())
-                                    .map_err(InteractiveError::Io)?;
-                            }
-                        }
-                    }
-                    Err(_err) => {
-                        let line = "models fetch error (details hidden)\n";
-                        let sanitized = sanitize_for_display(line);
+        SlashCommand::Models => match live_provider.fetch_models() {
+            Ok(models) => {
+                if models.is_empty() {
+                    let line = "no models returned\n";
+                    writer
+                        .borrow_mut()
+                        .write_all(sanitize_for_display(line).as_bytes())
+                        .map_err(InteractiveError::Io)?;
+                } else {
+                    for id in models {
+                        let line =
+                            format!("{}\n", safe_alias_for_display(&id));
+                        let sanitized = sanitize_for_display(&line);
                         writer
                             .borrow_mut()
                             .write_all(sanitized.as_bytes())
@@ -588,7 +553,15 @@ where
                     }
                 }
             }
-        }
+            Err(_err) => {
+                let line = "models fetch error (details hidden)\n";
+                let sanitized = sanitize_for_display(line);
+                writer
+                    .borrow_mut()
+                    .write_all(sanitized.as_bytes())
+                    .map_err(InteractiveError::Io)?;
+            }
+        },
         SlashCommand::Cost => {
             // Intercepted by the stdio loop, which owns the session's
             // accumulated accounting; a raw dispatcher has no metrics to

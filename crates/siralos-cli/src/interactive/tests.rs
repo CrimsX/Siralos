@@ -569,43 +569,6 @@ fn a_stalled_turn_repaints_on_a_bounded_clock_while_text_is_already_applied() {
 }
 
 #[test]
-fn model_listing_gate_distinguishes_missing_unresolved_and_public_routes() {
-    use super::{ModelListingGate, model_listing_gate};
-    assert_eq!(
-        model_listing_gate(
-            Some("example-vendor"),
-            Some("https://x/v1"),
-            false,
-            false
-        ),
-        ModelListingGate::Ready,
-        "a public Generic endpoint may be listed without a credential"
-    );
-    assert_eq!(
-        model_listing_gate(
-            Some("example-vendor"),
-            Some("https://x/v1"),
-            true,
-            false
-        ),
-        ModelListingGate::UnresolvedCredential
-    );
-    assert_eq!(
-        model_listing_gate(Some("openai"), None, true, false),
-        ModelListingGate::UnresolvedCredential,
-        "unresolved declaration takes precedence over a second route defect"
-    );
-    assert_eq!(
-        model_listing_gate(Some("openai"), Some("https://x/v1"), false, false),
-        ModelListingGate::MissingCredential
-    );
-    assert_eq!(
-        model_listing_gate(Some("deterministic-fake"), None, false, false),
-        ModelListingGate::UnsupportedProvider
-    );
-}
-
-#[test]
 fn model_alias_projection_masks_embedded_credentials_and_bounds_length() {
     assert_eq!(
         super::safe_alias_for_display("vendor/key:super-secret"),
@@ -680,30 +643,7 @@ fn a_models_fetch_crosses_to_the_picker_and_back() {
         listed.transcript()
     );
 
-    // A declared-but-unresolved credential must not spend a request, and the
-    // user gets a different diagnostic from an absent profile.
-    let mut unresolved = ScriptedTui::new();
-    {
-        let mut state = unresolved.state.borrow_mut();
-        state.provider = Some("example-vendor".to_owned());
-        state.endpoint = Some("https://api.example.com/v1".to_owned());
-        state.credential_display = Some("env:MISSING_KEY".to_owned());
-        state.credential_resolved = false;
-    }
-    unresolved.dispatch(&SlashCommand::Models, &root, &mut ticks);
-    assert_eq!(
-        unresolved.command(),
-        None,
-        "an unresolved credential must not spend a request"
-    );
-    assert!(
-        unresolved.transcript().contains("credential is unresolved"),
-        "got {:?}",
-        unresolved.transcript()
-    );
-
-    // Bare `/model` uses the same gate as `/models`; a public Generic endpoint
-    // is allowed to probe without a credential.
+    // Bare `/model` also asks the worker for the model list.
     let mut public_picker = ScriptedTui::new();
     {
         let mut state = public_picker.state.borrow_mut();
@@ -727,47 +667,6 @@ fn a_models_fetch_crosses_to_the_picker_and_back() {
         Some(crate::session_worker::WorkerCommand::ModelsFetch)
     );
 
-    let mut unresolved_picker = ScriptedTui::new();
-    {
-        let mut state = unresolved_picker.state.borrow_mut();
-        state.provider = Some("example-vendor".to_owned());
-        state.endpoint = Some("https://api.example.com/v1".to_owned());
-        state.credential_display = Some("env:MISSING_KEY".to_owned());
-        state.credential_resolved = false;
-    }
-    super::open_model_picker_via_worker(
-        &mut unresolved_picker.sink,
-        &unresolved_picker.state,
-        &mut unresolved_picker.worker.source,
-        &unresolved_picker.pane,
-        &mut || false,
-        &mut |_text: &str| {},
-    )
-    .expect("unresolved picker");
-    assert_eq!(unresolved_picker.command(), None);
-    assert!(
-        unresolved_picker.transcript().contains("credential is unresolved")
-    );
-
-    let mut named_missing = ScriptedTui::new();
-    {
-        let mut state = named_missing.state.borrow_mut();
-        state.provider = Some("openai".to_owned());
-        state.endpoint = Some("https://api.openai.com/v1".to_owned());
-    }
-    super::open_model_picker_via_worker(
-        &mut named_missing.sink,
-        &named_missing.state,
-        &mut named_missing.worker.source,
-        &named_missing.pane,
-        &mut || false,
-        &mut |_text: &str| {},
-    )
-    .expect("named missing picker");
-    assert_eq!(named_missing.command(), None);
-    assert!(
-        named_missing.transcript().contains("credential is not configured")
-    );
     let _ = remove_dir_all(root);
 }
 
@@ -2818,13 +2717,12 @@ fn provider_model_evolve_dispatch_stdio_and_tui() {
 }
 
 #[test]
-fn models_reports_honestly_when_unconfigured() {
-    // I6: when no provider/endpoint/credential, /models reports honestly (no fetch, no leak)
+fn models_reports_fetch_failure_when_unconfigured() {
     let root = temporary_directory("models-unconfigured");
     let output = run("/models\n/exit\n", &root, None);
     assert!(
-        output.contains("no provider configured"),
-        "expected honest unconfigured line, got: {output:?}"
+        output.contains("models fetch error (details hidden)"),
+        "expected the bounded fetch failure, got: {output:?}"
     );
     let _ = remove_dir_all(root);
 }
