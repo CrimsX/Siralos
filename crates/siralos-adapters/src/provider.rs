@@ -41,7 +41,6 @@ pub use registry::{
     HostProvider, ProviderKind, UnknownProvider, provider_kind_from_str,
 };
 
-pub(crate) use anthropic::apply_prompt_cache_breakpoints;
 pub(crate) use constants::{
     ANTHROPIC_VERSION, CANCELLED_AFTER_HTTP_RESPONSE,
     CANCELLED_BEFORE_HTTP_CALL, CANCELLED_BEFORE_HTTP_SEND,
@@ -51,10 +50,7 @@ pub(crate) use observation::{
     ObservationHooks, observe_evidence_outcome, observe_outcome,
     observe_outcome_with_secret,
 };
-pub(crate) use pipeline::{
-    ChatPipelineOutcome, bounded_body_text_raw, build_http_client,
-    run_chat_pipeline,
-};
+pub(crate) use pipeline::{bounded_body_text_raw, build_http_client};
 pub(crate) use redaction::{StreamingSecretRedactor, redact_sensitive};
 
 // Test-only seams kept at their historical `crate::provider::` paths for

@@ -13,14 +13,8 @@
 //! `validate_external_event` first, so an unknown discriminator or a
 //! malformed known variant can never become a successful typed event.
 //!
-//! The TypeScript reference collectors are
-//! `collectProviderTurn` (packages/core/src/application/provider-turn.ts)
-//! and `detachBoundedToolResult`/the strict bounded collector
-//! (packages/adapters/src/providers/bounded-model-turn.ts). Rust keeps one
-//! bounded accounting core (`BoundedTurnState`) and represents the two
-//! call-site contracts (application vs strict adapter) with the two
-//! collectors; the strict collector itself lives in
-//! `siralos-adapters` because it is the adapter call-site contract.
+//! Rust keeps one bounded accounting core (`BoundedTurnState`) and one
+//! application-turn collector.
 //!
 //! Determinism: message order, tool-definition order, event order,
 //! tool-call order, and invalid-call numbering are preserved exactly as

@@ -327,6 +327,41 @@ pub fn models_url(endpoint: &str) -> String {
     }
 }
 
+/// Attach deterministic Anthropic prompt-caching breakpoints to an assembled
+/// messages request body, leaving bodies outside the Messages protocol shape
+/// untouched.
+pub(crate) fn apply_prompt_cache_breakpoints(body: &mut Value) {
+    if let Some(system) =
+        body.get_mut("system").filter(|value| value.is_string())
+    {
+        let text = system.as_str().unwrap_or_default().to_owned();
+        *system = json!([{
+            "type": "text",
+            "text": text,
+            "cache_control": {"type": "ephemeral"},
+        }]);
+    }
+    let Some(messages) =
+        body.get_mut("messages").and_then(Value::as_array_mut)
+    else {
+        return;
+    };
+    let Some(penultimate) = messages.len().checked_sub(2) else {
+        return;
+    };
+    let Some(block) = messages[penultimate]
+        .get_mut("content")
+        .and_then(Value::as_array_mut)
+        .and_then(|blocks| blocks.last_mut())
+    else {
+        return;
+    };
+    let Some(object) = block.as_object_mut() else {
+        return;
+    };
+    object.insert("cache_control".to_owned(), json!({"type": "ephemeral"}));
+}
+
 impl ModelProvider for GenericProvider {
     type Stream<'a>
         = Box<dyn Iterator<Item = ProviderEvent> + 'a>
@@ -631,7 +666,7 @@ impl GenericProvider {
                 // Keep the generic protocol shim byte-identical to the named
                 // adapter: the same deterministic prompt-caching breakpoints
                 // ride along on the same blocks.
-                crate::provider::apply_prompt_cache_breakpoints(&mut value);
+                apply_prompt_cache_breakpoints(&mut value);
                 value
             }
         };
