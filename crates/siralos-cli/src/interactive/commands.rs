@@ -93,11 +93,6 @@ pub fn slash_command_catalog() -> Vec<(&'static str, &'static str)> {
         ("/model <id>", "Switch applied model"),
         ("/models", "List available models"),
         ("/reload", "Re-read configuration and report what would change"),
-        ("/ui-list", "List UI panel components"),
-        ("/ui-add", "Add a UI panel component"),
-        ("/ui-edit", "Edit a UI panel component"),
-        ("/ui-remove", "Remove a UI panel component"),
-        ("/ui-preview", "Preview a UI panel component"),
         ("/undo", "List restorable checkpoints"),
         ("/undo <id>", "Restore a checkpoint preimage"),
         ("/undo --last", "Restore the most recent restorable checkpoint"),
@@ -123,11 +118,6 @@ pub(super) fn parse_slash_command(input: &str) -> SlashCommand<'_> {
         "/new" => SlashCommand::New,
         "/provider" => SlashCommand::Provider,
         "/provider remove" => SlashCommand::ProviderRemove,
-        "/ui-list" => SlashCommand::UiList,
-        "/ui-add" => SlashCommand::UiAdd,
-        "/ui-edit" => SlashCommand::UiEdit(None),
-        "/ui-remove" => SlashCommand::UiRemove(None),
-        "/ui-preview" => SlashCommand::UiPreview(None),
         "/undo" => SlashCommand::Undo(None),
         "/undo --last" => SlashCommand::UndoLast,
         "/model" => SlashCommand::Model(None),
@@ -148,12 +138,6 @@ pub(super) fn parse_slash_command(input: &str) -> SlashCommand<'_> {
                     // `/rebuild` takes no arguments: anything beyond the exact
                     // form stays an unknown command (honesty gate).
                     SlashCommand::Prompt(input)
-                } else if let Some(id) = input.strip_prefix("/ui-edit ") {
-                    SlashCommand::UiEdit(Some(id))
-                } else if let Some(id) = input.strip_prefix("/ui-remove ") {
-                    SlashCommand::UiRemove(Some(id))
-                } else if let Some(id) = input.strip_prefix("/ui-preview ") {
-                    SlashCommand::UiPreview(Some(id))
                 } else if input.starts_with("/undo --last ") {
                     // `--last` takes no arguments: anything beyond the exact
                     // form stays an unknown command (honesty gate), matching

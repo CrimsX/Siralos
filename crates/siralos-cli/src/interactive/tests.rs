@@ -4347,17 +4347,12 @@ fn slash_command_catalog_lists_provider_model_evolve() {
     assert!(names.contains(&"/context"));
     assert!(names.contains(&"/permissions"));
     assert!(names.contains(&"/new"));
-    assert!(names.contains(&"/ui-list"));
-    assert!(names.contains(&"/ui-add"));
-    assert!(names.contains(&"/ui-edit"));
-    assert!(names.contains(&"/ui-remove"));
-    assert!(names.contains(&"/ui-preview"));
     assert!(names.contains(&"/undo"));
     assert!(names.contains(&"/undo <id>"));
     assert!(names.contains(&"/undo --last"));
     assert!(names.contains(&"/skill <name> <task>"));
     assert!(names.contains(&"/cost"));
-    assert_eq!(names.len(), 24);
+    assert_eq!(names.len(), 19);
 }
 
 #[test]
@@ -4394,25 +4389,6 @@ fn parse_slash_recognizes_provider_model_evolve() {
         SlashCommand::Prompt("/permissions extra")
     ));
     assert!(is_unknown_slash_command("/permissions extra"));
-    assert!(matches!(parse_slash_command("/ui-list"), SlashCommand::UiList));
-    assert!(matches!(parse_slash_command("/ui-add"), SlashCommand::UiAdd));
-    assert!(matches!(
-        parse_slash_command("/ui-edit my-panel"),
-        SlashCommand::UiEdit(Some("my-panel"))
-    ));
-    assert!(matches!(
-        parse_slash_command("/ui-edit"),
-        SlashCommand::UiEdit(None)
-    ));
-    assert!(matches!(
-        parse_slash_command("/ui-remove my-panel"),
-        SlashCommand::UiRemove(Some("my-panel"))
-    ));
-    assert!(matches!(
-        parse_slash_command("/ui-preview my-panel"),
-        SlashCommand::UiPreview(Some("my-panel"))
-    ));
-    assert!(!is_unknown_slash_command("/ui-list"));
     assert!(matches!(parse_slash_command("/undo"), SlashCommand::Undo(None)));
     assert!(matches!(
         parse_slash_command("/undo cp_abc123def4"),
@@ -10922,55 +10898,6 @@ fn seed_ui_toml(root: &std::path::Path, text: &str) {
 }
 
 const UI_ONE_SPEC: &str = "[[components]]\nid = \"one\"\ntitle = \"One\"\nfeed = \"tools.catalog\"\nenabled = true\nplacement = \"tab\"\nmax_rows = 20\nmax_cols = 60\n";
-
-#[test]
-fn ui_list_dispatch_stdio_lists_and_hints_empty() {
-    let root = temporary_directory("ui-list");
-    let output = run("/ui-list\n/exit\n", &root, None);
-    assert!(output.contains("(none"), "{output:?}");
-    assert!(output.contains("/ui-add"), "{output:?}");
-    seed_ui_toml(&root, UI_ONE_SPEC);
-    let output = run("/ui-list\n/exit\n", &root, None);
-    assert!(output.contains("one"), "{output:?}");
-    assert!(output.contains("One"), "{output:?}");
-    assert!(output.contains("tools.catalog"), "{output:?}");
-    let _ = remove_dir_all(root);
-}
-
-#[test]
-fn ui_remove_dispatch_stdio_mutates_and_refuses() {
-    let root = temporary_directory("ui-remove");
-    seed_ui_toml(&root, UI_ONE_SPEC);
-    let output = run("/ui-remove missing\n/exit\n", &root, None);
-    assert!(output.contains("no ui component"), "{output:?}");
-    let output = run("/ui-remove one\n/exit\n", &root, None);
-    assert!(output.contains("Removed ui component one"), "{output:?}");
-    let output = run("/ui-list\n/exit\n", &root, None);
-    assert!(output.contains("(none"), "{output:?}");
-    let _ = remove_dir_all(root);
-}
-
-#[test]
-fn ui_add_edit_stdio_point_at_tui_forms() {
-    let root = temporary_directory("ui-add-stdio");
-    let output = run("/ui-add\n/exit\n", &root, None);
-    assert!(output.contains("TUI"), "{output:?}");
-    let output = run("/ui-edit one\n/exit\n", &root, None);
-    assert!(output.contains("TUI"), "{output:?}");
-    let _ = remove_dir_all(root);
-}
-
-#[test]
-fn ui_preview_dispatch_stdio_renders_and_refuses() {
-    let root = temporary_directory("ui-preview");
-    seed_ui_toml(&root, UI_ONE_SPEC);
-    let output = run("/ui-preview one\n/exit\n", &root, None);
-    assert!(output.contains("one - One"), "{output:?}");
-    assert!(output.contains("feed: tools.catalog"), "{output:?}");
-    let output = run("/ui-preview missing\n/exit\n", &root, None);
-    assert!(output.contains("no ui component"), "{output:?}");
-    let _ = remove_dir_all(root);
-}
 
 #[test]
 fn ui_tui_dispatch_lists_opens_forms_removes_and_previews() {
