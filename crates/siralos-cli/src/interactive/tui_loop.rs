@@ -595,7 +595,6 @@ fn reopen_session_permissions(
     };
     let new_scope = selection.into_scope();
     let denied_items = new_scope.denied_items;
-    let edit_items = new_scope.edit_items;
     let cancelled = cancel_queued_submissions(pending_submits);
     if let Err(error) = worker.shutdown_result() {
         let _ = sink.write_all(
@@ -637,15 +636,9 @@ fn reopen_session_permissions(
     };
     *worker = WorkerGuard::new(source);
     *scope = Some(new_scope);
-    let applied = if edit_items == 0 {
-        format!(
-            "Read permissions applied: {denied_items} item(s) denied; Edit off for this run; fresh scoped conversation (commands off)"
-        )
-    } else {
-        format!(
-            "Read permissions applied: {denied_items} item(s) denied; Edit on for {edit_items} exact file(s); fresh scoped conversation (commands off)"
-        )
-    };
+    let applied = format!(
+        "Read permissions applied: {denied_items} item(s) denied; Edit off for this run; fresh scoped conversation (commands off)"
+    );
     state.borrow_mut().push_line(applied);
     Ok(())
 }

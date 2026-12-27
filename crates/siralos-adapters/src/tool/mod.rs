@@ -16,12 +16,6 @@ pub mod bash_tool;
 pub mod mutation_tools;
 pub mod workspace_tools;
 
-/// Reviewed scoped edit preparation and its scoped `edit` Tool registration.
-#[cfg(windows)]
-pub mod scoped_edit;
-#[cfg(windows)]
-pub use scoped_edit::ScopedEditTool;
-
 pub use approval_audit::ApprovalAuditLog;
 pub use bash_tool::BashTool;
 pub use mutation_tools::{EditTool, WriteTool};

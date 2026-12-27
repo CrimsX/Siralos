@@ -22,7 +22,6 @@ pub mod git;
 #[cfg(windows)]
 pub(crate) mod handle_dir;
 #[cfg(windows)]
-pub(crate) mod handle_mutation;
 #[cfg(windows)]
 pub(crate) mod handle_read;
 #[cfg(windows)]
