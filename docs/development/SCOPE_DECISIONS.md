@@ -103,3 +103,8 @@ Completed on `refactor` (most recent last):
 - a1140c6 refactor: remove self-rebuild and relaunch machinery
 - aa994c1 refactor: retire self build and self failure commands
 - a6ed150 refactor: clear self build and failure CLI remnants
+- 5f229c6 docs: log completed scope-refactor slices
+- c1c7941 refactor: retire the /reload command
+- 3ba3a46 refactor: retire the /provider remove command
+- c0862ef refactor: delete retired provider-remove stdio helper
+- c5aebac test: drop stale provider-remove helper tests
