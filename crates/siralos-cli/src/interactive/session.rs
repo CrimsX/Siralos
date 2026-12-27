@@ -11,17 +11,17 @@ use super::{
     PermissionRule, PolicyRule, ProjectionService, Rc, ReadTool,
     SCOPED_SYSTEM_INSTRUCTIONS, SIRALOS_SYSTEM_INSTRUCTIONS,
     SKILL_CATALOG_SEGMENT_ID, SegmentInput, SessionProvider, SessionScope,
-    SiralosApplication, Stability, ToolLoopEvent, ToolRegistry, UiFeedInputs,
+    SiralosApplication, Stability, ToolLoopEvent, ToolRegistry,
     WorkspaceDocumentLoad, WorkspaceListTool, WorkspaceSearchTool, WriteTool,
     apply_reloaded_config, compose_skill_turn_segment, compose_skills_segment,
     effective_profile_protocol, evaluate_context_claim,
-    load_sourced_user_specs, load_user_configuration, load_workspace_document,
-    load_workspace_document_snapshot, module_ui_state, non_live_state_digest,
+    load_user_configuration, load_workspace_document,
+    load_workspace_document_snapshot, non_live_state_digest,
     redact_skill_text, redacted_credential_display,
     reload_config_is_revalidated, reload_report_from, render_context_segment,
-    render_tools_segment, render_ui_preview_text, resolve_spec_content,
-    resolve_workspace_root, safe_alias_for_display, safe_profile_diagnostic,
-    safe_report_text, session_host_rules, skill_catalog_segment,
+    render_tools_segment, resolve_workspace_root, safe_alias_for_display,
+    safe_profile_diagnostic, safe_report_text, session_host_rules,
+    skill_catalog_segment,
 };
 
 #[cfg(test)]
@@ -237,10 +237,6 @@ pub(crate) struct SessionComposition<'a> {
     pub(super) policy: PermissionPolicy,
     /// Whether this is a one-run scoped session.
     pub(super) scoped: bool,
-    /// The accepted one-run scope, retained for display-path gating and
-    /// tests. The model-facing tools hold their own copies of the Read policy
-    /// and edit grant; this copy never grants anything.
-    pub(super) scope: Option<SessionScope>,
     /// The shared host for the opt-in one-time outside read.
     #[cfg(windows)]
     pub(super) outside_host: Option<siralos_adapters::tool::OutsideReadHost>,
@@ -624,97 +620,6 @@ impl crate::session_worker::WorkerSession for SessionComposition<'_> {
             &mut self.manifests,
         );
         Ok(outcome.render())
-    }
-
-    fn ui_preview(&self, id: &str) -> String {
-        // Same render path as the stdio dispatcher: the session
-        // holds the registry snapshot, policy, and application, so
-        // feed content resolves here (decision 168 R4). A scoped
-        // session has no module feeds to resolve.
-        let state_dir = siralos_adapters::paths::state_dir().ok();
-        let modules = if self.scope.is_some() {
-            Vec::new()
-        } else {
-            crate::interactive::ui::load_feed_module_declarations(
-                &self.workspace_root,
-            )
-        };
-        let inputs = crate::interactive::ui::UiFeedInputs {
-            root: &self.workspace_root,
-            tools: &self.tool_definitions,
-            policy: &self.policy,
-            modules: &modules,
-            last_projection: self.application.last_projection(),
-            checkpoint_state_dir: state_dir.as_deref(),
-            now_utc_ms: siralos_adapters::ui_feeds::now_utc_millis(),
-            scoped: self.scope.is_some(),
-        };
-        render_ui_preview_text(&inputs, id)
-    }
-
-    fn panels_report(&self) -> crate::tui::UiPanels {
-        use siralos_core::ui::{UiRegistry, project_components};
-        // User specs plus module-declared specs gated by
-        // lifecycle and feed authority (ADR 0039 §5); user ids win
-        // every conflict. Unreadable user documents render as the
-        // empty host here; the typed refusal surfaces through
-        // `/ui-list`.
-        let user = load_sourced_user_specs(&self.workspace_root)
-            .unwrap_or_default()
-            .into_iter()
-            .map(|sourced| sourced.spec)
-            .collect::<Vec<_>>();
-        let mut sources = Vec::new();
-        for (id, manifest) in &self.manifests {
-            let (state, grant) =
-                module_ui_state(id, &self.hosts, &self.hostless);
-            sources.push(crate::interactive::ui::ModuleUiSource {
-                id: id.clone(),
-                manifest,
-                state,
-                grant,
-            });
-        }
-        let merged = siralos_core::ui::merge_specs(
-            user,
-            crate::interactive::ui::module_ui_specs(&sources),
-        );
-        let mut registry = UiRegistry::new();
-        for item in &merged {
-            if !item.spec.enabled() {
-                continue;
-            }
-            if registry.insert(item.spec.clone()).is_err() {
-                continue;
-            }
-        }
-        let state_dir = siralos_adapters::paths::state_dir().ok();
-        let modules = if self.scope.is_some() {
-            // A scoped session has no module declarations to display and must
-            // not read the workspace's module block on a display path.
-            Vec::new()
-        } else {
-            crate::interactive::ui::load_feed_module_declarations(
-                &self.workspace_root,
-            )
-        };
-        // Resolve at the seam: no intermediate map, so a feed
-        // refusal defaults to the empty slot right where the
-        // projector asks for content.
-        let inputs = UiFeedInputs {
-            root: &self.workspace_root,
-            tools: &self.tool_definitions,
-            policy: &self.policy,
-            modules: &modules,
-            last_projection: self.application.last_projection(),
-            checkpoint_state_dir: state_dir.as_deref(),
-            now_utc_ms: siralos_adapters::ui_feeds::now_utc_millis(),
-            scoped: self.scope.is_some(),
-        };
-        let projection = project_components(&registry, |spec| {
-            resolve_spec_content(&inputs, spec).unwrap_or_default()
-        });
-        crate::tui::UiPanels { projection, selected: 0 }.clamped()
     }
 
     fn status(&self) -> crate::session_worker::SessionStatus {
@@ -1802,7 +1707,6 @@ fn compose_session_with_scope_inner<R>(
         tool_definitions,
         policy,
         scoped,
-        scope,
         #[cfg(windows)]
         outside_host,
         application,
@@ -1885,7 +1789,12 @@ fn push_prefixed_content(
 /// Unix milliseconds for thread timestamps; a pre-epoch clock reports zero
 /// and retention remains deterministic because created times only order files.
 fn thread_clock_millis() -> u64 {
-    siralos_adapters::ui_feeds::now_utc_millis().unwrap_or(0)
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| {
+            u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
+        })
+        .unwrap_or(0)
 }
 
 /// The provider-route binding of the live route: provider id and effective

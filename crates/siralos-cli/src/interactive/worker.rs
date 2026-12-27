@@ -288,24 +288,6 @@ pub(super) fn pump_worker(
                 effects.answer = Some(WorkerEvent::Models(models));
                 stop = true;
             }
-            // Panels snapshots are frontend STATE like Ready/Models:
-            // store them and answer the relay. Content lines arrive
-            // sanitized from the worker; the draw path renders them
-            // verbatim.
-            WorkerEvent::Panels(boxed)
-                if matches!(until, Until::Answer | Until::Status) =>
-            {
-                let panels = *boxed;
-                {
-                    let mut guard = state.borrow_mut();
-                    guard.panels = Some(panels.clone());
-                    // Any staged snapshot (view fetch or strip restage)
-                    // marks as fresh at this single staging point.
-                    guard.staged_panels_at = Some(std::time::Instant::now());
-                }
-                effects.answer = Some(WorkerEvent::Panels(Box::new(panels)));
-                stop = true;
-            }
             // The failure ledger is frontend state for the desktop pane. The
             // terminal transcript stays unchanged, so the relay observes the
             // snapshot and drops it here instead of rendering it.
@@ -830,7 +812,6 @@ pub(super) fn await_worker_ready(
                     WorkerEvent::TurnFinished => "turn completion",
                     WorkerEvent::Stopped => "a stop event",
                     WorkerEvent::Report(_) => "a report",
-                    WorkerEvent::Panels(_) => "a panels snapshot",
                     WorkerEvent::Failures(_) => "a failure snapshot",
                     WorkerEvent::Failed(_) => "a failure",
                     WorkerEvent::Models(_) => "a model list",

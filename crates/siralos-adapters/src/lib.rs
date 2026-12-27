@@ -21,7 +21,6 @@ pub mod provider;
 pub mod skills_loader;
 pub mod threads;
 pub mod tool;
-pub mod ui_feeds;
 pub mod user_config;
 pub mod workspace;
 pub mod workspace_config;

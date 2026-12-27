@@ -209,7 +209,6 @@ fn auto_resume_sends_prior_typed_history_with_fresh_system_tools_and_policy() {
             "unexpected notices: {:?}",
             session.startup_notices
         );
-        assert!(session.scope.is_none());
         let entries = session.policy.entries();
         let read = entries
             .iter()

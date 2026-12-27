@@ -96,10 +96,6 @@ pub enum WorkerCommand {
     /// session's module registry. This belongs with the session
     /// (decision 168 R4): the frontend cannot hold a registry it does not own.
     Rebuild,
-    /// Render one UI component preview with live feed content.
-    UiPreview(String),
-    /// Resolve and project the current UI panel snapshot.
-    PanelsReport,
     /// Report why this session cannot be replaced by a scoped
     /// worker, or an empty report when it can. The check must run before the
     /// frontend cancels queued prompts or stops the current worker.
@@ -135,11 +131,6 @@ pub enum WorkerEvent {
     Pane(crate::tui::ContextPaneData),
     /// A display report answering one of the request commands.
     Report(String),
-    /// A UI panels snapshot answering `PanelsReport`. Structured
-    /// (not text) so the frontend projects tabs and grid cells
-    /// without re-resolving feeds. Boxed: the snapshot dwarfs the
-    /// other event payloads.
-    Panels(Box<crate::tui::UiPanels>),
     /// A command failed. The text is for a frontend to render truthfully;
     /// failing a command must never look like success.
     Failed(String),
@@ -401,10 +392,6 @@ pub trait WorkerSession {
     fn modules_report(&self) -> String {
         "No modules declared.\n".to_owned()
     }
-    /// Render one UI component preview with live feed content.
-    fn ui_preview(&self, id: &str) -> String;
-    /// Resolve and project the current UI panel snapshot.
-    fn panels_report(&self) -> crate::tui::UiPanels;
     /// Apply a model switch the UI has already persisted (decision 167 D3).
     fn set_model(&mut self, model: &str) -> Result<(), String>;
     /// Re-apply the reloaded composition (decision 167 D3) and return the
@@ -883,14 +870,6 @@ fn run_worker_loop_with_stop<S: WorkerSession>(
                 let report = session.modules_report();
                 let _ = events.send(WorkerEvent::Report(report));
             }
-            WorkerCommand::UiPreview(id) => {
-                let report = session.ui_preview(&id);
-                let _ = events.send(WorkerEvent::Report(report));
-            }
-            WorkerCommand::PanelsReport => {
-                let panels = session.panels_report();
-                let _ = events.send(WorkerEvent::Panels(Box::new(panels)));
-            }
             WorkerCommand::ScopedPermissionsCheck => {
                 // Empty = allowed; the explanation itself when refused, so
                 // the frontend can show it locally without guessing.
@@ -1031,9 +1010,9 @@ impl WorkerHandle {
     /// Send one command (`false` when it is refused or the worker is gone).
     pub fn send(&self, command: WorkerCommand) -> bool {
         let string_len = match &command {
-            WorkerCommand::Prompt(value)
-            | WorkerCommand::SetModel(value)
-            | WorkerCommand::UiPreview(value) => Some(value.len()),
+            WorkerCommand::Prompt(value) | WorkerCommand::SetModel(value) => {
+                Some(value.len())
+            }
             WorkerCommand::Skill { name, task } => {
                 Some(name.len().saturating_add(task.len()))
             }
@@ -1042,7 +1021,6 @@ impl WorkerHandle {
             | WorkerCommand::ContextReport
             | WorkerCommand::ToolsReport
             | WorkerCommand::ModulesReport
-            | WorkerCommand::PanelsReport
             | WorkerCommand::ScopedPermissionsCheck
             | WorkerCommand::Rebuild
             | WorkerCommand::Reload
@@ -1679,10 +1657,6 @@ pub fn apply_worker_event<W: std::io::Write>(
             }
         }
         WorkerEvent::Pane(data) => *pane = Some(data),
-        // Panels snapshots are frontend state (stored by the relay
-        // that owns the panels view); the shared bridge that only
-        // owns a writer never renders them.
-        WorkerEvent::Panels(_) => {}
         WorkerEvent::Report(text) => {
             writer.write_all(sanitizer.flush().as_bytes())?;
             let safe = crate::sanitize::sanitize_for_display(&text);
@@ -2414,19 +2388,6 @@ mod loop_tests {
         fn tools_report(&self) -> String {
             "tools".to_owned()
         }
-        fn ui_preview(&self, id: &str) -> String {
-            format!("preview of {id}\n")
-        }
-        fn panels_report(&self) -> crate::tui::UiPanels {
-            crate::tui::UiPanels {
-                projection: siralos_core::ui::UiProjection {
-                    tabs: Vec::new(),
-                    grid: [[None, None], [None, None]],
-                    status_strip: Vec::new(),
-                },
-                selected: 0,
-            }
-        }
         fn set_model(&mut self, model: &str) -> Result<(), String> {
             // Record it: a double that discards its argument cannot fail a test.
             self.models.push(model.to_owned());
@@ -3084,32 +3045,6 @@ mod loop_tests {
         );
     }
 
-    #[test]
-    fn ui_preview_and_panels_report_answer_theirs() {
-        let mut session = FakeSession::default();
-        let events = run(
-            vec![
-                WorkerCommand::UiPreview("demo".to_owned()),
-                WorkerCommand::PanelsReport,
-            ],
-            &mut session,
-            &CancelFlag::new(),
-        );
-        assert!(
-            events.contains(&WorkerEvent::Report(
-                "preview of demo\n".to_owned()
-            ))
-        );
-        assert!(
-            events.iter().any(|event| matches!(
-                event,
-                WorkerEvent::Panels(panels) if panels.selected == 0
-                    && panels.projection.tabs.is_empty()
-            )),
-            "{events:?}"
-        );
-    }
-
     /// A session that behaves like a STALLED provider: every event costs
     /// `delay`, and every cancel is timestamped where it lands. The C4 evidence
     /// pack measures the two things a stall decides -- how many frames the
@@ -3164,19 +3099,6 @@ mod loop_tests {
         }
         fn rebuild(&mut self) -> Result<String, String> {
             Ok(String::new())
-        }
-        fn ui_preview(&self, _id: &str) -> String {
-            String::new()
-        }
-        fn panels_report(&self) -> crate::tui::UiPanels {
-            crate::tui::UiPanels {
-                projection: siralos_core::ui::UiProjection {
-                    tabs: Vec::new(),
-                    grid: [[None, None], [None, None]],
-                    status_strip: Vec::new(),
-                },
-                selected: 0,
-            }
         }
         fn status(&self) -> SessionStatus {
             SessionStatus {

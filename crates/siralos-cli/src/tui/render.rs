@@ -7,11 +7,11 @@ use super::{
     ContextPaneData, Direction, Frame, Layout, Line, Paragraph,
     ProviderAddField, ProviderAddForm, Rect, Span, Style, Text,
     TranscriptEntry, TuiState, Widget, approval_fits, compose_bottom_row,
-    compose_status_strip, context_pane_lines, display_width,
-    model_picker_lines, redacted_form_credential, safe_approval_message,
-    safe_form_endpoint_edit, safe_form_endpoint_for_credential,
-    safe_form_message, safe_form_message_for_credential, safe_model_id,
-    status_stale_marker, working_line, wrap_line_to_width,
+    context_pane_lines, display_width, model_picker_lines,
+    redacted_form_credential, safe_approval_message, safe_form_endpoint_edit,
+    safe_form_endpoint_for_credential, safe_form_message,
+    safe_form_message_for_credential, safe_model_id, working_line,
+    wrap_line_to_width,
 };
 
 /// The rows a frame paints that are NOT stored transcript, and where they
@@ -261,69 +261,45 @@ fn render_surface(
     // The turn timer IS the busy signal now that the bottom bar no longer
     // carries a `working` word.
     let busy_rows = u16::from(state.busy_since.is_some());
-    // The status strip (ADR 0039 amendment 2026-10-20): one optional
-    // row of always-visible component content between the input and
-    // the metrics row. Owned ONLY while staged content exists, so
-    // idle frames stay byte-identical to the pinned ones.
-    let strip_marker = state
-        .staged_panels_at
-        .and_then(|staged| status_stale_marker(staged.elapsed()));
-    let strip = compose_status_strip(
-        state.panels.as_ref(),
-        area.width,
-        strip_marker.as_deref(),
-    );
-    let strip_rows = u16::from(strip.is_some());
-    let (
-        transcript_area,
-        busy_area,
-        input_area,
-        strip_area,
-        status_area,
-        pane_area,
-    ) = match pane {
-        None => {
-            // I5 OFF: transcript spans full width, no gap (Min(0) fill)
-            let chunks = Layout::default()
-                .direction(Direction::Vertical)
-                .constraints([
-                    Constraint::Min(0),
-                    Constraint::Length(busy_rows),
-                    Constraint::Length(1),
-                    Constraint::Length(strip_rows),
-                    Constraint::Length(1),
-                ])
-                .split(area);
-            (chunks[0], chunks[1], chunks[2], chunks[3], chunks[4], None)
-        }
-        Some(_) => {
-            // I5 ON: transcript Min(0) + pane Length(40) fills width, no gap
-            let outer = Layout::default()
-                .direction(Direction::Vertical)
-                .constraints([
-                    Constraint::Min(0),
-                    Constraint::Length(strip_rows),
-                    Constraint::Length(1),
-                ])
-                .split(area);
-            let cols = Layout::default()
-                .direction(Direction::Horizontal)
-                .constraints([
-                    Constraint::Min(0),
-                    Constraint::Length(CONTEXT_PANE_WIDTH),
-                ])
-                .split(outer[0]);
-            let rows = Layout::default()
-                .direction(Direction::Vertical)
-                .constraints([
-                    Constraint::Min(0),
-                    Constraint::Length(busy_rows),
-                    Constraint::Length(1),
-                ])
-                .split(cols[0]);
-            (rows[0], rows[1], rows[2], outer[1], outer[2], Some(cols[1]))
-        }
-    };
+    let (transcript_area, busy_area, input_area, status_area, pane_area) =
+        match pane {
+            None => {
+                // I5 OFF: transcript spans full width, no gap (Min(0) fill)
+                let chunks = Layout::default()
+                    .direction(Direction::Vertical)
+                    .constraints([
+                        Constraint::Min(0),
+                        Constraint::Length(busy_rows),
+                        Constraint::Length(1),
+                        Constraint::Length(1),
+                    ])
+                    .split(area);
+                (chunks[0], chunks[1], chunks[2], chunks[3], None)
+            }
+            Some(_) => {
+                // I5 ON: transcript Min(0) + pane Length(40) fills width, no gap
+                let outer = Layout::default()
+                    .direction(Direction::Vertical)
+                    .constraints([Constraint::Min(0), Constraint::Length(1)])
+                    .split(area);
+                let cols = Layout::default()
+                    .direction(Direction::Horizontal)
+                    .constraints([
+                        Constraint::Min(0),
+                        Constraint::Length(CONTEXT_PANE_WIDTH),
+                    ])
+                    .split(outer[0]);
+                let rows = Layout::default()
+                    .direction(Direction::Vertical)
+                    .constraints([
+                        Constraint::Min(0),
+                        Constraint::Length(busy_rows),
+                        Constraint::Length(1),
+                    ])
+                    .split(cols[0]);
+                (rows[0], rows[1], rows[2], outer[1], Some(cols[1]))
+            }
+        };
     // The modal backdrop covers the transcript in OFF mode and the whole
     // body (transcript + pane) in ON mode.
     let backdrop_area = match pane_area {
@@ -522,7 +498,6 @@ fn render_surface(
         .and_then(|approval| approval.modal())
         .is_none()
         && state.provider_add_form.is_none()
-        && state.ui_spec_form.is_none()
     {
         let input_width =
             u16::try_from(display_width(&safe_input)).unwrap_or(u16::MAX);
@@ -558,13 +533,6 @@ fn render_surface(
         let paragraph = Paragraph::new(Text::from(text))
             .style(Style::default().fg(Color::White));
         paragraph.render(inner, &mut buf);
-    }
-
-    // Status strip (owner want 2026-10-20): the always-visible
-    // component summary row sits directly under the input; it owns
-    // no frame real estate at all when nothing projects (above).
-    if let Some(strip_line) = &strip {
-        Paragraph::new(strip_line.clone()).render(strip_area, &mut buf);
     }
 
     // Bottom row (owner 2026-10-18): provider/model left, usage metrics
@@ -685,42 +653,6 @@ fn render_surface(
         let inner = modal_block.inner(modal_area);
         modal_block.render(modal_area, &mut buf);
         let lines = provider_add_form_lines(form);
-        let paragraph = Paragraph::new(Text::from(lines))
-            .style(Style::default().fg(Color::White).bg(Color::Black))
-            .wrap(ratatui::widgets::Wrap { trim: false });
-        paragraph.render(inner, &mut buf);
-    }
-
-    // UI spec add/edit form (ADR 0039 P4): same modal discipline as
-    // the provider form — rounded modal, current field highlighted,
-    // per-field description, error line when the last submit was
-    // invalid.
-    if let Some(form) = &state.ui_spec_form {
-        let backdrop = Block::default()
-            .style(Style::default().bg(Color::DarkGray).fg(Color::White));
-        backdrop.render(backdrop_area, &mut buf);
-        let modal_area = centered_rect(75, 75, backdrop_area);
-        ratatui::widgets::Clear.render(modal_area, &mut buf);
-        let title = match &form.editing {
-            Some(id) => format!(
-                " edit UI component {} ",
-                crate::sanitize::sanitize_for_display(id)
-            ),
-            None => " add UI component ".to_owned(),
-        };
-        let modal_block = Block::default()
-            .borders(Borders::ALL)
-            .border_type(BorderType::Rounded)
-            .title(title)
-            .title_style(
-                Style::default()
-                    .fg(Color::Cyan)
-                    .add_modifier(ratatui::style::Modifier::BOLD),
-            )
-            .style(Style::default().bg(Color::Black).fg(Color::Cyan));
-        let inner = modal_block.inner(modal_area);
-        modal_block.render(modal_area, &mut buf);
-        let lines = ui_spec_form_lines(form);
         let paragraph = Paragraph::new(Text::from(lines))
             .style(Style::default().fg(Color::White).bg(Color::Black))
             .wrap(ratatui::widgets::Wrap { trim: false });
@@ -929,109 +861,6 @@ pub(super) fn provider_add_form_lines(
         lines.push(
             Line::from(format!("    error: {}", safe_form_message(err)))
                 .style(Style::default().fg(Color::Red)),
-        );
-    }
-    lines
-}
-
-/// UI spec form lines: one label + value row per field in form
-/// order (id row only while adding), the current field's
-/// description, accumulated params, and the error line when the
-/// last submit was invalid. Same modal discipline as the provider
-/// form; values render sanitized.
-pub(super) fn ui_spec_form_lines(
-    form: &crate::tui::forms::UiSpecForm,
-) -> Vec<Line<'static>> {
-    use crate::tui::forms::UiSpecField;
-    let mut lines: Vec<Line<'static>> = Vec::new();
-    let mut rows: Vec<(UiSpecField, Option<String>)> = Vec::new();
-    if form.editing.is_none() {
-        rows.push((UiSpecField::Id, form.id.clone()));
-    }
-    rows.push((UiSpecField::Title, form.title.clone()));
-    rows.push((UiSpecField::Feed, form.feed.clone()));
-    rows.push((UiSpecField::Placement, form.placement.clone()));
-    rows.push((
-        UiSpecField::MaxRows,
-        form.max_rows.map(|size| size.to_string()),
-    ));
-    rows.push((
-        UiSpecField::MaxCols,
-        form.max_cols.map(|size| size.to_string()),
-    ));
-    rows.push((
-        UiSpecField::Enabled,
-        form.enabled.map(
-            |flag| {
-                if flag { "y".to_owned() } else { "n".to_owned() }
-            },
-        ),
-    ));
-    for (field, stored) in rows {
-        let label = field.label();
-        let description = field.description();
-        let is_current = field == form.field && form.completed.is_none();
-        let has_stored = stored.is_some();
-        // User-derived values render through the neutral
-        // sanitizer, not the provider redactor: titles and params
-        // may legitimately contain `key:` or `@` shapes.
-        let display = if is_current {
-            format!(
-                "> {label}: {}",
-                crate::sanitize::sanitize_for_display(&form.input)
-            )
-        } else if let Some(value) = stored {
-            if value.is_empty() {
-                format!("  {label}: —")
-            } else {
-                format!(
-                    "  {label}: {}",
-                    crate::sanitize::sanitize_for_display(&value)
-                )
-            }
-        } else {
-            format!("  {label}:")
-        };
-        let style = if is_current {
-            Style::default()
-                .fg(Color::Yellow)
-                .add_modifier(ratatui::style::Modifier::BOLD)
-        } else if has_stored {
-            Style::default().fg(Color::Green)
-        } else {
-            Style::default().fg(Color::DarkGray)
-        };
-        lines.push(Line::from(display).style(style));
-        lines.push(
-            Line::from(format!("    {description}"))
-                .style(Style::default().fg(Color::DarkGray)),
-        );
-    }
-    if !form.params.is_empty() || form.field == UiSpecField::Params {
-        lines.push(
-            Line::from("    params so far:")
-                .style(Style::default().fg(Color::DarkGray)),
-        );
-        for (key, value) in &form.params {
-            lines.push(Line::from(format!(
-                "      {}",
-                crate::sanitize::sanitize_for_display(&format!(
-                    "{key}={value}"
-                ))
-            )));
-        }
-    }
-    lines.push(
-        Line::from("    Enter to continue, Esc to cancel")
-            .style(Style::default().fg(Color::DarkGray)),
-    );
-    if let Some(err) = &form.error {
-        lines.push(
-            Line::from(format!(
-                "    error: {}",
-                crate::sanitize::sanitize_for_display(err)
-            ))
-            .style(Style::default().fg(Color::Red)),
         );
     }
     lines

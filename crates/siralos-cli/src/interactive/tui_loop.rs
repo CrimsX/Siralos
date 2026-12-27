@@ -6,11 +6,10 @@ use super::{
     SKILL_USAGE, SessionScope, SlashCommand, TuiState, Until, VecDeque,
     WorkerCommand, WorkerEvent, WorkerGuard, WorkerSource, Write, ask_worker,
     ask_worker_effects, await_worker_ready, drain_pending_worker,
-    drain_ui_spec_form, handle_pending_approval_key_outcome, io,
-    is_unknown_slash_command, model_listing_diagnostic, model_listing_gate,
-    observe_config_for_write, open_model_picker_via_worker,
-    parse_slash_command, relay_suspended_turn, render_answer,
-    render_cost_segment, render_model_line, render_modules,
+    handle_pending_approval_key_outcome, io, is_unknown_slash_command,
+    model_listing_diagnostic, model_listing_gate, observe_config_for_write,
+    open_model_picker_via_worker, parse_slash_command, relay_suspended_turn,
+    render_answer, render_cost_segment, render_model_line, render_modules,
     render_provider_line_display, resolve_workspace_root,
     safe_alias_for_display, sanitize_for_display, slash_command_catalog,
     spawn_tui_worker, switch_model_via_worker, transient_status,
@@ -67,17 +66,6 @@ pub(super) fn cancel_queued_submissions(
     count
 }
 
-/// Whether an idle status restage may run at `now`: due, not busy, and not
-/// suspended on trusted path/approval input.
-pub(super) fn status_refresh_allowed(
-    state: &TuiState,
-    now: std::time::Instant,
-) -> bool {
-    !awaiting_user_input_state(state)
-        && state.busy_since.is_none()
-        && state.status_tick_due(now)
-}
-
 /// Edit the pending outside-path input without ordinary chat handling:
 /// no history navigation, palette, slash commands, or reasoning keys. Only
 /// text insertion and backspace reach the private buffer.
@@ -131,83 +119,6 @@ pub(super) fn append_outside_path_text(state: &mut TuiState, text: &str) {
 /// is a cancellation.
 pub(super) fn take_outside_path_input(state: &mut TuiState) -> Option<String> {
     state.take_outside_path()
-}
-
-/// UI panels refresh (ADR 0039 P4): entering the view (F2 arm)
-/// asks for one panel report; the pump arm stages the snapshot and
-/// clears nothing else. Returns whether a fetch ran (test seam; the
-/// loop ignores the answer either way).
-pub(super) fn refresh_panels_if_requested(
-    worker: &mut WorkerSource,
-    sink: &mut crate::tui::TuiSink,
-    state: &Rc<RefCell<TuiState>>,
-    pane: &Rc<RefCell<Option<crate::tui::ContextPaneData>>>,
-    progress: &mut dyn FnMut() -> bool,
-    reasoning: &mut dyn FnMut(&str),
-) -> bool {
-    if awaiting_user_input(state) {
-        // The worker is blocked in the path/approval exchange and serves no
-        // queue; keep the request pending until the turn settles.
-        return false;
-    }
-    let refresh = {
-        let mut guard = state.borrow_mut();
-        if guard.panels_view && guard.panels_refresh_pending {
-            guard.panels_refresh_pending = false;
-            true
-        } else {
-            false
-        }
-    };
-    if !refresh {
-        return false;
-    }
-    let _ = ask_worker(
-        worker,
-        sink,
-        state,
-        pane,
-        progress,
-        reasoning,
-        WorkerCommand::PanelsReport,
-        Until::Answer,
-    );
-    true
-}
-
-/// Status strip restaging (ADR 0039 amendment 2026-10-20): the
-/// always-visible strip renders the staged panels projection, so the
-/// idle loop fetches one `PanelsReport` when never staged, or once
-/// per refresh period since the last stamping, and never while the
-/// turn marker is up (the worker is blocked in the exchange and
-/// serves no queue). Returns whether a fetch ran (test seam; the
-/// loop ignores the answer either way).
-pub(super) fn stage_status_tick_if_due(
-    worker: &mut WorkerSource,
-    sink: &mut crate::tui::TuiSink,
-    state: &Rc<RefCell<TuiState>>,
-    pane: &Rc<RefCell<Option<crate::tui::ContextPaneData>>>,
-    progress: &mut dyn FnMut() -> bool,
-    reasoning: &mut dyn FnMut(&str),
-) -> bool {
-    let due = {
-        let guard = state.borrow();
-        status_refresh_allowed(&guard, std::time::Instant::now())
-    };
-    if !due {
-        return false;
-    }
-    let _ = ask_worker(
-        worker,
-        sink,
-        state,
-        pane,
-        progress,
-        reasoning,
-        WorkerCommand::PanelsReport,
-        Until::Answer,
-    );
-    true
 }
 
 /// Dispatch one parsed [`SlashCommand`] to the TUI sink — the second thin
@@ -1007,18 +918,11 @@ fn run_interactive_tui_inner(
                     // (a dead terminal) is kept and reported once, instead of
                     // leaving a frozen UI with no diagnostic.
                     if let Err(error) = terminal.draw(|frame| {
-                        // UI panels view (ADR 0039): an explicit mode
-                        // with its own draw path. The transcript path
-                        // below runs byte-identical when inactive.
-                        if tui_state.borrow().panels_view {
-                            crate::tui::draw_panels(&tui_state.borrow(), frame)
-                        } else {
-                            draw_with_pane(
-                                &tui_state.borrow(),
-                                pane_cache.borrow().as_ref(),
-                                frame,
-                            )
-                        }
+                        draw_with_pane(
+                            &tui_state.borrow(),
+                            pane_cache.borrow().as_ref(),
+                            frame,
+                        )
                     }) {
                         let mut slot = draw_error.borrow_mut();
                         if slot.is_none() {
@@ -1337,14 +1241,6 @@ fn run_interactive_tui_inner(
                                     );
                                     tui_state.borrow_mut().status = composed;
                                 }
-                                refresh_panels_if_requested(
-                                    worker.source(),
-                                    &mut sink,
-                                    &tui_state,
-                                    &pane_cache,
-                                    &mut progress,
-                                    &mut reasoning_sink,
-                                );
                             }
                         }
                         crossterm::event::Event::Resize(_, _) => {
@@ -1377,20 +1273,6 @@ fn run_interactive_tui_inner(
             }
             if should_exit_outer {
                 break;
-            }
-            // Status strip restaging runs on every outer pass while
-            // the loop is idle (ADR 0039 amendment 2026-10-20); the
-            // due check makes it a cheap compare across ~50 ms polls.
-            // A turn suspended on a path or approval owns no idle request.
-            if !awaiting_user_input(&tui_state) {
-                stage_status_tick_if_due(
-                    worker.source(),
-                    &mut sink,
-                    &tui_state,
-                    &pane_cache,
-                    &mut progress,
-                    &mut reasoning_sink,
-                );
             }
             // Part B: a delivered tool-approval verdict resumes the
             // suspended turn. The modal is closed (verdict above) but
@@ -1464,31 +1346,6 @@ fn run_interactive_tui_inner(
                         tui_state.borrow_mut().provider_add_form = None;
                     }
                 }
-                let composed = transient_status(&tui_state.borrow(), "");
-                tui_state.borrow_mut().status = composed;
-            }
-            // UI spec form drain (ADR 0039 P4): a completed add/edit
-            // form writes `.siralos/ui.toml` under a fresh
-            // observation. File-local mutation under a one-shot
-            // token: no session state involved, so no worker round
-            // trip (unlike profile writes, there is no live state
-            // to apply).
-            let ui_completed = {
-                let mut guard = tui_state.borrow_mut();
-                if let Some(form) = guard.ui_spec_form.as_mut() {
-                    form.completed
-                        .take()
-                        .map(|data| (form.editing.clone(), data))
-                } else {
-                    None
-                }
-            };
-            if let Some((editing, data)) = ui_completed {
-                let outcome =
-                    drain_ui_spec_form(&workspace_root, editing, &data);
-                let _ =
-                    sink.write_all(sanitize_for_display(&outcome).as_bytes());
-                tui_state.borrow_mut().ui_spec_form = None;
                 let composed = transient_status(&tui_state.borrow(), "");
                 tui_state.borrow_mut().status = composed;
             }

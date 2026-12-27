@@ -437,55 +437,6 @@ pub fn handle_key(
             }
         }
     }
-    // UI spec form (ADR 0039 P4): modal discipline like the
-    // provider form, but field-local — Esc cancels, Enter
-    // validates and advances, Backspace edits, printable chars
-    // append bounded. Completion is drained by the loop.
-    if let Some(form) = state.ui_spec_form.as_mut() {
-        if form.completed.is_some() {
-            return false;
-        }
-        match key.code {
-            KeyCode::Esc => {
-                if key.kind != crossterm::event::KeyEventKind::Press {
-                    return false;
-                }
-                state.ui_spec_form = None;
-                return false;
-            }
-            KeyCode::Enter => {
-                if key.kind != crossterm::event::KeyEventKind::Press {
-                    return false;
-                }
-                super::forms::advance_ui_spec_form(form);
-                return false;
-            }
-            KeyCode::Backspace => {
-                if key.kind != crossterm::event::KeyEventKind::Press {
-                    return false;
-                }
-                form.input.pop();
-                form.error = None;
-                return false;
-            }
-            KeyCode::Char(ch) => {
-                if key.kind != crossterm::event::KeyEventKind::Press {
-                    return false;
-                }
-                if ch.is_control() {
-                    return false;
-                }
-                if form.input.len() + ch.len_utf8() <= MAX_INPUT_BYTES {
-                    form.input.push(ch);
-                }
-                form.error = None;
-                return false;
-            }
-            _ => {
-                return false;
-            }
-        }
-    }
     // H6: provider picker intercepts all keys while visible.
     if state.provider_picker.is_some() {
         match key.code {
@@ -592,29 +543,6 @@ pub fn handle_key(
             }
         }
     }
-    // UI panels view (ADR 0039): while active the transcript input
-    // is inert — only the view keys act. `F2`/`Esc` exit, `[`/`]`
-    // switch tabs (wrapping across the grid tab).
-    if state.panels_view {
-        if key.kind != crossterm::event::KeyEventKind::Press {
-            return false;
-        }
-        match key.code {
-            KeyCode::Esc | KeyCode::F(2) => {
-                state.panels_view = false;
-                return false;
-            }
-            KeyCode::Char('[') => {
-                super::panels::cycle_panels_tab(&mut state.panels, true);
-                return false;
-            }
-            KeyCode::Char(']') => {
-                super::panels::cycle_panels_tab(&mut state.panels, false);
-                return false;
-            }
-            _ => return false,
-        }
-    }
     if key.kind != crossterm::event::KeyEventKind::Press {
         return false;
     }
@@ -632,17 +560,6 @@ pub fn handle_key(
         }
         (KeyCode::Left, _) => {
             state.reasoning_expanded = false;
-            false
-        }
-        (KeyCode::F(2), _) => {
-            // UI panels view (ADR 0039): enter explicitly; the
-            // transcript frame is untouched by everything panels do.
-            // Every entry asks the loop for a fresh panel report:
-            // moment-bearing module feeds (`time.window`) and live
-            // projections otherwise staleness-hint behind an old
-            // staged snapshot.
-            state.panels_view = true;
-            state.panels_refresh_pending = true;
             false
         }
         (KeyCode::Esc, _) => {

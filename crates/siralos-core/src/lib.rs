@@ -25,7 +25,6 @@ pub mod security;
 pub mod skills;
 pub mod text;
 pub mod tool;
-pub mod ui;
 pub mod version;
 pub mod workspace;
 

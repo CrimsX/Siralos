@@ -249,27 +249,6 @@ pub struct TuiState {
     pub stream_tail: String,
     /// Monotonic turn identity used to reset turn-scoped output sanitizers.
     pub turn_epoch: u64,
-    /// Panels view active (ADR 0039): the frame shows the UI panel
-    /// host instead of the transcript. Input is inert except the
-    /// view keys (`F2`/`Esc` exit, `[`/`]` switch tabs).
-    pub panels_view: bool,
-    /// Staged panels snapshot rendered while `panels_view` holds.
-    /// `None` renders the sane empty host. Populated by the worker
-    /// panel report (P4); P3 stages fixtures in tests directly.
-    pub panels: Option<super::panels::UiPanels>,
-    /// UI spec add/edit form (ADR 0039 P4): while `Some`, Enter
-    /// advances its fields and Esc cancels; completion is drained
-    /// by the interactive loop into a worker command.
-    pub ui_spec_form: Option<super::forms::UiSpecForm>,
-    /// Panels data refresh requested (ADR 0039 P4): set when the
-    /// panels view opens with no staged snapshot; the loop fetches
-    /// one `PanelsReport` and clears the flag.
-    pub panels_refresh_pending: bool,
-    /// When the staged panels snapshot (and thus the status strip)
-    /// was last fetched (ADR 0039 amendment 2026-10-20). `None`
-    /// before the first staging pass; the idle loop stages a fresh
-    /// report once per refresh period while it is not busy.
-    pub staged_panels_at: Option<std::time::Instant>,
 }
 
 impl std::fmt::Debug for TuiState {
@@ -343,11 +322,6 @@ impl Default for TuiState {
             busy_since: None,
             stream_tail: String::new(),
             turn_epoch: 0,
-            panels_view: false,
-            panels: None,
-            ui_spec_form: None,
-            panels_refresh_pending: false,
-            staged_panels_at: None,
         }
     }
 }
@@ -356,17 +330,6 @@ impl TuiState {
     /// Create an empty state.
     pub fn new() -> Self {
         Self::default()
-    }
-
-    /// Whether the next status-strip staging pass is due (ADR 0039
-    /// amendment 2026-10-20): never staged yet (the first pass runs
-    /// as soon as the loop is idle) or the last staged snapshot is
-    /// at least one refresh period old.
-    #[must_use]
-    pub fn status_tick_due(&self, now: std::time::Instant) -> bool {
-        self.staged_panels_at.is_none_or(|staged| {
-            now.duration_since(staged) >= super::STATUS_STRIP_REFRESH
-        })
     }
 
     /// Effective transcript slice after syncing the two storages.
@@ -436,11 +399,6 @@ impl TuiState {
         self.busy_since = None;
         self.stream_tail.clear();
         self.turn_epoch = self.turn_epoch.wrapping_add(1);
-        self.panels_view = false;
-        self.panels = None;
-        self.ui_spec_form = None;
-        self.panels_refresh_pending = false;
-        self.staged_panels_at = None;
     }
 
     /// Open the private outside-path prompt for `id`.

@@ -6,11 +6,10 @@
 use std::collections::BTreeSet;
 
 use super::{
-    ActivationRequest, BTreeMap, CapabilityGrant, HostAuthority,
-    LifecycleState, ModuleFailure, ModuleHost, ModuleHostBounds,
-    ModuleLifecycle, ModuleManifest, Path, RuntimeCheckResult, format_modules,
-    load_module_declarations, resolve_module_declaration,
-    sanitize_for_display,
+    ActivationRequest, BTreeMap, HostAuthority, LifecycleState, ModuleFailure,
+    ModuleHost, ModuleHostBounds, ModuleLifecycle, ModuleManifest, Path,
+    RuntimeCheckResult, format_modules, load_module_declarations,
+    resolve_module_declaration, sanitize_for_display,
 };
 use crate::sanitize::sanitize_path_for_display;
 
@@ -388,24 +387,6 @@ fn remove_current(
     }
     manifests.remove(id);
     Ok(())
-}
-
-/// The lifecycle state and Active grant the panels view reports for one
-/// module id: component hosts first, spec-only lifecycles second, and
-/// `Absent` when neither holds the id (`module_ui_specs` drops both).
-#[must_use]
-pub(super) fn module_ui_state<'h>(
-    id: &str,
-    hosts: &'h BTreeMap<String, ModuleHost>,
-    hostless: &BTreeMap<String, ModuleLifecycle>,
-) -> (LifecycleState, Option<&'h CapabilityGrant>) {
-    if let Some(host) = hosts.get(id) {
-        return (host.state(), host.active().map(|active| active.grant()));
-    }
-    if let Some(lifecycle) = hostless.get(id) {
-        return (lifecycle.state(), None);
-    }
-    (LifecycleState::Absent, None)
 }
 
 #[cfg(test)]

@@ -32,7 +32,6 @@ use siralos_adapters::workspace::root::{
 };
 use siralos_core::composition::decide_context_control;
 use siralos_core::context::ContextPolicy;
-use siralos_core::module::CapabilityGrant;
 use siralos_core::module::capability::HostAuthority;
 use siralos_core::module::failure::ModuleFailure;
 use siralos_core::module::lifecycle::{
@@ -81,7 +80,6 @@ mod profile;
 mod session;
 mod stdio;
 mod tui_loop;
-pub mod ui;
 pub mod undo;
 mod worker;
 
@@ -162,7 +160,6 @@ use model::SIRALOS_SYSTEM_INSTRUCTIONS;
 use model::SessionProvider;
 pub use model::{PermissionSelection, SessionScope};
 use modules::apply_declared_modules;
-use modules::module_ui_state;
 use modules::modules_report;
 use modules::render_modules;
 #[cfg(windows)]
@@ -198,8 +195,6 @@ use tui_loop::deliver_tool_approval_verdict;
 #[cfg(test)]
 use tui_loop::dispatch_tui_command;
 #[cfg(test)]
-use tui_loop::refresh_panels_if_requested;
-#[cfg(test)]
 use tui_loop::resume_suspended_turn;
 pub use tui_loop::run_interactive_tui_scoped;
 pub use tui_loop::run_interactive_tui_stdio;
@@ -227,13 +222,6 @@ pub fn run_permissions_tui(
     )
     .map(|_| ())
 }
-#[cfg(test)]
-use tui_loop::stage_status_tick_if_due;
-use ui::UiFeedInputs;
-use ui::drain_ui_spec_form;
-use ui::load_sourced_user_specs;
-use ui::render_ui_preview_text;
-use ui::resolve_spec_content;
 use worker::Until;
 use worker::ask_worker;
 use worker::ask_worker_effects;
