@@ -2087,19 +2087,6 @@ fn compose_session_with_scope_inner<R>(
     if let Some(segment) = composed_skills.segment.clone() {
         segments.push(segment);
     }
-    // The trusted state root resolved once at the binary boundary also owns
-    // the durable self-build failure record. An unresolved record becomes one
-    // bounded untrusted context segment; no record means no segment.
-    if let Some(record) =
-        approval_audit_root.as_deref().and_then(|state_dir| {
-            siralos_adapters::self_failure::read_last_failure(state_dir)
-                .ok()
-                .flatten()
-        })
-    {
-        segments
-            .push(crate::self_build::compose_self_failure_segment(&record));
-    }
     let skills = SessionSkills::new(composed_skills, segments.clone());
     let policy = PermissionPolicy::from_rules(policy_rules);
     let projection_config = ApplicationProjectionConfig {

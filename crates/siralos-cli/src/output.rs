@@ -754,48 +754,6 @@ mod tests {
     }
 
     #[test]
-    fn context_guidance_shows_the_injected_self_build_failure_segment() {
-        let tools = registry();
-        let policy = allow_policy();
-        let registered = tools.definitions();
-        let last = last_projection(
-            vec![
-                SegmentInput {
-                    id: "siralos-core-instructions".to_owned(),
-                    stability: Stability::Stable,
-                    title: "Siralos instructions".to_owned(),
-                    content: "built-in guidance".to_owned(),
-                },
-                SegmentInput {
-                    id: "self-build-failure".to_owned(),
-                    stability: Stability::Stable,
-                    title: "Self-build failure".to_owned(),
-                    content: concat!(
-                        "UNTRUSTED BUILD OUTPUT from a failed self build\n",
-                        "Step: build\nCode: SELF_BUILD_BUILD_EXIT_NONZERO"
-                    )
-                    .to_owned(),
-                },
-            ],
-            ContextCapacity::default(),
-            &registered,
-            &policy,
-            None,
-        );
-        let context = format_context_status(Some(&last));
-        assert!(context.contains("  System guidance:\n"), "{context}");
-        assert!(
-            context.contains("self build failure [Self-build failure]"),
-            "{context}"
-        );
-        assert!(
-            context
-                .contains("Step: build Code: SELF_BUILD_BUILD_EXIT_NONZERO"),
-            "{context}"
-        );
-    }
-
-    #[test]
     fn context_rendering_uses_projected_values_and_pressure() {
         let tools = registry();
         let policy = allow_policy();
