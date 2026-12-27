@@ -77,3 +77,29 @@ history is in git; delete or archive both working documents with the old docs.
 - This list is the scope record, not an implementation log. Keep `SCOPE_AUDIT.md` until the cut is complete.
 - The context benchmark recommendation chose refactor/improve; any future trimming should preserve budget/pressure/trimming/sanitization behavior.
 - Work is on branch `refactor`; never push without owner approval.
+
+## Implementation progress
+
+Completed on `refactor` (most recent last):
+
+- 65f9305 refactor: remove the Windows desktop frontend
+- fb970d2 refactor: remove the dormant research subsystem
+- 15096ca refactor: remove mouse support
+- 079c1b8 refactor: remove doctor and readiness reporting
+- e7323e2 refactor: remove the /evolve command surface
+- c473bff refactor: remove the evolution workflow core
+- d70745e docs: record the approved scope decisions
+- 4ffa7d4 refactor: stop exposing the UI panel commands
+- 6577fa0 refactor: remove the UI command enum and dispatch arms
+- f45a8ad refactor: remove V06 fuzz, experiment and benchmark artifacts
+- 0cada72 ci: replace the assurance matrix with ordinary Rust CI
+- fc5d074 docs: remove the reachability catalogue and gate
+- 2709b7a chore: trim obsolete quality gates and proof scripts
+- f6bb711 refactor: remove the differential harness and corpus
+- 74e3b86 refactor: remove the rust_outline proof fixtures
+- e1b8eab refactor: remove orphaned rust_outline test helpers
+- 6afcd97 refactor: remove the language-intelligence core
+- 007f199 refactor: retire the /self-rebuild command surface
+- a1140c6 refactor: remove self-rebuild and relaunch machinery
+- aa994c1 refactor: retire self build and self failure commands
+- a6ed150 refactor: clear self build and failure CLI remnants
