@@ -9,10 +9,7 @@ use std::collections::BTreeSet;
 use siralos_adapters::module::ModuleDeclaration;
 use siralos_core::projection::LastProjection;
 use siralos_core::provider::{ConversationItem, ToolExecutionResult};
-use siralos_core::tool::{
-    PermissionDecision, PermissionPolicy, RegisteredToolInfo,
-    evaluate_permission,
-};
+use siralos_core::tool::RegisteredToolInfo;
 use siralos_core::workspace::path::WorkspaceRelativePath;
 
 use crate::sanitize::sanitize_for_display;
@@ -280,26 +277,9 @@ pub fn format_context_reduction(last: Option<&LastProjection>) -> String {
     }
 }
 
-/// Render the compact current Tool projection used by `/tools`.
-pub fn format_tool_projection(last: Option<&LastProjection>) -> String {
-    let Some(last) = last else {
-        return "Tool projection: not yet computed\n".to_owned();
-    };
-    let tool = &last.request.tool_projection;
-    format!(
-        "Tool projection: {} available, {} gated, {} hidden (ABI {})\n",
-        tool.counts.available,
-        tool.counts.gated,
-        tool.counts.hidden,
-        fingerprint_prefix(&tool.fingerprint),
-    )
-}
-
-/// Render registered Tools with their existing Host permission decisions.
-pub fn format_tools(
-    tools: &[RegisteredToolInfo],
-    policy: &PermissionPolicy,
-) -> String {
+/// Render the active Tool registry: registration order, each with its
+/// category. No permission status or projection debug appears here.
+pub fn format_tools(tools: &[RegisteredToolInfo]) -> String {
     if tools.is_empty() {
         return "Available tools:\n  (none)\n".to_owned();
     }
@@ -308,20 +288,12 @@ pub fn format_tools(
         .map(|info| {
             let kind = match info.capability.as_str() {
                 "workspace.write" => "write",
-                "godot.probe_project" => "reviewable",
+                "process.execute" => "execute",
                 _ => "read-only",
             };
-            let status = match evaluate_permission(&info.capability, policy) {
-                PermissionDecision::Deny { .. } => "denied",
-                PermissionDecision::Ask { .. } => "approval required",
-                PermissionDecision::Allow => "allowed",
-            };
             format!(
-                "  {} - {} ({}, {})",
-                info.definition.name,
-                info.definition.description,
-                kind,
-                status,
+                "  {} - {} ({})",
+                info.definition.name, info.definition.description, kind,
             )
         })
         .collect::<Vec<_>>();
@@ -383,7 +355,7 @@ pub fn format_modules(declarations: &[ModuleDeclaration]) -> String {
 mod tests {
     use super::{
         format_context_reduction, format_context_sources,
-        format_context_status, format_tool_projection, format_tools,
+        format_context_status, format_tools,
     };
     use siralos_adapters::tool::{
         WorkspaceListTool, WorkspaceReadTool, WorkspaceSearchTool,
@@ -690,14 +662,7 @@ mod tests {
             format_context_status(None),
             "Context projection: not yet computed (send a prompt first)\n"
         );
-        assert_eq!(
-            format_tool_projection(None),
-            "Tool projection: not yet computed\n"
-        );
-        assert_eq!(
-            format_tools(&[], &PermissionPolicy::default()),
-            "Available tools:\n  (none)\n"
-        );
+        assert_eq!(format_tools(&[]), "Available tools:\n  (none)\n");
     }
 
     #[test]
@@ -778,62 +743,19 @@ mod tests {
         assert!(context.contains("  Pressure: hard ("));
         assert!(context.contains("  Tool ABI: "));
         assert!(context.contains("(1 available, 0 gated, 2 hidden)\n\n"));
-        assert_eq!(
-            format_tool_projection(Some(&last)),
-            format!(
-                "Tool projection: 1 available, 0 gated, 2 hidden (ABI {})\n",
-                &last.request.tool_projection.fingerprint[..8]
-            )
-        );
     }
 
     #[test]
-    fn tools_render_in_registration_order_and_use_the_same_policy() {
+    fn tools_render_in_registration_order_with_categories() {
         let tools = registry();
         let definitions = tools.definitions();
-        let policy = allow_policy();
-        let rendered = format_tools(&definitions, &policy);
+        let rendered = format_tools(&definitions);
         let list = rendered.find("workspace.list").expect("list");
         let read = rendered.find("workspace.read").expect("read");
         let search = rendered.find("workspace.search").expect("search");
         assert!(list < read && read < search);
-        assert!(rendered.contains("(read-only, allowed)"));
-
-        let denied = PermissionPolicy::from_rules([PolicyRule {
-            capability: siralos_core::tool::CapabilityId::parse(
-                "workspace.read",
-            )
-            .expect("capability"),
-            rule: PermissionRule::Deny,
-        }]);
-        assert!(
-            format_tools(&definitions, &denied)
-                .contains("(read-only, denied)")
-        );
-        let ask = PermissionPolicy::from_rules([PolicyRule {
-            capability: siralos_core::tool::CapabilityId::parse(
-                "workspace.read",
-            )
-            .expect("capability"),
-            rule: PermissionRule::Ask,
-        }]);
-        assert!(
-            format_tools(&definitions, &ask)
-                .contains("(read-only, approval required)")
-        );
-        let gated_last = last_projection(
-            Vec::new(),
-            ContextCapacity::default(),
-            &definitions,
-            &ask,
-            None,
-        );
-        assert_eq!(
-            format_tool_projection(Some(&gated_last)),
-            format!(
-                "Tool projection: 0 available, 3 gated, 0 hidden (ABI {})\n",
-                &gated_last.request.tool_projection.fingerprint[..8]
-            )
-        );
+        assert!(rendered.contains("(read-only)"));
+        assert!(!rendered.contains("allowed"));
+        assert!(!rendered.contains("gated"));
     }
 }

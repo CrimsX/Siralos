@@ -2,11 +2,10 @@
 //! redaction helpers, segment rendering, and transient status text.
 
 use super::{
-    ContextPolicy, HostCredential, InteractiveError, Path, PermissionPolicy,
-    SegmentInput, SiralosApplication, Stability, TerminalSanitizer, TuiState,
-    WorkerEvent, WorkspaceDocumentLoad, decide_context_control,
-    format_context_status, format_tool_projection, format_tools,
-    sanitize_for_display,
+    ContextPolicy, HostCredential, InteractiveError, Path, SegmentInput,
+    SiralosApplication, Stability, TerminalSanitizer, TuiState, WorkerEvent,
+    WorkspaceDocumentLoad, decide_context_control, format_context_status,
+    format_tools, sanitize_for_display,
 };
 use crate::output::{format_context_reduction, format_context_sources};
 
@@ -363,21 +362,12 @@ where
 /// to `registry.definitions()` — see [`SessionComposition`]) instead of
 /// the registry itself, because the registry is borrowed by the live
 /// application for the whole session and cannot be moved or cloned.
-pub(super) fn render_tools_segment<P>(
+pub(super) fn render_tools_segment(
     tool_definitions: &[siralos_core::tool::registry::RegisteredToolInfo],
-    policy: &PermissionPolicy,
-    application: &SiralosApplication<'_, P>,
-) -> String
-where
-    P: siralos_core::provider::ModelProvider,
-{
-    let mut out = format_tools(tool_definitions, policy);
-    out.push_str(&format_tool_projection(application.last_projection()));
-    // Tool/module descriptions are external content. Keep the single output
-    // boundary even for the stdio `/tools` path.
-    sanitize_for_display(&out)
+) -> String {
+    // Tool descriptions are external content. Keep the single output boundary.
+    sanitize_for_display(&format_tools(tool_definitions))
 }
-
 /// Render the `/cost` report: this session's provider-reported token totals.
 ///
 /// Units are tokens, never currency. No pricing table exists anywhere in the

@@ -2070,7 +2070,7 @@ fn run(
 }
 
 #[test]
-fn context_before_prompt_is_truthful_and_tools_have_no_stale_projection() {
+fn context_before_prompt_is_truthful_and_tools_list_the_registry() {
     let root = temporary_directory("before");
     let output = run("/context\n/tools\n/exit\n", &root, None);
     assert!(output.contains(
@@ -2079,8 +2079,8 @@ fn context_before_prompt_is_truthful_and_tools_have_no_stale_projection() {
     assert!(output.contains("workspace.list"));
     assert!(output.contains("  read - "));
     assert!(output.contains("workspace.search"));
-    assert!(output.contains("(read-only, allowed)"));
-    assert!(output.contains("Tool projection: not yet computed\n"));
+    assert!(output.contains("(read-only)"));
+    assert!(!output.contains("Tool projection:"));
     let _ = remove_dir_all(root);
 }
 
@@ -2093,9 +2093,7 @@ fn prompt_then_context_and_tools_render_the_current_projection() {
     assert!(output.contains("Stable: "));
     assert!(output.contains("Pressure: normal ("));
     assert!(output.contains("Tool ABI: "));
-    assert!(
-        output.contains("Tool projection: 3 available, 3 gated, 0 hidden")
-    );
+    assert!(output.contains("Available tools:\n"));
     let _ = remove_dir_all(root);
 }
 
@@ -2187,9 +2185,7 @@ fn tool_round_refreshes_the_projection_before_context_rendering() {
     let output = run("list files\n/context\n/tools\n/exit\n", &root, None);
     assert!(output.contains("Siralos inspected 0 workspace entries."));
     assert!(output.contains("Context projection (mode generic)\n"));
-    assert!(
-        output.contains("Tool projection: 3 available, 3 gated, 0 hidden")
-    );
+    assert!(output.contains("Available tools:\n"));
     let _ = remove_dir_all(root);
 }
 
@@ -2200,8 +2196,9 @@ fn config_is_composed_before_rendering_without_granting_extra_authority() {
     write(&config_path, br#"{}"#).expect("config");
     let output = run("hello\n/tools\n/exit\n", &root, Some(&config_path));
     assert!(output.contains("workspace.list"));
-    assert!(output.contains("(read-only, allowed)"));
-    assert!(!output.contains("write, allowed"));
+    assert!(output.contains("(read-only)"));
+    assert!(!output.contains("allowed"));
+    assert!(!output.contains("approval required"));
     let _ = std::fs::remove_file(config_path);
     let _ = remove_dir_all(root);
 }
@@ -2967,7 +2964,7 @@ fn t4_compose_session_is_the_single_shared_definition() {
     assert!(!output.contains("workspace.read"));
     assert!(output.contains("write"));
     assert!(output.contains("edit"));
-    assert!(output.contains("(write, approval required)"));
+    assert!(!output.contains("approval required"));
     },
     )
     .expect("compose");

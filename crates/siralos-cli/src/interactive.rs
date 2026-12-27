@@ -52,10 +52,7 @@ use std::rc::Rc;
 use crate::configuration::{
     ComposedUserConfig, ConfigurationError, load_user_configuration,
 };
-use crate::output::{
-    format_context_status, format_modules, format_tool_projection,
-    format_tools,
-};
+use crate::output::{format_context_status, format_modules, format_tools};
 use crate::tui::TuiState;
 // `EventSource` is imported for its `cancel`: the relay cancels through the
 // same seam the shared drain uses, so one request covers both channels.

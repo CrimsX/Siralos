@@ -542,14 +542,9 @@ impl crate::session_worker::WorkerSession for SessionComposition<'_> {
     }
 
     fn tools_report(&self) -> String {
-        // Same as stdio: the registration-ordered definitions plus the current
-        // projection, both of which live here (the registry is borrowed by the
-        // application and is not `Clone`).
-        render_tools_segment(
-            &self.tool_definitions,
-            &self.policy,
-            &self.application,
-        )
+        // Registration-ordered active definitions live here; the registry is
+        // borrowed by the application and is not `Clone`.
+        render_tools_segment(&self.tool_definitions)
     }
 
     fn modules_report(&self) -> String {

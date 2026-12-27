@@ -442,7 +442,7 @@ pub(super) fn dispatch_stdio_command<P, W, R>(
     workspace_root: &Path,
     config_path: &Path,
     tool_definitions: &[siralos_core::tool::registry::RegisteredToolInfo],
-    policy: &PermissionPolicy,
+    _policy: &PermissionPolicy,
     application: &mut SiralosApplication<'_, P>,
     writer: &Rc<RefCell<W>>,
     reader: &Rc<RefCell<R>>,
@@ -474,8 +474,7 @@ where
                 .map_err(InteractiveError::Io)?;
         }
         SlashCommand::Tools => {
-            let rendered =
-                render_tools_segment(tool_definitions, policy, application);
+            let rendered = render_tools_segment(tool_definitions);
             writer
                 .borrow_mut()
                 .write_all(rendered.as_bytes())
