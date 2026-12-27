@@ -21,7 +21,6 @@ pub mod paths;
 pub mod process;
 pub mod provider;
 pub mod recovery;
-pub mod reference;
 pub mod replay_store;
 pub mod self_activate;
 pub mod self_build;

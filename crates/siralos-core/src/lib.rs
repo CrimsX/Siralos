@@ -23,7 +23,6 @@ pub mod module;
 pub mod projection;
 pub mod provider;
 pub mod recovery;
-pub mod reference;
 pub mod runtime;
 pub mod security;
 pub mod skills;
