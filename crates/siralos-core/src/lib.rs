@@ -14,7 +14,6 @@
 pub mod composition;
 pub mod context;
 pub mod determinism;
-pub mod doctor;
 pub mod evaluation;
 pub mod evolution;
 mod identifier;

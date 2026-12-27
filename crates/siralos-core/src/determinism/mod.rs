@@ -16,7 +16,6 @@
 
 pub mod decisions;
 pub mod discovery;
-pub mod doctor;
 pub mod environment;
 pub mod helpers;
 pub mod ownership;
@@ -38,10 +37,6 @@ pub use decisions::{
 pub use discovery::{
     DiscoveryCandidate, DiscoveryCandidateInput, DiscoveryInput,
     DiscoveryRelevance, DiscoveryResult, discover_repository,
-};
-pub use doctor::{
-    DeterminismDiagnosticResult, DeterminismStaticGuarantees,
-    RuntimeEnvironmentObservations, build_runtime_environment_manifest,
 };
 pub use environment::{
     ENVIRONMENT_SECTIONS, EnvironmentDelta, EnvironmentManifest,

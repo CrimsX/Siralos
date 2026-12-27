@@ -37,12 +37,10 @@
 pub mod artifacts;
 pub mod budget;
 pub mod command;
-pub mod doctor;
 pub mod evidence;
 pub mod execution;
 pub mod faults;
 pub mod identity;
-pub mod readiness;
 pub mod sandbox;
 pub mod supervision;
 
@@ -65,7 +63,6 @@ pub use command::{
     MAX_COMMAND_PLAN_BYTES, MAX_ENV_NAME_BYTES, MAX_ENV_POLICY_BYTES,
     MAX_ENV_VALUE_BYTES,
 };
-pub use doctor::{DoctorCapabilities, build_runtime_readiness_diagnostic};
 pub use evidence::{
     MAX_RUNTIME_EVIDENCE_STDERR_BYTES, MAX_RUNTIME_EVIDENCE_STDOUT_BYTES,
     MAX_RUNTIME_EVIDENCE_TOTAL_BYTES, RuntimeEvidence, RuntimeEvidenceInput,
@@ -87,11 +84,6 @@ pub use faults::{
 pub use identity::{
     RunIdentityInput, RunTraceRef, create_operation_id, create_run_id,
     create_run_trace_ref, format_run_trace_ref,
-};
-pub use readiness::{
-    RUNTIME_MODES, ReadinessItem, ReadinessItemId, RuntimeCapabilityState,
-    RuntimeMode, RuntimeReadinessInput, RuntimeReadinessManifest,
-    evaluate_runtime_readiness, execution_allowed, render_runtime_readiness,
 };
 pub use supervision::{
     CleanupStatus, LivenessKind, RUNTIME_FAILURE_KINDS, ResourceLimitKind,
