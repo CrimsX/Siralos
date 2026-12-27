@@ -1,21 +1,18 @@
 //! The blocking stdio frontend loop and its slash-command dispatch.
 
 use super::apply_declared_modules;
-use super::session::SessionComposition;
 use super::{
     BTreeMap, BufRead, ContextPolicy, HostCredential, InteractiveError,
     InteractiveOptions, ModelListingGate, ModuleHost, ModuleLifecycle,
     ModuleManifest, Path, PermissionPolicy, Rc, RefCell, SKILL_USAGE,
     SessionProvider, SiralosApplication, SlashCommand, StdioApprovalPrompter,
-    Write, apply_model_switch, apply_provider_remove_confirmation_at,
-    compose_session_with_scope_and_threads, drain_events, io,
-    is_unknown_slash_command, model_listing_diagnostic, model_listing_gate,
-    observe_config_for_write, parse_slash_command,
-    read_approval_via_input_queue, render_context_segment,
-    render_cost_segment, render_model_line, render_modules,
-    render_provider_line, render_startup_notices, render_tools_segment,
-    safe_alias_for_display, sanitize_for_display, slash_command_catalog,
-    verify_session_lock,
+    Write, apply_model_switch, compose_session_with_scope_and_threads,
+    drain_events, io, is_unknown_slash_command, model_listing_diagnostic,
+    model_listing_gate, parse_slash_command, read_approval_via_input_queue,
+    render_context_segment, render_cost_segment, render_model_line,
+    render_modules, render_provider_line, render_startup_notices,
+    render_tools_segment, safe_alias_for_display, sanitize_for_display,
+    slash_command_catalog, verify_session_lock,
 };
 /// Run the default interactive session over process stdin/stdout.
 ///
@@ -443,85 +440,6 @@ where
         .borrow_mut()
         .write_all(rendered.as_bytes())
         .map_err(InteractiveError::Io)?;
-    Ok(())
-}
-
-/// Stdio `/provider remove`: observe the trusted configuration, ask the
-/// shared one-time confirmation on the input queue, and on a committed
-/// removal revoke the session's live authority through the one shared
-/// clearing method. The report wording and the retained one-shot observation
-/// are unchanged.
-pub(super) fn run_stdio_provider_remove<R, W>(
-    session: &mut SessionComposition<'_>,
-    writer: &Rc<RefCell<W>>,
-    reader: &Rc<RefCell<R>>,
-) -> Result<(), InteractiveError>
-where
-    W: Write,
-    R: BufRead,
-{
-    let config_path = session.config_path.clone();
-    let loaded = siralos_adapters::config::load_user_config(&config_path);
-    if loaded.is_err() {
-        // An unloadable configuration is not an absent route: say so
-        // instead of claiming there is nothing to remove.
-        let rendered = sanitize_for_display(
-            "provider removal failed: the trusted configuration could not be loaded\n",
-        );
-        writer
-            .borrow_mut()
-            .write_all(rendered.as_bytes())
-            .map_err(InteractiveError::Io)?;
-        return Ok(());
-    }
-    let configured = loaded.ok().filter(|config| !config.provider.is_absent());
-    let observed = observe_config_for_write(&config_path);
-    match configured {
-        None => {
-            let rendered = sanitize_for_display(
-                "no provider configured - nothing to remove\n",
-            );
-            writer
-                .borrow_mut()
-                .write_all(rendered.as_bytes())
-                .map_err(InteractiveError::Io)?;
-        }
-        Some(_) => {
-            let Some(observed) = observed else {
-                let rendered = sanitize_for_display(
-                    "provider removal failed (details hidden)\n",
-                );
-                writer
-                    .borrow_mut()
-                    .write_all(rendered.as_bytes())
-                    .map_err(InteractiveError::Io)?;
-                return Ok(());
-            };
-            let prompt = sanitize_for_display(
-                "remove the configured provider from ~/.siralos/config.json? (y/N)\n",
-            );
-            writer
-                .borrow_mut()
-                .write_all(prompt.as_bytes())
-                .map_err(InteractiveError::Io)?;
-            writer.borrow_mut().flush().map_err(InteractiveError::Io)?;
-            let decision =
-                read_approval_via_input_queue(&mut *reader.borrow_mut())?;
-            let outcome = apply_provider_remove_confirmation_at(
-                &config_path,
-                &observed,
-                decision,
-            );
-            if outcome.committed {
-                session.invalidate_live_authority();
-            }
-            let rendered = sanitize_for_display(&outcome.report);
-            writer
-                .borrow_mut()
-                .write_all(rendered.as_bytes())
-                .map_err(InteractiveError::Io)?;
-        }
-    }
     Ok(())
 }
 
