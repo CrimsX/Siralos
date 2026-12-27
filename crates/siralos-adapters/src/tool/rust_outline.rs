@@ -301,14 +301,6 @@ impl RustOutlineTool {
         self.invoke(source)
     }
 
-    /// A test-only counter shared with the caller for guest-invocation checks.
-    #[cfg(test)]
-    pub(crate) fn guest_call_counter(
-        &self,
-    ) -> std::rc::Rc<std::cell::Cell<usize>> {
-        self.guest_calls.clone()
-    }
-
     fn read_source(
         &self,
         path: &str,
@@ -953,38 +945,5 @@ mod tests {
             panic!("bounded result succeeds");
         };
         assert_eq!(output["truncated"], serde_json::json!(true));
-    }
-}
-
-#[cfg(test)]
-pub(crate) use test_support::*;
-
-#[cfg(test)]
-mod test_support {
-    use super::{PrebuiltOutline, RUST_OUTLINE_ABI, RustOutlineTool};
-    use siralos_core::tool::permission::ReadPolicy;
-
-    /// Test-only constructor exposing a low fuel bound for exhaustion rows.
-    pub(crate) fn outline_tool_with_fuel(
-        root: &std::path::Path,
-        component: &std::path::Path,
-        digest: &str,
-        policy: ReadPolicy,
-        fuel_limit: u64,
-    ) -> Result<RustOutlineTool, String> {
-        let prebuilt = PrebuiltOutline {
-            id: "rust-outline-test".to_owned(),
-            component: component.to_path_buf(),
-            digest: digest.to_owned(),
-            abi: RUST_OUTLINE_ABI.to_owned(),
-            record: crate::module::ModuleRecord {
-                id: "rust-outline-test".to_owned(),
-                path: "plugins/rust-outline".to_owned(),
-                digest: format!("sha256:{digest}"),
-            },
-        };
-        RustOutlineTool::from_prebuilt_with_fuel(
-            root, &prebuilt, policy, fuel_limit,
-        )
     }
 }
