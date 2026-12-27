@@ -17,8 +17,8 @@
 //! silently shortened. Terminal sanitization stays at the output
 //! boundary, where it already lives.
 
-use crate::language::truncate_utf8_bytes;
 use crate::provider::ToolExecutionResult;
+use crate::text::truncate_utf8_bytes;
 
 /// Maximum number of failure records a ledger retains.
 pub const MAX_FAILURE_RECORDS: usize = 64;

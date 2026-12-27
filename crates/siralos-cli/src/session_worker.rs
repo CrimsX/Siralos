@@ -54,7 +54,7 @@ pub(crate) fn safe_shutdown_detail(value: &str) -> String {
             }
         })
         .collect();
-    siralos_core::language::truncate_utf8_bytes(&single_line, 512)
+    siralos_core::text::truncate_utf8_bytes(&single_line, 512)
 }
 
 /// A command from the UI thread to the worker.

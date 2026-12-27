@@ -629,10 +629,7 @@ impl TuiState {
                 MAX_TRANSCRIPT_LINE_BYTES.saturating_sub(marker.len());
             format!(
                 "{}{}",
-                siralos_core::language::truncate_utf8_bytes(
-                    &line,
-                    content_limit
-                ),
+                siralos_core::text::truncate_utf8_bytes(&line, content_limit),
                 marker
             )
         } else {
@@ -701,10 +698,8 @@ impl TuiState {
         if self.prompt_history.last().is_some_and(|last| last == &prompt) {
             return;
         }
-        let prompt = siralos_core::language::truncate_utf8_bytes(
-            &prompt,
-            MAX_INPUT_BYTES,
-        );
+        let prompt =
+            siralos_core::text::truncate_utf8_bytes(&prompt, MAX_INPUT_BYTES);
         self.prompt_history.push(prompt);
         while self.prompt_history.len() > 100
             || self.prompt_history.iter().map(String::len).sum::<usize>()

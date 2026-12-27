@@ -323,7 +323,7 @@ pub(super) fn safe_form_endpoint_edit(
         return "[credential-bearing endpoint]".to_owned();
     }
     let sanitized = crate::sanitize::sanitize_for_display(value);
-    let shown = siralos_core::language::truncate_utf8_bytes(
+    let shown = siralos_core::text::truncate_utf8_bytes(
         &sanitized,
         siralos_core::composition::MAX_PROFILE_ENDPOINT_BYTES,
     );

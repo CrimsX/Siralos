@@ -18,7 +18,7 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
-use siralos_core::language::sanitize_control_characters;
+use siralos_core::text::sanitize_control_characters;
 
 /// File name of the durable last-failure record under `<state>/self/`.
 pub const LAST_FAILURE_FILE: &str = "last-failure.json";

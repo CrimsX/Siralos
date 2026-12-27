@@ -114,7 +114,7 @@ fn safe_report_identifier(value: &str) -> String {
             }
         })
         .collect();
-    let bounded = siralos_core::language::truncate_utf8_bytes(&projected, 96);
+    let bounded = siralos_core::text::truncate_utf8_bytes(&projected, 96);
     if bounded.is_empty() { "[empty]".to_owned() } else { bounded }
 }
 
@@ -128,7 +128,7 @@ pub(super) fn safe_report_text(value: &str, maximum: usize) -> String {
             other => other,
         })
         .collect();
-    siralos_core::language::truncate_utf8_bytes(&single_line, maximum)
+    siralos_core::text::truncate_utf8_bytes(&single_line, maximum)
 }
 
 /// Project a workspace-document diagnostic without reflecting a route or a
@@ -206,7 +206,7 @@ pub(crate) fn safe_alias_for_display(value: &str) -> String {
     {
         return "[REDACTED]".to_owned();
     }
-    siralos_core::language::truncate_utf8_bytes(value, 256).to_owned()
+    siralos_core::text::truncate_utf8_bytes(value, 256).to_owned()
 }
 
 /// Why a model-listing request is not safe to send. The distinction between a
