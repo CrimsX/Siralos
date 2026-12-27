@@ -17,45 +17,6 @@ fn main() -> ExitCode {
     let approval_audit_root =
         siralos_cli::interactive::trusted_approval_audit_root();
     match parse_args(args) {
-        Ok(Command::Permissions) => {
-            #[cfg(not(windows))]
-            {
-                eprintln!(
-                    "siralos: --permissions is available only on Windows; no session was started"
-                );
-                ExitCode::from(1)
-            }
-            #[cfg(windows)]
-            {
-                use std::io::IsTerminal;
-                // The picker owns both directions: ratatui paints on stdout
-                // and crossterm reads key events from stdin. Redirecting
-                // either one means no interactive picker, so refuse before
-                // composing anything.
-                if !siralos_cli::tui::stdout_is_tty()
-                    || !std::io::stdin().is_terminal()
-                {
-                    eprintln!(
-                        "siralos: --permissions requires an interactive terminal; no session was started"
-                    );
-                    return ExitCode::from(1);
-                }
-                match siralos_cli::interactive::run_permissions_tui(
-                    approval_audit_root,
-                ) {
-                    Ok(()) => ExitCode::SUCCESS,
-                    Err(error) => {
-                        eprintln!(
-                            "siralos: {}",
-                            siralos_cli::sanitize::sanitize_for_display(
-                                &error.to_string()
-                            )
-                        );
-                        ExitCode::from(1)
-                    }
-                }
-            }
-        }
         Ok(Command::Interactive) => {
             // The interactive frontend is the TUI. A non-TTY invocation
             // cannot drive it; point the caller at the headless entry.
@@ -145,14 +106,11 @@ fn print_usage() -> ExitCode {
          \n\
          USAGE:\n\
          \x20   siralos [--help | --version]\n\
-         \x20   siralos --permissions\n\
          \x20   siralos --print <prompt> [--json] [--cwd <dir>]\n\
          \n\
          OPTIONS:\n\
          \x20   -h, --help      Print this usage information\n\
          \x20   -V, --version   Print the version\n\
-         \x20       --permissions\n\
-         \x20                   On Windows, open the Workspace Read permissions picker and start a scoped one-run session (also /permissions in the TUI)\n\
          \x20   -p, --print <prompt>\n\
          \x20                   Send one prompt, print the answer, and exit without an interactive frontend\n\
          \x20       --json      With --print, emit one structured record instead of the answer text\n\
@@ -161,7 +119,7 @@ fn print_usage() -> ExitCode {
          With no arguments, start the interactive terminal session (requires a terminal; use --print when stdout is not a terminal).\n\
          Interactive command: /skill <name> <task> loads one selected skill for the next turn (also accepted by --print).\n\
          Interactive command: /new clears the current conversation and starts a new thread (unscoped TUI; processed only while idle).\n\
-         Ordinary unscoped TUI sessions resume their active conversation thread at startup; scoped, --permissions, --print, and headless runs never read or save threads.\n\
+         Ordinary TUI sessions resume their active conversation thread at startup; --print and headless runs never read or save threads.\n\
          \n\
          User state directory: (hidden)"
     );

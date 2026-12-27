@@ -8,12 +8,11 @@ use super::{
     ContextCapacity, ContextClaimDecision, ContextPolicy, EditTool,
     HostCredential, HostProvider, InteractiveError, InteractiveOptions,
     ModuleHost, ModuleLifecycle, ModuleManifest, PermissionPolicy,
-    ProjectionService, Rc, ReadTool, SCOPED_SYSTEM_INSTRUCTIONS,
-    SIRALOS_SYSTEM_INSTRUCTIONS, SKILL_CATALOG_SEGMENT_ID, SegmentInput,
-    SessionProvider, SessionScope, SiralosApplication, Stability,
-    ToolLoopEvent, ToolRegistry, WorkspaceDocumentLoad, WorkspaceListTool,
-    WorkspaceSearchTool, WriteTool, apply_reloaded_config,
-    compose_skill_turn_segment, compose_skills_segment,
+    ProjectionService, Rc, ReadTool, SIRALOS_SYSTEM_INSTRUCTIONS,
+    SKILL_CATALOG_SEGMENT_ID, SegmentInput, SessionProvider,
+    SiralosApplication, Stability, ToolLoopEvent, ToolRegistry,
+    WorkspaceDocumentLoad, WorkspaceListTool, WorkspaceSearchTool, WriteTool,
+    apply_reloaded_config, compose_skill_turn_segment, compose_skills_segment,
     effective_profile_protocol, evaluate_context_claim,
     load_user_configuration, load_workspace_document,
     load_workspace_document_snapshot, non_live_state_digest,
@@ -112,18 +111,10 @@ impl SessionSkills {
         &mut self,
         application: &mut SiralosApplication<'_, P>,
         workspace_root: &std::path::Path,
-        scoped: bool,
         credential: Option<&HostCredential>,
         name: &str,
         task: &str,
     ) -> Result<(), String> {
-        if scoped {
-            return Err(redact_skill_text(
-                "skill unavailable: workspace skills are unavailable in this session"
-                    .to_owned(),
-                credential,
-            ));
-        }
         if self.selected.is_empty() {
             return Err(redact_skill_text(
                 "skill unavailable: no skills are selected by siralos.toml"
@@ -235,8 +226,6 @@ pub(crate) struct SessionComposition<'a> {
     /// Effective permission policy (observed by the test-only stdio loop).
     #[cfg(test)]
     pub(super) policy: PermissionPolicy,
-    /// Whether this is a one-run scoped session.
-    pub(super) scoped: bool,
     /// Host application over the session provider.
     pub(super) application: SiralosApplication<'a, SessionProvider>,
     /// The live session provider behind the application borrow. A `/model`
@@ -396,14 +385,12 @@ impl crate::session_worker::WorkerSession for SessionComposition<'_> {
             skills,
             application,
             workspace_root,
-            scoped,
             applied_credential,
             ..
         } = self;
         skills.invoke(
             application,
             workspace_root,
-            *scoped,
             applied_credential.as_ref(),
             name,
             task,
@@ -443,12 +430,6 @@ impl crate::session_worker::WorkerSession for SessionComposition<'_> {
     }
 
     fn begin_new_thread(&mut self) -> Result<String, String> {
-        if self.scoped {
-            return Err(
-                "new conversation is unavailable in this scoped session"
-                    .to_owned(),
-            );
-        }
         if self.application.is_responding() {
             return Err(
                 "Siralos is already responding to a prompt.".to_owned()
@@ -534,7 +515,7 @@ impl crate::session_worker::WorkerSession for SessionComposition<'_> {
     }
 
     fn modules_report(&self) -> String {
-        super::modules_report(self.scoped, &self.workspace_root)
+        super::modules_report(&self.workspace_root)
     }
 
     fn set_model(&mut self, model: &str) -> Result<(), String> {
@@ -582,12 +563,6 @@ impl crate::session_worker::WorkerSession for SessionComposition<'_> {
         if self.authority_revoked {
             return Err(
                 "session authority was revoked by reload; restart required"
-                    .to_owned(),
-            );
-        }
-        if self.scoped {
-            return Err(
-                "read-scope session: module rebuild is disabled for this run"
                     .to_owned(),
             );
         }
@@ -919,24 +894,8 @@ pub(crate) fn compose_session<R>(
     audit_root: Option<std::path::PathBuf>,
     run: impl for<'s> FnOnce(SessionComposition<'s>) -> R,
 ) -> Result<R, InteractiveError> {
-    compose_session_with_scope(options, None, audit_root, run)
-}
-
-/// Compose one session with an optional one-run Workspace Read scope.
-///
-/// The approval-audit root is resolved ONCE by the CLI boundary and passed
-/// in: the composition never resolves it itself, so the value the caller
-/// resolved is the value the session installs (or the explicit failure the
-/// caller passes as `None`).
-pub(crate) fn compose_session_with_scope<R>(
-    options: InteractiveOptions<'_>,
-    scope: Option<SessionScope>,
-    audit_root: Option<std::path::PathBuf>,
-    run: impl for<'s> FnOnce(SessionComposition<'s>) -> R,
-) -> Result<R, InteractiveError> {
-    compose_session_with_scope_inner(
+    compose_session_inner(
         options,
-        scope,
         CompositionControls {
             test_provider: None,
             approval_audit: true,
@@ -949,18 +908,16 @@ pub(crate) fn compose_session_with_scope<R>(
 
 /// Compose one session with explicit conversation-thread participation.
 ///
-/// `threads_enabled` is set only by the ordinary unscoped TUI/stdio paths
-/// (and their test seams). Scoped sessions still never open a thread store.
-pub(crate) fn compose_session_with_scope_and_threads<R>(
+/// `threads_enabled` is set only by the ordinary TUI paths (and their test
+/// seams).
+pub(crate) fn compose_session_with_threads<R>(
     options: InteractiveOptions<'_>,
-    scope: Option<SessionScope>,
     audit_root: Option<std::path::PathBuf>,
     threads_enabled: bool,
     run: impl for<'s> FnOnce(SessionComposition<'s>) -> R,
 ) -> Result<R, InteractiveError> {
-    compose_session_with_scope_inner(
+    compose_session_inner(
         options,
-        scope,
         CompositionControls {
             test_provider: None,
             approval_audit: true,
@@ -1016,42 +973,10 @@ pub(crate) fn compose_session_without_audit<R>(
         workspace_root: options.workspace_root,
         config_path: options.config_path.or(empty.as_deref()),
     };
-    compose_session_with_scope_inner(
+    compose_session_inner(
         options,
-        None,
         CompositionControls {
             test_provider: None,
-            approval_audit: false,
-            approval_audit_root: None,
-            threads_enabled: false,
-        },
-        run,
-    )
-}
-
-/// Test-only composition entry that substitutes a scripted provider.
-///
-/// The provider replaces ONLY the provider seam: the scope, tool
-/// registration, policy, projection, and composition path are the
-/// production ones. This is how a composed scoped session is exercised
-/// end-to-end without a live route.
-#[cfg(all(test, windows))]
-pub(crate) fn compose_session_with_scope_for_test<R>(
-    options: InteractiveOptions<'_>,
-    scope: Option<SessionScope>,
-    provider: ScriptedProvider,
-    run: impl for<'s> FnOnce(SessionComposition<'s>) -> R,
-) -> Result<R, InteractiveError> {
-    let empty = options.config_path.is_none().then(test_empty_config_path);
-    let options = InteractiveOptions {
-        workspace_root: options.workspace_root,
-        config_path: options.config_path.or(empty.as_deref()),
-    };
-    compose_session_with_scope_inner(
-        options,
-        scope,
-        CompositionControls {
-            test_provider: Some(SessionProvider::Test(provider)),
             approval_audit: false,
             approval_audit_root: None,
             threads_enabled: false,
@@ -1072,9 +997,8 @@ pub(crate) fn compose_session_with_provider_for_test<R>(
         workspace_root: options.workspace_root,
         config_path: options.config_path.or(empty.as_deref()),
     };
-    compose_session_with_scope_inner(
+    compose_session_inner(
         options,
-        None,
         CompositionControls {
             test_provider: Some(SessionProvider::Test(provider)),
             approval_audit: false,
@@ -1099,9 +1023,8 @@ pub(crate) fn compose_session_with_provider_and_state_for_test<R>(
         workspace_root: options.workspace_root,
         config_path: options.config_path.or(empty.as_deref()),
     };
-    compose_session_with_scope_inner(
+    compose_session_inner(
         options,
-        None,
         CompositionControls {
             test_provider: Some(SessionProvider::Test(provider)),
             approval_audit: false,
@@ -1126,40 +1049,10 @@ pub(crate) fn compose_session_with_host_provider_and_state_for_test<R>(
         workspace_root: options.workspace_root,
         config_path: options.config_path.or(empty.as_deref()),
     };
-    compose_session_with_scope_inner(
+    compose_session_inner(
         options,
-        None,
         CompositionControls {
             test_provider: Some(SessionProvider::Host(provider)),
-            approval_audit: false,
-            approval_audit_root: Some(state_root),
-            threads_enabled: true,
-        },
-        run,
-    )
-}
-
-/// Test-only scoped composition with a scripted provider and an explicit
-/// trusted state root. Thread participation is requested but the scoped gate
-/// must still refuse to open or save any thread store.
-#[cfg(all(test, windows))]
-pub(crate) fn compose_session_with_scope_provider_and_state_for_test<R>(
-    options: InteractiveOptions<'_>,
-    scope: SessionScope,
-    provider: ScriptedProvider,
-    state_root: std::path::PathBuf,
-    run: impl for<'s> FnOnce(SessionComposition<'s>) -> R,
-) -> Result<R, InteractiveError> {
-    let empty = options.config_path.is_none().then(test_empty_config_path);
-    let options = InteractiveOptions {
-        workspace_root: options.workspace_root,
-        config_path: options.config_path.or(empty.as_deref()),
-    };
-    compose_session_with_scope_inner(
-        options,
-        Some(scope),
-        CompositionControls {
-            test_provider: Some(SessionProvider::Test(provider)),
             approval_audit: false,
             approval_audit_root: Some(state_root),
             threads_enabled: true,
@@ -1175,9 +1068,8 @@ struct CompositionControls {
     threads_enabled: bool,
 }
 
-fn compose_session_with_scope_inner<R>(
+fn compose_session_inner<R>(
     options: InteractiveOptions<'_>,
-    scope: Option<SessionScope>,
     controls: CompositionControls,
     run: impl for<'s> FnOnce(SessionComposition<'s>) -> R,
 ) -> Result<R, InteractiveError> {
@@ -1187,7 +1079,6 @@ fn compose_session_with_scope_inner<R>(
         approval_audit_root,
         threads_enabled,
     } = controls;
-    let scoped = scope.is_some();
     // --- The verbatim T1 composition both loops duplicated (one copy now).
     let composed = load_user_configuration(options.config_path)?;
     let workspace_root = match options.workspace_root {
@@ -1202,76 +1093,43 @@ fn compose_session_with_scope_inner<R>(
         startup_notices
             .push(format!("siralos: personal prompt not applied: {reason}"));
     }
-    let mut tools: Vec<Box<dyn siralos_core::tool::Tool>> =
-        if let Some(scope) = &scope {
-            #[cfg(windows)]
-            {
-                siralos_adapters::tool::ScopedToolset::new(
-                    &workspace_root,
-                    scope.policy.clone(),
-                )?
-                .into_tools()
-            }
-            #[cfg(not(windows))]
-            {
-                let _ = scope;
-                return Err(InteractiveError::Permissions(
-                    "scoped read sessions are available only on Windows"
-                        .to_owned(),
-                ));
-            }
-        } else {
-            vec![
-                Box::new(WorkspaceListTool::new(&workspace_root)?),
-                Box::new(WorkspaceSearchTool::new(&workspace_root)?),
-                // ONE model-facing read tool. `WorkspaceReadTool` keeps the
-                // frozen `workspace.read` definition for pinned replay
-                // subjects, but the live registry registers only `read`,
-                // which tells the truth: exact text.
-                Box::new(ReadTool::new(&workspace_root)?),
-            ]
-        };
-    if !scoped {
-        // ADR 0038: the default mutation tools join the registry with the
-        // checkpoint store bound to this workspace. A store that cannot be
-        // opened degrades truthfully to the read-only surface: the notice
-        // joins the bundle for the owning frontend to render through the
-        // terminal sanitizer (never a silent partial registration, never a
-        // direct stderr write from composition).
-        match WriteTool::default_store(&workspace_root) {
-            Ok(store) => {
-                tools.push(Box::new(WriteTool::new(
-                    &workspace_root,
-                    store.clone(),
-                )?));
-                tools.push(Box::new(EditTool::new(&workspace_root, store)?));
-            }
-            Err(_error) => {
-                startup_notices.push(
-                    "siralos: checkpoint store unavailable: mutation tools disabled (details hidden)"
-                        .to_owned(),
-                );
-            }
+    let mut tools: Vec<Box<dyn siralos_core::tool::Tool>> = vec![
+        Box::new(WorkspaceListTool::new(&workspace_root)?),
+        Box::new(WorkspaceSearchTool::new(&workspace_root)?),
+        // ONE model-facing read tool; `workspace.read` is no longer registered.
+        Box::new(ReadTool::new(&workspace_root)?),
+    ];
+    // ADR 0038: the default mutation tools join the registry with the
+    // checkpoint store bound to this workspace. A store that cannot be
+    // opened degrades truthfully to the read-only surface: the notice
+    // joins the bundle for the owning frontend to render through the
+    // terminal sanitizer.
+    match WriteTool::default_store(&workspace_root) {
+        Ok(store) => {
+            tools.push(Box::new(WriteTool::new(
+                &workspace_root,
+                store.clone(),
+            )?));
+            tools.push(Box::new(EditTool::new(&workspace_root, store)?));
         }
-        // ADR 0038 Phase C / ADR 0043 slices b and c: the `bash` default
-        // tool joins the registry unconditionally (it needs no store).
-        // Every platform now selects the permission-only backend: it runs
-        // the prepared, approved command with the launching account's
-        // access and claims no isolation, because slice (c) deleted the
-        // enforcing backend and its pinned runtime. Approval is the only
-        // authority, so an unapproved direct call keeps its typed refusal.
-        // The corpus keeps pinning the host refusal through
-        // `BashTool::new`, so this selection never perturbs byte-parity.
-        let bash_backend: Box<
-            dyn siralos_core::runtime::sandbox::SandboxBackend,
-        > = Box::new(
-            siralos_adapters::process::permission_backend::PermissionOnlyBackend::new(),
-        );
-        tools.push(Box::new(BashTool::with_backend(
-            &workspace_root,
-            bash_backend,
-        )?));
+        Err(_error) => {
+            startup_notices.push(
+                "siralos: checkpoint store unavailable: mutation tools disabled (details hidden)"
+                    .to_owned(),
+            );
+        }
     }
+    // ADR 0043: bash runs through the permission-only backend and is
+    // available beside the workspace tools on every platform.
+    let bash_backend: Box<
+        dyn siralos_core::runtime::sandbox::SandboxBackend,
+    > = Box::new(
+        siralos_adapters::process::permission_backend::PermissionOnlyBackend::new(),
+    );
+    tools.push(Box::new(BashTool::with_backend(
+        &workspace_root,
+        bash_backend,
+    )?));
     // The compiled-in fail-closed posture (ADR 0045) is the only rule
     // table: no document can add, remove, or narrow one. Read-only
     // workspace inspection is allowed and its decision is still checked
@@ -1366,70 +1224,42 @@ fn compose_session_with_scope_inner<R>(
         };
     // Stage 5.8 (decision 54), S3.2/S3.3 (ADR 0045): the context control is
     // a top-level document key. It applies whenever the document validates;
-    // an invalid document (or a scoped session, which composes no workspace
-    // controls) contributes none. Without a control the session is
+    // an invalid document contributes none. Without a control the session is
     // transparent (Live).
-    let context_control: Option<ContextPolicy> = if scoped {
-        None
-    } else {
-        match &loaded_document {
-            WorkspaceDocumentLoad::Loaded(document) => {
-                document.context.clone()
-            }
-            WorkspaceDocumentLoad::Absent
-            | WorkspaceDocumentLoad::Invalid { .. } => None,
-        }
+    let context_control: Option<ContextPolicy> = match &loaded_document {
+        WorkspaceDocumentLoad::Loaded(document) => document.context.clone(),
+        WorkspaceDocumentLoad::Absent
+        | WorkspaceDocumentLoad::Invalid { .. } => None,
     };
     let registry = ToolRegistry::new(tools)?;
     // Declarative module application: `[modules.<id>]` is the desired set.
     // Resolution and verification happen before any lifecycle mutation;
     // a broken declaration is reported and skipped rather than blocking
-    // the session. A scoped session applies no modules at all.
+    // the session.
     let mut hosts = BTreeMap::new();
     let mut hostless = BTreeMap::new();
     let mut manifests = BTreeMap::new();
-    let module_outcome = if scoped {
-        None
-    } else {
-        Some(apply_declared_modules(
-            &workspace_root,
-            &mut hosts,
-            &mut hostless,
-            &mut manifests,
-        ))
-    };
-    if let Some(outcome) = &module_outcome {
-        startup_notices.extend(outcome.failures.iter().cloned());
-    }
+    let module_outcome = apply_declared_modules(
+        &workspace_root,
+        &mut hosts,
+        &mut hostless,
+        &mut manifests,
+    );
+    startup_notices.extend(module_outcome.failures.iter().cloned());
     // Stage 5.10 (decision 56), S3.2 (ADR 0045): an ordinary session
     // advertises the document's eligible selected skill names whenever the
     // document validates. Bodies are loaded by an explicit `/skill`
-    // invocation for one turn, never by ordinary composition. A scoped
-    // session omits workspace skills entirely.
-    let composed_skills = if scoped {
-        ComposedSkills {
-            segment: None,
-            selected: Vec::new(),
-            declared: std::collections::BTreeSet::new(),
-            eligible: Vec::new(),
-        }
-    } else {
-        compose_skills_segment(
-            &workspace_root,
-            &loaded_document,
-            resolved_profile_credential.as_ref(),
-        )
-    };
+    // invocation for one turn, never by ordinary composition.
+    let composed_skills = compose_skills_segment(
+        &workspace_root,
+        &loaded_document,
+        resolved_profile_credential.as_ref(),
+    );
     let mut segments = vec![SegmentInput {
         id: "siralos-core-instructions".to_owned(),
         stability: Stability::Stable,
         title: "Siralos instructions".to_owned(),
-        content: if scoped {
-            SCOPED_SYSTEM_INSTRUCTIONS
-        } else {
-            SIRALOS_SYSTEM_INSTRUCTIONS
-        }
-        .to_owned(),
+        content: SIRALOS_SYSTEM_INSTRUCTIONS.to_owned(),
     }];
     if let UserPromptLoad::Loaded(content) = &user_prompt {
         segments.push(SegmentInput {
@@ -1497,17 +1327,13 @@ fn compose_session_with_scope_inner<R>(
     // and health probes never open the thread store. The active pointer is
     // the only resume source; seeding restores provider-visible history and
     // read-only UI lines, never events, approvals, grants, or checkpoints.
-    let (thread_session, restored_transcript) = if threads_enabled && !scoped {
-        let effective_read_policy = match &scope {
-            Some(scope) => scope.policy.clone(),
-            None => siralos_core::tool::permission::ReadPolicy::allow_all(),
-        };
-        let effective_edit_grant = match &scope {
-            Some(scope) => scope.edit_grant.clone(),
-            None => siralos_core::tool::permission::PathGrant::none(),
-        };
+    let (thread_session, restored_transcript) = if threads_enabled {
+        let effective_read_policy =
+            siralos_core::tool::permission::ReadPolicy::allow_all();
+        let effective_edit_grant =
+            siralos_core::tool::permission::PathGrant::none();
         let authority = siralos_adapters::threads::authority_fingerprint(
-            scoped,
+            false,
             &policy,
             &effective_read_policy,
             &effective_edit_grant,
@@ -1549,16 +1375,12 @@ fn compose_session_with_scope_inner<R>(
     } else {
         (None, Vec::new())
     };
-    if let Some(scope) = &scope {
-        startup_notices.push(scoped_scope_notice(scope));
-    }
     Ok(run(SessionComposition {
         skills,
         workspace_root,
         tool_definitions,
         #[cfg(test)]
         policy,
-        scoped,
         application,
         live_provider: &session_provider,
         hosts,
@@ -1655,49 +1477,4 @@ fn thread_provider_route(provider: &SessionProvider) -> String {
         siralos_core::provider::ModelProvider::id(provider),
         provider.effective_endpoint().as_deref(),
     )
-}
-
-/// The one startup notice describing the accepted read-only scope.
-fn scoped_scope_notice(scope: &SessionScope) -> String {
-    format!(
-        "siralos: read scope active: {} item(s) denied; Edit off for this run",
-        scope.denied_items
-    )
-}
-
-#[cfg(test)]
-mod scope_notice_tests {
-    use super::scoped_scope_notice;
-    use crate::interactive::SessionScope;
-    use siralos_core::tool::permission::{PathGrant, ReadPolicy};
-    use siralos_core::workspace::path::WorkspaceRelativePath;
-
-    #[test]
-    fn scoped_notice_reports_read_scope_and_edit_off() {
-        let empty = SessionScope {
-            policy: ReadPolicy::allow_all(),
-            edit_grant: PathGrant::none(),
-            denied_items: 2,
-            edit_items: 0,
-        };
-        assert_eq!(
-            scoped_scope_notice(&empty),
-            "siralos: read scope active: 2 item(s) denied; Edit off for this run"
-        );
-
-        let grant = PathGrant::from_files([WorkspaceRelativePath::parse(
-            "public.txt",
-        )
-        .expect("path")]);
-        let scoped = SessionScope {
-            policy: ReadPolicy::allow_all(),
-            edit_grant: grant,
-            denied_items: 1,
-            edit_items: 1,
-        };
-        assert_eq!(
-            scoped_scope_notice(&scoped),
-            "siralos: read scope active: 1 item(s) denied; Edit off for this run"
-        );
-    }
 }

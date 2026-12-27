@@ -19,13 +19,6 @@ pub mod checkpoint_lifecycle;
 pub mod effects;
 pub mod fs;
 pub mod git;
-#[cfg(windows)]
-pub(crate) mod handle_dir;
-#[cfg(windows)]
-#[cfg(windows)]
-pub(crate) mod handle_read;
-#[cfg(windows)]
-pub(crate) mod handle_search;
 pub mod list;
 pub mod read;
 pub mod resolve;

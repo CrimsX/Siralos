@@ -29,9 +29,6 @@ use std::path::PathBuf;
 pub enum Command {
     /// Start the interactive terminal session (requires a TTY).
     Interactive,
-    /// Open the one-run Windows Read permission picker before starting a
-    /// scoped terminal session (`--permissions`).
-    Permissions,
     /// Print the version and exit successfully.
     Version,
     /// Print usage and exit successfully.
@@ -77,7 +74,6 @@ impl HeadlessArgs {
 ///
 /// ```text
 /// siralos [--help | --version]
-/// siralos --permissions
 /// siralos --print <prompt> [--json] [--cwd <dir>]
 /// ```
 ///
@@ -119,9 +115,6 @@ where
             "-V" | "--version" => {
                 set_inspection(&mut inspection, Command::Version, text)?;
             }
-            "--permissions" => {
-                set_inspection(&mut inspection, Command::Permissions, text)?;
-            }
             "-p" | "--print" => {
                 if prompt.is_some() {
                     return Err(UsageError::new(
@@ -157,7 +150,7 @@ where
         && (prompt.is_some() || json || workspace_root.is_some())
     {
         return Err(UsageError::new(
-            "`--help`, `--version` and `--permissions` cannot be combined with `--print`, `--json` or `--cwd`",
+            "`--help` and `--version` cannot be combined with `--print`, `--json` or `--cwd`",
         ));
     }
     if let Some(command) = inspection {
@@ -279,19 +272,10 @@ mod tests {
     }
 
     #[test]
-    fn permissions_flag_selects_the_picker_entry() {
-        assert_eq!(
-            parse_args(args(&["--permissions"])).expect("valid"),
-            Command::Permissions
-        );
-        for input in [
-            vec!["--permissions", "--print", "prompt"],
-            vec!["--permissions", "--cwd", "workspace"],
-            vec!["--permissions", "--json"],
-            vec!["--permissions", "--permissions"],
-        ] {
-            assert!(parse_args(args(&input)).is_err(), "{input:?}");
-        }
+    fn permissions_flag_is_gone() {
+        let error =
+            parse_args(args(&["--permissions"])).expect_err("must fail");
+        assert_eq!(error.detail(), "unknown argument");
     }
 
     #[test]

@@ -6,9 +6,9 @@ use super::{
     InteractiveOptions, ModelListingGate, ModuleHost, ModuleLifecycle,
     ModuleManifest, Path, PermissionPolicy, Rc, RefCell, SKILL_USAGE,
     SessionProvider, SiralosApplication, SlashCommand, StdioApprovalPrompter,
-    Write, apply_model_switch, compose_session_with_scope_and_threads,
-    drain_events, io, is_unknown_slash_command, model_listing_diagnostic,
-    model_listing_gate, parse_slash_command, read_approval_via_input_queue,
+    Write, apply_model_switch, compose_session_with_threads, drain_events, io,
+    is_unknown_slash_command, model_listing_diagnostic, model_listing_gate,
+    parse_slash_command, read_approval_via_input_queue,
     render_context_segment, render_cost_segment, render_model_line,
     render_modules, render_provider_line, render_startup_notices,
     render_tools_segment, safe_alias_for_display, sanitize_for_display,
@@ -110,9 +110,8 @@ where
     // Composition owns the provider and registry for exactly this scope: the
     // callback below IS the stdio frontend, so both owners (and the retaining
     // replay recorder clone the provider holds) drop when the loop finishes.
-    compose_session_with_scope_and_threads(
+    compose_session_with_threads(
         options,
-        None,
         approval_audit_root,
         true,
         |mut session| {
@@ -237,7 +236,6 @@ where
                         match session.skills.invoke(
                             &mut session.application,
                             &session.workspace_root,
-                            session.scoped,
                             session.applied_credential.as_ref(),
                             name,
                             task,
@@ -647,16 +645,6 @@ where
             writer
                 .borrow_mut()
                 .write_all(b"cost requires the session loop\n")
-                .map_err(InteractiveError::Io)?;
-        }
-        SlashCommand::Permissions => {
-            // The picker owns the alternate screen and the TUI terminal, so
-            // the stdio frontend cannot reopen it safely.
-            writer
-                .borrow_mut()
-                .write_all(
-                    b"permissions: the Read picker is available only in the Windows interactive session\n",
-                )
                 .map_err(InteractiveError::Io)?;
         }
         SlashCommand::New => {

@@ -711,15 +711,13 @@ where
 pub(super) fn spawn_tui_worker(
     workspace_root: &Path,
     config_path: Option<&Path>,
-    scope: Option<&crate::interactive::SessionScope>,
     approval_audit_root: Option<std::path::PathBuf>,
 ) -> crate::session_worker::WorkerHandle {
-    crate::session_worker::spawn_worker_with_scope_and_threads(
+    crate::session_worker::spawn_worker_with_threads(
         Some(workspace_root.to_path_buf()),
         config_path.map(Path::to_path_buf),
-        scope.cloned(),
         approval_audit_root,
-        scope.is_none(),
+        true,
     )
 }
 

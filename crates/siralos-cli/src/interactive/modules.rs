@@ -93,16 +93,10 @@ pub(super) fn render_modules(workspace_root: &Path) -> String {
         }
     }
 }
-/// Render `/modules` from the session's own state.
-///
-/// A scoped session applies no modules at all; an ordinary session re-reads
-/// the declarations on disk.
-pub(super) fn modules_report(scoped: bool, workspace_root: &Path) -> String {
-    if scoped {
-        "read-scope session: no modules are loaded\n".to_owned()
-    } else {
-        render_modules(workspace_root)
-    }
+/// Render `/modules` from the session's own state by re-reading the
+/// declarations on disk.
+pub(super) fn modules_report(workspace_root: &Path) -> String {
+    render_modules(workspace_root)
 }
 /// Apply the desired `[modules.<id>]` set to the session's live maps.
 ///

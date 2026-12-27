@@ -47,7 +47,7 @@ toml = "1.1"
 # Real provider HTTP adapters (openai, anthropic): the standard library
 # has no HTTP client; `reqwest` with `blocking` and `json` uses `hyper`
 # + `tokio` + `serde_json` under the hood, but the `ModelProvider` seam
-# stays synchronous (Iterator) and Host-observed via `siralos_core::determinism`.
+# stays synchronous (Iterator) and Host-observed.
 reqwest = { version = "0.12", default-features = false, features = [
     "blocking",
     "json",
@@ -64,47 +64,11 @@ tokio = { version = "1", features = ["rt", "time", "net"] }
 # inserted between validation and open cannot be followed or block the host.
 libc = "=0.2.189"
 
-[target.'cfg(windows)'.dependencies]
-# Handle-relative, no-follow opens and handle-derived names for the
-# user-facing scoped read/list/search session (Phase 2a). Windows-only:
-# the handle-bound route is the proved route on this platform.
-cap-std = "=4.0.2"
-cap-fs-ext = "=4.0.2"
-cap-primitives = "=4.0.2"
-# Handle-to-name query for the name verification the scoped tools perform.
-winx = "=0.36.4"
-# The two audited ADR 0041 Windows adapter files: handle-based directory
-# enumeration (`workspace/handle_dir.rs`) and the native rename/link and
-# temporary-name disposition primitives (`workspace/handle_mutation.rs`).
-windows-sys = { version = "=0.61.2", features = [
-    "Win32_Foundation",
-    "Win32_Storage_FileSystem",
-    "Win32_System_IO",
-    "Wdk_Storage_FileSystem",
-] }
-
 [features]
 # Harness-only feature for the differential harness's HostCredential test helper
 # (`from_bytes_for_test` with `#[cfg(any(test, feature = "differential-harness"))]`).
 # No production code is gated by this feature.
 differential-harness = []
 
-[lints.rust]
-# ADR 0041: Cargo cannot mix `lints.workspace = true` with an override, so this
-# crate restates the workspace lint table by hand and lowers `unsafe_code` from
-# the workspace's `forbid` to `deny` for the two audited Windows-only files:
-# `workspace/handle_dir.rs` (enumeration) and the Windows-only
-# `workspace/handle_mutation.rs` (ordinary rename/link and disposition
-# primitives). The
-# architecture check compares this table to the workspace one, refuses both
-# drift and any extra lint, and enforces those exact paths. Product scoped Edit
-# remains unavailable pending Host integration.
-missing_docs = "deny"
-unsafe_code = "deny"
-
-[lints.rustdoc]
-broken_intra_doc_links = "deny"
-
-[lints.clippy]
-dbg_macro = "deny"
-todo = "deny"
+[lints]
+workspace = true

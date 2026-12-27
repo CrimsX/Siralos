@@ -3,8 +3,8 @@
 
 use super::{
     InteractiveError, InteractiveOptions, ModelListingGate, Path, Rc, RefCell,
-    SKILL_USAGE, SessionScope, SlashCommand, TuiState, Until, VecDeque,
-    WorkerCommand, WorkerEvent, WorkerGuard, WorkerSource, Write, ask_worker,
+    SKILL_USAGE, SlashCommand, TuiState, Until, VecDeque, WorkerCommand,
+    WorkerEvent, WorkerGuard, WorkerSource, Write, ask_worker,
     ask_worker_effects, await_worker_ready, drain_pending_worker,
     handle_pending_approval_key_outcome, io, is_unknown_slash_command,
     model_listing_diagnostic, model_listing_gate, observe_config_for_write,
@@ -56,7 +56,7 @@ pub(super) fn take_queued_prompt(
 
 /// Drop queued submissions that belong to the conversation being replaced.
 /// Returns the count; contents are never surfaced.
-#[cfg(any(windows, test))]
+#[cfg(test)]
 pub(super) fn cancel_queued_submissions(
     queued: &mut VecDeque<String>,
 ) -> usize {
@@ -127,7 +127,6 @@ pub(super) fn dispatch_tui_command(
     command: &SlashCommand<'_>,
     workspace_root: &Path,
     config_path: &Path,
-    scoped: bool,
     state: &Rc<RefCell<TuiState>>,
     sink: &mut crate::tui::TuiSink,
     worker: &mut WorkerSource,
@@ -178,35 +177,8 @@ pub(super) fn dispatch_tui_command(
             let _ = sink.write_all(sanitize_for_display(&rendered).as_bytes());
         }
         SlashCommand::Modules => {
-            // Display only. A scoped session owns the resolved module record
-            // and its startup lock decision, so the worker renders it; the
-            // local path must not re-read declarations the session did not
-            // apply.
-            if scoped {
-                let answer = ask_worker(
-                    worker,
-                    sink,
-                    state,
-                    pane,
-                    progress,
-                    reasoning,
-                    WorkerCommand::ModulesReport,
-                    Until::Answer,
-                )?;
-                render_answer(answer, sink)?;
-            } else {
-                let rendered =
-                    sanitize_for_display(&render_modules(workspace_root));
-                let _ = sink.write_all(rendered.as_bytes());
-            }
-        }
-        SlashCommand::Permissions => {
-            // The live loop intercepts this between turns, where it owns the
-            // terminal and the worker replacement. A direct dispatch has no
-            // picker and must not pretend to change anything.
-            let rendered = sanitize_for_display(
-                "permissions can be changed with /permissions between turns in the Windows interactive session\n",
-            );
+            let rendered =
+                sanitize_for_display(&render_modules(workspace_root));
             let _ = sink.write_all(rendered.as_bytes());
         }
         SlashCommand::New => {
@@ -501,179 +473,6 @@ pub(super) fn resume_suspended_turn(
     Ok(())
 }
 
-/// Reopen the workspace permission picker and, on explicit Apply, replace the
-/// scoped worker with a fresh scoped conversation.
-///
-/// From an ordinary (unscoped) TUI session, `/permissions` now opens the same
-/// picker the `--permissions` entry uses; Apply always enters scoped mode,
-/// even when every entry stays checked, and Esc returns to the existing
-/// conversation. When reopening an already scoped session, unchanged choices
-/// keep the current worker and conversation (the existing behavior).
-///
-/// The picker borrows the live terminal, so it uses the same input owner and
-/// draw path as the picker that starts the session. A replacement stops and
-/// joins the old worker first, clears the model-visible conversation and any
-/// queued submission, then composes a fresh scoped worker with the merged
-/// policy.
-#[cfg(windows)]
-#[allow(clippy::too_many_arguments)]
-fn reopen_session_permissions(
-    terminal: &Rc<
-        RefCell<
-            ratatui::Terminal<ratatui::backend::CrosstermBackend<io::Stdout>>,
-        >,
-    >,
-    worker: &mut WorkerGuard,
-    scope: &mut Option<SessionScope>,
-    config_path: Option<&Path>,
-    approval_audit_root: Option<std::path::PathBuf>,
-    workspace_root: &Path,
-    state: &Rc<RefCell<TuiState>>,
-    pane: &Rc<RefCell<Option<crate::tui::ContextPaneData>>>,
-    sink: &mut crate::tui::TuiSink,
-    pending_submits: &mut VecDeque<String>,
-    progress: &mut dyn FnMut() -> bool,
-    reasoning: &mut dyn FnMut(&str),
-) -> Result<(), InteractiveError> {
-    // A scoped composition refuses an approved replay profile before it
-    // starts. Detect that HERE, before the picker and before any queued
-    // prompt is cancelled or the current worker is stopped, so the replay
-    // session stays alive (and still answers /context).
-    if scope.is_none() {
-        let answer = ask_worker(
-            worker.source(),
-            sink,
-            state,
-            pane,
-            progress,
-            reasoning,
-            WorkerCommand::ScopedPermissionsCheck,
-            Until::Answer,
-        )?;
-        if let Some(WorkerEvent::Report(message)) = answer {
-            if !message.is_empty() {
-                let rendered = sanitize_for_display(&format!("{message}\n"));
-                sink.write_all(rendered.as_bytes())
-                    .map_err(InteractiveError::Io)?;
-                return Ok(());
-            }
-        }
-    }
-    let selected = {
-        let mut terminal = terminal.borrow_mut();
-        match scope.as_ref() {
-            Some(current) => crate::interactive::pick_session_permissions(
-                &mut terminal,
-                workspace_root,
-                &current.policy,
-                &current.edit_grant,
-            ),
-            None => crate::interactive::pick_new_scope_permissions(
-                &mut terminal,
-                workspace_root,
-            ),
-        }
-    };
-    let selected = match selected {
-        Ok(selected) => selected,
-        Err(InteractiveError::Permissions(message)) => {
-            let _ = sink.write_all(
-                sanitize_for_display(&format!(
-                    "permissions not applied: {message}\n"
-                ))
-                .as_bytes(),
-            );
-            return Ok(());
-        }
-        Err(error) => return Err(error),
-    };
-    let Some(selection) = selected else {
-        let _ = sink.write_all(
-            sanitize_for_display("permissions unchanged\n").as_bytes(),
-        );
-        return Ok(());
-    };
-    let new_scope = selection.into_scope();
-    let denied_items = new_scope.denied_items;
-    let cancelled = cancel_queued_submissions(pending_submits);
-    if let Err(error) = worker.shutdown_result() {
-        let _ = sink.write_all(
-            sanitize_for_display(
-                "permissions replacement failed; stopping the scoped run\n",
-            )
-            .as_bytes(),
-        );
-        return Err(InteractiveError::Worker(error));
-    }
-    {
-        let mut state = state.borrow_mut();
-        state.begin_fresh_conversation();
-        crate::tui::push_banner_and_greeting(&mut state);
-        if cancelled > 0 {
-            state.push_line(format!(
-                "Cancelled {cancelled} queued submission(s) from the previous conversation."
-            ));
-        }
-    }
-    *pane.borrow_mut() = None;
-    let source = WorkerSource::new(spawn_tui_worker(
-        workspace_root,
-        config_path,
-        Some(&new_scope),
-        approval_audit_root,
-    ));
-    let source = match await_worker_ready(source, state, pane) {
-        Ok(source) => source,
-        Err(error) => {
-            let _ = sink.write_all(
-                sanitize_for_display(
-                    "permissions replacement failed; stopping the scoped run\n",
-                )
-                .as_bytes(),
-            );
-            return Err(error);
-        }
-    };
-    *worker = WorkerGuard::new(source);
-    *scope = Some(new_scope);
-    let applied = format!(
-        "Read permissions applied: {denied_items} item(s) denied; Edit off for this run; fresh scoped conversation (commands off)"
-    );
-    state.borrow_mut().push_line(applied);
-    Ok(())
-}
-
-/// Non-Windows live loops keep the local command but refuse to open the
-/// Windows-only picker.
-#[cfg(not(windows))]
-#[allow(clippy::too_many_arguments)]
-fn reopen_session_permissions(
-    _terminal: &Rc<
-        RefCell<
-            ratatui::Terminal<ratatui::backend::CrosstermBackend<io::Stdout>>,
-        >,
-    >,
-    _worker: &mut WorkerGuard,
-    _scope: &mut Option<SessionScope>,
-    _config_path: Option<&Path>,
-    _approval_audit_root: Option<std::path::PathBuf>,
-    _workspace_root: &Path,
-    _state: &Rc<RefCell<TuiState>>,
-    _pane: &Rc<RefCell<Option<crate::tui::ContextPaneData>>>,
-    sink: &mut crate::tui::TuiSink,
-    _pending_submits: &mut VecDeque<String>,
-    _progress: &mut dyn FnMut() -> bool,
-    _reasoning: &mut dyn FnMut(&str),
-) -> Result<(), InteractiveError> {
-    let _ = sink.write_all(
-        sanitize_for_display(
-            "permissions: the Read picker is available only in the Windows interactive session\n",
-        )
-        .as_bytes(),
-    );
-    Ok(())
-}
-
 /// What one TUI run leaves for its caller after the terminal is restored.
 #[derive(Debug)]
 pub enum TuiRunOutcome {
@@ -723,21 +522,11 @@ pub fn run_interactive_tui_with_options(
     options: InteractiveOptions<'_>,
     approval_audit_root: Option<std::path::PathBuf>,
 ) -> Result<TuiRunOutcome, InteractiveError> {
-    run_interactive_tui_inner(options, None, approval_audit_root)
-}
-
-/// Run the TUI shell with a one-run Workspace Read scope.
-pub fn run_interactive_tui_scoped(
-    options: InteractiveOptions<'_>,
-    scope: SessionScope,
-    approval_audit_root: Option<std::path::PathBuf>,
-) -> Result<TuiRunOutcome, InteractiveError> {
-    run_interactive_tui_inner(options, Some(scope), approval_audit_root)
+    run_interactive_tui_inner(options, approval_audit_root)
 }
 
 fn run_interactive_tui_inner(
     options: InteractiveOptions<'_>,
-    mut scope: Option<SessionScope>,
     approval_audit_root: Option<std::path::PathBuf>,
 ) -> Result<TuiRunOutcome, InteractiveError> {
     use std::cell::RefCell;
@@ -772,7 +561,6 @@ fn run_interactive_tui_inner(
         WorkerSource::new(spawn_tui_worker(
             &workspace_root,
             options.config_path,
-            scope.as_ref(),
             approval_audit_root.clone(),
         )),
         &tui_state,
@@ -1320,26 +1108,6 @@ fn run_interactive_tui_inner(
                 // call one definition).
                 let trimmed = input_line.trim().to_owned();
                 let command = parse_slash_command(&trimmed);
-                if let SlashCommand::Permissions = command {
-                    // Local between-turn command: it owns the terminal and the
-                    // worker replacement, so it never enters the prompt path.
-                    reopen_session_permissions(
-                        &terminal,
-                        &mut worker,
-                        &mut scope,
-                        options.config_path,
-                        approval_audit_root.clone(),
-                        &workspace_root,
-                        &tui_state,
-                        &pane_cache,
-                        &mut sink,
-                        &mut pending_submits,
-                        &mut progress,
-                        &mut reasoning_sink,
-                    )?;
-                    draw_now();
-                    continue;
-                }
                 tui_state.borrow_mut().begin_turn(std::time::Instant::now());
                 let mut command_exit = false;
                 let is_unknown = is_unknown_slash_command(&trimmed);
@@ -1396,7 +1164,6 @@ fn run_interactive_tui_inner(
                         &command,
                         &workspace_root,
                         &config_path,
-                        scope.is_some(),
                         &tui_state,
                         &mut sink,
                         worker.source(),

@@ -96,10 +96,6 @@ pub enum WorkerCommand {
     /// session's module registry. This belongs with the session
     /// (decision 168 R4): the frontend cannot hold a registry it does not own.
     Rebuild,
-    /// Report why this session cannot be replaced by a scoped
-    /// worker, or an empty report when it can. The check must run before the
-    /// frontend cancels queued prompts or stops the current worker.
-    ScopedPermissionsCheck,
     /// Stop: flush the recordings exactly once and exit the loop.
     Shutdown,
     /// Save the current settled conversation thread snapshot before a
@@ -366,14 +362,6 @@ pub trait WorkerSession {
     /// test double) transports none.
     fn failures(&self) -> &[FailureRecord] {
         &[]
-    }
-    /// Why a scoped replacement is unavailable for this session.
-    ///
-    /// `/permissions` checks this BEFORE cancelling queued prompts or
-    /// stopping the current worker. `None` means a scoped replacement is
-    /// allowed.
-    fn scoped_replacement_refusal(&self) -> Option<String> {
-        None
     }
     /// The projection report behind `/context`.
     fn context_report(&self) -> String;
@@ -861,13 +849,6 @@ fn run_worker_loop_with_stop<S: WorkerSession>(
                 let report = session.modules_report();
                 let _ = events.send(WorkerEvent::Report(report));
             }
-            WorkerCommand::ScopedPermissionsCheck => {
-                // Empty = allowed; the explanation itself when refused, so
-                // the frontend can show it locally without guessing.
-                let report =
-                    session.scoped_replacement_refusal().unwrap_or_default();
-                let _ = events.send(WorkerEvent::Report(report));
-            }
             WorkerCommand::FlushThread => {
                 let notices = session.flush_thread_snapshot();
                 // One answer event carries every path-free save notice: the
@@ -1012,7 +993,6 @@ impl WorkerHandle {
             | WorkerCommand::ContextReport
             | WorkerCommand::ToolsReport
             | WorkerCommand::ModulesReport
-            | WorkerCommand::ScopedPermissionsCheck
             | WorkerCommand::Rebuild
             | WorkerCommand::Reload
             | WorkerCommand::ModelsFetch
@@ -1435,28 +1415,9 @@ pub fn spawn_worker(
     config_path: Option<std::path::PathBuf>,
     approval_audit_root: Option<std::path::PathBuf>,
 ) -> WorkerHandle {
-    spawn_worker_with_scope(
+    spawn_worker_with_threads(
         workspace_root,
         config_path,
-        None,
-        approval_audit_root,
-    )
-}
-
-/// Spawn the worker with an optional one-run read scope.
-///
-/// `approval_audit_root` is the trusted root the binary entry resolved once;
-/// composition installs exactly this value.
-pub fn spawn_worker_with_scope(
-    workspace_root: Option<std::path::PathBuf>,
-    config_path: Option<std::path::PathBuf>,
-    scope: Option<crate::interactive::SessionScope>,
-    approval_audit_root: Option<std::path::PathBuf>,
-) -> WorkerHandle {
-    spawn_worker_with_scope_and_threads(
-        workspace_root,
-        config_path,
-        scope,
         approval_audit_root,
         false,
     )
@@ -1464,12 +1425,11 @@ pub fn spawn_worker_with_scope(
 
 /// Spawn the worker with explicit conversation-thread participation.
 ///
-/// Only the ordinary unscoped TUI path passes `threads_enabled = true`;
-/// scoped, desktop, evaluation, and test-default spawns keep it false.
-pub fn spawn_worker_with_scope_and_threads(
+/// The TUI passes `threads_enabled = true`; the test-default `spawn_worker`
+/// keeps it false.
+pub fn spawn_worker_with_threads(
     workspace_root: Option<std::path::PathBuf>,
     config_path: Option<std::path::PathBuf>,
-    scope: Option<crate::interactive::SessionScope>,
     approval_audit_root: Option<std::path::PathBuf>,
     threads_enabled: bool,
 ) -> WorkerHandle {
@@ -1499,37 +1459,34 @@ pub fn spawn_worker_with_scope_and_threads(
         // The worker thread owns its session for the whole loop: composition
         // runs the callback here, so the provider and registry live exactly as
         // long as this thread's session does.
-        let composed =
-            crate::interactive::compose_session_with_scope_and_threads(
-                options,
-                scope,
-                approval_audit_root,
-                threads_enabled,
-                |mut session| {
-                    session.set_external_cancel_flag(thread_cancel.flag());
-                    session.enable_progress_ticks();
-                    let resolver =
-                        crate::interactive::exchange_resolver(thread_exchange);
-                    if let Err(error) = session.set_approval_resolver(resolver)
-                    {
-                        // Unreachable for a fresh composition (it is
-                        // idle by construction), but a silenced approval
-                        // path would be a security-relevant swallow, so a
-                        // failure here fails the whole composition loudly.
-                        let _ = event_tx
-                            .send(WorkerEvent::Failed(error.to_string()));
-                        let _ = event_tx.send(WorkerEvent::Stopped);
-                        return WorkerStopOutcome::AlreadyStopped;
-                    }
-                    run_worker_loop_with_stop(
-                        &command_rx,
-                        &event_tx,
-                        &thread_cancel,
-                        &thread_stop,
-                        &mut session,
-                    )
-                },
-            );
+        let composed = crate::interactive::compose_session_with_threads(
+            options,
+            approval_audit_root,
+            threads_enabled,
+            |mut session| {
+                session.set_external_cancel_flag(thread_cancel.flag());
+                session.enable_progress_ticks();
+                let resolver =
+                    crate::interactive::exchange_resolver(thread_exchange);
+                if let Err(error) = session.set_approval_resolver(resolver) {
+                    // Unreachable for a fresh composition (it is
+                    // idle by construction), but a silenced approval
+                    // path would be a security-relevant swallow, so a
+                    // failure here fails the whole composition loudly.
+                    let _ =
+                        event_tx.send(WorkerEvent::Failed(error.to_string()));
+                    let _ = event_tx.send(WorkerEvent::Stopped);
+                    return WorkerStopOutcome::AlreadyStopped;
+                }
+                run_worker_loop_with_stop(
+                    &command_rx,
+                    &event_tx,
+                    &thread_cancel,
+                    &thread_stop,
+                    &mut session,
+                )
+            },
+        );
         match composed {
             Ok(outcome) => outcome,
             Err(error) => {
@@ -2157,77 +2114,6 @@ mod loop_tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    #[test]
-    #[cfg(windows)]
-    fn a_spawned_scoped_worker_reports_the_active_scope() {
-        use siralos_core::tool::permission::{
-            PathGrant, PermissionRule, ReadPolicy, ReadRule, ReadRuleScope,
-        };
-        use siralos_core::workspace::path::WorkspaceRelativePath;
-        // The scope must cross the worker boundary: if the spawn path dropped
-        // it, composition would emit no active-scope notice and start an
-        // unrestricted session.
-        let dir = std::env::temp_dir().join(format!(
-            "siralos-worker-scope-{}-{:?}",
-            std::process::id(),
-            std::thread::current().id()
-        ));
-        std::fs::create_dir_all(&dir).expect("temp workspace");
-        // Explicit empty trusted configuration: the worker must not read the
-        // developer's real ~/.siralos/config.json (S3.1 retires the old
-        // approval key, so an inherited file can be refused).
-        let config = dir.join("config.json");
-        std::fs::write(&config, b"{}").expect("empty config");
-        let mut worker = super::spawn_worker_with_scope(
-            Some(dir.clone()),
-            Some(config),
-            Some(crate::interactive::SessionScope {
-                denied_items: 1,
-                edit_grant: PathGrant::none(),
-                edit_items: 0,
-                policy: ReadPolicy::new(
-                    PermissionRule::Allow,
-                    [ReadRule {
-                        path: WorkspaceRelativePath::parse("private.txt")
-                            .expect("path"),
-                        scope: ReadRuleScope::File,
-                        rule: PermissionRule::Deny,
-                    }],
-                ),
-            }),
-            Some(dir.join(".test-approval-audit")),
-        );
-        let mut ready = false;
-        let mut failed: Option<String> = None;
-        while let Some(event) = worker.recv() {
-            match event {
-                WorkerEvent::Ready(status) => {
-                    assert!(
-                        status.startup_notices.iter().any(|notice| notice
-                            .contains(
-                                "read scope active: 1 item(s) denied; Edit off for this run",
-                            )),
-                        "the worker accepted the scope and announced it"
-                    );
-                    ready = true;
-                    break;
-                }
-                WorkerEvent::Failed(message) => failed = Some(message),
-                _ => {}
-            }
-        }
-        assert_eq!(failed, None, "the scoped worker composed a session");
-        assert!(ready, "the worker reported readiness");
-        let _ = worker.send(WorkerCommand::Shutdown);
-        while let Some(event) = worker.recv() {
-            if matches!(event, WorkerEvent::Stopped) {
-                break;
-            }
-        }
-        worker.shutdown();
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
     use super::{
         CancelFlag, SessionStatus, StopAwareEvents, WorkerCommand,
         WorkerEvent, WorkerSession, WorkerStopOutcome, run_started_turn,
@@ -2267,9 +2153,6 @@ mod loop_tests {
         /// Typed failure records this session already holds, as the real
         /// application ledger would after a failed call.
         failures: siralos_core::tool::FailureLedger,
-        /// Why a scoped replacement is refused, when the scripted session
-        /// models an approved replay profile.
-        scoped_refusal: Option<String>,
         /// The stage arguments the preview command reached the session with.
         polls: usize,
         /// Path-free conversation-thread notices the next settled turn emits.
@@ -2329,9 +2212,6 @@ mod loop_tests {
         }
         fn failures(&self) -> &[siralos_core::tool::FailureRecord] {
             self.failures.records()
-        }
-        fn scoped_replacement_refusal(&self) -> Option<String> {
-            self.scoped_refusal.clone()
         }
         fn context_report(&self) -> String {
             "context".to_owned()
@@ -2969,31 +2849,6 @@ mod loop_tests {
         );
         assert!(events.contains(&WorkerEvent::Report("context".to_owned())));
         assert!(events.contains(&WorkerEvent::Report("tools".to_owned())));
-    }
-
-    #[test]
-    fn a_scoped_permissions_check_reports_locally_and_context_survives() {
-        let mut session = FakeSession {
-            scoped_refusal: Some(
-                "permissions: not applied: replay is unavailable".to_owned(),
-            ),
-            ..FakeSession::default()
-        };
-        let events = run(
-            vec![
-                WorkerCommand::ScopedPermissionsCheck,
-                WorkerCommand::ContextReport,
-            ],
-            &mut session,
-            &CancelFlag::new(),
-        );
-        assert!(events.contains(&WorkerEvent::Report(
-            "permissions: not applied: replay is unavailable".to_owned()
-        )));
-        assert!(
-            events.contains(&WorkerEvent::Report("context".to_owned())),
-            "the same session still answers /context: {events:?}"
-        );
     }
 
     /// A session that behaves like a STALLED provider: every event costs

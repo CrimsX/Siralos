@@ -590,57 +590,6 @@ fn headless_never_reads_or_saves_threads() {
     assert_eq!(fs::read(directory.join("broken.json")).expect("kept"), broken);
 }
 
-#[cfg(windows)]
-#[test]
-fn scoped_session_never_loads_or_saves_threads() {
-    let scratch = Scratch::new("scoped");
-    let (provider, _) = text_provider("answer");
-    compose_unscoped(&scratch, provider, |mut session| {
-        WorkerSession::send_prompt(&mut session, "unscoped prompt").unwrap();
-        drain(&mut session);
-        WorkerSession::turn_settled(&mut session);
-    });
-    let before = snapshot_tree(&scratch.state);
-    let scope =
-        super::SessionScope::new(ReadPolicy::allow_all(), PathGrant::none());
-    let (scoped_provider, scoped_requests) = text_provider("scoped answer");
-    super::session::compose_session_with_scope_provider_and_state_for_test(
-        InteractiveOptions {
-            workspace_root: Some(&scratch.workspace),
-            config_path: None,
-        },
-        scope,
-        scoped_provider,
-        scratch.state.clone(),
-        |mut session| {
-            assert!(session.scoped);
-            assert!(session.threads.is_none());
-            assert!(session.application.history().is_empty());
-            assert!(session.restored_transcript.is_empty());
-            assert!(WorkerSession::begin_new_thread(&mut session).is_err());
-            WorkerSession::send_prompt(&mut session, "scoped prompt").unwrap();
-            let events = drain(&mut session);
-            assert!(events.contains(&ToolLoopEvent::ResponseCompleted));
-            WorkerSession::turn_settled(&mut session);
-            assert!(
-                WorkerSession::take_thread_notices(&mut session).is_empty()
-            );
-        },
-    )
-    .expect("scoped composition");
-    assert_eq!(snapshot_tree(&scratch.state), before);
-    let recorded = scoped_requests.borrow();
-    assert_eq!(recorded.len(), 1);
-    assert_eq!(
-        recorded[0].messages,
-        vec![ConversationItem::UserMessage {
-            content: "scoped prompt".to_owned()
-        }]
-    );
-    let system = recorded[0].system.as_deref().unwrap_or("");
-    assert!(system.contains("scoped by the user"), "{system}");
-}
-
 #[test]
 fn thread_response_survives_restart_and_no_credentials_enter_store() {
     // The provider route fingerprint is endpoint-hashed; no raw endpoint or
@@ -1037,7 +986,6 @@ fn tui_new_command_clears_the_transcript_and_restored_lines_are_sanitized() {
         &SlashCommand::New,
         &scratch.workspace,
         &config,
-        false,
         &state,
         &mut sink,
         &mut source,
