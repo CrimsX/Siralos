@@ -14,38 +14,17 @@
 //! - [`ports`] — clock/random/ordering boundaries
 //! - [`reproducibility`] — reproducibility reference set
 
-pub mod decisions;
-pub mod discovery;
-pub mod environment;
+//! Deterministic execution & reproducibility contracts.
+//!
+//! `ports` owns the clock/random/ordering boundaries; `provider_replay` and
+//! `replay_store` own the recorded provider evidence the live provider path
+//! still uses. Same authoritative inputs → same host decision.
+
 pub mod helpers;
-pub mod ownership;
 pub mod ports;
 pub mod provider_replay;
 pub mod replay_store;
-pub mod reproducibility;
 
-pub use decisions::{
-    AcceptanceInput, AcceptanceOutcome, AcceptanceResult,
-    ActiveWorkingSetEntry, AvailableEvidence, DEFAULT_RETRY_POLICY,
-    ImpactRelationship, LeaseEvaluation, RetryCategory, RetryClassification,
-    RetryDecision, RetryPolicy, ValidationItem, ValidationPlan,
-    ValidationPlanInput, ValidationRegistryEntry, WorkingSetCandidate,
-    classify_retry, default_backoff_ms, derive_active_working_set,
-    derive_validation_plan, evaluate_acceptance, evaluate_lease,
-    normalize_concurrent_results,
-};
-pub use discovery::{
-    DiscoveryCandidate, DiscoveryCandidateInput, DiscoveryInput,
-    DiscoveryRelevance, DiscoveryResult, discover_repository,
-};
-pub use environment::{
-    ENVIRONMENT_SECTIONS, EnvironmentDelta, EnvironmentManifest,
-    EnvironmentManifestInput, compute_environment_delta,
-    create_environment_manifest,
-};
-pub use ownership::{
-    OWNERSHIP_INDEX, OwnershipEntry, list_ownership, resolve_owner,
-};
 pub use ports::{
     Clock, FixedClock, IdKeyed, RandomSource, SystemClock, compare_code_units,
     normalize_keyed_results, stable_sort_by_key,
@@ -63,10 +42,4 @@ pub use replay_store::{
     ReplayStore, ReplayStoreBoundsError, ReplayStoreValidationError,
     compute_replay_store_digest, try_compute_replay_store_digest,
     validate_replay_store, validate_replay_store_bounds,
-};
-pub use reproducibility::{
-    ClockPolicy, ProviderInputIdentity, ReproducibilityManifest,
-    ReproducibilityManifestInput, RngPolicy, SourceRevision,
-    compute_provider_input_identity_digest, compute_reproducibility_delta,
-    create_reproducibility_manifest,
 };
