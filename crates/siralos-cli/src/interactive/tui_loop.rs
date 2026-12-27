@@ -7,13 +7,12 @@ use super::{
     SKILL_USAGE, SessionScope, SlashCommand, TuiState, Until, VecDeque,
     WorkerCommand, WorkerEvent, WorkerGuard, WorkerSource, Write, ask_worker,
     ask_worker_effects, await_worker_ready, drain_pending_worker,
-    drain_ui_spec_form, execute_ui_remove,
-    handle_pending_approval_key_outcome, io, is_unknown_slash_command,
-    load_sourced_user_specs, model_listing_diagnostic, model_listing_gate,
+    drain_ui_spec_form, handle_pending_approval_key_outcome, io,
+    is_unknown_slash_command, model_listing_diagnostic, model_listing_gate,
     observe_config_for_write, open_model_picker_via_worker,
     parse_slash_command, relay_suspended_turn, render_answer,
     render_cost_segment, render_model_line, render_modules,
-    render_provider_line_display, render_ui_list_text, resolve_workspace_root,
+    render_provider_line_display, resolve_workspace_root,
     safe_alias_for_display, sanitize_for_display, slash_command_catalog,
     spawn_tui_worker, switch_model_via_worker, transient_status,
     write_provider_config_at,
@@ -413,53 +412,6 @@ pub(super) fn dispatch_tui_command(
             )?;
             render_answer(answer, sink)?;
         }
-        SlashCommand::UiList => {
-            // Display only from the workspace file: local render.
-            let rendered =
-                sanitize_for_display(&render_ui_list_text(workspace_root));
-            let _ = sink.write_all(rendered.as_bytes());
-        }
-        SlashCommand::UiAdd => {
-            // Opens the spec form; submit drains through the worker
-            // boundary via the completed form (input.rs drives).
-            state.borrow_mut().ui_spec_form =
-                Some(crate::tui::UiSpecForm::new_add());
-        }
-        SlashCommand::UiEdit(id) => {
-            let Some(id) = id.filter(|id| !id.is_empty()) else {
-                let _ = sink.write_all(
-                    sanitize_for_display("usage: /ui-edit <id>\n").as_bytes(),
-                );
-                return Ok(false);
-            };
-            match load_sourced_user_specs(workspace_root)
-                .unwrap_or_default()
-                .into_iter()
-                .find(|each| each.spec.id() == id)
-            {
-                Some(item) => {
-                    state.borrow_mut().ui_spec_form =
-                        Some(crate::tui::UiSpecForm::new_edit(id, &item.spec));
-                }
-                None => {
-                    let _ = sink.write_all(
-                        sanitize_for_display(&format!(
-                            "no ui component {id:?}\n"
-                        ))
-                        .as_bytes(),
-                    );
-                }
-            }
-        }
-        SlashCommand::UiRemove(id) => {
-            // File-local mutation under a fresh observation: no
-            // session state involved, so no worker round trip.
-            let rendered = sanitize_for_display(&execute_ui_remove(
-                workspace_root,
-                id.unwrap_or(""),
-            ));
-            let _ = sink.write_all(rendered.as_bytes());
-        }
         SlashCommand::Undo(argument) => match argument {
             None => {
                 let text = match crate::interactive::undo::open_undo_store(
@@ -501,19 +453,6 @@ pub(super) fn dispatch_tui_command(
                 }
             };
             arm_undo_modal(state, sink, workspace_root, &id);
-        }
-        SlashCommand::UiPreview(id) => {
-            let answer = ask_worker(
-                worker,
-                sink,
-                state,
-                pane,
-                progress,
-                reasoning,
-                WorkerCommand::UiPreview(id.unwrap_or("").to_owned()),
-                Until::Answer,
-            )?;
-            render_answer(answer, sink)?;
         }
         SlashCommand::Provider => {
             // Rendered from the cached snapshot. The raw credential never

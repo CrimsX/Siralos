@@ -43,16 +43,6 @@ pub(super) enum SlashCommand<'a> {
     /// `/reload` — re-read configuration and report what WOULD change (safe half:
     /// never mutates live state; a later chunk does the swap).
     Reload,
-    /// `/ui-list` — list UI panel components (ADR 0039).
-    UiList,
-    /// `/ui-add` — add a UI panel component (TUI form; stdio prints usage).
-    UiAdd,
-    /// `/ui-edit` with optional component id (`None` = bare command).
-    UiEdit(Option<&'a str>),
-    /// `/ui-remove` with optional component id (`None` = bare command).
-    UiRemove(Option<&'a str>),
-    /// `/ui-preview` with optional component id (`None` = bare command).
-    UiPreview(Option<&'a str>),
     /// `/undo` with optional checkpoint id (`None` = bare command:
     /// list restorable checkpoints).
     Undo(Option<&'a str>),

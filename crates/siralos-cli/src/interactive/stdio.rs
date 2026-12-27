@@ -8,14 +8,14 @@ use super::{
     ModuleManifest, Path, PermissionPolicy, Rc, RefCell, SKILL_USAGE,
     SessionProvider, SiralosApplication, SlashCommand, StdioApprovalPrompter,
     Write, apply_model_switch, apply_provider_remove_confirmation_at,
-    compose_session_with_scope_and_threads, drain_events, execute_ui_remove,
-    io, is_unknown_slash_command, model_listing_diagnostic,
-    model_listing_gate, observe_config_for_write, parse_slash_command,
+    compose_session_with_scope_and_threads, drain_events, io,
+    is_unknown_slash_command, model_listing_diagnostic, model_listing_gate,
+    observe_config_for_write, parse_slash_command,
     read_approval_via_input_queue, render_context_segment,
     render_cost_segment, render_model_line, render_modules,
     render_provider_line, render_startup_notices, render_tools_segment,
-    render_ui_list_text, render_ui_preview_text, safe_alias_for_display,
-    sanitize_for_display, slash_command_catalog, verify_session_lock,
+    safe_alias_for_display, sanitize_for_display, slash_command_catalog,
+    verify_session_lock,
 };
 /// Run the default interactive session over process stdin/stdout.
 ///
@@ -657,42 +657,6 @@ where
                 )
                 .map_err(InteractiveError::Io)?;
         }
-        SlashCommand::UiList => {
-            let rendered =
-                sanitize_for_display(&render_ui_list_text(workspace_root));
-            writer
-                .borrow_mut()
-                .write_all(rendered.as_bytes())
-                .map_err(InteractiveError::Io)?;
-        }
-        SlashCommand::UiAdd => {
-            let rendered = sanitize_for_display(
-                "ui-add opens a form in the TUI; run the TUI and press F2 to manage panels\n",
-            );
-            writer
-                .borrow_mut()
-                .write_all(rendered.as_bytes())
-                .map_err(InteractiveError::Io)?;
-        }
-        SlashCommand::UiEdit(_) => {
-            let rendered = sanitize_for_display(
-                "ui-edit opens a form in the TUI; run the TUI and press F2 to manage panels\n",
-            );
-            writer
-                .borrow_mut()
-                .write_all(rendered.as_bytes())
-                .map_err(InteractiveError::Io)?;
-        }
-        SlashCommand::UiRemove(id) => {
-            let rendered = sanitize_for_display(&execute_ui_remove(
-                workspace_root,
-                id.unwrap_or(""),
-            ));
-            writer
-                .borrow_mut()
-                .write_all(rendered.as_bytes())
-                .map_err(InteractiveError::Io)?;
-        }
         SlashCommand::Undo(argument) => match argument {
             None => {
                 let text = match crate::interactive::undo::open_undo_store(
@@ -743,31 +707,6 @@ where
                 }
             };
             run_stdio_undo_for_id(writer, reader, workspace_root, &id)?;
-        }
-        SlashCommand::UiPreview(id) => {
-            let state_dir = siralos_adapters::paths::state_dir().ok();
-            let modules =
-                crate::interactive::ui::load_feed_module_declarations(
-                    workspace_root,
-                );
-            let inputs = crate::interactive::ui::UiFeedInputs {
-                root: workspace_root,
-                tools: tool_definitions,
-                policy,
-                modules: &modules,
-                last_projection: application.last_projection(),
-                checkpoint_state_dir: state_dir.as_deref(),
-                now_utc_ms: siralos_adapters::ui_feeds::now_utc_millis(),
-                scoped: false,
-            };
-            let rendered = sanitize_for_display(&render_ui_preview_text(
-                &inputs,
-                id.unwrap_or(""),
-            ));
-            writer
-                .borrow_mut()
-                .write_all(rendered.as_bytes())
-                .map_err(InteractiveError::Io)?;
         }
         SlashCommand::Provider => {
             let rendered = sanitize_for_display(&render_provider_line(

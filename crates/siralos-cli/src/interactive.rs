@@ -268,9 +268,7 @@ pub fn run_permissions_tui(
 use tui_loop::stage_status_tick_if_due;
 use ui::UiFeedInputs;
 use ui::drain_ui_spec_form;
-use ui::execute_ui_remove;
 use ui::load_sourced_user_specs;
-use ui::render_ui_list_text;
 use ui::render_ui_preview_text;
 use ui::resolve_spec_content;
 use worker::Until;
