@@ -930,7 +930,7 @@ impl GenericProvider {
             // never disagree about how much text was shown.
             let mut events: Vec<ProviderEvent> = tool_names
                 .restore_events(
-                    crate::provider::replay::completion_events_from_body(
+                    crate::provider::completion::completion_events_from_body(
                         &text,
                     ),
                 )
@@ -1374,7 +1374,9 @@ impl<'a> StreamingTurn<'a> {
         let body = match self.assembler.plain_body() {
             Some(body) => {
                 let events =
-                    crate::provider::replay::completion_events_from_body(body);
+                    crate::provider::completion::completion_events_from_body(
+                        body,
+                    );
                 if events
                     .iter()
                     .any(|event| matches!(event, ProviderEvent::Failed(_)))
@@ -1550,7 +1552,7 @@ impl Iterator for StreamingTurn<'_> {
                     }
                     self.response = None;
                     let mut events = match self.assembler.plain_body() {
-                        Some(body) => crate::provider::replay::completion_events_from_body(body),
+                        Some(body) => crate::provider::completion::completion_events_from_body(body),
                         None => self.assembler.finish(),
                     };
                     if events.is_empty() && !self.assembler.is_completed() {

@@ -5,7 +5,7 @@
 //! could not repaint while the model was working. This module turns the SSE
 //! stream back into the SAME events, incrementally, and assembles the
 //! equivalent non-streamed body so RECORDINGS stay replayable through
-//! [`crate::provider::replay::completion_events_from_body`].
+//! [`crate::provider::completion::completion_events_from_body`].
 //!
 //! Pure by construction: `push_chunk` takes raw text and returns the events
 //! that text completed. No I/O, no clock, no provider specifics beyond the
@@ -889,7 +889,7 @@ mod tests {
         live.extend(stream.push_chunk("data: [DONE]\n"));
         let body = stream.assembled_body().to_string();
         let replayed =
-            crate::provider::replay::completion_events_from_body(&body);
+            crate::provider::completion::completion_events_from_body(&body);
         // The live stream emits per delta; a recorded body merges them into
         // one message. The turn's assistant text is the same either way.
         assert_eq!(texts(&live), vec!["Hi".to_owned(), " there".to_owned()]);
@@ -940,7 +940,7 @@ mod tests {
         stream.push_chunk("data: [DONE]\n");
         let body = stream.assembled_body().to_string();
         let replayed =
-            crate::provider::replay::completion_events_from_body(&body);
+            crate::provider::completion::completion_events_from_body(&body);
         assert!(
             replayed.iter().any(|event| matches!(
                 event,

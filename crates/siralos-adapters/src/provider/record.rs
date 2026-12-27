@@ -362,14 +362,13 @@ fn record_outcome_bound(
     };
     let replayable = status.is_some_and(|status| (200..300).contains(&status))
         && !body_text.is_empty()
-        && !crate::provider::replay::completion_events_from_body(body_text)
-            .iter()
-            .any(|event| {
-                matches!(
-                    event,
-                    siralos_core::provider::ProviderEvent::Failed(_)
-                )
-            });
+        && !crate::provider::completion::completion_events_from_body(
+            body_text,
+        )
+        .iter()
+        .any(|event| {
+            matches!(event, siralos_core::provider::ProviderEvent::Failed(_))
+        });
     let round_millis = hooks.round_started.take().map(|started| {
         u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX)
     });

@@ -9,12 +9,12 @@
 //! core in 'siralos-core::provider'.
 
 pub mod anthropic;
+pub mod completion;
 pub mod credential;
 pub mod deterministic_fake;
 pub mod generic;
 pub mod openai;
 pub mod registry;
-pub mod replay;
 pub mod sse;
 pub mod strict_turn;
 pub mod tool_names;
@@ -42,7 +42,6 @@ pub use redaction::{
 pub use registry::{
     HostProvider, ProviderKind, UnknownProvider, provider_kind_from_str,
 };
-pub use replay::RecordedReplayProvider;
 pub use strict_turn::{
     BoundedModelToolCall, BoundedModelTurnLimits, BoundedModelTurnOutcome,
     collect_bounded_model_turn,
@@ -62,7 +61,7 @@ pub(crate) use pipeline::{
 pub(crate) use record::{
     ReplayHooks, record_evidence_outcome_with_secret, record_outcome,
     record_outcome_with_secret, record_outcome_with_secret_and_request_digest,
-    request_sha256, request_sha256_for_route, response_body_sha256,
+    request_sha256_for_route,
 };
 pub(crate) use redaction::{StreamingSecretRedactor, redact_sensitive};
 
@@ -70,6 +69,8 @@ pub(crate) use redaction::{StreamingSecretRedactor, redact_sensitive};
 // the unit suites; production callers use the defining modules directly.
 #[cfg(test)]
 pub(crate) use record::record_evidence_outcome;
+#[cfg(test)]
+pub(crate) use record::request_sha256;
 #[cfg(test)]
 pub(crate) use redaction::redact_body_with_secret;
 
