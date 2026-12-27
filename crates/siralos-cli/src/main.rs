@@ -653,8 +653,6 @@ fn print_usage() -> ExitCode {
          \x20   siralos recovery keep --stage <dir>\n\
          \x20   siralos recovery preview --stage <dir> [--json]\n\
          \x20   siralos recovery attempt --stage <dir> [--detach]\n\
-         \x20   siralos self build [--stage <dir>] [--json]\n\
-         \x20   siralos self failure [--clear]\n\
          \x20   siralos self install --entry <path> [--stage <dir>]\n\
          \x20   siralos self activate [--stage <dir>] [--installation <path>]\n\
          \x20   siralos self rollback [--installation <path>]\n\
@@ -686,10 +684,6 @@ fn print_usage() -> ExitCode {
          \x20                   Run the same read-only Keep checks on <dir> without writing, installing, or running anything, and print the attempt count, the latest attempt result, the generated report body labeled with the attempt it describes, the candidate-side staged manifest digest and the built artifact digest, and Keep eligibility (eligible or its typed refusal code); --json prints the same facts as one path-free JSON record, and a stage Keep would refuse is still a successful preview\n\
          \x20   recovery attempt\n\
          \x20                   Validate <dir>, refuse while another attempt owns the stage marker (RECOVERY_ATTEMPT_PENDING) or clear a stale one once (RECOVERY_ATTEMPT_STALE), compute the next attempt from <dir>/recovery-ledger.jsonl under RECOVERY_NO_NEW_EVIDENCE and RECOVERY_ATTEMPT_LIMIT, write <dir>/attempt-plan.json, and run this executable as --child --plan; with --detach the parent writes the pending marker, spawns the child with null stdio and the allowlisted environment, prints one bounded path-free line with the run id and the report command, and exits immediately while the child enforces its own total wall clock and step bounds, writes the ledger and report, and clears the marker when it ends; without --detach it supervises the child and prints one bounded line naming each step, its code, and the output digest\n\
-         \x20   self build\n\
-         \x20                   Build the host siralos binary into a stage under the trusted state directory (default .siralos/self/<run-id>/) or under --stage, with a cleared RUSTFLAGS, no inherited CARGO_TARGET_DIR, the pinned toolchain checked, and the locked offline recipe; the workspace stays read-only, a failed build keeps the last 16 KiB of stderr in <stage>/build.log and its typed code in <stage>/self-build.json, and a successful candidate is health-checked but never installed, renamed, or activated; --json prints one bounded JSON record instead of the human line\n\
-         \x20   self failure\n\
-         \x20                   Print the durable last self-build failure record path-free (step, code, fixed detail, artifact version, sanitized compiler tail) or report that none exists; --clear removes it idempotently so a later session injects no failure context, and a successful self build also clears it\n\
          \x20   self activate\n\
           \x20                   Activate a successful self-build candidate (--stage <dir>; default: the latest successful stage under the trusted state directory) over a launcher-owned installed executable (--installation <path>; default: the running executable): re-hash the candidate against its receipt, health-check it (version, help, and one headless turn), publish the content-addressed image, health-check it at its final path, compare-and-swap replace the bounded journal (current becomes the candidate, rollback becomes the old current), and delete unreferenced images while keeping both referenced ones; the launcher entry is never modified. A plain entry without an installation journal is refused typed and path-free with an instruction to migrate once using `siralos self install --entry <path>`\n\
           \x20   self rollback\n\
@@ -702,7 +696,6 @@ fn print_usage() -> ExitCode {
          With no arguments, start the interactive terminal session.\n\
          Interactive command: /skill <name> <task> loads one selected skill for the next turn (also accepted by --stdio and --print).\n\
          Interactive command: /new clears the current conversation and starts a new thread (unscoped TUI and --stdio; processed only while idle).\n\
-         Interactive command: /self-rebuild (TUI only, while idle) builds Siralos with the same build as `siralos self build`, activates the new build, closes this session, and opens it in the same terminal; a failed build or refused activation reopens the last generation (the Siralos that was running) with the conversation carried over.\n\
          Ordinary unscoped TUI/--stdio sessions resume their active conversation thread at startup; scoped, --permissions, --print, headless, evaluation, harness, and health-probe runs never read or save threads.\n\
          \n\
          User state directory: (hidden)"

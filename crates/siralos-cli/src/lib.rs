@@ -858,69 +858,6 @@ where
     Ok(Command::SelfInstall(SelfInstallArgs { entry, stage }))
 }
 
-/// Parse `siralos self build [--stage <dir>] [--json]`.
-fn parse_self_build<I>(
-    args: &mut std::iter::Peekable<I>,
-) -> Result<Command, UsageError>
-where
-    I: Iterator<Item = OsString>,
-{
-    let mut stage: Option<PathBuf> = None;
-    let mut json = false;
-    while let Some(raw) = args.next() {
-        let text = raw
-            .to_str()
-            .ok_or_else(|| UsageError::new("argument is not valid UTF-8"))?;
-        match text {
-            "--stage" => {
-                if stage.is_some() {
-                    return Err(UsageError::new(
-                        "`--stage` was given more than once",
-                    ));
-                }
-                stage = Some(PathBuf::from(flag_value(args, text)?));
-            }
-            "--json" => {
-                if json {
-                    return Err(UsageError::new(
-                        "`--json` was given more than once",
-                    ));
-                }
-                json = true;
-            }
-            _ => return Err(UsageError::new("unknown argument")),
-        }
-    }
-    Ok(Command::SelfBuild(SelfBuildArgs { stage, json }))
-}
-
-/// Parse `siralos self failure [--clear]`.
-fn parse_self_failure<I>(
-    args: &mut std::iter::Peekable<I>,
-) -> Result<Command, UsageError>
-where
-    I: Iterator<Item = OsString>,
-{
-    let mut clear = false;
-    for raw in args.by_ref() {
-        let text = raw
-            .to_str()
-            .ok_or_else(|| UsageError::new("argument is not valid UTF-8"))?;
-        match text {
-            "--clear" => {
-                if clear {
-                    return Err(UsageError::new(
-                        "`--clear` was given more than once",
-                    ));
-                }
-                clear = true;
-            }
-            _ => return Err(UsageError::new("unknown argument")),
-        }
-    }
-    Ok(Command::SelfFailure(SelfFailureArgs { clear }))
-}
-
 fn parse_recovery_attempt<I>(
     args: &mut std::iter::Peekable<I>,
 ) -> Result<Command, UsageError>
