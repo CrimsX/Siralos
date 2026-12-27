@@ -541,36 +541,15 @@ fn render_context_claim(
         }
     }
 }
-/// The opening delimiter prefix for a projected untrusted skill guidance block.
-/// The suffix carries caller-controlled name and digest fields, so the prefix
-/// itself must be escaped in skill content before the host adds the real block.
-const SKILL_GUIDANCE_START_DELIMITER: &str = "<<<UNTRUSTED_WORKSPACE_GUIDANCE";
-const SKILL_GUIDANCE_END_DELIMITER: &str =
-    "<<<END_UNTRUSTED_WORKSPACE_GUIDANCE>>>";
-
-/// Escape delimiter syntax in untrusted skill content before it is wrapped in
-/// the host-owned guidance block. Only the host-generated wrappers remain
-/// parseable; skill text cannot create or close another guidance block.
-fn escape_skill_guidance_delimiters(content: &str) -> String {
-    content
-        .replace(SKILL_GUIDANCE_START_DELIMITER, "[escaped start marker]")
-        .replace(SKILL_GUIDANCE_END_DELIMITER, "[escaped end marker]")
-}
-
 /// Stable id of the names-only skill catalog segment.
 pub(super) const SKILL_CATALOG_SEGMENT_ID: &str = "workspace-skill-catalog";
 
-/// The ordinary-session skill advertisement plus the state needed for an
-/// on-demand `/skill` invocation.
+/// The ordinary-session skill advertisement and the raw identifiers needed
+/// for a live credential refresh.
 pub(super) struct ComposedSkills {
     /// Names-only guidance segment, when at least one selected skill is
     /// declared. No body is read for this segment.
     pub segment: Option<SegmentInput>,
-    /// Selected names from the workspace document, sorted (S3.2: the
-    /// selection is a top-level document key, not a profile field).
-    pub selected: Vec<String>,
-    /// Names declared by the workspace catalog, read without opening bodies.
-    pub declared: std::collections::BTreeSet<String>,
     /// Raw selected names that the workspace catalog actually declares, in
     /// advertisement order. Retained so a live credential change can
     /// re-render the catalog from the same identifiers without rescanning
@@ -580,12 +559,7 @@ pub(super) struct ComposedSkills {
 
 impl ComposedSkills {
     fn none() -> Self {
-        Self {
-            segment: None,
-            selected: Vec::new(),
-            declared: std::collections::BTreeSet::new(),
-            eligible: Vec::new(),
-        }
+        Self { segment: None, eligible: Vec::new() }
     }
 }
 
@@ -610,7 +584,7 @@ pub(super) fn redact_skill_text(
 ///
 /// Guidance only: names are bound from the workspace catalog's directory
 /// stems, never from a body. With no selection the catalog is not read at
-/// all. The body is loaded only by an explicit `/skill` invocation.
+/// all.
 ///
 /// The name-level decision is [`siralos_core::skills::resolve_skill_names`]:
 /// the same rule `resolve_skill_selection` wraps with content digests for the
@@ -655,7 +629,6 @@ pub(super) fn compose_skills_segment(
         };
     let selection =
         siralos_core::skills::resolve_skill_names(&declared, Some(&selected));
-    let selected = selection.selected;
     let eligible = selection.declared;
     let unknown: Vec<String> = selection
         .unknown
@@ -673,7 +646,7 @@ pub(super) fn compose_skills_segment(
         eprintln!("{diagnostic}");
     }
     let segment = skill_catalog_segment(&eligible, active_credential);
-    ComposedSkills { segment, selected, declared, eligible }
+    ComposedSkills { segment, eligible }
 }
 
 /// Render the names-only catalog from retained raw identifiers.
@@ -708,29 +681,6 @@ pub(super) fn skill_catalog_segment(
     })
 }
 
-/// Project one explicitly invoked skill body as untrusted guidance for the
-/// requested turn. This is the only path that reads a skill body.
-pub(super) fn compose_skill_turn_segment(
-    skill: &siralos_core::skills::SkillDefinition,
-    active_credential: Option<&HostCredential>,
-) -> SegmentInput {
-    let name = safe_report_identifier(skill.name());
-    let content = escape_skill_guidance_delimiters(skill.content());
-    let guidance = format!(
-        "{SKILL_GUIDANCE_START_DELIMITER} name={name} digest={}>>>\n{content}\n{SKILL_GUIDANCE_END_DELIMITER}\n",
-        skill.digest()
-    );
-    let guidance = redact_skill_text(guidance, active_credential);
-    SegmentInput {
-        id: "workspace-skill-turn".to_owned(),
-        stability: Stability::Contextual,
-        title: redact_skill_text(
-            format!("Selected skill: {name}"),
-            active_credential,
-        ),
-        content: guidance,
-    }
-}
 /// The base status text for a transient row (owner 2026-10-17).
 ///
 /// The row's provider/model block and usage metrics are composed at render

@@ -3,9 +3,9 @@
 
 use super::{
     InteractiveError, InteractiveOptions, ModelListingGate, Path, Rc, RefCell,
-    SKILL_USAGE, SlashCommand, TuiState, Until, VecDeque, WorkerCommand,
-    WorkerEvent, WorkerGuard, WorkerSource, Write, ask_worker,
-    ask_worker_effects, await_worker_ready, drain_pending_worker,
+    SlashCommand, TuiState, Until, VecDeque, WorkerCommand, WorkerEvent,
+    WorkerGuard, WorkerSource, Write, ask_worker, ask_worker_effects,
+    await_worker_ready, drain_pending_worker,
     handle_pending_approval_key_outcome, io, is_unknown_slash_command,
     model_listing_diagnostic, model_listing_gate, observe_config_for_write,
     open_model_picker_via_worker, parse_slash_command, relay_suspended_turn,
@@ -361,25 +361,6 @@ pub(super) fn dispatch_tui_command(
                     _ => {}
                 }
             }
-        }
-        SlashCommand::SkillUsage => {
-            let rendered = sanitize_for_display(SKILL_USAGE);
-            let _ = sink.write_all(rendered.as_bytes());
-        }
-        SlashCommand::Skill { name, task } => {
-            let _ = ask_worker_effects(
-                worker,
-                sink,
-                state,
-                pane,
-                progress,
-                reasoning,
-                WorkerCommand::Skill {
-                    name: (*name).to_owned(),
-                    task: (*task).to_owned(),
-                },
-                Until::TurnFinished,
-            )?;
         }
         SlashCommand::Prompt(prompt) => {
             // The turn runs where the session is. The relay renders the whole

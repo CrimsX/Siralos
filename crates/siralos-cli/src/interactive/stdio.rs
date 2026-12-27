@@ -4,9 +4,9 @@ use super::apply_declared_modules;
 use super::{
     BTreeMap, BufRead, ContextPolicy, HostCredential, InteractiveError,
     InteractiveOptions, ModelListingGate, ModuleHost, ModuleLifecycle,
-    ModuleManifest, Path, PermissionPolicy, Rc, RefCell, SKILL_USAGE,
-    SessionProvider, SiralosApplication, SlashCommand, StdioApprovalPrompter,
-    Write, apply_model_switch, compose_session_with_threads, drain_events, io,
+    ModuleManifest, Path, PermissionPolicy, Rc, RefCell, SessionProvider,
+    SiralosApplication, SlashCommand, StdioApprovalPrompter, Write,
+    apply_model_switch, compose_session_with_threads, drain_events, io,
     is_unknown_slash_command, model_listing_diagnostic, model_listing_gate,
     parse_slash_command, read_approval_via_input_queue,
     render_context_segment, render_cost_segment, render_model_line,
@@ -221,55 +221,6 @@ where
                             .borrow_mut()
                             .write_all(rendered.as_bytes())
                             .map_err(InteractiveError::Io)?;
-                        continue;
-                    }
-                    if let SlashCommand::Skill { name, task } = &command {
-                        if session.authority_revoked {
-                            writer
-                            .borrow_mut()
-                            .write_all(
-                                b"session authority was revoked; restart required\n",
-                            )
-                            .map_err(InteractiveError::Io)?;
-                            continue;
-                        }
-                        match session.skills.invoke(
-                            &mut session.application,
-                            &session.workspace_root,
-                            session.applied_credential.as_ref(),
-                            name,
-                            task,
-                        ) {
-                            Ok(()) => {
-                                // A `/skill` turn is a provider turn: its rounds
-                                // are accounted for like any other prompt's.
-                                let mut harvest = || {
-                                    session.live_provider.harvest_round(
-                                        &mut session.session_metrics,
-                                    );
-                                    false
-                                };
-                                drain_events(
-                                    &mut session.application,
-                                    &writer,
-                                    &mut harvest,
-                                    &mut |_| {},
-                                )?;
-                                crate::session_worker::WorkerSession::turn_settled(
-                                &mut session,
-                            );
-                                write_settled_notices(&mut session, &writer)?;
-                            }
-                            Err(message) => {
-                                let rendered = sanitize_for_display(&format!(
-                                    "{message}\n"
-                                ));
-                                writer
-                                    .borrow_mut()
-                                    .write_all(rendered.as_bytes())
-                                    .map_err(InteractiveError::Io)?;
-                            }
-                        }
                         continue;
                     }
                     if matches!(command, SlashCommand::Cost) {
@@ -651,20 +602,6 @@ where
             writer
                 .borrow_mut()
                 .write_all(b"new conversation requires the session loop\n")
-                .map_err(InteractiveError::Io)?;
-        }
-        SlashCommand::Skill { .. } => {
-            writer
-                .borrow_mut()
-                .write_all(
-                    b"skill invocation is unavailable in this dispatch path\n",
-                )
-                .map_err(InteractiveError::Io)?;
-        }
-        SlashCommand::SkillUsage => {
-            writer
-                .borrow_mut()
-                .write_all(SKILL_USAGE.as_bytes())
                 .map_err(InteractiveError::Io)?;
         }
         SlashCommand::Prompt(prompt) => {

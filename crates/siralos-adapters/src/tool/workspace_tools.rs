@@ -1174,7 +1174,6 @@ mod tests {
         );
     }
 
-
     #[test]
     fn a_cancelled_signal_after_enumeration_reports_cancelled() {
         // The success arm checks the signal after enumeration and before the

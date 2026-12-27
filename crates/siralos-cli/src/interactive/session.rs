@@ -12,15 +12,13 @@ use super::{
     SKILL_CATALOG_SEGMENT_ID, SegmentInput, SessionProvider,
     SiralosApplication, Stability, ToolLoopEvent, ToolRegistry,
     WorkspaceDocumentLoad, WorkspaceListTool, WorkspaceSearchTool, WriteTool,
-    apply_reloaded_config, compose_skill_turn_segment, compose_skills_segment,
-    effective_profile_protocol, evaluate_context_claim,
-    load_user_configuration, load_workspace_document,
+    apply_reloaded_config, compose_skills_segment, effective_profile_protocol,
+    evaluate_context_claim, load_user_configuration, load_workspace_document,
     load_workspace_document_snapshot, non_live_state_digest,
-    redact_skill_text, redacted_credential_display,
-    reload_config_is_revalidated, reload_report_from, render_context_segment,
-    render_tools_segment, resolve_workspace_root, safe_alias_for_display,
-    safe_profile_diagnostic, safe_report_text, session_host_rules,
-    skill_catalog_segment,
+    redacted_credential_display, reload_config_is_revalidated,
+    reload_report_from, render_context_segment, render_tools_segment,
+    resolve_workspace_root, safe_alias_for_display, safe_profile_diagnostic,
+    safe_report_text, session_host_rules, skill_catalog_segment,
 };
 
 #[cfg(test)]
@@ -30,18 +28,14 @@ use std::path::PathBuf;
 
 use crate::configuration::{UserPromptLoad, load_user_prompt};
 
-/// On-demand selected-skill state for one session.
+/// Selected-skill catalog state for one session.
 ///
-/// The ordinary projection carries only eligible selected names. A
-/// `/skill` invocation temporarily appends exactly one bounded body
-/// segment and restores the base segments when the turn settles.
+/// Only eligible selected names are projected; skill bodies are not loaded by
+/// the session.
 pub(super) struct SessionSkills {
-    selected: Vec<String>,
-    declared: std::collections::BTreeSet<String>,
     /// Raw eligible selected names, retained for a live credential refresh.
     eligible: Vec<String>,
     base_segments: Vec<SegmentInput>,
-    active: bool,
 }
 
 impl SessionSkills {
@@ -49,22 +43,14 @@ impl SessionSkills {
         composed: ComposedSkills,
         base_segments: Vec<SegmentInput>,
     ) -> Self {
-        Self {
-            selected: composed.selected,
-            declared: composed.declared,
-            eligible: composed.eligible,
-            base_segments,
-            active: false,
-        }
+        Self { eligible: composed.eligible, base_segments }
     }
 
     /// Re-render the cached names-only catalog with the active redactor.
     ///
     /// The raw eligible identifiers are the retained lookup keys; only the
     /// rendered segment changes. A live credential change must not leave a
-    /// catalog rendered with the previous credential's redactor, because the
-    /// ordinary turn, the next `/skill` turn, and the post-turn restoration
-    /// all read these same base segments.
+    /// catalog rendered with the previous credential's redactor.
     pub(super) fn refresh_catalog<P>(
         &mut self,
         application: &mut SiralosApplication<'_, P>,
@@ -87,12 +73,9 @@ impl SessionSkills {
             );
         };
         *existing = segment;
-        if !self.active {
-            application
-                .set_projection_segments(self.base_segments.clone())
-                .map_err(|error| error.to_string())?;
-        }
-        Ok(())
+        application
+            .set_projection_segments(self.base_segments.clone())
+            .map_err(|error| error.to_string())
     }
 
     /// The cached names-only catalog segment, for regression tests that must
@@ -102,97 +85,6 @@ impl SessionSkills {
         self.base_segments
             .iter()
             .find(|segment| segment.id == SKILL_CATALOG_SEGMENT_ID)
-    }
-
-    /// Validate and start one on-demand skill turn. Only an approved,
-    /// selected, declared name can be loaded; the body is projected for
-    /// this turn and its tool rounds, then restored by [`Self::settle`].
-    pub(super) fn invoke<P: siralos_core::provider::ModelProvider>(
-        &mut self,
-        application: &mut SiralosApplication<'_, P>,
-        workspace_root: &std::path::Path,
-        credential: Option<&HostCredential>,
-        name: &str,
-        task: &str,
-    ) -> Result<(), String> {
-        if self.selected.is_empty() {
-            return Err(redact_skill_text(
-                "skill unavailable: no skills are selected by siralos.toml"
-                    .to_owned(),
-                credential,
-            ));
-        }
-        let safe_name = crate::sanitize::sanitize_for_display(name);
-        if !self.selected.iter().any(|selected| selected == name) {
-            return Err(redact_skill_text(
-                format!(
-                    "skill unavailable: {safe_name} (not selected by siralos.toml)"
-                ),
-                credential,
-            ));
-        }
-        if !self.declared.contains(name) {
-            return Err(redact_skill_text(
-                format!(
-                    "skill unavailable: {safe_name} (not in the workspace catalog)"
-                ),
-                credential,
-            ));
-        }
-        let skill = match siralos_adapters::skills_loader::load_workspace_skill(
-            workspace_root,
-            name,
-        ) {
-            Ok(
-                siralos_adapters::skills_loader::SkillDefinitionLoad::Found(
-                    skill,
-                ),
-            ) => skill,
-            Ok(
-                siralos_adapters::skills_loader::SkillDefinitionLoad::Absent,
-            ) => {
-                return Err(redact_skill_text(
-                    format!(
-                        "skill unavailable: {safe_name} (not in the workspace catalog)"
-                    ),
-                    credential,
-                ));
-            }
-            Err(failure) => {
-                eprintln!("siralos: skill not trusted: {}", failure.message);
-                return Err(redact_skill_text(
-                    format!(
-                        "skill unavailable: {safe_name} (skill catalog is not trusted)"
-                    ),
-                    credential,
-                ));
-            }
-        };
-        let mut segments = self.base_segments.clone();
-        segments.push(compose_skill_turn_segment(&skill, credential));
-        application
-            .set_projection_segments(segments)
-            .map_err(|error| error.to_string())?;
-        self.active = true;
-        if let Err(error) = application.send_prompt(task.to_owned()) {
-            let _ = self.settle(application);
-            return Err(error.to_string());
-        }
-        Ok(())
-    }
-
-    /// Restore the ordinary names-only projection after the skill turn.
-    pub(super) fn settle<P: siralos_core::provider::ModelProvider>(
-        &mut self,
-        application: &mut SiralosApplication<'_, P>,
-    ) -> Result<(), String> {
-        if !self.active {
-            return Ok(());
-        }
-        self.active = false;
-        application
-            .set_projection_segments(self.base_segments.clone())
-            .map_err(|error| error.to_string())
     }
 }
 
@@ -374,33 +266,7 @@ impl crate::session_worker::WorkerSession for SessionComposition<'_> {
             .map_err(|error| error.to_string())
     }
 
-    fn invoke_skill(&mut self, name: &str, task: &str) -> Result<(), String> {
-        if self.authority_revoked {
-            return Err(
-                "session authority was revoked by reload; restart required"
-                    .to_owned(),
-            );
-        }
-        let Self {
-            skills,
-            application,
-            workspace_root,
-            applied_credential,
-            ..
-        } = self;
-        skills.invoke(
-            application,
-            workspace_root,
-            applied_credential.as_ref(),
-            name,
-            task,
-        )
-    }
-
     fn turn_settled(&mut self) {
-        // Restore the ordinary names-only skill projection before the
-        // demand loop snapshots the settled turn.
-        let _ = self.skills.settle(&mut self.application);
         let notices = self.flush_thread_snapshot();
         self.pending_thread_notices.extend(notices);
     }
@@ -450,7 +316,6 @@ impl crate::session_worker::WorkerSession for SessionComposition<'_> {
         self.application
             .clear_conversation()
             .map_err(|error| error.to_string())?;
-        let _ = self.skills.settle(&mut self.application);
         let mut message = String::from("Started a new conversation.\n");
         for notice in notices {
             message.push_str(&notice);
@@ -779,10 +644,9 @@ impl crate::session_worker::WorkerSession for SessionComposition<'_> {
                 "reload invalidated live authority; further turns are refused until restart\n",
             );
         } else if credential_changed {
-            // The ordinary turn, the next `/skill` turn, and the post-turn
-            // restoration all read these base segments; rendering them from
-            // the retained raw identifiers keeps the catalog consistent with
-            // the credential the next request will carry.
+            // Rendering the base segments from the retained raw identifiers
+            // keeps the catalog consistent with the credential the next request
+            // will carry.
             let refreshed = {
                 let Self { skills, application, applied_credential, .. } =
                     self;
@@ -1248,8 +1112,7 @@ fn compose_session_inner<R>(
     startup_notices.extend(module_outcome.failures.iter().cloned());
     // Stage 5.10 (decision 56), S3.2 (ADR 0045): an ordinary session
     // advertises the document's eligible selected skill names whenever the
-    // document validates. Bodies are loaded by an explicit `/skill`
-    // invocation for one turn, never by ordinary composition.
+    // document validates.
     let composed_skills = compose_skills_segment(
         &workspace_root,
         &loaded_document,

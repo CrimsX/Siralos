@@ -23,14 +23,14 @@ use std::io::Write;
 use std::path::Path;
 
 use crate::interactive::{
-    InteractiveOptions, SKILL_USAGE, SkillInvocation, compose_session,
-    parse_skill_invocation, render_startup_notices, safe_alias_for_display,
+    InteractiveOptions, compose_session, render_startup_notices,
+    safe_alias_for_display,
 };
 use crate::sanitize::sanitize_for_display;
 use crate::session_worker::WorkerSession;
 use crate::turn_runner::{
     DEFAULT_TURN_TIMEOUT, TurnOutcome, TurnRunError, bounded_failure,
-    drive_started_turn, drive_turn, json_optional_string, json_string,
+    drive_turn, json_optional_string, json_string,
 };
 
 /// Why a headless run did not complete successfully.
@@ -173,37 +173,8 @@ pub fn run_headless_with_config<W: Write>(
             let model = status.model.clone();
             // The turn and the finalizer are independent observations; preserve
             // both causes if either side failed.
-            let turn_result = match headless_skill_invocation(prompt) {
-                SkillInvocation::Skill { name, task } => {
-                    match session.invoke_skill(name, task) {
-                        Ok(()) => drive_started_turn(
-                            &mut session,
-                            DEFAULT_TURN_TIMEOUT,
-                        ),
-                        Err(message) => {
-                            return write_skill_refusal(
-                                out,
-                                json,
-                                &provider,
-                                model.as_deref(),
-                                &message,
-                            );
-                        }
-                    }
-                }
-                SkillInvocation::Incomplete => {
-                    return write_skill_refusal(
-                        out,
-                        json,
-                        &provider,
-                        model.as_deref(),
-                        SKILL_USAGE.trim_end(),
-                    );
-                }
-                SkillInvocation::Ordinary => {
-                    drive_turn(&mut session, prompt, DEFAULT_TURN_TIMEOUT)
-                }
-            };
+            let turn_result =
+                drive_turn(&mut session, prompt, DEFAULT_TURN_TIMEOUT);
             let turn = match turn_result {
                 Ok(turn) => turn,
                 Err(error) => {
@@ -256,46 +227,6 @@ fn write_startup_notices<W: Write>(
     } else {
         out.write_all(notices.as_bytes())
     }
-}
-
-/// Classify a headless prompt for the reserved `/skill` command.
-///
-/// The command is recognised after leading whitespace, so a piped or quoted
-/// prompt cannot smuggle an incomplete invocation into the provider. Every
-/// other prompt keeps its exact bytes, leading whitespace included.
-fn headless_skill_invocation(prompt: &str) -> SkillInvocation<'_> {
-    let trimmed = prompt.trim_start();
-    if !trimmed.starts_with("/skill") {
-        return SkillInvocation::Ordinary;
-    }
-    parse_skill_invocation(trimmed)
-}
-
-/// Write the local skill refusal/usage result, then report a non-zero exit.
-/// JSON mode emits the same structured record shape as a failed turn.
-fn write_skill_refusal<W: Write>(
-    out: &mut W,
-    json: bool,
-    provider: &str,
-    model: Option<&str>,
-    message: &str,
-) -> Result<(), HeadlessError> {
-    let rendered = if json {
-        let turn = TurnOutcome {
-            answer: String::new(),
-            tool_rounds: 0,
-            cancelled: false,
-            answer_truncated: false,
-            failure: Some(message.to_owned()),
-        };
-        record(provider, model, "", &turn)
-    } else {
-        sanitize_for_display(&format!("{message}\n"))
-    };
-    out.write_all(rendered.as_bytes())
-        .and_then(|()| out.flush())
-        .map_err(|error| HeadlessError::Prompt(error.to_string()))?;
-    Err(HeadlessError::Prompt(message.to_owned()))
 }
 
 /// Collect the finalizer's failed observations, flattening one cause to itself
@@ -422,44 +353,12 @@ mod tests {
     }
 
     #[test]
-    fn incomplete_skill_usage_is_local() {
-        let root = workspace("skill-usage");
-        for prompt in ["/skill", "/skill alpha"] {
-            let (result, out) = run(&root, prompt, false);
-            assert!(
-                matches!(result, Err(HeadlessError::Prompt(_))),
-                "{prompt}: {result:?}"
-            );
-            assert_eq!(out, "usage: /skill <name> <task>\n", "{prompt}");
-        }
+    fn slash_skill_text_is_sent_as_an_ordinary_prompt() {
+        let root = workspace("slash-skill-verbatim");
+        let (result, out) = run(&root, "/skill alpha do it", false);
+        assert!(result.is_ok(), "{result:?}");
+        assert_eq!(out, "Siralos received: /skill alpha do it\n");
         let _ = std::fs::remove_dir_all(root);
-    }
-
-    #[test]
-    fn headless_recognises_skill_after_leading_whitespace() {
-        use crate::interactive::SkillInvocation;
-
-        assert_eq!(
-            super::headless_skill_invocation("/skill alpha task"),
-            SkillInvocation::Skill { name: "alpha", task: "task" }
-        );
-        assert_eq!(
-            super::headless_skill_invocation("   /skill alpha"),
-            SkillInvocation::Incomplete
-        );
-        assert_eq!(
-            super::headless_skill_invocation("\n/skill"),
-            SkillInvocation::Incomplete
-        );
-        assert_eq!(
-            super::headless_skill_invocation(" /skillful"),
-            SkillInvocation::Ordinary,
-            "only the reserved command is recognised"
-        );
-        assert_eq!(
-            super::headless_skill_invocation("hello"),
-            SkillInvocation::Ordinary
-        );
     }
 
     #[test]
@@ -494,25 +393,6 @@ mod tests {
     }
 
     #[test]
-    fn a_leading_space_skill_command_is_local_and_json_stays_parseable() {
-        let root = notified_workspace("leading-skill-json");
-        let (result, out) = run(&root, "  /skill alpha", true);
-        assert!(matches!(result, Err(HeadlessError::Prompt(_))), "{result:?}");
-        let value: serde_json::Value =
-            serde_json::from_str(&out).expect("stdout is exactly one record");
-        assert_eq!(value["answer"], serde_json::json!(""));
-        assert_eq!(value["toolRounds"], serde_json::json!(0));
-        assert_eq!(value["cancelled"], serde_json::json!(false));
-        assert_eq!(
-            value["failure"],
-            serde_json::json!("usage: /skill <name> <task>")
-        );
-        assert!(!out.contains("Siralos received"), "{out}");
-        assert!(!out.contains("MANIFEST_NOT_READABLE"), "{out}");
-        let _ = std::fs::remove_dir_all(root);
-    }
-
-    #[test]
     fn startup_notices_route_by_output_mode() {
         let mut stdout = Vec::new();
         let mut stderr = Vec::new();
@@ -537,53 +417,6 @@ mod tests {
         .expect("plain route");
         assert_eq!(stdout, b"notice\n");
         assert!(stderr.is_empty());
-    }
-
-    #[test]
-    fn incomplete_skill_json_is_a_failure_record() {
-        let root = workspace("skill-usage-json");
-        let (result, out) = run(&root, "/skill alpha", true);
-        assert!(matches!(result, Err(HeadlessError::Prompt(_))), "{result:?}");
-        let value: serde_json::Value =
-            serde_json::from_str(&out).expect("valid JSON");
-        assert_eq!(value["answer"], serde_json::json!(""));
-        assert_eq!(value["toolRounds"], serde_json::json!(0));
-        assert_eq!(
-            value["failure"],
-            serde_json::json!("usage: /skill <name> <task>")
-        );
-        let _ = std::fs::remove_dir_all(root);
-    }
-
-    #[test]
-    fn unavailable_skill_is_a_local_result() {
-        let root = workspace("skill-unavailable");
-        let (result, out) = run(&root, "/skill alpha do it", false);
-        assert!(matches!(result, Err(HeadlessError::Prompt(_))), "{result:?}");
-        assert_eq!(
-            out,
-            "skill unavailable: no skills are selected by siralos.toml\n"
-        );
-        let _ = std::fs::remove_dir_all(root);
-    }
-
-    #[test]
-    fn unavailable_skill_json_is_a_structured_record() {
-        let root = workspace("skill-unavailable-json");
-        let (result, out) = run(&root, "/skill alpha do it", true);
-        assert!(matches!(result, Err(HeadlessError::Prompt(_))), "{result:?}");
-        let value: serde_json::Value =
-            serde_json::from_str(&out).expect("valid JSON");
-        assert_eq!(value["answer"], serde_json::json!(""));
-        assert_eq!(value["toolRounds"], serde_json::json!(0));
-        assert_eq!(value["cancelled"], serde_json::json!(false));
-        assert_eq!(
-            value["failure"],
-            serde_json::json!(
-                "skill unavailable: no skills are selected by siralos.toml"
-            )
-        );
-        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]

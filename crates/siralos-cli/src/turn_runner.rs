@@ -171,15 +171,6 @@ pub(crate) fn drive_turn<S: WorkerSession>(
     drive_turn_inner(session, Some(prompt), timeout)
 }
 
-/// Drain a turn that the caller has already started through a shared
-/// invocation path (for example `/skill`).
-pub(crate) fn drive_started_turn<S: WorkerSession>(
-    session: &mut S,
-    timeout: Duration,
-) -> Result<TurnOutcome, TurnRunError> {
-    drive_turn_inner(session, None, timeout)
-}
-
 fn drive_turn_inner<S: WorkerSession>(
     session: &mut S,
     prompt: Option<&str>,

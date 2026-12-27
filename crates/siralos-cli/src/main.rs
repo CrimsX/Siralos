@@ -117,7 +117,6 @@ fn print_usage() -> ExitCode {
          \x20       --cwd <dir> With --print, use <dir> as the workspace root (default: the working directory)\n\
          \n\
          With no arguments, start the interactive terminal session (requires a terminal; use --print when stdout is not a terminal).\n\
-         Interactive command: /skill <name> <task> loads one selected skill for the next turn (also accepted by --print).\n\
          Interactive command: /new clears the current conversation and starts a new thread (unscoped TUI; processed only while idle).\n\
          Ordinary TUI sessions resume their active conversation thread at startup; --print and headless runs never read or save threads.\n\
          \n\

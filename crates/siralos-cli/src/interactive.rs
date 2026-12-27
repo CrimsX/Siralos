@@ -97,9 +97,6 @@ use commands::SlashCommand;
 pub use commands::is_unknown_slash_command;
 use commands::parse_slash_command;
 pub use commands::slash_command_catalog;
-pub(crate) use commands::{
-    SKILL_USAGE, SkillInvocation, parse_skill_invocation,
-};
 #[cfg(test)]
 use config::ReloadedConfig;
 use config::apply_reloaded_config;
@@ -132,8 +129,8 @@ use display::safe_profile_diagnostic;
 use display::safe_report_text;
 use display::transient_status;
 use display::{
-    ComposedSkills, SKILL_CATALOG_SEGMENT_ID, compose_skill_turn_segment,
-    compose_skills_segment, redact_skill_text, skill_catalog_segment,
+    ComposedSkills, SKILL_CATALOG_SEGMENT_ID, compose_skills_segment,
+    skill_catalog_segment,
 };
 use display::{ContextClaimDecision, evaluate_context_claim};
 pub use model::InteractiveError;
