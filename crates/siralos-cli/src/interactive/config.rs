@@ -508,10 +508,7 @@ pub(super) fn reload_config_is_revalidated(
     expected: &ComposedUserConfig,
 ) -> bool {
     match load_user_configuration(Some(config_path)) {
-        Ok(current) => {
-            current.config == expected.config
-                && current.review_provider_id == expected.review_provider_id
-        }
+        Ok(current) => current.config == expected.config,
         Err(_) => false,
     }
 }

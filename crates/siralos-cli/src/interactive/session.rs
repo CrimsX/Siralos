@@ -5,17 +5,17 @@
 use super::apply_declared_modules;
 use super::{
     ApplicationProjectionConfig, BTreeMap, BashTool, ComposedSkills,
-    ConfigurationError, ContextCapacity, ContextClaimDecision, ContextPolicy,
-    DEFAULT_REVIEW_PROVIDER_ID, EditTool, FlushError, FlushOutcome,
-    HostCredential, HostProvider, InteractiveError, InteractiveOptions,
-    ModuleHost, ModuleLifecycle, ModuleManifest, PermissionPolicy,
-    PermissionRule, PolicyRule, ProjectionService, Rc, ReadTool,
-    RecordedReplayProvider, ReplayStoreLoadError, RetainingReplayRecorder,
-    SCOPED_SYSTEM_INSTRUCTIONS, SIRALOS_SYSTEM_INSTRUCTIONS,
-    SKILL_CATALOG_SEGMENT_ID, SegmentInput, SessionProvider, SessionScope,
-    SiralosApplication, Stability, ToolLoopEvent, ToolRegistry, UiFeedInputs,
-    WorkspaceDocumentLoad, WorkspaceListTool, WorkspaceSearchTool, WriteTool,
-    apply_reloaded_config, compose_skill_turn_segment, compose_skills_segment,
+    ContextCapacity, ContextClaimDecision, ContextPolicy, EditTool,
+    FlushError, FlushOutcome, HostCredential, HostProvider, InteractiveError,
+    InteractiveOptions, ModuleHost, ModuleLifecycle, ModuleManifest,
+    PermissionPolicy, PermissionRule, PolicyRule, ProjectionService, Rc,
+    ReadTool, RecordedReplayProvider, ReplayStoreLoadError,
+    RetainingReplayRecorder, SCOPED_SYSTEM_INSTRUCTIONS,
+    SIRALOS_SYSTEM_INSTRUCTIONS, SKILL_CATALOG_SEGMENT_ID, SegmentInput,
+    SessionProvider, SessionScope, SiralosApplication, Stability,
+    ToolLoopEvent, ToolRegistry, UiFeedInputs, WorkspaceDocumentLoad,
+    WorkspaceListTool, WorkspaceSearchTool, WriteTool, apply_reloaded_config,
+    compose_skill_turn_segment, compose_skills_segment,
     effective_profile_protocol, evaluate_context_claim, load_replay_store,
     load_sourced_user_specs, load_user_configuration, load_workspace_document,
     load_workspace_document_snapshot, module_ui_state, non_live_state_digest,
@@ -1586,13 +1586,6 @@ fn compose_session_with_scope_inner<R>(
     let scoped = scope.is_some();
     // --- The verbatim T1 composition both loops duplicated (one copy now).
     let composed = load_user_configuration(options.config_path)?;
-    if composed.review_provider_id != DEFAULT_REVIEW_PROVIDER_ID {
-        return Err(InteractiveError::Configuration(
-            ConfigurationError::UnknownReviewProvider {
-                provider_id: composed.review_provider_id,
-            },
-        ));
-    }
     let workspace_root = match options.workspace_root {
         Some(path) => path.to_path_buf(),
         None => std::env::current_dir()

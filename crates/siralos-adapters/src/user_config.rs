@@ -609,7 +609,7 @@ mod tests {
         let observed = observe_user_config(&path).expect("observation");
         std::fs::write(
             &path,
-            br#"{"quality":{"reviewProvider":"deterministic-fake"}}"#,
+            br#"{"moduleApproval":{"id":"a","abi":"b","digest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}"#,
         )
         .expect("intervening");
         std::fs::remove_file(&path).expect("remove");

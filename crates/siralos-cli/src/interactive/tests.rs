@@ -2661,11 +2661,7 @@ fn tool_round_refreshes_the_projection_before_context_rendering() {
 fn config_is_composed_before_rendering_without_granting_extra_authority() {
     let root = temporary_directory("config");
     let config_path = root.join("config.json");
-    write(
-        &config_path,
-        br#"{"quality":{"reviewProvider":"deterministic-fake"}}"#,
-    )
-    .expect("config");
+    write(&config_path, br#"{}"#).expect("config");
     let output = run("hello\n/tools\n/exit\n", &root, Some(&config_path));
     assert!(output.contains("workspace.list"));
     assert!(output.contains("(read-only, allowed)"));
@@ -5590,11 +5586,11 @@ fn mutation_temps(root: &std::path::Path) -> Vec<std::path::PathBuf> {
 #[test]
 fn remove_provider_route_strips_section_preserving_rest() {
     // Provider deletion removes the provider SECTION and nothing else: the
-    // godot and quality sections survive, the file re-parses through the same
+    // other sections survive, the file re-parses through the same
     // validator startup uses, and no temporary file remains.
     let root = temporary_directory("remove-strips");
     let config = test_config(&root);
-    let original = "{\"provider\":{\"provider\":\"openai\",\"model\":\"gpt-4o\",\"credential\":\"env:OPENAI_API_KEY\",\"endpoint\":\"https://api.example.com/v1\"},\"quality\":{\"reviewProvider\":\"deterministic-fake\"}}";
+    let original = "{\"provider\":{\"provider\":\"openai\",\"model\":\"gpt-4o\",\"credential\":\"env:OPENAI_API_KEY\",\"endpoint\":\"https://api.example.com/v1\"},\"references\":{}}";
     write(&config, original).expect("fixture");
     remove_provider_config(&config).expect("remove");
     let after = std::fs::read_to_string(&config).expect("read back");
@@ -5607,16 +5603,13 @@ fn remove_provider_route_strips_section_preserving_rest() {
         "no route value may survive, got: {after:?}"
     );
     assert!(
-        after.contains("\"deterministic-fake\""),
-        "the quality section must survive, got: {after:?}"
+        after.contains("\"references\""),
+        "the references section must survive, got: {after:?}"
     );
     let config_value = siralos_adapters::config::load_user_config(&config)
         .expect("the remaining configuration parses");
     assert!(config_value.provider.is_absent());
-    assert_eq!(
-        config_value.quality.review_provider.as_deref(),
-        Some("deterministic-fake")
-    );
+    assert!(config_value.references.is_empty());
     assert!(mutation_temps(&root).is_empty(), "no temp files may remain");
     let _ = remove_dir_all(root);
 }
@@ -6999,7 +6992,7 @@ fn observation_bound_removal_refuses_caller_drift() {
     let root = temporary_directory("profile-remove-drift");
     let original =
         "{\"provider\":{\"provider\":\"openai\",\"model\":\"old-model\"}}";
-    let drifted = "{\"provider\":{\"provider\":\"openai\",\"model\":\"new-model\"},\"quality\":{\"reviewProvider\":\"deterministic-fake\"}}";
+    let drifted = "{\"provider\":{\"provider\":\"openai\",\"model\":\"new-model\"},\"references\":{}}";
     let config = test_config(&root);
     write(&config, original).expect("config");
     let observed =

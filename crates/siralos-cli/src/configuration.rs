@@ -1,9 +1,8 @@
 //! CLI-owned composition of the R7.4 user configuration.
 //!
 //! The adapter parses the external file format. This module chooses the
-//! explicit path override or the canonical user path, validates the selected
-//! review provider against the providers actually registered by this binary,
-//! and preserves reference semantic failures as nonfatal startup diagnostics.
+//! explicit path override or the canonical user path and preserves reference
+//! semantic failures as nonfatal startup diagnostics.
 
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -16,9 +15,6 @@ use siralos_adapters::config::{
 use siralos_adapters::workspace::fs::{
     BoundedFileRead, read_complete_file_bounded,
 };
-
-/// The only provider profile registered by the R7.4 composition.
-pub const DEFAULT_REVIEW_PROVIDER_ID: &str = "deterministic-fake";
 
 /// Maximum accepted personal prompt size in bytes.
 pub const MAX_USER_PROMPT_BYTES: usize = 64 * 1024;
@@ -102,8 +98,6 @@ pub struct ComposedUserConfig {
     pub path: PathBuf,
     /// The structurally validated user configuration.
     pub config: UserConfig,
-    /// The registered provider selected for review.
-    pub review_provider_id: String,
     /// A semantic reference failure that is intentionally nonfatal at startup.
     pub reference_config_error: Option<String>,
 }
@@ -113,11 +107,6 @@ pub struct ComposedUserConfig {
 pub enum ConfigurationError {
     /// External file loading or structural validation failed.
     Load(ConfigError),
-    /// The config named a provider that is not registered by this binary.
-    UnknownReviewProvider {
-        /// The unregistered provider identifier.
-        provider_id: String,
-    },
 }
 
 impl ConfigurationError {
@@ -125,7 +114,6 @@ impl ConfigurationError {
     pub const fn category(&self) -> &'static str {
         match self {
             Self::Load(error) => error.category().as_str(),
-            Self::UnknownReviewProvider { .. } => "UNKNOWN_REVIEW_PROVIDER",
         }
     }
 
@@ -133,9 +121,6 @@ impl ConfigurationError {
     pub fn detail(&self) -> String {
         match self {
             Self::Load(error) => error.to_string(),
-            Self::UnknownReviewProvider { provider_id } => format!(
-                "Configured quality.reviewProvider \"{provider_id}\" does not match any registered provider profile; configure it or remove the setting."
-            ),
         }
     }
 }
@@ -186,24 +171,8 @@ pub fn load_user_configuration(
         None => default_user_config_path()?,
     };
     let config = load_user_config(&path)?;
-    let review_provider_id = match config.quality.review_provider.as_deref() {
-        None => DEFAULT_REVIEW_PROVIDER_ID.to_owned(),
-        Some(DEFAULT_REVIEW_PROVIDER_ID) => {
-            DEFAULT_REVIEW_PROVIDER_ID.to_owned()
-        }
-        Some(provider_id) => {
-            return Err(ConfigurationError::UnknownReviewProvider {
-                provider_id: provider_id.to_owned(),
-            });
-        }
-    };
     let reference_config_error = reference_configuration_error(&config);
-    Ok(ComposedUserConfig {
-        path,
-        config,
-        review_provider_id,
-        reference_config_error,
-    })
+    Ok(ComposedUserConfig { path, config, reference_config_error })
 }
 
 /// Collect fixed-order diagnostics for the selected configuration path.
@@ -220,9 +189,8 @@ pub fn diagnose_user_configuration(
 #[cfg(test)]
 mod tests {
     use super::{
-        ConfigurationError, DEFAULT_REVIEW_PROVIDER_ID, MAX_USER_PROMPT_BYTES,
-        UserPromptLoad, default_user_config_path, load_user_configuration,
-        load_user_prompt,
+        MAX_USER_PROMPT_BYTES, UserPromptLoad, default_user_config_path,
+        load_user_configuration, load_user_prompt,
     };
     use std::fs::{create_dir, write};
     use std::path::PathBuf;
@@ -243,7 +211,6 @@ mod tests {
         let path = directory.join("config.json");
         let composed = load_user_configuration(Some(&path)).expect("defaults");
         assert_eq!(composed.path, path);
-        assert_eq!(composed.review_provider_id, DEFAULT_REVIEW_PROVIDER_ID);
         assert!(!path.exists());
         let _ = std::fs::remove_dir_all(directory);
     }
@@ -255,11 +222,10 @@ mod tests {
         let path = directory.join("config.json");
         write(
             &path,
-            br#"{"quality":{"reviewProvider":"deterministic-fake"},"references":{"aa":{"kind":"local-directory","path":"relative"}}}"#,
+            br#"{"references":{"aa":{"kind":"local-directory","path":"relative"}}}"#,
         )
         .expect("config");
         let composed = load_user_configuration(Some(&path)).expect("compose");
-        assert_eq!(composed.review_provider_id, DEFAULT_REVIEW_PROVIDER_ID);
         assert!(composed.reference_config_error.is_some());
         let _ = std::fs::remove_file(path);
         let _ = std::fs::remove_dir_all(directory);
@@ -306,23 +272,6 @@ mod tests {
                 "tests must not read the developer's real personal prompt"
             );
         }
-        let _ = std::fs::remove_dir_all(directory);
-    }
-
-    #[test]
-    fn unknown_registered_provider_is_a_composition_error() {
-        let directory = temp_path("provider");
-        create_dir(&directory).expect("directory");
-        let path = directory.join("config.json");
-        write(&path, br#"{"quality":{"reviewProvider":"reviewer"}}"#)
-            .expect("config");
-        let error = load_user_configuration(Some(&path))
-            .expect_err("unknown provider");
-        assert!(matches!(
-            error,
-            ConfigurationError::UnknownReviewProvider { .. }
-        ));
-        let _ = std::fs::remove_file(path);
         let _ = std::fs::remove_dir_all(directory);
     }
 }

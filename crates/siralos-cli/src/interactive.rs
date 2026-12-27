@@ -65,8 +65,7 @@ use siralos_core::tool::{
 use std::rc::Rc;
 
 use crate::configuration::{
-    ComposedUserConfig, ConfigurationError, DEFAULT_REVIEW_PROVIDER_ID,
-    load_user_configuration,
+    ComposedUserConfig, ConfigurationError, load_user_configuration,
 };
 use crate::output::{
     format_context_status, format_modules_with_build_status,

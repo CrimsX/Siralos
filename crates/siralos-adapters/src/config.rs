@@ -21,14 +21,10 @@ use siralos_core::composition::{Protocol, ProviderRoute};
 
 /// Maximum complete configuration-file size, including the JSON bytes.
 pub const MAX_CONFIG_FILE_BYTES: usize = 1024 * 1024;
-/// Maximum configured Godot installations.
-pub const MAX_GODOT_INSTALLATIONS: usize = 16;
 /// Maximum configured references.
 pub const MAX_REFERENCES: usize = 16;
 /// Maximum installation and reference identifier length.
 pub const MAX_IDENTIFIER_LENGTH: usize = 64;
-/// Maximum configured review-provider identifier length.
-pub const MAX_REVIEW_PROVIDER_LENGTH: usize = 128;
 /// Module approval binds an exact 64-character SHA-256 digest.
 pub const MODULE_APPROVAL_DIGEST_LENGTH: usize = 64;
 /// Maximum module id length in one Host-owned module approval.
@@ -46,13 +42,6 @@ pub const MAX_REPOSITORY_LENGTH: usize = 2048;
 pub const MAX_COMMIT_LENGTH: usize = 64;
 /// Maximum tag and branch pin length.
 pub const MAX_TAG_OR_BRANCH_LENGTH: usize = 128;
-
-/// Quality configuration accepted at R7.4.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct UserQualityConfig {
-    /// Optional registered reviewer provider id.
-    pub review_provider: Option<String>,
-}
 
 /// Reference declaration kind in the external flattened config format.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -163,8 +152,6 @@ pub struct ModuleApproval {
 /// deterministic defaults.
 #[derive(Clone, PartialEq, Eq)]
 pub struct UserConfig {
-    /// Quality provider selection.
-    pub quality: UserQualityConfig,
     /// External reference declarations.
     pub references: BTreeMap<String, UserReferenceConfig>,
     /// The trusted provider route (S3.1): provider, model, credential,
@@ -179,7 +166,6 @@ impl fmt::Debug for UserConfig {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
             .debug_struct("UserConfig")
-            .field("quality", &self.quality)
             .field("reference_count", &self.references.len())
             .field("provider", &self.provider)
             .field(
@@ -193,7 +179,6 @@ impl fmt::Debug for UserConfig {
 impl Default for UserConfig {
     fn default() -> Self {
         Self {
-            quality: UserQualityConfig { review_provider: None },
             references: BTreeMap::new(),
             provider: ProviderRoute::absent(),
             module_approval: None,
@@ -459,7 +444,6 @@ pub fn read_configuration_diagnostics(
     // supersessions, so the list always names exactly the sections the parser
     // accepts.
     let mut sections = [
-        ConfigurationSectionPresence { name: "quality", present: false },
         ConfigurationSectionPresence { name: "references", present: false },
         ConfigurationSectionPresence { name: "provider", present: false },
     ];
@@ -493,11 +477,8 @@ pub fn read_configuration_diagnostics(
 /// Parse the JSON representation without accessing the filesystem.
 pub fn parse_user_config(value: &Value) -> Result<UserConfig, ConfigError> {
     let root = object(value, "Siralos configuration")?;
-    if first_unknown(
-        root,
-        &["quality", "references", "provider", "moduleApproval"],
-    )
-    .is_some()
+    if first_unknown(root, &["references", "provider", "moduleApproval"])
+        .is_some()
     {
         return Err(ConfigError::new(
             ConfigErrorCategory::InvalidValue,
@@ -505,10 +486,6 @@ pub fn parse_user_config(value: &Value) -> Result<UserConfig, ConfigError> {
         ));
     }
     Ok(UserConfig {
-        quality: match root.get("quality") {
-            Some(value) => parse_quality(value)?,
-            None => UserConfig::default().quality,
-        },
         references: match root.get("references") {
             Some(value) => parse_references(value)?,
             None => BTreeMap::new(),
@@ -570,35 +547,6 @@ fn string_value<'a>(
             format!("{subject} must be a string."),
         )
     })
-}
-
-fn parse_quality(value: &Value) -> Result<UserQualityConfig, ConfigError> {
-    let object = object(value, "Siralos configuration section \"quality\"")?;
-    reject_unknown(
-        object,
-        &["reviewProvider"],
-        "Siralos quality configuration",
-    )?;
-    let review_provider = match object.get("reviewProvider") {
-        None | Some(Value::Null) => None,
-        Some(value) => {
-            let provider = string_value(value, "quality.reviewProvider")?;
-            if provider.is_empty()
-                || provider.len() > MAX_REVIEW_PROVIDER_LENGTH
-                || !provider.bytes().all(|byte| {
-                    byte.is_ascii_alphanumeric()
-                        || matches!(byte, b'.' | b'_' | b'-')
-                })
-            {
-                return Err(ConfigError::new(
-                    ConfigErrorCategory::InvalidValue,
-                    "quality.reviewProvider must be a non-empty identifier (letters, digits, dot, dash, underscore) of at most 128 characters.",
-                ));
-            }
-            Some(provider.to_owned())
-        }
-    };
-    Ok(UserQualityConfig { review_provider })
 }
 
 /// Parse the trusted provider route (S3.1).
@@ -1173,7 +1121,6 @@ mod tests {
         let path = temp_path("missing").join("config.json");
         let config = load_user_config(&path).expect("missing config defaults");
         assert!(config.references.is_empty());
-        assert!(config.quality.review_provider.is_none());
         assert!(!path.exists());
         let _ = remove_dir_all(path.parent().expect("parent"));
     }
@@ -1187,7 +1134,6 @@ mod tests {
     #[test]
     fn parses_full_config_and_keeps_deterministic_maps() {
         let config = parse_user_config(&json!({
-            "quality": { "reviewProvider": "deterministic-fake" },
             "references": {
                 "engine-src": {
                     "kind": "repository",
@@ -1198,10 +1144,6 @@ mod tests {
             }
         }))
         .expect("valid config");
-        assert_eq!(
-            config.quality.review_provider.as_deref(),
-            Some("deterministic-fake")
-        );
         assert_eq!(
             config.references["engine-src"].reference,
             Some(UserRepositoryRef::Commit("0123456".to_owned()))
@@ -1284,19 +1226,6 @@ mod tests {
         assert!(parse_user_config(&json!({
             "references": { "aa": { "kind": "repository", "repository": "a/b", "ref": { "kind": "tag", "tag": "x", "secret": true } } }
         })).is_err());
-    }
-
-    #[test]
-    fn rejects_invalid_installation_values_and_relative_paths() {
-        assert!(parse_user_config(&json!({
-            "godot": { "installations": { "stable": { "path": "godot.exe" } } }
-        })).is_err());
-        assert!(
-            parse_user_config(
-                &json!({ "godot": { "discoverOnPath": "yes" } })
-            )
-            .is_err()
-        );
     }
 
     #[test]
