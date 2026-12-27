@@ -129,7 +129,6 @@ pub use approval::apply_provider_remove_confirmation_at;
 pub use approval::build_approval_modal;
 pub use approval::handle_pending_approval_key;
 use approval::handle_pending_approval_key_outcome;
-pub use approval::handle_tui_mouse;
 pub use approval::read_approval_via_input_queue;
 pub use approval::shared_evaluate_approval;
 pub(crate) use approval::{ApprovalExchange, exchange_resolver};

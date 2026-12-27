@@ -221,12 +221,6 @@ pub struct TuiState {
     /// Saved input before history navigation (I4): restored when navigating
     /// past the newest entry.
     pub history_draft: Option<String>,
-    /// Mouse capture state: `false` (default) hands the mouse to the
-    /// terminal, so click-drag selects text and the terminal's own paste
-    /// works. `true` captures it so wheel events scroll the transcript
-    /// directly. Render-neutral: no pane, status, or frame change — the
-    /// differential frames pin this.
-    pub mouse_capture: bool,
     /// Thinking streamed so far (S3): host-accounted model output that is
     /// NOT the answer. Bounded to the last [`REASONING_BYTES`]; rendered as
     /// one collapsed row that Right expands and Left collapses.
@@ -342,13 +336,6 @@ impl Default for TuiState {
             prompt_history: Vec::new(),
             history_index: None,
             history_draft: None,
-            // OFF by default (owner ruling 2026-09-12): native select/copy
-            // and paste must work out of the box. With capture off the
-            // terminal turns the wheel into arrow keys in the alternate
-            // screen, and an empty prompt scrolls the transcript with
-            // them; `/mouse` captures the mouse when raw wheel events are
-            // wanted.
-            mouse_capture: false,
             reasoning: String::new(),
             reasoning_expanded: false,
             reasoning_anchor: 0,
@@ -422,8 +409,8 @@ impl TuiState {
 
     /// Clear the model-visible conversation for a replacement scoped worker.
     ///
-    /// Local prompt history and terminal preferences (mouse capture) stay:
-    /// they belong to the user, not to the model context being discarded.
+    /// Local prompt history stays: it belongs to the user, not to the model
+    /// context being discarded.
     pub fn begin_fresh_conversation(&mut self) {
         self.transcript.clear();
         self.transcript_lines.clear();

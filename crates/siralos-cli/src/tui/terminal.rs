@@ -154,7 +154,6 @@ impl Write for TuiSink {
 /// the same match arm — never one without the other.
 pub struct TerminalGuard {
     restored: bool,
-    mouse_captured: bool,
 }
 
 impl TerminalGuard {
@@ -172,26 +171,7 @@ impl TerminalGuard {
             let _ = crossterm::terminal::disable_raw_mode();
             return Err(e);
         }
-        Ok(Self { restored: false, mouse_captured: false })
-    }
-
-    /// Re-pair the terminal escape with the toggled state: enabling sends
-    /// `EnableMouseCapture`, disabling sends `DisableMouseCapture`. Called
-    /// in the same `/mouse` arm as the `TuiState` flip — the two never
-    /// diverge. A failed escape is reported to the loop as `Err` (the state
-    /// flip is rolled back by the caller so state and terminal stay paired).
-    pub fn set_mouse_capture(&mut self, enabled: bool) -> io::Result<()> {
-        use crossterm::event::{DisableMouseCapture, EnableMouseCapture};
-        if enabled == self.mouse_captured {
-            return Ok(());
-        }
-        if enabled {
-            crossterm::execute!(io::stdout(), EnableMouseCapture)?;
-        } else {
-            crossterm::execute!(io::stdout(), DisableMouseCapture)?;
-        }
-        self.mouse_captured = enabled;
-        Ok(())
+        Ok(Self { restored: false })
     }
 
     /// Restore the terminal immediately and report failure instead of
@@ -200,21 +180,10 @@ impl TerminalGuard {
     /// Idempotent; every step is attempted even if an earlier one fails so
     /// raw mode and the alternate screen are both released.
     pub fn restore(&mut self) -> io::Result<()> {
-        use crossterm::event::DisableMouseCapture;
         if self.restored {
             return Ok(());
         }
         let mut first_error: Option<io::Error> = None;
-        if self.mouse_captured {
-            match crossterm::execute!(io::stdout(), DisableMouseCapture) {
-                Ok(()) => self.mouse_captured = false,
-                Err(error) => {
-                    if first_error.is_none() {
-                        first_error = Some(error);
-                    }
-                }
-            }
-        }
         if let Err(error) = crossterm::terminal::disable_raw_mode() {
             if first_error.is_none() {
                 first_error = Some(error);

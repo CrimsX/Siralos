@@ -534,7 +534,6 @@ mod t4_frame_snapshot_tests {
         state.busy_since = Some(std::time::Instant::now());
         state.reasoning = "old thinking".to_owned();
         state.stream_tail.push_str("old answer text");
-        state.mouse_capture = true;
         state.begin_fresh_conversation();
         assert!(state.transcript.is_empty());
         assert!(state.transcript_lines.is_empty());
@@ -544,7 +543,6 @@ mod t4_frame_snapshot_tests {
         assert!(state.reasoning.is_empty());
         assert!(state.stream_tail.is_empty());
         assert_eq!(state.prompt_history, vec!["old prompt"]);
-        assert!(state.mouse_capture, "terminal preference survives");
     }
 
     #[test]
@@ -1070,7 +1068,6 @@ mod context_pane_tests {
         assert!(names.contains(&"/context"));
         assert!(names.contains(&"/permissions"));
         assert!(names.contains(&"/new"));
-        assert!(names.contains(&"/mouse"));
         assert!(names.contains(&"/ui-list"));
         assert!(names.contains(&"/ui-add"));
         assert!(names.contains(&"/ui-edit"));
@@ -1082,7 +1079,7 @@ mod context_pane_tests {
         assert!(names.contains(&"/skill <name> <task>"));
         assert!(names.contains(&"/exit"));
         assert!(names.contains(&"/cost"));
-        assert_eq!(names.len(), 26);
+        assert_eq!(names.len(), 25);
     }
 
     #[test]
@@ -1091,7 +1088,7 @@ mod context_pane_tests {
         state.input = "/".to_owned();
         state.update_palette();
         let palette_len = state.palette.as_ref().expect("palette for /").len();
-        assert_eq!(palette_len, 26);
+        assert_eq!(palette_len, 25);
         // I3: palette shows ALL filtered entries, bounded by terminal height minus input/status rows; scroll indicator only if overflow.
         // At 80x24, available 21, 15 entries fit fully with no indicator.
         let buf = super::render(&state, 80, 24);
@@ -1736,102 +1733,6 @@ fn empty_prompt_arrows_scroll_instead_of_history() {
 }
 
 #[test]
-fn mouse_toggle_flips_capture_state_with_expected_message() {
-    // `/mouse`: toggling flips the capture flag and yields the
-    // matching message line each way (plus the stdio honesty line).
-    // Capture starts OFF (owner ruling 2026-09-12), so the first
-    // toggle CAPTURES the mouse and the second hands it back.
-    let mut state = TuiState::new();
-    assert!(!state.mouse_capture);
-    assert_eq!(toggle_mouse_capture(&mut state), MOUSE_CAPTURE_ON_MESSAGE);
-    assert!(state.mouse_capture);
-    assert_eq!(toggle_mouse_capture(&mut state), MOUSE_CAPTURE_OFF_MESSAGE);
-    assert!(!state.mouse_capture);
-    assert_eq!(mouse_capture_message(true), MOUSE_CAPTURE_ON_MESSAGE);
-    assert_eq!(mouse_capture_message(false), MOUSE_CAPTURE_OFF_MESSAGE);
-    assert!(!MOUSE_STDIO_MESSAGE.is_empty());
-}
-
-#[test]
-fn mouse_wheel_scroll_clamps_at_both_bounds() {
-    // Wheel reuses the SAME max_scroll clamp PageUp/PageDown
-    // use: ScrollUp never exceeds max_scroll, ScrollDown
-    // never drops below zero.
-    use crossterm::event::{KeyModifiers, MouseEvent, MouseEventKind};
-    fn wheel(kind: MouseEventKind) -> MouseEvent {
-        MouseEvent { kind, column: 0, row: 0, modifiers: KeyModifiers::NONE }
-    }
-    let mut state = TuiState::new();
-    for i in 0..30 {
-        state.push_line(format!("line {i}"));
-    }
-    let viewport: u16 = 10;
-    let max = state.max_scroll(viewport);
-    assert!(max > 0);
-    // Scroll up past the top: every notch respects the clamp.
-    for _ in 0..(max / MOUSE_WHEEL_STEP + 3) {
-        handle_mouse(&mut state, wheel(MouseEventKind::ScrollUp), viewport);
-        assert!(state.scroll_offset <= max);
-    }
-    assert_eq!(state.scroll_offset, max);
-    // Already at the top: further ScrollUp stays at max.
-    handle_mouse(&mut state, wheel(MouseEventKind::ScrollUp), viewport);
-    assert_eq!(state.scroll_offset, max);
-    // At the tail: ScrollDown never goes below zero.
-    state.scroll_offset = 0;
-    for _ in 0..3 {
-        handle_mouse(&mut state, wheel(MouseEventKind::ScrollDown), viewport);
-        assert_eq!(state.scroll_offset, 0);
-    }
-    // Sub-step offset saturates to zero rather than wrapping.
-    state.scroll_offset = 1;
-    handle_mouse(&mut state, wheel(MouseEventKind::ScrollDown), viewport);
-    assert_eq!(state.scroll_offset, 0);
-}
-
-#[test]
-fn mouse_wheel_ignored_while_modal_or_form_open() {
-    // Pinned modal discipline (see `handle_mouse`): wheel
-    // events are IGNORED while a modal or the add-form is
-    // open — no scroll, no modal/form state corruption.
-    use crossterm::event::{
-        KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
-    };
-    fn wheel(kind: MouseEventKind) -> MouseEvent {
-        MouseEvent { kind, column: 0, row: 0, modifiers: KeyModifiers::NONE }
-    }
-    fn wheels() -> Vec<MouseEventKind> {
-        vec![
-            MouseEventKind::ScrollUp,
-            MouseEventKind::ScrollDown,
-            MouseEventKind::Down(MouseButton::Left),
-        ]
-    }
-    let viewport: u16 = 10;
-    // Provider-removal confirm modal (shares the approval gate).
-    let mut state = TuiState::new();
-    for i in 0..30 {
-        state.push_line(format!("line {i}"));
-    }
-    open_provider_remove_confirm(&mut state);
-    state.scroll_offset = 5;
-    let before = state.clone();
-    for kind in wheels() {
-        handle_mouse(&mut state, wheel(kind), viewport);
-    }
-    assert_eq!(state, before);
-    // Provider add-form.
-    state.pending_approval = None;
-    open_provider_add_form(&mut state);
-    state.scroll_offset = 5;
-    let before = state.clone();
-    for kind in wheels() {
-        handle_mouse(&mut state, wheel(kind), viewport);
-    }
-    assert_eq!(state, before);
-}
-
-#[test]
 fn catalog_cross_equality_single_source() {
     // R3: slash_command_catalog and command_catalog must be byte-equal order
     let tui_catalog = command_catalog();
@@ -2024,7 +1925,7 @@ fn palette_bounded_and_prefix_highlight() {
     state.input = "/".to_owned();
     state.update_palette();
     // Full catalog 25, palette shows all filtered entries
-    assert_eq!(state.palette.as_ref().unwrap().len(), 26);
+    assert_eq!(state.palette.as_ref().unwrap().len(), 25);
     let buf = render(&state, 80, 24);
     let content: String = buf.content().iter().map(|c| c.symbol()).collect();
     assert!(content.contains("/context"));

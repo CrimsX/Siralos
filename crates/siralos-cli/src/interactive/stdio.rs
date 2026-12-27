@@ -927,19 +927,6 @@ where
                 .write_all(rendered.as_bytes())
                 .map_err(InteractiveError::Io)?;
         }
-        SlashCommand::Mouse => {
-            // Stdio has no TTY mouse: report truthfully instead of
-            // pretending to toggle. The TUI arm (in-loop, needs the
-            // `TuiState` + `TerminalGuard`) is unreachable here.
-            let rendered = sanitize_for_display(&format!(
-                "{}\n",
-                crate::tui::MOUSE_STDIO_MESSAGE
-            ));
-            writer
-                .borrow_mut()
-                .write_all(rendered.as_bytes())
-                .map_err(InteractiveError::Io)?;
-        }
         SlashCommand::Permissions => {
             // The picker owns the alternate screen and the TUI terminal, so
             // the stdio frontend cannot reopen it safely.

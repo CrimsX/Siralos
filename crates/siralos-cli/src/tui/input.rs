@@ -2,10 +2,10 @@
 //! and input acceptance for [`TuiState`].
 
 use super::{
-    MAX_INPUT_BYTES, MOUSE_WHEEL_STEP, ProviderAddData, ProviderAddField,
-    ProviderAddForm, TuiState, command_catalog, derive_provider_name,
-    local_timestamp_now, mouse_capture_message, normalize_credential_input,
-    open_protocol_picker, open_provider_remove_confirm, validate_api_protocol,
+    MAX_INPUT_BYTES, ProviderAddData, ProviderAddField, ProviderAddForm,
+    TuiState, command_catalog, derive_provider_name, local_timestamp_now,
+    normalize_credential_input, open_protocol_picker,
+    open_provider_remove_confirm, validate_api_protocol,
     validate_endpoint_value, validate_model_display_name, validate_model_name,
     validate_provider_name,
 };
@@ -73,15 +73,6 @@ fn complete_palette_prefix(state: &mut TuiState) {
         }
     }
     state.update_palette();
-}
-
-/// Flip mouse capture and return the resulting state line (pure state
-/// flip; the live loop pairs it with the terminal escape immediately).
-/// ON hands the wheel to the transcript; OFF hands the mouse back to the
-/// terminal for click-drag text selection.
-pub fn toggle_mouse_capture(state: &mut TuiState) -> &'static str {
-    state.mouse_capture = !state.mouse_capture;
-    mouse_capture_message(state.mouse_capture)
 }
 
 /// Handle one key pressed WHILE a turn is running (S2 chunk 4b + S3b).
@@ -159,50 +150,6 @@ pub fn accept_submitted_input(state: &mut TuiState) -> Option<String> {
     let echo = format!("> {}", crate::sanitize::sanitize_for_display(&line));
     state.push_line_stamped(echo, Some(local_timestamp_now()));
     Some(line)
-}
-
-/// Handle a mouse event for transcript scrolling (option b).
-///
-/// Only wheel notches move anything, by [`MOUSE_WHEEL_STEP`] rows through
-/// the SAME `scroll_offset` clamp/max logic `PageUp`/`PageDown` use — no
-/// second scroll mechanism, no other state touched. All other mouse kinds
-/// (press/release/drag/move) are ignored: the TUI takes no click action.
-///
-/// MODAL DECISION (reported): while any modal, picker, or the add-form is
-/// open, wheel events are IGNORED — the same modal discipline that ignores
-/// non-modal keys. The transcript behind a confirmation must not move
-/// under the question being asked; key handling is untouched (this
-/// function never reads or writes keys, input, palette, or history).
-pub fn handle_mouse(
-    state: &mut TuiState,
-    event: crossterm::event::MouseEvent,
-    viewport_height: u16,
-) {
-    use crossterm::event::MouseEventKind;
-    if state
-        .pending_approval
-        .as_ref()
-        .and_then(|approval| approval.modal())
-        .is_some()
-        || state.provider_add_form.is_some()
-        || state.provider_picker.is_some()
-        || state.model_switch_picker.is_some()
-    {
-        return;
-    }
-    match event.kind {
-        MouseEventKind::ScrollUp => {
-            let max = state.max_scroll(viewport_height);
-            state.scroll_offset =
-                (state.scroll_offset.saturating_add(MOUSE_WHEEL_STEP))
-                    .min(max);
-        }
-        MouseEventKind::ScrollDown => {
-            state.scroll_offset =
-                state.scroll_offset.saturating_sub(MOUSE_WHEEL_STEP);
-        }
-        _ => {}
-    }
 }
 
 /// Handle a key event for the input line and scroll state. Returns true if the

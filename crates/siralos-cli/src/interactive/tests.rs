@@ -2,11 +2,10 @@ use super::{
     ConfigWriteErrorKind, InteractiveOptions, SessionProvider, SlashCommand,
     ToolLoopEvent, TuiState, apply_model_switch,
     apply_provider_remove_confirmation, compose_session_without_audit,
-    is_unknown_slash_command,
-    parse_slash_command, persist_switched_model, remove_provider_config,
-    render_evolve_lines, render_model_line, render_provider_line,
-    run_interactive_session_with_options, slash_command_catalog,
-    write_provider_config,
+    is_unknown_slash_command, parse_slash_command, persist_switched_model,
+    remove_provider_config, render_evolve_lines, render_model_line,
+    render_provider_line, run_interactive_session_with_options,
+    slash_command_catalog, write_provider_config,
 };
 use std::cell::RefCell;
 use std::fs::{
@@ -1639,8 +1638,8 @@ fn the_live_loop_uses_one_shared_throttle_and_echoes_keys_immediately() {
     );
     assert_eq!(
         src.matches("handled_key = true;").count(),
-        4,
-        "both key sites, a changed wheel scroll and a resize record handled input"
+        3,
+        "both key sites and a resize record handled input"
     );
     let echo_sites: Vec<usize> =
         src.match_indices("if handled_key {").map(|(at, _)| at).collect();
@@ -4347,7 +4346,6 @@ fn slash_command_catalog_lists_provider_model_evolve() {
     assert!(names.contains(&"/reload"));
     assert!(names.contains(&"/evolve"));
     assert!(names.contains(&"/context"));
-    assert!(names.contains(&"/mouse"));
     assert!(names.contains(&"/permissions"));
     assert!(names.contains(&"/new"));
     assert!(names.contains(&"/ui-list"));
@@ -4360,7 +4358,7 @@ fn slash_command_catalog_lists_provider_model_evolve() {
     assert!(names.contains(&"/undo --last"));
     assert!(names.contains(&"/skill <name> <task>"));
     assert!(names.contains(&"/cost"));
-    assert_eq!(names.len(), 26);
+    assert_eq!(names.len(), 25);
 }
 
 #[test]
@@ -6294,48 +6292,6 @@ fn approval_y_is_disabled_until_the_decision_fits() {
         Some(3)
     );
     let _ = remove_dir_all(root);
-}
-
-#[test]
-fn tui_mouse_wheel_seam_scrolls_transcript() {
-    // Wiring: a ScrollUp mouse event dispatched through the
-    // live-loop seam increases `scroll_offset`, and a ScrollDown
-    // decreases it again.
-    use super::handle_tui_mouse;
-    use crossterm::event::{
-        KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
-    };
-    use std::cell::RefCell;
-    use std::rc::Rc;
-    fn wheel(kind: MouseEventKind) -> MouseEvent {
-        MouseEvent { kind, column: 0, row: 0, modifiers: KeyModifiers::NONE }
-    }
-    let tui_state = Rc::new(RefCell::new(crate::tui::TuiState::new()));
-    for i in 0..30 {
-        tui_state.borrow_mut().push_line(format!("line {i}"));
-    }
-    let viewport: u16 = 10;
-    assert_eq!(tui_state.borrow().scroll_offset, 0);
-    assert!(handle_tui_mouse(
-        &tui_state,
-        wheel(MouseEventKind::ScrollUp),
-        viewport
-    ));
-    let up = tui_state.borrow().scroll_offset;
-    assert_eq!(up, crate::tui::MOUSE_WHEEL_STEP);
-    assert!(handle_tui_mouse(
-        &tui_state,
-        wheel(MouseEventKind::ScrollDown),
-        viewport
-    ));
-    assert_eq!(tui_state.borrow().scroll_offset, 0);
-    // Non-wheel clicks move nothing and report no change.
-    assert!(!handle_tui_mouse(
-        &tui_state,
-        wheel(MouseEventKind::Down(MouseButton::Left)),
-        viewport
-    ));
-    assert_eq!(tui_state.borrow().scroll_offset, 0);
 }
 
 #[test]

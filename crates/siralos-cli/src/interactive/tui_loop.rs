@@ -8,15 +8,15 @@ use super::{
     WorkerCommand, WorkerEvent, WorkerGuard, WorkerSource, Write, ask_worker,
     ask_worker_effects, await_worker_ready, drain_pending_worker,
     drain_ui_spec_form, execute_ui_remove,
-    handle_pending_approval_key_outcome, handle_tui_mouse, io,
-    is_unknown_slash_command, load_sourced_user_specs,
-    model_listing_diagnostic, model_listing_gate, observe_config_for_write,
-    open_model_picker_via_worker, parse_slash_command, relay_suspended_turn,
-    render_answer, render_cost_segment, render_evolve_lines,
-    render_model_line, render_modules, render_provider_line_display,
-    render_ui_list_text, resolve_workspace_root, safe_alias_for_display,
-    sanitize_for_display, slash_command_catalog, spawn_tui_worker,
-    switch_model_via_worker, transient_status, write_provider_config_at,
+    handle_pending_approval_key_outcome, io, is_unknown_slash_command,
+    load_sourced_user_specs, model_listing_diagnostic, model_listing_gate,
+    observe_config_for_write, open_model_picker_via_worker,
+    parse_slash_command, relay_suspended_turn, render_answer,
+    render_cost_segment, render_evolve_lines, render_model_line,
+    render_modules, render_provider_line_display, render_ui_list_text,
+    resolve_workspace_root, safe_alias_for_display, sanitize_for_display,
+    slash_command_catalog, spawn_tui_worker, switch_model_via_worker,
+    transient_status, write_provider_config_at,
 };
 
 /// Whether the running turn is suspended on trusted input or approval.
@@ -641,11 +641,6 @@ pub(super) fn dispatch_tui_command(
                 Until::Applied,
             )?;
             render_answer(answer, sink)?;
-        }
-        SlashCommand::Mouse => {
-            // Intercepted in-loop (flipping needs the live `TuiState` plus
-            // the `TerminalGuard` re-pair held by the loop), so this
-            // sink-only arm is unreachable — kept for exhaustiveness.
         }
         SlashCommand::SkillUsage => {
             let rendered = sanitize_for_display(SKILL_USAGE);
@@ -1464,24 +1459,6 @@ fn run_interactive_tui_inner(
                                 );
                             }
                         }
-                        crossterm::event::Event::Mouse(mouse) => {
-                            let viewport = terminal
-                                .borrow()
-                                .size()
-                                .map_err(|e| {
-                                    InteractiveError::Io(io::Error::other(
-                                        e.to_string(),
-                                    ))
-                                })?
-                                .height
-                                .saturating_sub(3);
-                            if handle_tui_mouse(&tui_state, mouse, viewport) {
-                                // A wheel scroll is handled input too: echo it
-                                // at once like a handled key (loop-bottom
-                                // draw).
-                                handled_key = true;
-                            }
-                        }
                         crossterm::event::Event::Resize(_, _) => {
                             // A resize repaints at once like handled input.
                             handled_key = true;
@@ -1889,28 +1866,6 @@ fn run_interactive_tui_inner(
                             )
                             .as_bytes(),
                         );
-                    }
-                } else if let SlashCommand::Mouse = command {
-                    // `/mouse` in-loop interception (beside `ProviderRemove`
-                    // above): flip the live `TuiState` and re-pair the terminal
-                    // escape in the same arm so state and terminal stay in
-                    // lockstep; the sink-only `dispatch_tui_command` arm below
-                    // stays unreachable. A failed escape rolls the flip back.
-                    let before = tui_state.borrow().mouse_capture;
-                    let message = crate::tui::toggle_mouse_capture(
-                        &mut tui_state.borrow_mut(),
-                    );
-                    let enabled = tui_state.borrow().mouse_capture;
-                    if let Err(err) = _guard.set_mouse_capture(enabled) {
-                        tui_state.borrow_mut().mouse_capture = before;
-                        let msg = sanitize_for_display(&format!(
-                            "mouse capture unchanged - terminal escape failed: {err}\n"
-                        ));
-                        let _ = sink.write_all(msg.as_bytes());
-                    } else {
-                        let msg =
-                            sanitize_for_display(&format!("{message}\n"));
-                        let _ = sink.write_all(msg.as_bytes());
                     }
                 } else if let SlashCommand::Model(None) = command {
                     open_model_picker_via_worker(

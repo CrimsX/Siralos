@@ -33,11 +33,6 @@ pub const MAX_APPROVAL_LINES: usize = 30;
 /// Marker appended when the approval request is truncated to the bound.
 pub const APPROVAL_TRUNCATION_MARKER: &str = "... (truncated)";
 
-/// Transcript rows per mouse-wheel notch (option b): a small step reusing
-/// the existing `scroll_offset` clamp/max logic — not a second mechanism.
-/// PageUp/PageDown keep their 10-row step; the wheel is the fine control.
-pub const MOUSE_WHEEL_STEP: u16 = 3;
-
 /// Minimum gap between automatic redraws (about 60 frames a second).
 ///
 /// Streamed text is applied to the transcript immediately; this interval
@@ -111,24 +106,6 @@ pub const MAX_INPUT_BYTES: usize = 64 * 1024;
 /// Maximum streamed answer bytes accepted from one sink write, and the
 /// bound of the current incomplete line (`stream_tail`).
 pub const MAX_STREAM_BYTES: usize = 1024 * 1024;
-/// Toggle result line when mouse capture turns on: states the result and
-/// the copy trade (capture steals click-drag selection) with the way back.
-pub const MOUSE_CAPTURE_ON_MESSAGE: &str = "mouse capture on - the wheel scrolls the transcript directly; /mouse again hands the mouse back to the terminal";
-
-/// Toggle result line when mouse capture turns off: states the result and
-/// the way back to wheel scrolling.
-pub const MOUSE_CAPTURE_OFF_MESSAGE: &str = "mouse capture off - the terminal selects text and pastes; the wheel scrolls via arrow keys; /mouse captures the mouse";
-
-/// Honest stdio answer for `/mouse`: the stdio frontend has no TTY mouse,
-/// so it reports that instead of pretending to toggle anything.
-pub const MOUSE_STDIO_MESSAGE: &str = "mouse capture unavailable - the stdio frontend has no TTY mouse; use the TUI for wheel scrolling";
-
-/// Map a capture state to its toggle result line (pure, headlessly tested).
-#[must_use]
-pub fn mouse_capture_message(enabled: bool) -> &'static str {
-    if enabled { MOUSE_CAPTURE_ON_MESSAGE } else { MOUSE_CAPTURE_OFF_MESSAGE }
-}
-
 /// ASCII banner for Siralos — hand-drawn static block, bounded width <= 80 cols (H2).
 /// TUI-only: pushed into the transcript at session start via `push_line` (stdio unchanged).
 pub const SIRALOS_BANNER: &[&str] = &[

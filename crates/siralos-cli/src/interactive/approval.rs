@@ -289,27 +289,6 @@ pub fn handle_pending_approval_key(
     .is_some()
 }
 
-/// Live-loop seam for mouse-wheel transcript scrolling (the modal-fix
-/// pattern): the event loop calls this one function, which routes the
-/// [`crossterm::event::MouseEvent`] into [`crate::tui::handle_mouse`].
-/// Returns `true` when the event moved `scroll_offset` (the loop redraws
-/// every drained batch at the loop bottom, so a move is visible on the
-/// next draw); `false` for ignored events (non-wheel kinds, modal open,
-/// already at the clamp edge).
-pub fn handle_tui_mouse(
-    tui_state: &std::cell::RefCell<crate::tui::TuiState>,
-    event: crossterm::event::MouseEvent,
-    viewport_height: u16,
-) -> bool {
-    let before = tui_state.borrow().scroll_offset;
-    crate::tui::handle_mouse(
-        &mut tui_state.borrow_mut(),
-        event,
-        viewport_height,
-    );
-    tui_state.borrow().scroll_offset != before
-}
-
 /// Shared approval gate — same function both frontends call (T2 consolidation).
 ///
 /// The stdio path reads a line via the input-queue (`BufRead::read_line`) and

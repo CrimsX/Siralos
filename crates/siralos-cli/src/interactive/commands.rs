@@ -43,8 +43,6 @@ pub(super) enum SlashCommand<'a> {
     /// `/reload` — re-read configuration and report what WOULD change (safe half:
     /// never mutates live state; a later chunk does the swap).
     Reload,
-    /// `/mouse` — flip TUI mouse capture (TUI) / honesty line (stdio).
-    Mouse,
     /// `/ui-list` — list UI panel components (ADR 0039).
     UiList,
     /// `/ui-add` — add a UI panel component (TUI form; stdio prints usage).
@@ -97,7 +95,6 @@ pub fn slash_command_catalog() -> Vec<(&'static str, &'static str)> {
         ("/model <id>", "Switch applied model"),
         ("/models", "List available models"),
         ("/reload", "Re-read configuration and report what would change"),
-        ("/mouse", "Toggle mouse capture (wheel scroll / text select)"),
         ("/ui-list", "List UI panel components"),
         ("/ui-add", "Add a UI panel component"),
         ("/ui-edit", "Edit a UI panel component"),
@@ -143,7 +140,6 @@ pub(super) fn parse_slash_command(input: &str) -> SlashCommand<'_> {
         "/new" => SlashCommand::New,
         "/provider" => SlashCommand::Provider,
         "/provider remove" => SlashCommand::ProviderRemove,
-        "/mouse" => SlashCommand::Mouse,
         "/ui-list" => SlashCommand::UiList,
         "/ui-add" => SlashCommand::UiAdd,
         "/ui-edit" => SlashCommand::UiEdit(None),
