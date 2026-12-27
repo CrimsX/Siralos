@@ -741,7 +741,7 @@ where
 {
     let missing = || {
         UsageError::new(
-            "`self` requires the `activate`, `build`, `failure`, `install`, or `rollback` subcommand",
+            "`self` requires the `activate`, `install`, or `rollback` subcommand",
         )
     };
     let subcommand = args
@@ -750,8 +750,6 @@ where
         .ok_or_else(missing)?;
     match subcommand.as_str() {
         "activate" => parse_self_activate(args),
-        "build" => parse_self_build(args),
-        "failure" => parse_self_failure(args),
         "install" => parse_self_install(args),
         "rollback" => parse_self_rollback(args),
         _ => Err(missing()),
@@ -1344,62 +1342,6 @@ mod tests {
             let error = parse_args(args(&input)).expect_err("must fail");
             assert_eq!(error.detail(), "unknown argument");
             assert!(!error.detail().contains("profile-digest"));
-        }
-    }
-
-    #[test]
-    fn self_build_parses_stage_and_json() {
-        match parse_args(args(&["self", "build", "--stage", "out", "--json"]))
-        {
-            Ok(Command::SelfBuild(build)) => {
-                assert_eq!(build.stage(), Some(std::path::Path::new("out")));
-                assert!(build.json());
-            }
-            other => panic!("expected self build, got {other:?}"),
-        }
-        match parse_args(args(&["self", "build"])) {
-            Ok(Command::SelfBuild(build)) => {
-                assert!(build.stage().is_none());
-                assert!(!build.json());
-            }
-            other => panic!("expected self build, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn self_build_refuses_unknown_or_repeated_forms() {
-        for input in [
-            vec!["self"],
-            vec!["self", "run"],
-            vec!["self", "build", "--stage"],
-            vec!["self", "build", "--json", "--json"],
-            vec!["self", "build", "--stage", "a", "--stage", "b"],
-            vec!["self", "build", "extra"],
-        ] {
-            assert!(parse_args(args(&input)).is_err(), "{input:?}");
-        }
-    }
-
-    #[test]
-    fn self_failure_parses_and_refuses_unknown_or_repeated_forms() {
-        match parse_args(args(&["self", "failure"])) {
-            Ok(Command::SelfFailure(failure)) => {
-                assert!(!failure.clear());
-            }
-            other => panic!("expected self failure, got {other:?}"),
-        }
-        match parse_args(args(&["self", "failure", "--clear"])) {
-            Ok(Command::SelfFailure(failure)) => {
-                assert!(failure.clear());
-            }
-            other => panic!("expected self failure --clear, got {other:?}"),
-        }
-        for input in [
-            vec!["self", "failure", "--clear", "--clear"],
-            vec!["self", "failure", "--stage", "out"],
-            vec!["self", "failure", "extra"],
-        ] {
-            assert!(parse_args(args(&input)).is_err(), "{input:?}");
         }
     }
 
