@@ -108,3 +108,13 @@ Completed on `refactor` (most recent last):
 - 3ba3a46 refactor: retire the /provider remove command
 - c0862ef refactor: delete retired provider-remove stdio helper
 - c5aebac test: drop stale provider-remove helper tests
+- 13a90b4 docs: refresh refactor progress log
+- 05889bd refactor: remove the external-reference subsystem modules
+- 28b0124 refactor: remove Godot config residue
+- 7d9468b refactor: remove the quality config section
+- 4afbf4e refactor: remove the references config section
+- 835bb47 refactor: retire legacy lock, recovery, and self CLI commands
+- b01b6ba refactor: remove recovery and self-update libraries
+- 03df172 refactor: remove lock, build identity, and rust_outline
+- c9b2c40 refactor: remove module build declarations
+- 404803a refactor: remove the evaluation suite
