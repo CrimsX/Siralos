@@ -831,7 +831,6 @@ pub(super) fn await_worker_ready(
                     WorkerEvent::Stopped => "a stop event",
                     WorkerEvent::Report(_) => "a report",
                     WorkerEvent::Panels(_) => "a panels snapshot",
-                    WorkerEvent::RecoveryPreview(_) => "a recovery preview",
                     WorkerEvent::Failures(_) => "a failure snapshot",
                     WorkerEvent::Failed(_) => "a failure",
                     WorkerEvent::Models(_) => "a model list",

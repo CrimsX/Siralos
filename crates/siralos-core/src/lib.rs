@@ -22,7 +22,6 @@ mod js_string;
 pub mod module;
 pub mod projection;
 pub mod provider;
-pub mod recovery;
 pub mod runtime;
 pub mod security;
 pub mod skills;

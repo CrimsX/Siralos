@@ -17,8 +17,6 @@ pub mod evaluation;
 pub mod headless;
 pub mod interactive;
 pub mod output;
-pub mod recovery;
-pub mod recovery_attempt;
 pub mod sanitize;
 pub mod session_worker;
 pub mod tui;
