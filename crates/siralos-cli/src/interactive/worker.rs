@@ -241,19 +241,6 @@ pub(super) fn pump_worker(
                 effects.approval_pending = Some(id);
                 stop = true;
             }
-            WorkerEvent::OutsidePathRequest { id, tool_name } => {
-                {
-                    let mut state = state.borrow_mut();
-                    state.begin_outside_path_prompt(id);
-                }
-                let prompt = format!(
-                    "Outside read request from {tool_name}: enter one absolute file path, then Enter; blank cancels.\n"
-                );
-                let safe = sanitize_for_display(&prompt);
-                sink.write_all(safe.as_bytes())
-                    .map_err(InteractiveError::Io)?;
-                stop = true;
-            }
             // One answer, handed back UNRENDERED: the caller owns the wording.
             // A TURN and a DRAIN have no caller to hand one to, so their
             // answers fall through to the shared bridge below and are rendered:
@@ -820,9 +807,6 @@ pub(super) fn await_worker_ready(
                     WorkerEvent::Ready(_) => "a header",
                     WorkerEvent::ApprovalRequest { .. } => {
                         "an approval request"
-                    }
-                    WorkerEvent::OutsidePathRequest { .. } => {
-                        "an outside-file request"
                     }
                 };
                 let detail = match worker

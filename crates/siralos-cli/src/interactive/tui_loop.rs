@@ -16,19 +16,18 @@ use super::{
     write_provider_config_at,
 };
 
-/// Whether the running turn is suspended on trusted input or approval.
+/// Whether the running turn is suspended on approval.
 /// Status requests and queued chat prompts wait until it settles.
 fn awaiting_user_input(state: &Rc<RefCell<TuiState>>) -> bool {
     awaiting_user_input_state(&state.borrow())
 }
 
 pub(super) fn awaiting_user_input_state(state: &TuiState) -> bool {
-    state.outside_path_pending.is_some()
-        || state
-            .pending_approval
-            .as_ref()
-            .and_then(|approval| approval.suspended_exchange_id())
-            .is_some()
+    state
+        .pending_approval
+        .as_ref()
+        .and_then(|approval| approval.suspended_exchange_id())
+        .is_some()
 }
 
 /// Close a turn only when no trusted input or approval owns it. Returns
@@ -42,8 +41,8 @@ pub(super) fn finish_turn_if_settled(state: &Rc<RefCell<TuiState>>) -> bool {
     }
 }
 
-/// Take one queued chat prompt only when no trusted input or approval owns
-/// the turn. The queue is left untouched while the worker is suspended.
+/// Take one queued chat prompt only when no approval owns the turn. The
+/// queue is left untouched while the worker is suspended.
 pub(super) fn take_queued_prompt(
     state: &Rc<RefCell<TuiState>>,
     queued: &mut std::collections::VecDeque<String>,
@@ -64,61 +63,6 @@ pub(super) fn cancel_queued_submissions(
     let count = queued.len();
     queued.clear();
     count
-}
-
-/// Edit the pending outside-path input without ordinary chat handling:
-/// no history navigation, palette, slash commands, or reasoning keys. Only
-/// text insertion and backspace reach the private buffer.
-pub(super) fn handle_outside_path_edit_key(
-    state: &mut TuiState,
-    key: crossterm::event::KeyEvent,
-) {
-    use crossterm::event::{KeyCode, KeyEventKind, KeyModifiers};
-    if key.kind != KeyEventKind::Press {
-        return;
-    }
-    match key.code {
-        KeyCode::Char(ch)
-            if !key
-                .modifiers
-                .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
-        {
-            if state.input.len() + ch.len_utf8() <= crate::tui::MAX_INPUT_BYTES
-            {
-                state.input.push(ch);
-            }
-        }
-        KeyCode::Backspace => {
-            state.input.pop();
-        }
-        _ => {}
-    }
-}
-
-/// Append trusted pasted text to the path buffer, bounded to the same input
-/// ceiling as typed characters.
-pub(super) fn append_outside_path_text(state: &mut TuiState, text: &str) {
-    let mut remaining =
-        crate::tui::MAX_INPUT_BYTES.saturating_sub(state.input.len());
-    if remaining == 0 {
-        return;
-    }
-    let mut end = 0;
-    for (index, ch) in text.char_indices() {
-        if ch.len_utf8() > remaining {
-            break;
-        }
-        remaining -= ch.len_utf8();
-        end = index + ch.len_utf8();
-    }
-    state.input.push_str(&text[..end]);
-}
-
-/// Take the path typed for a pending outside request without touching prompt
-/// history or the transcript, then restore the saved chat draft. Blank input
-/// is a cancellation.
-pub(super) fn take_outside_path_input(state: &mut TuiState) -> Option<String> {
-    state.take_outside_path()
 }
 
 /// Dispatch one parsed [`SlashCommand`] to the TUI sink — the second thin
@@ -1078,64 +1022,6 @@ fn run_interactive_tui_inner(
                                 break;
                             } else if tui_state
                                 .borrow()
-                                .outside_path_pending
-                                .is_some()
-                            {
-                                // A pending outside-file path owns the input
-                                // line. It never becomes a chat prompt, a
-                                // transcript line, or history entry. Esc and a
-                                // blank line cancel.
-                                let path_id = tui_state
-                                    .borrow()
-                                    .outside_path_pending
-                                    .as_ref()
-                                    .expect("checked above")
-                                    .exchange_id;
-                                let mut state = tui_state.borrow_mut();
-                                let mut decided = false;
-                                let path = match key.code {
-                                    crossterm::event::KeyCode::Esc => {
-                                        state.cancel_outside_path();
-                                        decided = true;
-                                        None
-                                    }
-                                    crossterm::event::KeyCode::Enter => {
-                                        decided = true;
-                                        take_outside_path_input(&mut state)
-                                    }
-                                    _ => {
-                                        handle_outside_path_edit_key(
-                                            &mut state, key,
-                                        );
-                                        None
-                                    }
-                                };
-                                drop(state);
-                                if decided {
-                                    let delivered = worker
-                                        .source()
-                                        .approval_exchange()
-                                        .deliver_path(path_id, path);
-                                    if delivered {
-                                        resume_suspended_turn(
-                                            worker.source(),
-                                            &mut sink,
-                                            &tui_state,
-                                            &pane_cache,
-                                            &mut progress,
-                                            &mut reasoning_sink,
-                                        )?;
-                                    } else {
-                                        let _ = sink.write_all(
-                                            sanitize_for_display(
-                                                "outside-file delivery failed (details hidden)\n",
-                                            )
-                                            .as_bytes(),
-                                        );
-                                    }
-                                }
-                            } else if tui_state
-                                .borrow()
                                 .pending_approval
                                 .as_ref()
                                 .and_then(|approval| approval.modal())
@@ -1245,17 +1131,6 @@ fn run_interactive_tui_inner(
                         crossterm::event::Event::Resize(_, _) => {
                             // A resize repaints at once like handled input.
                             handled_key = true;
-                        }
-                        crossterm::event::Event::Paste(text)
-                            if tui_state
-                                .borrow()
-                                .outside_path_pending
-                                .is_some() =>
-                        {
-                            // Pasted path text belongs only to the pending
-                            // outside-file request.
-                            let mut state = tui_state.borrow_mut();
-                            append_outside_path_text(&mut state, &text);
                         }
                         _ => {}
                     }

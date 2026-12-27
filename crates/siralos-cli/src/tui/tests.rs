@@ -553,7 +553,7 @@ mod t4_frame_snapshot_tests {
         let mut state = TuiState::new();
         state.pending_approval = Some(PendingApproval::ToolApproval {
             modal: ApprovalModal::new(vec![
-                "Tool: outside.read".to_owned(),
+                "Tool: read".to_owned(),
                 target.clone(),
                 "Operation: Read".to_owned(),
                 "Scope: Once".to_owned(),
@@ -564,7 +564,7 @@ mod t4_frame_snapshot_tests {
         let small = canonical_frame(&state, None, 60, 11);
         let joined = small.join("\n");
         assert!(state.approval_fits.get(), "60x11 fits the complete decision");
-        assert!(joined.contains("Tool: outside.read"), "{joined}");
+        assert!(joined.contains("Tool: read"), "{joined}");
         assert!(joined.contains(&target), "{joined}");
         assert!(joined.contains("Operation: Read"));
         assert!(joined.contains("Scope: Once"));
@@ -589,7 +589,7 @@ mod t4_frame_snapshot_tests {
         let large = canonical_frame(&state, None, 100, 30);
         let joined = large.join("\n");
         assert!(state.approval_fits.get(), "large frame fits the decision");
-        assert!(joined.contains("Tool: outside.read"));
+        assert!(joined.contains("Tool: read"));
         assert!(joined.contains(&target));
         assert!(joined.contains("Operation: Read"));
         assert!(joined.contains("Scope: Once"));

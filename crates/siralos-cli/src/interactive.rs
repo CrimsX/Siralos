@@ -84,21 +84,6 @@ mod worker;
 #[cfg(test)]
 mod thread_tests;
 
-/// The compiled-in execution posture (ADR 0045), as ordered Host rules.
-///
-/// This is the one posture the binary carries: three base rules, plus the
-/// scoped session's `outside.request`/`outside.read` pair when `scoped` is
-/// true. It is exposed read-only so the differential candidate can observe the
-/// exact table the session composes; calling it composes no session, reads no
-/// configuration, and grants nothing.
-#[must_use]
-pub fn execution_posture_rules(scoped: bool) -> Vec<(String, &'static str)> {
-    session::composed_host_rules(scoped)
-        .into_iter()
-        .map(|rule| (rule.capability.as_str().to_owned(), rule.rule.as_str()))
-        .collect()
-}
-
 pub use approval::ProviderRemovalOutcome;
 #[cfg(test)]
 use approval::StdioApprovalPrompter;

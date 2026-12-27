@@ -158,15 +158,6 @@ pub enum WorkerEvent {
         /// Sanitized request lines for the modal.
         lines: Vec<String>,
     },
-    /// The worker needs one exact outside file path from trusted terminal
-    /// input. The UI keeps the prompt and returns the path through the
-    /// exchange; the path never enters provider messages.
-    OutsidePathRequest {
-        /// Exchange id for the path delivery.
-        id: u64,
-        /// Tool that requested the path.
-        tool_name: String,
-    },
     /// The worker is exiting. A replay-persistence failure is also sent as
     /// `Failed`; the typed join result is authoritative for shutdown callers.
     Stopped,
@@ -1517,39 +1508,8 @@ pub fn spawn_worker_with_scope_and_threads(
                 |mut session| {
                     session.set_external_cancel_flag(thread_cancel.flag());
                     session.enable_progress_ticks();
-                    #[cfg(windows)]
-                    {
-                        let path_exchange = thread_exchange.clone();
-                        session.set_outside_path_resolver(std::rc::Rc::new(
-                            move |tool_name| {
-                                path_exchange.request_path_blocking(tool_name)
-                            },
-                        ));
-                    }
-                    let base_resolver =
+                    let resolver =
                         crate::interactive::exchange_resolver(thread_exchange);
-                    #[cfg(windows)]
-                    let resolver = match session.outside_host_clone() {
-                        Some(host) => {
-                            siralos_core::tool::SharedApprovalResolver::new(
-                                move |request| {
-                                    let verdict =
-                                        base_resolver.resolve(request);
-                                    if verdict
-                                == siralos_core::tool::ApprovalVerdict::Deny
-                            {
-                                // A denied outside read releases the held
-                                // request before the next model call.
-                                host.settle_unspent();
-                            }
-                                    verdict
-                                },
-                            )
-                        }
-                        None => base_resolver,
-                    };
-                    #[cfg(not(windows))]
-                    let resolver = base_resolver;
                     if let Err(error) = session.set_approval_resolver(resolver)
                     {
                         // Unreachable for a fresh composition (it is
@@ -1670,15 +1630,6 @@ pub fn apply_worker_event<W: std::io::Write>(
             writer.write_all(sanitizer.flush().as_bytes())?;
             let safe = crate::sanitize::sanitize_for_display(&format!(
                 "approval requested for {tool_name} (no frontend claimed it)\n"
-            ));
-            writer.write_all(safe.as_bytes())?;
-        }
-        WorkerEvent::OutsidePathRequest { tool_name, .. } => {
-            // Only the TUI scoped session installs the path prompt; the
-            // shared bridge has no trusted input and must never invent one.
-            writer.write_all(sanitizer.flush().as_bytes())?;
-            let safe = crate::sanitize::sanitize_for_display(&format!(
-                "outside-file request from {tool_name} has no terminal path prompt\n"
             ));
             writer.write_all(safe.as_bytes())?;
         }

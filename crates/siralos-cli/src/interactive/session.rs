@@ -8,12 +8,12 @@ use super::{
     ContextCapacity, ContextClaimDecision, ContextPolicy, EditTool,
     HostCredential, HostProvider, InteractiveError, InteractiveOptions,
     ModuleHost, ModuleLifecycle, ModuleManifest, PermissionPolicy,
-    PermissionRule, PolicyRule, ProjectionService, Rc, ReadTool,
-    SCOPED_SYSTEM_INSTRUCTIONS, SIRALOS_SYSTEM_INSTRUCTIONS,
-    SKILL_CATALOG_SEGMENT_ID, SegmentInput, SessionProvider, SessionScope,
-    SiralosApplication, Stability, ToolLoopEvent, ToolRegistry,
-    WorkspaceDocumentLoad, WorkspaceListTool, WorkspaceSearchTool, WriteTool,
-    apply_reloaded_config, compose_skill_turn_segment, compose_skills_segment,
+    ProjectionService, Rc, ReadTool, SCOPED_SYSTEM_INSTRUCTIONS,
+    SIRALOS_SYSTEM_INSTRUCTIONS, SKILL_CATALOG_SEGMENT_ID, SegmentInput,
+    SessionProvider, SessionScope, SiralosApplication, Stability,
+    ToolLoopEvent, ToolRegistry, WorkspaceDocumentLoad, WorkspaceListTool,
+    WorkspaceSearchTool, WriteTool, apply_reloaded_config,
+    compose_skill_turn_segment, compose_skills_segment,
     effective_profile_protocol, evaluate_context_claim,
     load_user_configuration, load_workspace_document,
     load_workspace_document_snapshot, non_live_state_digest,
@@ -238,9 +238,6 @@ pub(crate) struct SessionComposition<'a> {
     pub(super) policy: PermissionPolicy,
     /// Whether this is a one-run scoped session.
     pub(super) scoped: bool,
-    /// The shared host for the opt-in one-time outside read.
-    #[cfg(windows)]
-    pub(super) outside_host: Option<siralos_adapters::tool::OutsideReadHost>,
     /// Host application over the session provider.
     pub(super) application: SiralosApplication<'a, SessionProvider>,
     /// The live session provider behind the application borrow. A `/model`
@@ -418,12 +415,6 @@ impl crate::session_worker::WorkerSession for SessionComposition<'_> {
         // Restore the ordinary names-only skill projection before the
         // demand loop snapshots the settled turn.
         let _ = self.skills.settle(&mut self.application);
-        #[cfg(windows)]
-        if let Some(host) = &self.outside_host {
-            // A prepared request that the model did not spend in this turn is
-            // released with the turn; no handle outlives the decision.
-            host.settle_unspent();
-        }
         let notices = self.flush_thread_snapshot();
         self.pending_thread_notices.extend(notices);
     }
@@ -480,10 +471,6 @@ impl crate::session_worker::WorkerSession for SessionComposition<'_> {
             .clear_conversation()
             .map_err(|error| error.to_string())?;
         let _ = self.skills.settle(&mut self.application);
-        #[cfg(windows)]
-        if let Some(host) = &self.outside_host {
-            host.settle_unspent();
-        }
         let mut message = String::from("Started a new conversation.\n");
         for notice in notices {
             message.push_str(&notice);
@@ -882,26 +869,6 @@ impl SessionComposition<'_> {
         })
     }
 
-    /// Install the trusted-UI prompt used by the opt-in outside request.
-    #[cfg(windows)]
-    pub(crate) fn set_outside_path_resolver(
-        &self,
-        resolver: siralos_adapters::tool::OutsidePathResolver,
-    ) {
-        if let Some(host) = &self.outside_host {
-            host.set_path_resolver(resolver);
-        }
-    }
-
-    /// Clone the outside-read host for the approval resolver.
-    #[cfg(windows)]
-    #[must_use]
-    pub(crate) fn outside_host_clone(
-        &self,
-    ) -> Option<siralos_adapters::tool::OutsideReadHost> {
-        self.outside_host.clone()
-    }
-
     /// Revoke every live route holder after authority was invalidated (a
     /// committed provider removal or a reload that could not converge). One
     /// definition: neither frontend hand-maintains the clearing list.
@@ -1243,32 +1210,6 @@ pub(crate) fn compose_session_with_scope_provider_and_state_for_test<R>(
     )
 }
 
-/// The Host rules for one session shape: the ordinary posture, plus the
-/// scoped session's outside-read preparation/read pair.
-pub(super) fn composed_host_rules(scoped: bool) -> Vec<PolicyRule> {
-    let mut host_rules = session_host_rules();
-    if scoped {
-        // The scoped Windows session exposes prepare-on-user-path and a
-        // one-time approval-gated read. The prepare call itself reads no
-        // bytes; the read capability is Ask so the approval gate runs.
-        host_rules.push(PolicyRule {
-            capability: siralos_core::tool::CapabilityId::parse(
-                "outside.request",
-            )
-            .expect("outside.request is a valid capability id"),
-            rule: PermissionRule::Allow,
-        });
-        host_rules.push(PolicyRule {
-            capability: siralos_core::tool::CapabilityId::parse(
-                "outside.read",
-            )
-            .expect("outside.read is a valid capability id"),
-            rule: PermissionRule::Ask,
-        });
-    }
-    host_rules
-}
-
 struct CompositionControls {
     test_provider: Option<SessionProvider>,
     approval_audit: bool,
@@ -1299,8 +1240,6 @@ fn compose_session_with_scope_inner<R>(
             .map_err(InteractiveError::CurrentDirectory)?,
     };
     let workspace_root = resolve_workspace_root(&workspace_root)?;
-    #[cfg(windows)]
-    let mut outside_host = None;
     let mut startup_notices = Vec::new();
     #[cfg(windows)]
     let mut scoped_edit_registered = false;
@@ -1321,7 +1260,6 @@ fn compose_session_with_scope_inner<R>(
                 &workspace_root,
                 scope.policy.clone(),
             )?;
-            outside_host = Some(toolset.outside_host());
             let mut tools = toolset.into_tools();
             // Exact-file Edit is available only for a non-empty grant.
             // The checkpoint store is opened lazily with the same
@@ -1422,7 +1360,7 @@ fn compose_session_with_scope_inner<R>(
     // through the host ledger, ADR 0038). A refused workspace document is
     // reported truthfully below and contributes no context control or
     // skill selection.
-    let host_rules = composed_host_rules(scoped);
+    let host_rules = session_host_rules();
     // S3.1: the route is the trusted user configuration's business, so a
     // workspace can no longer declare one.
     // S3.2: the context control and skill selection are document-level keys,
@@ -1703,8 +1641,6 @@ fn compose_session_with_scope_inner<R>(
         #[cfg(test)]
         policy,
         scoped,
-        #[cfg(windows)]
-        outside_host,
         application,
         live_provider: &session_provider,
         hosts,

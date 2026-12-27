@@ -26,8 +26,6 @@ pub mod workspace;
 pub mod workspace_config;
 
 pub use paths::state_dir;
-#[cfg(windows)]
-pub use tool::outside_read::OutsidePathResolver;
 
 /// Test-only helpers shared by this crate's test modules.
 ///

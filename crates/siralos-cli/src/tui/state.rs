@@ -126,16 +126,6 @@ impl PendingApproval {
     }
 }
 
-/// One pending trusted outside-file prompt: the exchange id the typed path
-/// resolves and the unsent chat draft the prompt displaced.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PendingOutsidePath {
-    /// Exchange id the typed path is delivered into.
-    pub exchange_id: u64,
-    /// Unsent chat draft restored when the prompt ends.
-    draft: String,
-}
-
 /// Pure render model for the TUI shell.
 ///
 /// `Eq` is deliberately absent; `PartialEq` is what the tests compare with.
@@ -161,10 +151,6 @@ pub struct TuiState {
     /// Whether the current frame can show every approval-decision line.
     /// Set by the renderer; `y` is ignored while false.
     pub approval_fits: std::cell::Cell<bool>,
-    /// When set, the next submitted input line is the trusted outside-file
-    /// path for this exchange instead of a provider prompt. The path never
-    /// enters provider messages.
-    pub outside_path_pending: Option<PendingOutsidePath>,
     /// Command palette popup (I2): when `Some`, the input starts with `/` and
     /// this holds the filtered catalog entries (case-insensitive prefix filter).
     pub palette: Option<Vec<(String, String)>>,
@@ -297,7 +283,6 @@ impl Default for TuiState {
             scroll_offset: 0,
             pending_approval: None,
             approval_fits: std::cell::Cell::new(true),
-            outside_path_pending: None,
             palette: None,
             palette_selected: None,
             provider: None,
@@ -382,7 +367,6 @@ impl TuiState {
         self.scroll_offset = 0;
         self.pending_approval = None;
         self.approval_fits.set(true);
-        self.outside_path_pending = None;
         self.palette = None;
         self.palette_selected = None;
         self.metrics = SessionMetrics::default();
@@ -399,49 +383,6 @@ impl TuiState {
         self.busy_since = None;
         self.stream_tail.clear();
         self.turn_epoch = self.turn_epoch.wrapping_add(1);
-    }
-
-    /// Open the private outside-path prompt for `id`.
-    ///
-    /// The unsent chat draft moves out of the input line and is held until the
-    /// prompt ends. The user sees an empty path field; the draft is not sent
-    /// anywhere and never becomes path input.
-    pub fn begin_outside_path_prompt(&mut self, id: u64) {
-        if let Some(pending) = self.outside_path_pending.as_mut() {
-            // A repeated request never steals the draft saved by the first;
-            // it only re-targets the exchange and clears a half-typed path.
-            pending.exchange_id = id;
-            self.input.clear();
-        } else {
-            self.outside_path_pending = Some(PendingOutsidePath {
-                exchange_id: id,
-                draft: std::mem::take(&mut self.input),
-            });
-        }
-        self.palette = None;
-        self.palette_selected = None;
-    }
-
-    /// End the private path prompt, restore the chat draft, and return the
-    /// trimmed path typed for the pending request (`None` for blank).
-    pub fn take_outside_path(&mut self) -> Option<String> {
-        let pending = self.outside_path_pending.take()?;
-        self.palette = None;
-        self.palette_selected = None;
-        let value = std::mem::take(&mut self.input);
-        self.input = pending.draft;
-        let trimmed = value.trim();
-        if trimmed.is_empty() { None } else { Some(trimmed.to_owned()) }
-    }
-
-    /// Cancel the private path prompt and restore the chat draft.
-    pub fn cancel_outside_path(&mut self) {
-        let Some(pending) = self.outside_path_pending.take() else {
-            return;
-        };
-        self.palette = None;
-        self.palette_selected = None;
-        self.input = pending.draft;
     }
 
     /// Current turn identity for turn-scoped stream sanitizers.

@@ -22,17 +22,9 @@ pub mod scoped_edit;
 #[cfg(windows)]
 pub use scoped_edit::ScopedEditTool;
 
-/// One-time outside-folder Read for the opt-in Windows scoped session.
-#[cfg(windows)]
-pub(crate) mod outside_read;
-
 pub use approval_audit::ApprovalAuditLog;
 pub use bash_tool::BashTool;
 pub use mutation_tools::{EditTool, WriteTool};
-#[cfg(windows)]
-pub use outside_read::{
-    OutsidePathResolver, OutsideReadHost, OutsideReadTool, OutsideRequestTool,
-};
 pub use workspace_tools::{
     ReadTool, WorkspaceListTool, WorkspaceReadTool, WorkspaceSearchTool,
 };
