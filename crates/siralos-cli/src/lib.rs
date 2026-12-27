@@ -27,10 +27,8 @@ use std::path::PathBuf;
 /// Outcome of parsing the command line.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
-    /// Start the interactive terminal session (auto: TUI on TTY, stdio otherwise).
+    /// Start the interactive terminal session (requires a TTY).
     Interactive,
-    /// Start the interactive terminal session forced to stdio (`--stdio`).
-    Stdio,
     /// Open the one-run Windows Read permission picker before starting a
     /// scoped terminal session (`--permissions`).
     Permissions,
@@ -78,7 +76,7 @@ impl HeadlessArgs {
 /// Grammar:
 ///
 /// ```text
-/// siralos [--help | --version | --stdio]
+/// siralos [--help | --version]
 /// siralos --permissions
 /// siralos --print <prompt> [--json] [--cwd <dir>]
 /// ```
@@ -121,9 +119,6 @@ where
             "-V" | "--version" => {
                 set_inspection(&mut inspection, Command::Version, text)?;
             }
-            "--stdio" => {
-                set_inspection(&mut inspection, Command::Stdio, text)?;
-            }
             "--permissions" => {
                 set_inspection(&mut inspection, Command::Permissions, text)?;
             }
@@ -162,7 +157,7 @@ where
         && (prompt.is_some() || json || workspace_root.is_some())
     {
         return Err(UsageError::new(
-            "`--help`, `--version`, `--stdio` and `--permissions` cannot be combined with `--print`, `--json` or `--cwd`",
+            "`--help`, `--version` and `--permissions` cannot be combined with `--print`, `--json` or `--cwd`",
         ));
     }
     if let Some(command) = inspection {
@@ -276,12 +271,11 @@ mod tests {
     }
 
     #[test]
-    fn stdio_flag_forces_the_stdio_frontend() {
-        // Decision 105 A2: `--stdio` forces stdio regardless of TTY.
-        assert_eq!(
-            parse_args(args(&["--stdio"])).expect("valid"),
-            Command::Stdio
-        );
+    fn stdio_flag_is_gone() {
+        // F09 retired the interactive stdio entry; only the TUI and
+        // headless `--print` remain.
+        let error = parse_args(args(&["--stdio"])).expect_err("must fail");
+        assert_eq!(error.detail(), "unknown argument");
     }
 
     #[test]
@@ -291,7 +285,6 @@ mod tests {
             Command::Permissions
         );
         for input in [
-            vec!["--permissions", "--stdio"],
             vec!["--permissions", "--print", "prompt"],
             vec!["--permissions", "--cwd", "workspace"],
             vec!["--permissions", "--json"],
@@ -438,11 +431,8 @@ mod tests {
 
     #[test]
     fn inspection_flags_do_not_combine_with_headless_flags() {
-        for input in [
-            vec!["-p", "x", "--help"],
-            vec!["--version", "-p", "x"],
-            vec!["--stdio", "--json", "-p", "x"],
-        ] {
+        for input in [vec!["-p", "x", "--help"], vec!["--version", "-p", "x"]]
+        {
             let error = parse_args(args(&input)).expect_err("must fail");
             assert!(
                 error.detail().contains("cannot be combined"),

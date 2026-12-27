@@ -6,7 +6,9 @@
 //! validates, stages, and commits the user configuration — never a workspace
 //! file.
 
-use super::{Path, SessionProvider, display_field_redacted};
+#[cfg(test)]
+use super::SessionProvider;
+use super::{Path, display_field_redacted};
 use siralos_adapters::atomic::ObservedWriteToken;
 use siralos_adapters::user_config::{
     ProviderRouteWrite, UserConfigWriteError, UserConfigWriteErrorKind,
@@ -304,6 +306,7 @@ pub fn persist_switched_model_at(
 /// provider request uses the new id) and the session display holders in place.
 /// The provider cell is only touched after the persist succeeds, so a refused
 /// switch changes neither disk nor the live session.
+#[cfg(test)]
 pub(super) fn apply_model_switch(
     config_path: &Path,
     live_provider: &SessionProvider,

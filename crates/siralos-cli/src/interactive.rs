@@ -75,6 +75,7 @@ mod modules;
 mod permissions;
 mod profile;
 mod session;
+#[cfg(test)]
 mod stdio;
 mod tui_loop;
 pub mod undo;
@@ -99,6 +100,7 @@ pub fn execution_posture_rules(scoped: bool) -> Vec<(String, &'static str)> {
 }
 
 pub use approval::ProviderRemovalOutcome;
+#[cfg(test)]
 use approval::StdioApprovalPrompter;
 pub use approval::apply_provider_remove_confirmation;
 pub use approval::apply_provider_remove_confirmation_at;
@@ -137,6 +139,7 @@ use display::render_approval_request;
 use display::render_context_segment;
 use display::render_cost_segment;
 use display::render_model_line;
+#[cfg(test)]
 use display::render_provider_line;
 use display::render_provider_line_display;
 pub(crate) use display::render_startup_notices;
@@ -164,6 +167,7 @@ pub use permissions::{
     PermissionEntry, PermissionsPicker, pick_new_scope_permissions,
     pick_session_permissions, run_permissions_picker,
 };
+#[cfg(test)]
 use profile::apply_model_switch;
 use profile::observe_config_for_write;
 pub use profile::persist_switched_model;
@@ -182,9 +186,8 @@ pub(crate) use session::compose_session_with_scope_and_threads;
 #[cfg(test)]
 pub(crate) use session::compose_session_without_audit;
 pub use session::trusted_approval_audit_root;
-pub use stdio::run_interactive_session;
-pub use stdio::run_interactive_session_with_options;
-pub use stdio::run_interactive_stdio;
+#[cfg(test)]
+pub(crate) use stdio::run_interactive_session_with_options;
 
 pub use tui_loop::TuiRunOutcome;
 #[cfg(test)]
@@ -223,6 +226,7 @@ use worker::Until;
 use worker::ask_worker;
 use worker::ask_worker_effects;
 use worker::await_worker_ready;
+#[cfg(test)]
 use worker::drain_events;
 use worker::drain_pending_worker;
 use worker::open_model_picker_via_worker;

@@ -3,11 +3,12 @@
 
 use super::{
     EventSource, InteractiveError, ModelListingGate, Path, Rc, RefCell,
-    TerminalSanitizer, ToolLoopEvent, TuiState, WorkerCommand, WorkerEvent,
-    WorkerSource, WorkerWait, Write, model_listing_diagnostic,
-    model_listing_gate, persist_switched_model, safe_profile_diagnostic,
-    sanitize_for_display,
+    TuiState, WorkerCommand, WorkerEvent, WorkerSource, WorkerWait, Write,
+    model_listing_diagnostic, model_listing_gate, persist_switched_model,
+    safe_profile_diagnostic, sanitize_for_display,
 };
+#[cfg(test)]
+use super::{TerminalSanitizer, ToolLoopEvent};
 
 /// How long a relay waits for the worker before it runs the frontend's tick.
 ///
@@ -626,6 +627,7 @@ pub(super) fn switch_model_via_worker(
     Ok(())
 }
 
+#[cfg(test)]
 pub(super) fn drain_events<S, W>(
     application: &mut S,
     writer: &RefCell<W>,

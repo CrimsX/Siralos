@@ -233,7 +233,8 @@ pub(crate) struct SessionComposition<'a> {
     /// `registry.definitions()` — immutable, so byte-equal forever).
     pub(super) tool_definitions:
         Vec<siralos_core::tool::registry::RegisteredToolInfo>,
-    /// Effective permission policy.
+    /// Effective permission policy (observed by the test-only stdio loop).
+    #[cfg(test)]
     pub(super) policy: PermissionPolicy,
     /// Whether this is a one-run scoped session.
     pub(super) scoped: bool,
@@ -533,8 +534,7 @@ impl crate::session_worker::WorkerSession for SessionComposition<'_> {
         // the shared workspace-source and history-reduction inspector view,
         // and the workspace document's context control. All inputs live here
         // (decision 168 R4: a report belongs where the control is applied).
-        // Ordinary TUI, `--stdio`, and scoped sessions render the same
-        // inspector bytes.
+        // Every interactive session renders the same inspector bytes.
         render_context_segment(
             &self.application,
             self.context_control.as_ref(),
@@ -1700,6 +1700,7 @@ fn compose_session_with_scope_inner<R>(
         skills,
         workspace_root,
         tool_definitions,
+        #[cfg(test)]
         policy,
         scoped,
         #[cfg(windows)]

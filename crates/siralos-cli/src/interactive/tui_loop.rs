@@ -744,13 +744,12 @@ pub enum TuiRunOutcome {
     Closed,
 }
 
-/// Run the TUI shell session (the default frontend when stdout is a TTY;
-/// `--stdio` forces the stdio frontend, plain non-TTY uses stdio silently).
+/// Run the TUI shell session (the interactive frontend when stdout is a TTY).
 ///
 /// T1 composition: this function reuses the SAME seams the stdio loop calls
 /// (`ensure_entity`, the command dispatch, `drain_events` with a [`crate::tui::TuiSink`],
 /// the sanitizer, the input-queue/command-catalog vocabulary). Because
-/// `run_interactive_session` blocks on `BufRead::read_line`, it would starve the
+/// the test-only blocking session loop blocks on `BufRead::read_line`, it would starve the
 /// `crossterm::event::poll` pump, so this loop calls the SAME shared helpers
 /// through its own terminal wiring. T2 consolidated the approval surface; T3
 /// consolidated the audit/pane gating; T4 (decision 108) settles the FINAL

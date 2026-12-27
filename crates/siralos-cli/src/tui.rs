@@ -137,8 +137,6 @@ pub use status::utc_timestamp_now;
 pub use status::working_line;
 pub use terminal::TerminalGuard;
 pub use terminal::TuiSink;
-pub use terminal::should_launch_tui;
-pub use terminal::should_use_tui;
 pub use terminal::stdout_is_tty;
 use text::display_width;
 pub(crate) use text::truncate_to_width;

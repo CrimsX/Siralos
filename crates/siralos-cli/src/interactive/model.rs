@@ -108,6 +108,7 @@ impl SessionProvider {
     /// Replace the live model id for the NEXT provider request (a
     /// session-level `/model` switch). Interior mutability — `&self`
     /// suffices while the application borrows the provider.
+    #[cfg(test)]
     pub(super) fn fetch_models(&self) -> Result<Vec<String>, String> {
         match self {
             Self::Host(provider) => provider.fetch_models(),

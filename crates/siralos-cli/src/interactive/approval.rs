@@ -2,10 +2,11 @@
 //! key routing, and the shared input-queue approval read.
 
 use super::{
-    BufRead, InteractiveError, ObservedWriteToken, Path, Rc, RefCell, Write,
-    io, observe_config_for_write, remove_provider_config_at,
-    render_approval_request, sanitize_for_display,
+    BufRead, InteractiveError, ObservedWriteToken, Path, Write, io,
+    observe_config_for_write, remove_provider_config_at, sanitize_for_display,
 };
+#[cfg(test)]
+use super::{Rc, RefCell, render_approval_request};
 use siralos_core::tool::{ApprovalRequest, ApprovalVerdict};
 
 /// Synchronous approval prompter for the stdio frontend.
@@ -18,11 +19,13 @@ use siralos_core::tool::{ApprovalRequest, ApprovalVerdict};
 /// interactive-read owner: the verdict is read from the same queue
 /// as prompts. A closed (EOF) or unreadable verdict input denies
 /// fail-closed, exactly like the shared gate.
+#[cfg(test)]
 pub(crate) struct StdioApprovalPrompter<R, W> {
     reader: Rc<RefCell<R>>,
     writer: Rc<RefCell<W>>,
 }
 
+#[cfg(test)]
 impl<R: BufRead, W: Write> StdioApprovalPrompter<R, W> {
     /// Build the prompter over the loop's shared handles.
     pub fn new(reader: Rc<RefCell<R>>, writer: Rc<RefCell<W>>) -> Self {

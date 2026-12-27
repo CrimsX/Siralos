@@ -1,6 +1,6 @@
 //! Entry point of the `siralos` binary.
 //!
-//! The default invocation enters the synchronous R7.5 interactive session;
+//! The default invocation enters the TUI interactive session on a terminal;
 //! fixed flags remain deterministic, non-interactive inspection surfaces.
 
 use std::env;
@@ -17,23 +17,6 @@ fn main() -> ExitCode {
     let approval_audit_root =
         siralos_cli::interactive::trusted_approval_audit_root();
     match parse_args(args) {
-        Ok(Command::Stdio) => {
-            // --stdio forces the stdio frontend regardless of TTY (decision 105 A2).
-            match siralos_cli::interactive::run_interactive_stdio(
-                approval_audit_root,
-            ) {
-                Ok(()) => ExitCode::SUCCESS,
-                Err(error) => {
-                    eprintln!(
-                        "siralos: {}",
-                        siralos_cli::sanitize::sanitize_for_display(
-                            &error.to_string()
-                        )
-                    );
-                    ExitCode::from(1)
-                }
-            }
-        }
         Ok(Command::Permissions) => {
             #[cfg(not(windows))]
             {
@@ -74,42 +57,28 @@ fn main() -> ExitCode {
             }
         }
         Ok(Command::Interactive) => {
-            // Default: TUI when stdout is a TTY, stdio silently otherwise (A1/A2).
-            if siralos_cli::tui::should_launch_tui(
-                false,
-                siralos_cli::tui::stdout_is_tty(),
+            // The interactive frontend is the TUI. A non-TTY invocation
+            // cannot drive it; point the caller at the headless entry.
+            if !siralos_cli::tui::stdout_is_tty() {
+                eprintln!(
+                    "siralos: the interactive session requires a terminal; use --print for non-interactive input"
+                );
+                return ExitCode::from(1);
+            }
+            match siralos_cli::interactive::run_interactive_tui_stdio(
+                approval_audit_root,
             ) {
-                match siralos_cli::interactive::run_interactive_tui_stdio(
-                    approval_audit_root,
-                ) {
-                    Ok(siralos_cli::interactive::TuiRunOutcome::Closed) => {
-                        ExitCode::SUCCESS
-                    }
-                    Err(error) => {
-                        eprintln!(
-                            "siralos: {}",
-                            siralos_cli::sanitize::sanitize_for_display(
-                                &error.to_string()
-                            )
-                        );
-                        ExitCode::from(1)
-                    }
+                Ok(siralos_cli::interactive::TuiRunOutcome::Closed) => {
+                    ExitCode::SUCCESS
                 }
-            } else {
-                // Non-TTY silent stdio — no diagnostic (the diagnostic existed only for removed --tui-without-tty mismatch).
-                match siralos_cli::interactive::run_interactive_stdio(
-                    approval_audit_root,
-                ) {
-                    Ok(()) => ExitCode::SUCCESS,
-                    Err(error) => {
-                        eprintln!(
-                            "siralos: {}",
-                            siralos_cli::sanitize::sanitize_for_display(
-                                &error.to_string()
-                            )
-                        );
-                        ExitCode::from(1)
-                    }
+                Err(error) => {
+                    eprintln!(
+                        "siralos: {}",
+                        siralos_cli::sanitize::sanitize_for_display(
+                            &error.to_string()
+                        )
+                    );
+                    ExitCode::from(1)
                 }
             }
         }
@@ -175,14 +144,13 @@ fn print_usage() -> ExitCode {
         "siralos: a deterministic, security-first software-development and QA harness\n\
          \n\
          USAGE:\n\
-         \x20   siralos [--help | --version | --stdio]\n\
+         \x20   siralos [--help | --version]\n\
          \x20   siralos --permissions\n\
          \x20   siralos --print <prompt> [--json] [--cwd <dir>]\n\
          \n\
          OPTIONS:\n\
          \x20   -h, --help      Print this usage information\n\
          \x20   -V, --version   Print the version\n\
-         \x20       --stdio     Force the stdio frontend even when stdout is a TTY (default is TUI on TTY, stdio silently otherwise; blocking provider rounds freeze the redraw — documented T1 limitation)\n\
          \x20       --permissions\n\
          \x20                   On Windows, open the Workspace Read permissions picker and start a scoped one-run session (also /permissions in the TUI)\n\
          \x20   -p, --print <prompt>\n\
@@ -190,10 +158,10 @@ fn print_usage() -> ExitCode {
          \x20       --json      With --print, emit one structured record instead of the answer text\n\
          \x20       --cwd <dir> With --print, use <dir> as the workspace root (default: the working directory)\n\
          \n\
-         With no arguments, start the interactive terminal session.\n\
-         Interactive command: /skill <name> <task> loads one selected skill for the next turn (also accepted by --stdio and --print).\n\
-         Interactive command: /new clears the current conversation and starts a new thread (unscoped TUI and --stdio; processed only while idle).\n\
-         Ordinary unscoped TUI/--stdio sessions resume their active conversation thread at startup; scoped, --permissions, --print, headless, evaluation, harness, and health-probe runs never read or save threads.\n\
+         With no arguments, start the interactive terminal session (requires a terminal; use --print when stdout is not a terminal).\n\
+         Interactive command: /skill <name> <task> loads one selected skill for the next turn (also accepted by --print).\n\
+         Interactive command: /new clears the current conversation and starts a new thread (unscoped TUI; processed only while idle).\n\
+         Ordinary unscoped TUI sessions resume their active conversation thread at startup; scoped, --permissions, --print, and headless runs never read or save threads.\n\
          \n\
          User state directory: (hidden)"
     );

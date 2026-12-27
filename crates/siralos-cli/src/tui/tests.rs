@@ -264,37 +264,6 @@ fn empty_state_initial_frame() {
 }
 
 #[test]
-fn non_tty_fallback_predicate() {
-    // T1 predicate (deprecated alias) still compiles
-    assert!(should_use_tui(true, true));
-    assert!(!should_use_tui(true, false));
-    assert!(!should_use_tui(false, true));
-    assert!(!should_use_tui(false, false));
-}
-
-#[test]
-fn tui_default_entry_truth_table() {
-    // Decision 105: should_launch_tui(wants_stdio, is_tty) == !wants_stdio && is_tty
-    assert!(should_launch_tui(false, true));
-    assert!(!should_launch_tui(true, true));
-    assert!(!should_launch_tui(false, false));
-    assert!(!should_launch_tui(true, false));
-}
-
-#[test]
-fn stdio_escape_hatch_forces_stdio() {
-    // --stdio forces stdio even on TTY
-    assert!(!should_launch_tui(true, true));
-    assert!(!should_launch_tui(true, false));
-}
-
-#[test]
-fn non_tty_silent_stdio() {
-    // Plain non-TTY with no flags uses stdio silently
-    assert!(!should_launch_tui(false, false));
-}
-
-#[test]
 fn modal_renders_over_dimmed_transcript() {
     let mut state = TuiState::new();
     state.transcript_lines = vec!["line 1".to_owned(), "line 2".to_owned()];

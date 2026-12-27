@@ -56,6 +56,7 @@ pub(super) fn render_approval_request(
 }
 
 /// Host-generated provider line from the composed profile (U7) — redacted (G1).
+#[cfg(test)]
 pub(super) fn render_provider_line(
     provider: Option<&str>,
     credential_raw: Option<&str>,

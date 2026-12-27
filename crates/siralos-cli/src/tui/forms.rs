@@ -670,7 +670,7 @@ impl ProviderAddForm {
     }
 }
 
-// T1 composition note (updated T4): `run_interactive_session` blocks on
+// T1 composition note (updated T4): the test-only blocking session loop blocks on
 // `BufRead::read_line`, which would starve the `crossterm::event::poll` pump,
 // so the live TUI loop duplicates the dispatch calling the SAME underlying seam
 // functions (sanitizer, `ensure_entity`, command dispatch, `drain_events` with the

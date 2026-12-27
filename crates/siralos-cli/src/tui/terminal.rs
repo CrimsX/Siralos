@@ -3,24 +3,6 @@
 
 use super::{MAX_STREAM_BYTES, Rc, RefCell, TuiState, Write, io};
 
-/// Pure predicate for the launch decision (decision 105, testable without a real TTY).
-///
-/// Returns true when the TUI should be used: stdout is a TTY and `--stdio`
-/// was not requested. `wants_stdio` is true when the user passed `--stdio`.
-///
-/// Truth table:
-/// - `!wants_stdio && is_tty` => TUI
-/// - otherwise => stdio (scripts / CI silent, no diagnostic)
-pub fn should_launch_tui(wants_stdio: bool, is_tty: bool) -> bool {
-    !wants_stdio && is_tty
-}
-
-/// Deprecated alias for the T1 `--tui` opt-in (kept for compiling existing
-/// tests; new code should use [`should_launch_tui`]).
-pub fn should_use_tui(wants_tui: bool, is_tty: bool) -> bool {
-    should_launch_tui(!wants_tui, is_tty)
-}
-
 /// Returns whether stdout is a TTY on this platform.
 pub fn stdout_is_tty() -> bool {
     // Use crossterm's TTY detection via is_tty crate indirectly: crossterm
