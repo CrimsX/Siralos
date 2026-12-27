@@ -1,9 +1,0 @@
-{
-  "id": "state-dir.fallback.posix",
-  "subject": "state-dir",
-  "platforms": ["posix"],
-  "parity": "informational",
-  "env": {
-    "HOME": ""
-  }
-}

@@ -5,13 +5,6 @@ members = [
     "crates/siralos-adapters",
     "crates/siralos-cli",
 ]
-# Excluded from the product workspace:
-#   harness — dev-only differential harness (ADR 0033). Excluding it keeps
-#             a bare `git clone` buildable without dev-only dependencies.
-# Exclusion is the only Cargo boundary at which a manifest stops being
-# read — an optional dependency would still be resolved.
-exclude = ["harness"]
-
 [workspace.package]
 version = "0.0.0"
 edition = "2024"
