@@ -540,23 +540,6 @@ pub(super) fn dispatch_tui_command(
                 }
             }
         }
-        SlashCommand::Reload => {
-            // The reload READS the profile, RECOMPOSES and moves the live
-            // cells, so it runs with the session (decision 167 D3) and returns
-            // the report this frontend shows. The header is re-announced with
-            // it, so `/reload` no longer leaves a stale one behind.
-            let answer = ask_worker(
-                worker,
-                sink,
-                state,
-                pane,
-                progress,
-                reasoning,
-                WorkerCommand::Reload,
-                Until::Applied,
-            )?;
-            render_answer(answer, sink)?;
-        }
         SlashCommand::SkillUsage => {
             let rendered = sanitize_for_display(SKILL_USAGE);
             let _ = sink.write_all(rendered.as_bytes());

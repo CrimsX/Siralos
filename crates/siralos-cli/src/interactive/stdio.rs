@@ -312,36 +312,6 @@ where
                         }
                         continue;
                     }
-                    if matches!(command, SlashCommand::Reload) {
-                        // The reload decision is session-owned: the same
-                        // `SessionComposition::reload` the TUI worker calls
-                        // validates the trusted configuration, applies the live route
-                        // cells, refreshes the selected-skill catalog, or revokes
-                        // authority. Only input and output ownership stay here.
-                        match crate::session_worker::WorkerSession::reload(
-                            &mut session,
-                        ) {
-                            Ok(report) => {
-                                writer
-                                    .borrow_mut()
-                                    .write_all(
-                                        sanitize_for_display(&report)
-                                            .as_bytes(),
-                                    )
-                                    .map_err(InteractiveError::Io)?;
-                            }
-                            Err(message) => {
-                                let rendered = sanitize_for_display(&format!(
-                                    "{message}\n"
-                                ));
-                                writer
-                                    .borrow_mut()
-                                    .write_all(rendered.as_bytes())
-                                    .map_err(InteractiveError::Io)?;
-                            }
-                        }
-                        continue;
-                    }
                     if matches!(command, SlashCommand::ProviderRemove) {
                         // The removal is session-owned: the loop holds the
                         // session whose live authority a committed removal
@@ -827,16 +797,6 @@ where
                     }
                 }
             }
-        }
-        SlashCommand::Reload => {
-            // Intercepted by the stdio loop, which calls the session-owned
-            // `SessionComposition::reload`; a raw dispatcher has no session
-            // to validate, apply, or revoke. Reached only by a caller that
-            // bypasses the loop.
-            writer
-                .borrow_mut()
-                .write_all(b"reload requires the session loop\n")
-                .map_err(InteractiveError::Io)?;
         }
         SlashCommand::Cost => {
             // Intercepted by the stdio loop, which owns the session's

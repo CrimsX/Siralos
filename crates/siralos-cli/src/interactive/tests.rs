@@ -288,36 +288,9 @@ fn the_dispatcher_asks_the_worker_and_renders_its_answer() {
             ),
             "No modules declared.",
         ),
-        (
-            SlashCommand::Reload,
-            crate::session_worker::WorkerCommand::Reload,
-            crate::session_worker::WorkerEvent::Report(
-                "reload applied: nothing changed\n".to_owned(),
-            ),
-            "reload applied: nothing changed",
-        ),
     ] {
         let mut tui = ScriptedTui::new();
-        let mut events = vec![answer];
-        if matches!(command, SlashCommand::Reload) {
-            // `/reload` has an applied-composition protocol: the worker sends
-            // its report first, then the refreshed status snapshot. The relay
-            // must consume both before the command returns.
-            events.push(crate::session_worker::WorkerEvent::Ready(Box::new(
-                crate::session_worker::SessionStatus {
-                    status: "example-vendor / example/model-a".to_owned(),
-                    provider: Some("example-vendor".to_owned()),
-                    model: Some("example/model-a".to_owned()),
-                    endpoint: Some("https://api.example.com/v1".to_owned()),
-                    protocol: "openai-completions".to_owned(),
-                    credential_display: Some("env:EXAMPLE_KEY".to_owned()),
-                    credential_resolved: true,
-                    live_model_switchable: true,
-                    metrics: crate::tui::SessionMetrics::default(),
-                    startup_notices: Vec::new(),
-                },
-            )));
-        }
+        let events = vec![answer];
         tui.answer(events);
         let mut ticks = 0usize;
         let exit = tui.dispatch(&command, &root, &mut ticks);
@@ -2172,31 +2145,6 @@ fn context_before_prompt_is_truthful_and_tools_have_no_stale_projection() {
 }
 
 #[test]
-fn stdio_reload_uses_the_session_owned_decision() {
-    // One reload path: the stdio loop must call the same session-owned
-    // `reload` the TUI worker calls. Re-deriving the decision in the
-    // dispatcher is what made the two frontends drift (the stdio copy never
-    // refreshed the selected-skill catalog).
-    let source = include_str!("stdio.rs");
-    assert!(
-        source.contains("WorkerSession::reload("),
-        "the stdio loop must call the session-owned reload"
-    );
-    for duplicate in [
-        "apply_reloaded_config(",
-        "reload_report_from_load(",
-        "reload_authority_is_revalidated(",
-        "non_live_state_digest(",
-        "approve_workspace_profile(",
-    ] {
-        assert!(
-            !source.contains(duplicate),
-            "stdio must not re-derive reload state: {duplicate}"
-        );
-    }
-}
-
-#[test]
 fn prompt_then_context_and_tools_render_the_current_projection() {
     let root = temporary_directory("prompt");
     let output = run("hello\n/context\n/tools\n/exit\n", &root, None);
@@ -3386,8 +3334,6 @@ fn t4_dispatch_same_parse_both_loops_call() {
         ),
         ("/models", SlashCommand::Models),
         ("/models extra", SlashCommand::Prompt("/models extra")),
-        ("/reload", SlashCommand::Reload),
-        ("/reload extra", SlashCommand::Prompt("/reload extra")),
         (
             "/skill alpha do the task",
             SlashCommand::Skill { name: "alpha", task: "do the task" },
@@ -4332,7 +4278,6 @@ fn slash_command_catalog_lists_provider_model_evolve() {
     assert!(names.contains(&"/model"));
     assert!(names.contains(&"/model <id>"));
     assert!(names.contains(&"/models"));
-    assert!(names.contains(&"/reload"));
     assert!(names.contains(&"/context"));
     assert!(names.contains(&"/permissions"));
     assert!(names.contains(&"/new"));
@@ -4341,7 +4286,7 @@ fn slash_command_catalog_lists_provider_model_evolve() {
     assert!(names.contains(&"/undo --last"));
     assert!(names.contains(&"/skill <name> <task>"));
     assert!(names.contains(&"/cost"));
-    assert_eq!(names.len(), 18);
+    assert_eq!(names.len(), 17);
 }
 
 #[test]
@@ -4361,13 +4306,6 @@ fn parse_slash_recognizes_provider_model_evolve() {
     assert!(!is_unknown_slash_command("/model example/model-a"));
     assert!(!is_unknown_slash_command("/model"));
     assert!(matches!(parse_slash_command("/models"), SlashCommand::Models));
-    assert!(matches!(parse_slash_command("/reload"), SlashCommand::Reload));
-    assert!(!is_unknown_slash_command("/reload"));
-    assert!(matches!(
-        parse_slash_command("/reload extra"),
-        SlashCommand::Prompt("/reload extra")
-    ));
-    assert!(is_unknown_slash_command("/reload extra"));
     assert!(matches!(
         parse_slash_command("/permissions"),
         SlashCommand::Permissions
@@ -5073,35 +5011,6 @@ fn a_reload_that_cannot_read_the_configuration_revokes_authority() {
         },
     )
     .expect("compose");
-    let _ = remove_dir_all(root);
-}
-
-#[test]
-fn reload_end_to_end_stdio_reports_without_mutating() {
-    // Headless stdio: `/reload` reaches the shared catalog vocabulary
-    // (no TTY needed) and the report leaves disk + live state alone.
-    let root = temporary_directory("reload-stdio");
-    route_config(
-        &root,
-        "\"provider\":\"example-vendor\",\"model\":\"example/model-a\",\"endpoint\":\"https://placeholder.example/v1\"",
-    );
-    let output = run("/reload\n/exit\n", &root, None);
-    assert!(
-        output.contains("provider unchanged")
-            && output.contains("model unchanged"),
-        "stdio /reload must print the recomposition report, got: {output:?}"
-    );
-    // The report changed nothing on disk.
-    let after = read(test_config(&root))
-        .map(|bytes| String::from_utf8(bytes).unwrap_or_default())
-        .unwrap_or_default();
-    assert!(after.contains("example/model-a"));
-    // A following bare `/model` still shows the live (startup) value.
-    let output2 = run("/reload\n/model\n/exit\n", &root, None);
-    assert!(
-        output2.contains("model: example/model-a"),
-        "live session must be unmutated by /reload, got: {output2:?}"
-    );
     let _ = remove_dir_all(root);
 }
 

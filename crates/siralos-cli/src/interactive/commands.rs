@@ -36,9 +36,6 @@ pub(super) enum SlashCommand<'a> {
     Model(Option<&'a str>),
     /// `/models` — list provider models (I6, blocking GET).
     Models,
-    /// `/reload` — re-read configuration and report what WOULD change (safe half:
-    /// never mutates live state; a later chunk does the swap).
-    Reload,
     /// `/undo` with optional checkpoint id (`None` = bare command:
     /// list restorable checkpoints).
     Undo(Option<&'a str>),
@@ -77,7 +74,6 @@ pub fn slash_command_catalog() -> Vec<(&'static str, &'static str)> {
         ("/model", "Show applied model"),
         ("/model <id>", "Switch applied model"),
         ("/models", "List available models"),
-        ("/reload", "Re-read configuration and report what would change"),
         ("/undo", "List restorable checkpoints"),
         ("/undo <id>", "Restore a checkpoint preimage"),
         ("/undo --last", "Restore the most recent restorable checkpoint"),
@@ -106,7 +102,6 @@ pub(super) fn parse_slash_command(input: &str) -> SlashCommand<'_> {
         "/undo --last" => SlashCommand::UndoLast,
         "/model" => SlashCommand::Model(None),
         "/models" => SlashCommand::Models,
-        "/reload" => SlashCommand::Reload,
         "/exit" => SlashCommand::Exit,
         _ => match parse_skill_invocation(input) {
             SkillInvocation::Skill { name, task } => {
@@ -129,11 +124,6 @@ pub(super) fn parse_slash_command(input: &str) -> SlashCommand<'_> {
                     // `/models` takes no arguments: anything beyond the exact
                     // form stays an unknown command (honesty gate), exactly as
                     // before the `/model <id>` form existed.
-                    SlashCommand::Prompt(input)
-                } else if input.starts_with("/reload") {
-                    // `/reload` takes no arguments: anything beyond the exact
-                    // form stays an unknown command (honesty gate), matching
-                    // `/models` above.
                     SlashCommand::Prompt(input)
                 } else if let Some(id) = input.strip_prefix("/model ") {
                     SlashCommand::Model(Some(id))
