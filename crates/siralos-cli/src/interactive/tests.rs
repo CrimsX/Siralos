@@ -4178,7 +4178,7 @@ fn approval_completed() -> siralos_core::provider::ProviderEvent {
 
 fn dispatch_prompt(
     root: &Path,
-    application: &mut siralos_core::tool::SiralosApplication<
+    application: &mut siralos_core::tool::Conversation<
         '_,
         ApprovalScriptProvider,
     >,
@@ -4296,7 +4296,7 @@ fn stdio_prompt_approves_write_end_to_end() {
         ],
         next: std::cell::Cell::new(0),
     };
-    let mut application = siralos_core::tool::SiralosApplication::new(
+    let mut application = siralos_core::tool::Conversation::new(
         &provider, &registry, None, None,
     );
     let reader: Rc<RefCell<Cursor<Vec<u8>>>> =
@@ -4360,7 +4360,7 @@ fn stdio_prompt_deny_leaves_the_workspace_untouched() {
         ],
         next: std::cell::Cell::new(0),
     };
-    let mut application = siralos_core::tool::SiralosApplication::new(
+    let mut application = siralos_core::tool::Conversation::new(
         &provider, &registry, None, None,
     );
     let reader: Rc<RefCell<Cursor<Vec<u8>>>> =
@@ -4473,7 +4473,7 @@ fn bash_shell_swap_after_approval_denies_before_launch() {
         ],
         next: std::cell::Cell::new(0),
     };
-    let mut application = siralos_core::tool::SiralosApplication::new(
+    let mut application = siralos_core::tool::Conversation::new(
         &provider, &registry, None, None,
     );
     let swapped = Rc::clone(&shell);
@@ -4548,7 +4548,7 @@ fn bash_without_approval_never_reaches_the_backend() {
         ],
         next: std::cell::Cell::new(0),
     };
-    let mut application = siralos_core::tool::SiralosApplication::new(
+    let mut application = siralos_core::tool::Conversation::new(
         &provider, &registry, None, None,
     );
     let reader: Rc<RefCell<Cursor<Vec<u8>>>> =
@@ -4682,8 +4682,7 @@ fn assert_no_audit_secret(path: &Path, root: &Path) {
 #[test]
 fn approval_audit_records_one_approved_execution() {
     use siralos_core::tool::{
-        ApprovalVerdict, SharedApprovalResolver, SiralosApplication,
-        ToolRegistry,
+        ApprovalVerdict, Conversation, SharedApprovalResolver, ToolRegistry,
     };
     let root = temporary_directory("audit-approved");
     let state = temporary_directory("audit-approved-state");
@@ -4707,16 +4706,15 @@ fn approval_audit_records_one_approved_execution() {
     };
     let audit: Rc<dyn siralos_core::tool::ApprovalAudit> =
         Rc::new(siralos_adapters::tool::ApprovalAuditLog::at(&state));
-    let mut application =
-        SiralosApplication::new(&provider, &registry, None, None)
-            .with_approval_audit(audit)
-            .with_projection(
-                siralos_core::projection::ProjectionService::new(),
-                siralos_core::tool::session::ApplicationProjectionConfig {
-                    task_revision: Some(9),
-                    ..Default::default()
-                },
-            );
+    let mut application = Conversation::new(&provider, &registry, None, None)
+        .with_approval_audit(audit)
+        .with_projection(
+            siralos_core::projection::ProjectionService::new(),
+            siralos_core::tool::session::ApplicationProjectionConfig {
+                task_revision: Some(9),
+                ..Default::default()
+            },
+        );
     application
         .set_approval_resolver(SharedApprovalResolver::new(|_| {
             ApprovalVerdict::Approve
@@ -4742,8 +4740,7 @@ fn approval_audit_records_one_approved_execution() {
 #[test]
 fn approval_audit_records_one_denied_decision() {
     use siralos_core::tool::{
-        ApprovalVerdict, SharedApprovalResolver, SiralosApplication,
-        ToolRegistry,
+        ApprovalVerdict, Conversation, SharedApprovalResolver, ToolRegistry,
     };
     let root = temporary_directory("audit-denied");
     let state = temporary_directory("audit-denied-state");
@@ -4773,9 +4770,8 @@ fn approval_audit_records_one_denied_decision() {
     };
     let audit: Rc<dyn siralos_core::tool::ApprovalAudit> =
         Rc::new(siralos_adapters::tool::ApprovalAuditLog::at(&state));
-    let mut application =
-        SiralosApplication::new(&provider, &registry, None, None)
-            .with_approval_audit(audit);
+    let mut application = Conversation::new(&provider, &registry, None, None)
+        .with_approval_audit(audit);
     application
         .set_approval_resolver(SharedApprovalResolver::new(|_| {
             ApprovalVerdict::Deny
@@ -4801,8 +4797,7 @@ fn approval_audit_records_one_denied_decision() {
 #[test]
 fn approval_audit_records_one_recheck_denial() {
     use siralos_core::tool::{
-        ApprovalVerdict, SharedApprovalResolver, SiralosApplication,
-        ToolRegistry,
+        ApprovalVerdict, Conversation, SharedApprovalResolver, ToolRegistry,
     };
     let root = temporary_directory("audit-recheck");
     let state = temporary_directory("audit-recheck-state");
@@ -4834,9 +4829,8 @@ fn approval_audit_records_one_recheck_denial() {
     };
     let audit: Rc<dyn siralos_core::tool::ApprovalAudit> =
         Rc::new(siralos_adapters::tool::ApprovalAuditLog::at(&state));
-    let mut application =
-        SiralosApplication::new(&provider, &registry, None, None)
-            .with_approval_audit(audit);
+    let mut application = Conversation::new(&provider, &registry, None, None)
+        .with_approval_audit(audit);
     let swapped_for_resolver = Rc::clone(&shell);
     application
         .set_approval_resolver(SharedApprovalResolver::new(move |_| {
@@ -4863,8 +4857,7 @@ fn approval_audit_records_one_recheck_denial() {
 #[test]
 fn approval_audit_records_one_cancellation() {
     use siralos_core::tool::{
-        ApprovalVerdict, SharedApprovalResolver, SiralosApplication,
-        ToolRegistry,
+        ApprovalVerdict, Conversation, SharedApprovalResolver, ToolRegistry,
     };
     let root = temporary_directory("audit-cancelled");
     let state = temporary_directory("audit-cancelled-state");
@@ -4894,9 +4887,8 @@ fn approval_audit_records_one_cancellation() {
     };
     let audit: Rc<dyn siralos_core::tool::ApprovalAudit> =
         Rc::new(siralos_adapters::tool::ApprovalAuditLog::at(&state));
-    let mut application =
-        SiralosApplication::new(&provider, &registry, None, None)
-            .with_approval_audit(audit);
+    let mut application = Conversation::new(&provider, &registry, None, None)
+        .with_approval_audit(audit);
     let flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     application.set_external_cancel_flag(std::sync::Arc::clone(&flag));
     let flag_for_resolver = std::sync::Arc::clone(&flag);
@@ -4939,8 +4931,7 @@ impl siralos_core::tool::ApprovalAudit for FailingTestAudit {
 fn approval_audit_write_failure_is_reported_not_dropped() {
     use siralos_core::provider::ToolExecutionResult;
     use siralos_core::tool::{
-        ApprovalVerdict, SharedApprovalResolver, SiralosApplication,
-        ToolRegistry,
+        ApprovalVerdict, Conversation, SharedApprovalResolver, ToolRegistry,
     };
     let root = temporary_directory("audit-failure");
     let shell = audit_real_shell();
@@ -4963,9 +4954,8 @@ fn approval_audit_write_failure_is_reported_not_dropped() {
         Box::new(tool) as Box<dyn siralos_core::tool::Tool>
     ])
     .unwrap();
-    let mut application =
-        SiralosApplication::new(&provider, &registry, None, None)
-            .with_approval_audit(Rc::new(FailingTestAudit));
+    let mut application = Conversation::new(&provider, &registry, None, None)
+        .with_approval_audit(Rc::new(FailingTestAudit));
     application
         .set_approval_resolver(SharedApprovalResolver::new(|_| {
             ApprovalVerdict::Approve
@@ -5026,7 +5016,7 @@ fn approval_audit_write_failure_is_reported_not_dropped() {
         Box::new(tool) as Box<dyn siralos_core::tool::Tool>
     ])
     .unwrap();
-    let mut denied = SiralosApplication::new(&provider, &registry, None, None)
+    let mut denied = Conversation::new(&provider, &registry, None, None)
         .with_approval_audit(Rc::new(FailingTestAudit));
     denied
         .set_approval_resolver(SharedApprovalResolver::new(|_| {
@@ -5064,8 +5054,7 @@ fn approval_audit_write_failure_is_reported_not_dropped() {
 fn cancelled_approval_audit_write_failure_is_reported_not_dropped() {
     use siralos_core::provider::ToolExecutionResult;
     use siralos_core::tool::{
-        ApprovalVerdict, SharedApprovalResolver, SiralosApplication,
-        ToolRegistry,
+        ApprovalVerdict, Conversation, SharedApprovalResolver, ToolRegistry,
     };
     let root = temporary_directory("audit-cancelled-failure");
     let shell = bash_test_shell("siralos-audit-cancelled-failure-shell");
@@ -5088,9 +5077,8 @@ fn cancelled_approval_audit_write_failure_is_reported_not_dropped() {
         Box::new(tool) as Box<dyn siralos_core::tool::Tool>
     ])
     .unwrap();
-    let mut application =
-        SiralosApplication::new(&provider, &registry, None, None)
-            .with_approval_audit(Rc::new(FailingTestAudit));
+    let mut application = Conversation::new(&provider, &registry, None, None)
+        .with_approval_audit(Rc::new(FailingTestAudit));
     let flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     application.set_external_cancel_flag(std::sync::Arc::clone(&flag));
     let flag_for_resolver = std::sync::Arc::clone(&flag);
@@ -5235,8 +5223,7 @@ fn cancelled_execution_audit_write_failure_is_reported_not_dropped() {
     // lands in the failure ledger.
     use siralos_core::provider::ToolExecutionResult;
     use siralos_core::tool::{
-        ApprovalVerdict, SharedApprovalResolver, SiralosApplication,
-        ToolRegistry,
+        ApprovalVerdict, Conversation, SharedApprovalResolver, ToolRegistry,
     };
     let provider = ApprovalScriptProvider {
         turns: vec![
@@ -5252,9 +5239,8 @@ fn cancelled_execution_audit_write_failure_is_reported_not_dropped() {
         ToolRegistry::new(vec![Box::new(CancelledExecutionTool::new())
             as Box<dyn siralos_core::tool::Tool>])
         .unwrap();
-    let mut application =
-        SiralosApplication::new(&provider, &registry, None, None)
-            .with_approval_audit(Rc::new(FailingTestAudit));
+    let mut application = Conversation::new(&provider, &registry, None, None)
+        .with_approval_audit(Rc::new(FailingTestAudit));
     application
         .set_approval_resolver(SharedApprovalResolver::new(|_| {
             ApprovalVerdict::Approve
@@ -5337,7 +5323,7 @@ fn bash_environment_swap_after_approval_denies_before_launch() {
         ],
         next: std::cell::Cell::new(0),
     };
-    let mut application = siralos_core::tool::SiralosApplication::new(
+    let mut application = siralos_core::tool::Conversation::new(
         &provider, &registry, None, None,
     );
     let source_for_resolver = Rc::clone(&source);
@@ -5430,7 +5416,7 @@ fn environment_probe_command() -> String {
 }
 
 fn paired_tool_result<P: siralos_core::provider::ModelProvider>(
-    application: &siralos_core::tool::SiralosApplication<'_, P>,
+    application: &siralos_core::tool::Conversation<'_, P>,
 ) -> siralos_core::provider::ToolExecutionResult {
     application
         .history()
@@ -5449,8 +5435,7 @@ fn paired_tool_result<P: siralos_core::provider::ModelProvider>(
 #[test]
 fn bash_permission_only_approved_execution_runs_and_audits_one_record() {
     use siralos_core::tool::{
-        ApprovalVerdict, SharedApprovalResolver, SiralosApplication,
-        ToolRegistry,
+        ApprovalVerdict, Conversation, SharedApprovalResolver, ToolRegistry,
     };
     let root = temporary_directory("bash-permission-approved");
     let state = temporary_directory("bash-permission-approved-state");
@@ -5475,9 +5460,8 @@ fn bash_permission_only_approved_execution_runs_and_audits_one_record() {
     };
     let audit: Rc<dyn siralos_core::tool::ApprovalAudit> =
         Rc::new(siralos_adapters::tool::ApprovalAuditLog::at(&state));
-    let mut application =
-        SiralosApplication::new(&provider, &registry, None, None)
-            .with_approval_audit(audit);
+    let mut application = Conversation::new(&provider, &registry, None, None)
+        .with_approval_audit(audit);
     application
         .set_approval_resolver(SharedApprovalResolver::new(|_| {
             ApprovalVerdict::Approve
@@ -5520,8 +5504,7 @@ fn bash_permission_only_approved_execution_runs_and_audits_one_record() {
 #[test]
 fn bash_permission_only_nonzero_exit_is_the_typed_failure() {
     use siralos_core::tool::{
-        ApprovalVerdict, SharedApprovalResolver, SiralosApplication,
-        ToolRegistry,
+        ApprovalVerdict, Conversation, SharedApprovalResolver, ToolRegistry,
     };
     let root = temporary_directory("bash-permission-nonzero");
     let command = if cfg!(windows) { "exit /b 3" } else { "exit 3" };
@@ -5538,8 +5521,7 @@ fn bash_permission_only_nonzero_exit_is_the_typed_failure() {
         ],
         next: std::cell::Cell::new(0),
     };
-    let mut application =
-        SiralosApplication::new(&provider, &registry, None, None);
+    let mut application = Conversation::new(&provider, &registry, None, None);
     application
         .set_approval_resolver(SharedApprovalResolver::new(|_| {
             ApprovalVerdict::Approve
@@ -5561,7 +5543,7 @@ fn bash_permission_only_nonzero_exit_is_the_typed_failure() {
 
 #[test]
 fn bash_permission_only_without_approval_never_spawns() {
-    use siralos_core::tool::{SiralosApplication, ToolRegistry};
+    use siralos_core::tool::{Conversation, ToolRegistry};
     let root = temporary_directory("bash-permission-no-approval");
     let marker = "unapproved-spawn.txt";
     let input = serde_json::json!({"command": marker_command(marker)});
@@ -5577,8 +5559,7 @@ fn bash_permission_only_without_approval_never_spawns() {
         ],
         next: std::cell::Cell::new(0),
     };
-    let mut application =
-        SiralosApplication::new(&provider, &registry, None, None);
+    let mut application = Conversation::new(&provider, &registry, None, None);
     application
         .send_prompt("run without approval".to_owned())
         .expect("prompt");
@@ -5603,8 +5584,7 @@ fn bash_permission_only_without_approval_never_spawns() {
 #[test]
 fn bash_permission_only_child_receives_only_the_approved_environment() {
     use siralos_core::tool::{
-        ApprovalVerdict, SharedApprovalResolver, SiralosApplication,
-        ToolRegistry,
+        ApprovalVerdict, Conversation, SharedApprovalResolver, ToolRegistry,
     };
     let root = temporary_directory("bash-permission-environment");
     let input = serde_json::json!({"command": environment_probe_command()});
@@ -5620,8 +5600,7 @@ fn bash_permission_only_child_receives_only_the_approved_environment() {
         ],
         next: std::cell::Cell::new(0),
     };
-    let mut application =
-        SiralosApplication::new(&provider, &registry, None, None);
+    let mut application = Conversation::new(&provider, &registry, None, None);
     application
         .set_approval_resolver(SharedApprovalResolver::new(|_| {
             ApprovalVerdict::Approve
@@ -5648,8 +5627,7 @@ fn bash_permission_only_child_receives_only_the_approved_environment() {
 #[test]
 fn bash_permission_only_environment_swap_after_approval_never_spawns() {
     use siralos_core::tool::{
-        ApprovalVerdict, SharedApprovalResolver, SiralosApplication,
-        ToolRegistry,
+        ApprovalVerdict, Conversation, SharedApprovalResolver, ToolRegistry,
     };
     let root = temporary_directory("bash-permission-env-swap");
     let marker = "swapped-spawn.txt";
@@ -5672,8 +5650,7 @@ fn bash_permission_only_environment_swap_after_approval_never_spawns() {
         ],
         next: std::cell::Cell::new(0),
     };
-    let mut application =
-        SiralosApplication::new(&provider, &registry, None, None);
+    let mut application = Conversation::new(&provider, &registry, None, None);
     let source_for_resolver = Rc::clone(&source);
     application
         .set_approval_resolver(SharedApprovalResolver::new(move |_| {
@@ -6268,7 +6245,7 @@ fn shown_preview_and_executed_bytes_stay_bound() {
         ],
         next: std::cell::Cell::new(0),
     };
-    let mut application = siralos_core::tool::SiralosApplication::new(
+    let mut application = siralos_core::tool::Conversation::new(
         &provider, &registry, None, None,
     );
     // The resolver denies and records what it was shown: the prompt

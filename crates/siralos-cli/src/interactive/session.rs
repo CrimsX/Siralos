@@ -4,10 +4,10 @@
 
 use super::{
     ApplicationProjectionConfig, ApprovalMode, BashTool, ContextCapacity,
-    ContextClaimDecision, ContextPolicy, EditTool, HostCredential,
-    HostProvider, InteractiveError, InteractiveOptions, ProjectionService, Rc,
-    ReadTool, SIRALOS_SYSTEM_INSTRUCTIONS, SegmentInput, SessionProvider,
-    SiralosApplication, Stability, ToolLoopEvent, ToolRegistry,
+    ContextClaimDecision, ContextPolicy, Conversation, EditTool,
+    HostCredential, HostProvider, InteractiveError, InteractiveOptions,
+    ProjectionService, Rc, ReadTool, SIRALOS_SYSTEM_INSTRUCTIONS,
+    SegmentInput, SessionProvider, Stability, ToolLoopEvent, ToolRegistry,
     WorkspaceDocumentLoad, WorkspaceListTool, WorkspaceSearchTool, WriteTool,
     apply_reloaded_config, effective_profile_protocol, evaluate_context_claim,
     load_user_configuration, load_workspace_document,
@@ -42,9 +42,9 @@ use siralos_core::workspace::path::WorkspaceRelativePath;
 /// replay-store flush inputs are all composed once here.
 ///
 /// Ownership note: `ToolRegistry` holds `Box<dyn Tool>`, is not `Clone`, and
-/// `SiralosApplication::new` borrows it — so the application cannot own it and
+/// `Conversation::new` borrows it — so the application cannot own it and
 /// the bundle cannot clone it. The bundle therefore carries that borrow
-/// (`application: SiralosApplication<'a, _>`), the composed registry's
+/// (`application: Conversation<'a, _>`), the composed registry's
 /// immutable OBSERVABLE state — the registration-ordered definitions snapshot
 /// (`definitions()` returns freshly cloned owned values) — and the `/tools`
 /// render uses the shared [`render_tools_segment`] helper both loops call.
@@ -72,7 +72,7 @@ pub(crate) struct SessionComposition<'a> {
     /// Display-ready module catalog snapshot for `/modules`.
     pub(super) modules_report: String,
     /// Host application over the session provider.
-    pub(super) application: SiralosApplication<'a, SessionProvider>,
+    pub(super) application: Conversation<'a, SessionProvider>,
     /// The live session provider behind the application borrow. A `/model`
     /// switch updates its interior-mutable model cell in place, so the NEXT
     /// provider request uses the new id without re-composing
@@ -145,21 +145,21 @@ pub(crate) struct SessionComposition<'a> {
 /// The adapter is thin on purpose -- `SessionComposition` already owns the
 /// application, the live provider behind it, the context session and the
 /// recorder, which are exactly the things the worker loop needs. Implementing
-/// the trait here (rather than on `SiralosApplication`) is what lets `pane()`
+/// the trait here (rather than on `Conversation`) is what lets `pane()`
 /// read the context metrics and `flush()` reach the recordings.
 // C2 step 3b: the drain's source seam, implemented by pure delegation. The
 // stdio and TUI loops keep calling \`drain_events\` with the composed session,
 // so this changes no behaviour -- it is what makes the source swappable.
-impl<'a, P> crate::session_worker::EventSource for SiralosApplication<'a, P>
+impl<'a, P> crate::session_worker::EventSource for Conversation<'a, P>
 where
     P: siralos_core::provider::ModelProvider,
 {
     fn poll_event(&mut self) -> Option<ToolLoopEvent> {
-        SiralosApplication::poll_event(self)
+        Conversation::poll_event(self)
     }
 
     fn cancel(&mut self) {
-        SiralosApplication::cancel(self);
+        Conversation::cancel(self);
     }
 }
 
@@ -1324,7 +1324,7 @@ fn compose_session_inner<R>(
     let tool_definitions: Vec<
         siralos_core::tool::registry::RegisteredToolInfo,
     > = registry.definitions();
-    let mut application = SiralosApplication::new(
+    let mut application = Conversation::new(
         &session_provider,
         &registry,
         None,

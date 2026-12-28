@@ -1,8 +1,8 @@
 //! Durable, private conversation threads for ordinary unscoped interactive
 //! sessions (ADR 0047).
 //!
-//! A thread stores exactly the provider-visible conversation the application
-//! already holds in `SiralosApplication::history`: user messages, assistant
+//! A thread stores exactly the provider-visible conversation held in
+//! `Conversation::history`: user messages, assistant
 //! messages, assistant tool calls (with present or omitted input), and paired
 //! typed tool results. System prompts, tool definitions, skills, projections,
 //! metrics, streaming chunks, raw provider bodies, hidden reasoning, provider

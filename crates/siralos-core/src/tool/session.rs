@@ -1,11 +1,9 @@
-//! Synchronous pull-based Application Tool Loop around the R7.1
-//! bounded provider turn.
+//! Synchronous pull-based conversation loop over the bounded provider turn.
 //!
-//! The TypeScript reference exposes an async generator. Rust represents
-//! the same observable behavior as an explicit pull machine: the Host
-//! calls [`SiralosApplication::poll_event`] one event at a time,
-//! cancellation is Host-owned between polls, and a second
-//! [`SiralosApplication::send_prompt`] while a response is active
+//! [`Conversation`] owns the authoritative history, projection, approvals,
+//! and tool-round state. The Host pulls one event at a time with
+//! [`Conversation::poll_event`], cancellation is Host-owned between polls,
+//! and a second [`Conversation::send_prompt`] while a response is active
 //! receives the typed `AlreadyResponding` rejection. No async runtime,
 //! thread, lock, or shared synchronization is introduced.
 
@@ -150,10 +148,10 @@ impl fmt::Display for HistorySeedError {
 
 impl std::error::Error for HistorySeedError {}
 
-/// Validate one conversation seed against the application's own logical
+/// Validate one conversation seed against the conversation's own logical
 /// limits and the core transcript-pairing validator.
 ///
-/// The limits are the exact ones [`SiralosApplication::send_prompt`] and
+/// The limits are the exact ones [`Conversation::send_prompt`] and
 /// the idle restore path enforce: at most [`MAX_HISTORY_ITEMS`] items and
 /// at most [`MAX_HISTORY_BYTES`] serialized history bytes.
 pub fn validate_history_seed(
@@ -329,15 +327,14 @@ enum ApprovalGate {
 
 /// Host Tool-call executor: the exact per-call authorization gate order
 /// plus guarded `Tool::execute`.
-#[derive(Clone)]
 struct HostToolExecutor<'a> {
     registry: &'a ToolRegistry,
     approval_mode: ApprovalMode,
     pre_tool_use: Option<SharedPreToolUseHooks>,
     surface: Option<ApprovedToolSurface>,
-    /// Task revision the current machine carries (the projection
-    /// configuration revision; `None` on the direct R7.2 path).
-    /// Prepared approval digests and requests carry this revision.
+    /// Task revision carried by the conversation's projection configuration
+    /// (`None` on the direct path). Prepared approval digests and requests
+    /// carry this revision.
     task_revision: Option<u64>,
     /// Synchronous approval resolver for the interactive frontends
     /// (see [`SharedApprovalResolver`]). `None` everywhere else:
@@ -345,9 +342,9 @@ struct HostToolExecutor<'a> {
     resolver: Option<SharedApprovalResolver>,
     /// Host-owned approval audit sink; `None` writes nothing.
     audit: Option<Rc<dyn ApprovalAudit>>,
-    /// Bounded diagnostics shared with the application: an audit write
+    /// Bounded diagnostics owned by the conversation: an audit write
     /// failure is reported here and lands in the failure ledger.
-    audit_diagnostics: Rc<RefCell<Vec<FailureObservation>>>,
+    audit_diagnostics: RefCell<Vec<FailureObservation>>,
 }
 
 impl HostToolExecutor<'_> {
@@ -1033,9 +1030,10 @@ struct CollectedTurn {
 }
 
 enum Phase<'a> {
+    Idle,
     Start,
     CollectTurn,
-    // This request is disposable: after a Tool round, the machine returns to
+    // This request is disposable: after a Tool round, the conversation returns to
     // CollectTurn and projects again from the current authoritative history.
     InvokeProvider {
         request: ProviderRequest,
@@ -1044,7 +1042,7 @@ enum Phase<'a> {
     EmitText {
         turn: CollectedTurn,
     },
-    /// Streaming collection (S2 chunk 2): the machine pulls ONE provider
+    /// Streaming collection: the conversation pulls ONE provider
     /// event per step, so a frontend gets control (and can repaint)
     /// between events. Text deltas leave as they arrive; the collector
     /// keeps validating to the same outcome as the whole-turn path.
@@ -1066,86 +1064,15 @@ enum ProviderRequest {
     Projected(Box<ProjectedRequest>),
 }
 
-/// One active prompt response machine.
-struct ResponseMachine<'a, P: ModelProvider> {
-    provider: &'a P,
-    host: HostToolExecutor<'a>,
-    token: CancellationToken,
-    external_cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
-    max_tool_rounds: RoundBudget,
-    history: Vec<ConversationItem>,
-    attempted_tool_rounds: u32,
-    completed_tool_rounds: u32,
-    provider_turns: u32,
-    /// Whether to emit the `ProviderPending` keep-alive tick (S2 chunk
-    /// 4b). OFF by default so the pinned event sequences -- the corpus and
-    /// every unit test -- stay byte-identical; a frontend that can repaint
-    /// turns it on.
-    progress_ticks: bool,
-    /// Retained tool calls still to execute in the active round.
-    round_calls: VecDeque<TurnToolCall>,
-    /// Assistant calls and tool results accumulated for the active round.
-    round_transcript: Vec<ConversationItem>,
-    /// Events produced by the current call, drained before the next call.
-    round_pending_events: VecDeque<ToolLoopEvent>,
-    /// Failures observed by the active round, drained by the application.
-    round_pending_failures: Vec<FailureObservation>,
-    /// Whether a tool returned cancelled and the remaining calls must be
-    /// paired as skipped after the current events drain.
-    round_finish_cancelled_after_events: bool,
-    phase: Phase<'a>,
-}
-
-impl<'a, P: ModelProvider> ResponseMachine<'a, P> {
-    fn new(
-        provider: &'a P,
-        host: HostToolExecutor<'a>,
-        max_tool_rounds: RoundBudget,
-        external_cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
-    ) -> Self {
-        Self {
-            provider,
-            host,
-            token: external_cancel.clone().map_or_else(
-                CancellationToken::new,
-                CancellationToken::with_external,
-            ),
-            external_cancel,
-            max_tool_rounds,
-            history: Vec::new(),
-            attempted_tool_rounds: 0,
-            completed_tool_rounds: 0,
-            provider_turns: 0,
-            progress_ticks: false,
-            round_calls: VecDeque::new(),
-            round_transcript: Vec::new(),
-            round_pending_events: VecDeque::new(),
-            round_pending_failures: Vec::new(),
-            round_finish_cancelled_after_events: false,
-            phase: Phase::Start,
-        }
-    }
-
-    fn cancel(&self) {
-        self.token.cancel();
-    }
-
-    /// Failures the active round observed since the last drain.
-    ///
-    /// The typed status exists only inside the round; the application
-    /// ledger owns the sequence number and the byte bounds.
-    fn take_failures(&mut self) -> Vec<FailureObservation> {
-        std::mem::take(&mut self.round_pending_failures)
-    }
-
-    fn next_event(
-        &mut self,
-        mut projection_service: Option<&mut ProjectionService>,
-        projection_config: &ApplicationProjectionConfig,
-    ) -> Option<ToolLoopEvent> {
+impl<'a, P: ModelProvider> Conversation<'a, P> {
+    fn next_event(&mut self) -> Option<ToolLoopEvent> {
         loop {
-            let phase = std::mem::replace(&mut self.phase, Phase::Done);
+            let phase = std::mem::replace(&mut self.phase, Phase::Idle);
             match phase {
+                Phase::Idle | Phase::Done => {
+                    self.phase = Phase::Idle;
+                    return None;
+                }
                 Phase::Start => {
                     self.phase = Phase::CollectTurn;
                     return Some(ToolLoopEvent::ResponseStarted);
@@ -1157,11 +1084,12 @@ impl<'a, P: ModelProvider> ResponseMachine<'a, P> {
                         };
                         continue;
                     }
-                    if let Some(service) = projection_service.as_deref_mut() {
-                        let request = self.project_current_provider_turn(
-                            service,
-                            projection_config,
-                        );
+                    if self.projection_service.is_some() {
+                        let mut service =
+                            self.projection_service.take().expect("checked");
+                        let request =
+                            self.project_current_provider_turn(&mut service);
+                        self.projection_service = Some(service);
                         let pressure_pending =
                             request.pressure.state != PressureState::Normal;
                         self.phase = Phase::InvokeProvider {
@@ -1219,7 +1147,6 @@ impl<'a, P: ModelProvider> ResponseMachine<'a, P> {
                             continue;
                         }
                     }
-                    self.provider_turns += 1;
                     // S2 chunk 2: OPEN the turn, then stream it one event
                     // per step instead of collecting it in one call.
                     let opened = match request {
@@ -1442,7 +1369,6 @@ impl<'a, P: ModelProvider> ResponseMachine<'a, P> {
                     self.phase = Phase::Done;
                     return Some(event);
                 }
-                Phase::Done => return None,
             }
         }
     }
@@ -1450,8 +1376,8 @@ impl<'a, P: ModelProvider> ResponseMachine<'a, P> {
     fn project_current_provider_turn(
         &mut self,
         service: &mut ProjectionService,
-        config: &ApplicationProjectionConfig,
     ) -> ProjectedRequest {
+        let config = &self.projection_config;
         let registered_tools = self.host.registry.definitions();
         let projected = service.project(ProjectionInput {
             mode: config.mode.unwrap_or(ProjectionMode::Generic),
@@ -1580,10 +1506,6 @@ impl<'a, P: ModelProvider> ResponseMachine<'a, P> {
         self.history.extend(transcript);
         Phase::Terminal { event: ToolLoopEvent::ResponseCancelled }
     }
-
-    fn provider_turn_count(&self) -> u32 {
-        self.provider_turns
-    }
 }
 
 /// Seed one assistant tool-call item per retained call in provider order.
@@ -1611,18 +1533,13 @@ fn seed_round_transcript(calls: &[TurnToolCall]) -> Vec<ConversationItem> {
         .collect()
 }
 
-enum AppState<'a, P: ModelProvider> {
-    Idle,
-    Responding(Box<ResponseMachine<'a, P>>),
-}
-
-/// Per-application projection configuration (R7.3).
+/// Projection configuration for one conversation.
 ///
-/// When present, the application projects every provider request through
+/// When present, the conversation projects every provider request through
 /// [`ProjectionService`] before invoking the provider. The same projection
 /// supplies both provider-visible `ToolDefinition`s and the
-/// `ApprovedToolSurface`; the R7.2 lower-level loop remains available when
-/// no projection is configured.
+/// `ApprovedToolSurface`; the direct loop remains available when no
+/// projection is configured.
 #[derive(Debug, Clone, Default)]
 pub struct ApplicationProjectionConfig {
     /// Projection mode (validated, domain-neutral).
@@ -1641,52 +1558,50 @@ pub struct ApplicationProjectionConfig {
     pub task_revision: Option<u64>,
 }
 
-/// Generic single-flight Application Tool Loop.
+/// One host-owned conversation with a bounded, single-flight tool loop.
 ///
-/// The application owns authoritative history. One prompt response is
+/// The conversation owns authoritative history. One prompt response is
 /// active at a time; starting another while responding fails with the
 /// exact `AlreadyResponding` message.
-pub struct SiralosApplication<'a, P: ModelProvider> {
+pub struct Conversation<'a, P: ModelProvider> {
     provider: &'a P,
-    registry: &'a ToolRegistry,
-    approval_mode: ApprovalMode,
-    pre_tool_use: Option<SharedPreToolUseHooks>,
-    surface: Option<ApprovedToolSurface>,
+    host: HostToolExecutor<'a>,
     max_tool_rounds: RoundBudget,
     history: Vec<ConversationItem>,
+    attempted_tool_rounds: u32,
     completed_tool_rounds: u32,
-    provider_turn_count: u32,
-    state: AppState<'a, P>,
-    /// R7.3 projection service (None = R7.2 direct loop).
+    /// Optional projection service for provider requests.
     projection_service: Option<ProjectionService>,
-    /// R7.3 projection configuration (only when service is Some).
+    /// Projection configuration used when the service is present.
     projection_config: ApplicationProjectionConfig,
     /// Whether a started turn carries the `ProviderPending` keep-alive tick.
-    /// Session configuration (set by the CLI for a frontend that can
-    /// repaint), so `send_prompt` can hand it to every machine it builds.
+    /// Session configuration for a frontend that can repaint.
     progress_ticks: bool,
-    /// Synchronous approval resolver for the interactive frontends.
-    /// `None` everywhere else: without it, approval-gated calls are
-    /// denied without asking (headless, harness, evaluation).
-    approval_resolver: Option<SharedApprovalResolver>,
-    /// Shared frontend cancel flag observed by each new response machine.
+    /// Shared frontend cancel flag observed by each new response token.
     /// The worker sets this once at composition; the provider's streaming
     /// read observes it while the response body is blocked.
     external_cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    /// Cancellation token for the current response, replaced on each prompt.
+    token: CancellationToken,
     /// Bounded ordered record of every failed Tool call this application
     /// observed, with the typed status the event surface drops.
     failures: FailureLedger,
-    /// Host-owned approval audit sink installed by the interactive
-    /// frontend. `None` in headless, harness, evaluation, and unit
-    /// tests: no sink means no audit record is attempted.
-    audit: Option<Rc<dyn ApprovalAudit>>,
-    /// Bounded diagnostics shared with every per-prompt executor: an
-    /// audit write failure is reported through the failure ledger, never
-    /// silently dropped.
-    audit_diagnostics: Rc<RefCell<Vec<FailureObservation>>>,
+    /// Active response phase; `Idle` when no turn is active.
+    phase: Phase<'a>,
+    /// Retained tool calls still to execute in the active round.
+    round_calls: VecDeque<TurnToolCall>,
+    /// Assistant calls and tool results accumulated for the active round.
+    round_transcript: Vec<ConversationItem>,
+    /// Events produced by the current call, drained before the next call.
+    round_pending_events: VecDeque<ToolLoopEvent>,
+    /// Failures observed by the active round, drained by the conversation.
+    round_pending_failures: Vec<FailureObservation>,
+    /// Whether a tool returned cancelled and the remaining calls must be
+    /// paired as skipped after the current events drain.
+    round_finish_cancelled_after_events: bool,
 }
 
-impl<'a, P: ModelProvider> SiralosApplication<'a, P> {
+impl<'a, P: ModelProvider> Conversation<'a, P> {
     /// Compose the loop from Host-owned dependencies.
     ///
     /// `max_tool_rounds` is normalized with the exact reference rules
@@ -1697,32 +1612,42 @@ impl<'a, P: ModelProvider> SiralosApplication<'a, P> {
         surface: Option<ApprovedToolSurface>,
         max_tool_rounds: Option<f64>,
     ) -> Self {
-        Self {
-            provider,
+        let host = HostToolExecutor {
             registry,
             approval_mode: ApprovalMode::Manual,
             pre_tool_use: None,
             surface,
+            task_revision: None,
+            resolver: None,
+            audit: None,
+            audit_diagnostics: RefCell::new(Vec::new()),
+        };
+        Self {
+            provider,
+            host,
             max_tool_rounds: RoundBudget::normalize(max_tool_rounds),
             history: Vec::new(),
+            attempted_tool_rounds: 0,
             completed_tool_rounds: 0,
-            provider_turn_count: 0,
-            state: AppState::Idle,
             projection_service: None,
             projection_config: ApplicationProjectionConfig::default(),
             progress_ticks: false,
-            approval_resolver: None,
             external_cancel: None,
+            token: CancellationToken::new(),
             failures: FailureLedger::new(),
-            audit: None,
-            audit_diagnostics: Rc::new(RefCell::new(Vec::new())),
+            phase: Phase::Idle,
+            round_calls: VecDeque::new(),
+            round_transcript: Vec::new(),
+            round_pending_events: VecDeque::new(),
+            round_pending_failures: Vec::new(),
+            round_finish_cancelled_after_events: false,
         }
     }
 
     /// Observe the frontend's shared cancel flag on the next prompt.
     ///
     /// The worker calls this once before its loop starts. An already-active
-    /// response machine keeps its token; the next prompt reads the flag.
+    /// response keeps its token; the next prompt reads the flag.
     pub fn set_external_cancel_flag(
         &mut self,
         flag: std::sync::Arc<std::sync::atomic::AtomicBool>,
@@ -1738,23 +1663,23 @@ impl<'a, P: ModelProvider> SiralosApplication<'a, P> {
         &mut self,
         mode: ApprovalMode,
     ) -> Result<(), PromptStartError> {
-        if matches!(&self.state, AppState::Responding(_)) {
+        if !matches!(self.phase, Phase::Idle) {
             return Err(PromptStartError::AlreadyResponding);
         }
-        self.approval_mode = mode;
+        self.host.approval_mode = mode;
         Ok(())
     }
 
     /// The current session approval behavior.
     #[must_use]
     pub fn approval_mode(&self) -> ApprovalMode {
-        self.approval_mode
+        self.host.approval_mode
     }
 
     /// Set the startup approval behavior for a fresh application.
     #[must_use]
     pub fn with_approval_mode(mut self, mode: ApprovalMode) -> Self {
-        self.approval_mode = mode;
+        self.host.approval_mode = mode;
         self
     }
 
@@ -1763,7 +1688,7 @@ impl<'a, P: ModelProvider> SiralosApplication<'a, P> {
         mut self,
         hooks: SharedPreToolUseHooks,
     ) -> Self {
-        self.pre_tool_use = Some(hooks);
+        self.host.pre_tool_use = Some(hooks);
         self
     }
 
@@ -1777,39 +1702,40 @@ impl<'a, P: ModelProvider> SiralosApplication<'a, P> {
         mut self,
         audit: Rc<dyn ApprovalAudit>,
     ) -> Self {
-        self.audit = Some(audit);
+        self.host.audit = Some(audit);
         self
     }
 
     /// Install the synchronous approval resolver (interactive
     /// frontends only).
     ///
-    /// Without a resolver the application denies approval-gated
+    /// Without a resolver the conversation denies approval-gated
     /// calls without asking; that is the headless, harness, and
     /// evaluation behavior and it never changes implicitly.
     pub fn set_approval_resolver(
         &mut self,
         resolver: SharedApprovalResolver,
     ) -> Result<(), PromptStartError> {
-        if matches!(&self.state, AppState::Responding(_)) {
+        if !matches!(self.phase, Phase::Idle) {
             return Err(PromptStartError::AlreadyResponding);
         }
-        self.approval_resolver = Some(resolver);
+        self.host.resolver = Some(resolver);
         Ok(())
     }
 
-    /// Configure R7.3 projection for this application.
+    /// Configure projection for this conversation.
     ///
     /// When configured, every provider request is projected through
     /// `ProjectionService` before the provider is invoked. The same
     /// projection supplies both provider-visible tool definitions and
-    /// `ApprovedToolSurface`; the R7.2 lower-level per-call permission
-    /// check remains mandatory.
+    /// `ApprovedToolSurface`; the per-call permission check remains mandatory.
     pub fn with_projection(
         mut self,
         service: ProjectionService,
         config: ApplicationProjectionConfig,
     ) -> Self {
+        self.host.surface = None;
+        self.host.task_revision = config.task_revision;
         self.projection_service = Some(service);
         self.projection_config = config;
         self
@@ -1825,7 +1751,7 @@ impl<'a, P: ModelProvider> SiralosApplication<'a, P> {
         &mut self,
         segments: Vec<SegmentInput>,
     ) -> Result<(), PromptStartError> {
-        if matches!(&self.state, AppState::Responding(_)) {
+        if !matches!(self.phase, Phase::Idle) {
             return Err(PromptStartError::AlreadyResponding);
         }
         self.projection_config.segments = segments;
@@ -1847,7 +1773,7 @@ impl<'a, P: ModelProvider> SiralosApplication<'a, P> {
         &mut self,
         text: String,
     ) -> Result<(), PromptStartError> {
-        if matches!(&self.state, AppState::Responding(_)) {
+        if !matches!(self.phase, Phase::Idle) {
             return Err(PromptStartError::AlreadyResponding);
         }
         if text.len() > MAX_PROMPT_BYTES {
@@ -1860,40 +1786,25 @@ impl<'a, P: ModelProvider> SiralosApplication<'a, P> {
             return Err(PromptStartError::TooLong);
         }
         history.push(prompt_item);
-        let host = HostToolExecutor {
-            registry: self.registry,
-            approval_mode: self.approval_mode,
-            pre_tool_use: self.pre_tool_use.clone(),
-            // R7.3 refreshes the surface from the current projection before
-            // each provider request. The direct R7.2 path keeps its caller-
-            // supplied surface unchanged.
-            surface: if self.projection_service.is_some() {
-                None
-            } else {
-                self.surface.clone()
-            },
-            task_revision: self.projection_config.task_revision,
-            resolver: self.approval_resolver.clone(),
-            audit: self.audit.clone(),
-            audit_diagnostics: Rc::clone(&self.audit_diagnostics),
-        };
-        let mut machine = ResponseMachine::new(
-            self.provider,
-            host,
-            self.max_tool_rounds,
-            self.external_cancel.clone(),
+        self.history = history;
+        self.attempted_tool_rounds = 0;
+        self.completed_tool_rounds = 0;
+        self.round_calls.clear();
+        self.round_transcript.clear();
+        self.round_pending_events.clear();
+        self.round_pending_failures.clear();
+        self.round_finish_cancelled_after_events = false;
+        self.token = self.external_cancel.clone().map_or_else(
+            CancellationToken::new,
+            CancellationToken::with_external,
         );
-        machine.history = history;
-        // Session configuration, not per-machine: a frontend that asked for
-        // the keep-alive tick gets it on EVERY turn it starts.
-        machine.progress_ticks = self.progress_ticks;
-        self.state = AppState::Responding(Box::new(machine));
+        self.phase = Phase::Start;
         Ok(())
     }
 
     /// The bounded failure ledger, oldest record first.
     ///
-    /// Every failed Tool call the application observed is recorded here
+    /// Every failed Tool call the conversation observed is recorded here
     /// with its typed status and Host sequence number, including calls a
     /// Host gate denied before execution. Read-only: the ledger is
     /// evidence and grants no authority.
@@ -1904,26 +1815,15 @@ impl<'a, P: ModelProvider> SiralosApplication<'a, P> {
     /// Pull the next Tool-loop event, advancing at most one observable
     /// step.
     ///
-    /// Returns `None` after the terminal event has been consumed; the
-    /// authoritative history and counters are restored to the
-    /// application at that point.
+    /// Returns `None` after the terminal event has been consumed.
     pub fn poll_event(&mut self) -> Option<ToolLoopEvent> {
-        let (event, failures) = {
-            let projection_service = self.projection_service.as_mut();
-            match &mut self.state {
-                AppState::Idle => return None,
-                AppState::Responding(machine) => {
-                    let event = machine.next_event(
-                        projection_service,
-                        &self.projection_config,
-                    );
-                    let failures = machine.take_failures();
-                    (event, failures)
-                }
-            }
-        };
+        if matches!(self.phase, Phase::Idle) {
+            return None;
+        }
+        let event = self.next_event();
+        let failures = std::mem::take(&mut self.round_pending_failures);
         let audit_diagnostics = {
-            let mut queue = self.audit_diagnostics.borrow_mut();
+            let mut queue = self.host.audit_diagnostics.borrow_mut();
             std::mem::take(&mut *queue)
         };
         for failure in failures.into_iter().chain(audit_diagnostics) {
@@ -1935,7 +1835,7 @@ impl<'a, P: ModelProvider> SiralosApplication<'a, P> {
             );
         }
         if event.is_none() {
-            self.restore_machine();
+            prune_history(&mut self.history);
         }
         event
     }
@@ -1943,8 +1843,8 @@ impl<'a, P: ModelProvider> SiralosApplication<'a, P> {
     /// Host cancellation authority. Tools and providers only ever
     /// observe the read-only signal.
     pub fn cancel(&mut self) {
-        if let AppState::Responding(machine) = &self.state {
-            machine.cancel();
+        if !matches!(self.phase, Phase::Idle) {
+            self.token.cancel();
         }
     }
 
@@ -1953,28 +1853,20 @@ impl<'a, P: ModelProvider> SiralosApplication<'a, P> {
     ///
     /// A frontend that can repaint (and read an interrupt key) turns this
     /// on; it is OFF by default so the pinned event sequences stay
-    /// byte-identical. It is SESSION configuration: the frontend calls it
-    /// once, and every turn it starts afterwards carries the tick. (Setting
-    /// it only on an already-running machine made the tick unreachable, since
-    /// `send_prompt` builds a fresh machine.)
+    /// byte-identical. The frontend calls it once, and the current and every
+    /// later turn carry the tick.
     pub fn enable_provider_progress_ticks(&mut self) {
         self.progress_ticks = true;
-        if let AppState::Responding(machine) = &mut self.state {
-            machine.progress_ticks = true;
-        }
     }
 
     /// Whether a response is currently active.
     pub fn is_responding(&self) -> bool {
-        matches!(&self.state, AppState::Responding(_))
+        !matches!(self.phase, Phase::Idle)
     }
 
     /// The authoritative Host-owned conversation history.
     pub fn history(&self) -> &[ConversationItem] {
-        match &self.state {
-            AppState::Idle => &self.history,
-            AppState::Responding(machine) => &machine.history,
-        }
+        &self.history
     }
 
     /// Seed the Host-owned conversation history from validated data.
@@ -1997,7 +1889,7 @@ impl<'a, P: ModelProvider> SiralosApplication<'a, P> {
         &mut self,
         items: Vec<ConversationItem>,
     ) -> Result<(), HistorySeedError> {
-        if matches!(&self.state, AppState::Responding(_)) {
+        if !matches!(self.phase, Phase::Idle) {
             return Err(HistorySeedError::AlreadyResponding);
         }
         validate_history_seed(&items)?;
@@ -2016,34 +1908,20 @@ impl<'a, P: ModelProvider> SiralosApplication<'a, P> {
     /// Returns [`PromptStartError::AlreadyResponding`] while a response is
     /// active; nothing is cleared in that case.
     pub fn clear_conversation(&mut self) -> Result<(), PromptStartError> {
-        if matches!(&self.state, AppState::Responding(_)) {
+        if !matches!(self.phase, Phase::Idle) {
             return Err(PromptStartError::AlreadyResponding);
         }
         self.history.clear();
         self.failures.clear();
         self.completed_tool_rounds = 0;
-        self.provider_turn_count = 0;
+        self.attempted_tool_rounds = 0;
         Ok(())
     }
 
     /// The number of completed Tool Rounds in the current (or most
     /// recent) response.
     pub fn completed_tool_rounds(&self) -> u32 {
-        match &self.state {
-            AppState::Idle => self.completed_tool_rounds,
-            AppState::Responding(machine) => machine.completed_tool_rounds,
-        }
-    }
-
-    fn restore_machine(&mut self) {
-        let state = std::mem::replace(&mut self.state, AppState::Idle);
-        if let AppState::Responding(machine) = state {
-            let provider_turn_count = machine.provider_turn_count();
-            self.history = machine.history;
-            self.completed_tool_rounds = machine.completed_tool_rounds;
-            self.provider_turn_count = provider_turn_count;
-            prune_history(&mut self.history);
-        }
+        self.completed_tool_rounds
     }
 }
 

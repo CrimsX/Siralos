@@ -1,7 +1,7 @@
-//! Focused Core Tool-loop tests (Stage 3R R7.2).
+//! Focused core tool-loop tests.
 //!
 //! These tests exercise the production registry, round, session, and
-//! permission machinery through the pull-based application boundary.
+//! permission machinery through the pull-based conversation boundary.
 //! Exact message/order assertions are intentional: the frozen contract
 //! is observable behavior, not `is_ok()` shape.
 
@@ -27,7 +27,7 @@ use crate::tool::hook::{
 };
 use crate::tool::permission::ApprovalMode;
 use crate::tool::registry::{ApprovedToolSurface, Tool, ToolRegistry};
-use crate::tool::session::{ApplicationProjectionConfig, SiralosApplication};
+use crate::tool::session::{ApplicationProjectionConfig, Conversation};
 
 fn capability(value: &str) -> CapabilityId {
     CapabilityId::parse(value).unwrap()
@@ -191,7 +191,7 @@ fn boxed(tool: impl Tool + 'static) -> Box<dyn Tool> {
 }
 
 fn run_to_end<P: ModelProvider>(
-    application: &mut SiralosApplication<'_, P>,
+    application: &mut Conversation<'_, P>,
 ) -> Vec<ToolLoopEvent> {
     let mut events = Vec::new();
     while let Some(event) = application.poll_event() {
@@ -227,7 +227,7 @@ fn terminal_text_turn_commits_assistant_and_completes() {
         completed(),
     ]]);
     let registry = registry(vec![]);
-    let mut app = SiralosApplication::new(&provider, &registry, None, None);
+    let mut app = Conversation::new(&provider, &registry, None, None);
     app.send_prompt("hello".to_owned()).unwrap();
     let events = run_to_end(&mut app);
     assert_eq!(
@@ -252,7 +252,7 @@ fn provider_failure_is_terminal_and_commits_nothing() {
         "provider exploded".to_owned(),
     )]]);
     let registry = registry(vec![]);
-    let mut app = SiralosApplication::new(&provider, &registry, None, None);
+    let mut app = Conversation::new(&provider, &registry, None, None);
     app.send_prompt("hello".to_owned()).unwrap();
     let events = run_to_end(&mut app);
     assert!(matches!(
@@ -264,19 +264,15 @@ fn provider_failure_is_terminal_and_commits_nothing() {
 }
 
 #[test]
-fn the_keep_alive_tick_is_session_configuration_not_per_machine() {
-    // The review found the tick UNREACHABLE: enabling it while idle wrote to
-    // a machine that did not exist yet, and `send_prompt` built a fresh one
-    // with ticks off. This drives the real sequence and pins BOTH sides: the
-    // tick appears when the session asked for it, and never when it did not
-    // (which is what keeps the pinned event sequences byte-identical).
+fn the_keep_alive_tick_applies_when_enabled_on_the_conversation() {
+    // The tick appears when the conversation asked for it, and never when it
+    // did not (which is what keeps the pinned event sequences byte-identical).
     let script =
         || TurnScriptProvider::new(vec![vec![text("hi"), completed()]]);
 
     let provider = script();
     let tool_registry = registry(vec![]);
-    let mut app =
-        SiralosApplication::new(&provider, &tool_registry, None, None);
+    let mut app = Conversation::new(&provider, &tool_registry, None, None);
     app.enable_provider_progress_ticks();
     app.send_prompt("hello".to_owned()).unwrap();
     assert_eq!(app.poll_event(), Some(ToolLoopEvent::ResponseStarted));
@@ -289,8 +285,7 @@ fn the_keep_alive_tick_is_session_configuration_not_per_machine() {
     // Without the opt-in the same turn carries no tick at all.
     let provider = script();
     let tool_registry = registry(vec![]);
-    let mut plain =
-        SiralosApplication::new(&provider, &tool_registry, None, None);
+    let mut plain = Conversation::new(&provider, &tool_registry, None, None);
     plain.send_prompt("hello".to_owned()).unwrap();
     assert_eq!(plain.poll_event(), Some(ToolLoopEvent::ResponseStarted));
     assert_eq!(
@@ -303,7 +298,7 @@ fn the_keep_alive_tick_is_session_configuration_not_per_machine() {
 fn single_flight_rejects_while_responding_and_recovers_after_drop() {
     let provider = TurnScriptProvider::new(vec![vec![completed()]]);
     let registry = registry(vec![]);
-    let mut app = SiralosApplication::new(&provider, &registry, None, None);
+    let mut app = Conversation::new(&provider, &registry, None, None);
     app.send_prompt("first".to_owned()).unwrap();
     assert_eq!(app.poll_event(), Some(ToolLoopEvent::ResponseStarted));
     assert!(app.is_responding());
@@ -323,7 +318,7 @@ fn single_flight_rejects_while_responding_and_recovers_after_drop() {
 fn pre_cancelled_prompt_emits_cancelled_without_provider_use() {
     let provider = TurnScriptProvider::new(vec![vec![completed()]]);
     let registry = registry(vec![]);
-    let mut app = SiralosApplication::new(&provider, &registry, None, None);
+    let mut app = Conversation::new(&provider, &registry, None, None);
     app.send_prompt("hello".to_owned()).unwrap();
     assert_eq!(app.poll_event(), Some(ToolLoopEvent::ResponseStarted));
     app.cancel();
@@ -339,7 +334,7 @@ fn unknown_tool_pairs_failed_result_and_provider_recovers() {
         vec![text("recovered"), completed()],
     ]);
     let registry = registry(vec![]);
-    let mut app = SiralosApplication::new(&provider, &registry, None, None);
+    let mut app = Conversation::new(&provider, &registry, None, None);
     app.send_prompt("hello".to_owned()).unwrap();
     let events = run_to_end(&mut app);
     let failed = events.iter().find_map(|event| match event {
@@ -370,7 +365,7 @@ fn projected_surface_denies_hidden_tool_before_execution() {
         vec![text("recovered"), completed()],
     ]);
     let registry = registry(vec![boxed(tool.clone())]);
-    let mut app = SiralosApplication::new(&provider, &registry, surface, None);
+    let mut app = Conversation::new(&provider, &registry, surface, None);
     app.send_prompt("hello".to_owned()).unwrap();
     let events = run_to_end(&mut app);
     assert_eq!(calls.get(), 0, "hidden");
@@ -399,7 +394,7 @@ fn allow_gate_invokes_tool_exactly_once() {
         vec![text("done"), completed()],
     ]);
     let registry = registry(vec![boxed(tool)]);
-    let mut app = SiralosApplication::new(&provider, &registry, None, None);
+    let mut app = Conversation::new(&provider, &registry, None, None);
     app.send_prompt("hello".to_owned()).unwrap();
     let events = run_to_end(&mut app);
     assert_eq!(calls.get(), 1);
@@ -423,7 +418,7 @@ fn invalid_input_enters_tool_boundary_but_not_substantive_work() {
         vec![completed()],
     ]);
     let registry = registry(vec![boxed(tool)]);
-    let mut app = SiralosApplication::new(&provider, &registry, None, None);
+    let mut app = Conversation::new(&provider, &registry, None, None);
     app.send_prompt("hello".to_owned()).unwrap();
     let events = run_to_end(&mut app);
     assert!(entered.get(), "Tool.execute must be invoked");
@@ -453,7 +448,7 @@ fn sequential_tool_calls_pair_results_in_emission_order() {
         vec![text("done"), completed()],
     ]);
     let registry = registry(vec![boxed(first), boxed(second)]);
-    let mut app = SiralosApplication::new(&provider, &registry, None, None);
+    let mut app = Conversation::new(&provider, &registry, None, None);
     app.send_prompt("hello".to_owned()).unwrap();
     let events = run_to_end(&mut app);
     let history = app.history();
@@ -515,7 +510,7 @@ fn cancellation_between_calls_pairs_skipped_tail() {
         completed(),
     ]]);
     let registry = registry(vec![boxed(first), boxed(second)]);
-    let mut app = SiralosApplication::new(&provider, &registry, None, None);
+    let mut app = Conversation::new(&provider, &registry, None, None);
     app.send_prompt("hello".to_owned()).unwrap();
     let mut events = Vec::new();
     while let Some(event) = app.poll_event() {
@@ -553,7 +548,7 @@ fn tool_returned_cancelled_stops_round_and_response() {
         completed(),
     ]]);
     let registry = registry(vec![boxed(cancelled), boxed(later)]);
-    let mut app = SiralosApplication::new(&provider, &registry, None, None);
+    let mut app = Conversation::new(&provider, &registry, None, None);
     app.send_prompt("hello".to_owned()).unwrap();
     let events = run_to_end(&mut app);
     assert_eq!(later_calls.get(), 0);
@@ -577,8 +572,7 @@ fn round_budget_zero_blocks_the_requested_round() {
         completed(),
     ]]);
     let registry = registry(vec![boxed(tool)]);
-    let mut app =
-        SiralosApplication::new(&provider, &registry, None, Some(0.0));
+    let mut app = Conversation::new(&provider, &registry, None, Some(0.0));
     app.send_prompt("hello".to_owned()).unwrap();
     let events = run_to_end(&mut app);
     assert_eq!(calls.get(), 0);
@@ -598,8 +592,7 @@ fn final_answer_after_last_permitted_round_succeeds() {
         vec![text("final answer"), completed()],
     ]);
     let registry = registry(vec![boxed(tool)]);
-    let mut app =
-        SiralosApplication::new(&provider, &registry, None, Some(1.0));
+    let mut app = Conversation::new(&provider, &registry, None, Some(1.0));
     app.send_prompt("hello".to_owned()).unwrap();
     let events = run_to_end(&mut app);
     assert_eq!(events.last(), Some(&ToolLoopEvent::ResponseCompleted));
@@ -619,7 +612,7 @@ fn mixed_success_turn_commits_assistant_before_round() {
         vec![text("done"), completed()],
     ]);
     let registry = registry(vec![boxed(tool)]);
-    let mut app = SiralosApplication::new(&provider, &registry, None, None);
+    let mut app = Conversation::new(&provider, &registry, None, None);
     app.send_prompt("hello".to_owned()).unwrap();
     run_to_end(&mut app);
     let history = app.history();
@@ -654,7 +647,7 @@ fn mixed_cancelled_turn_keeps_round_but_drops_assistant_text() {
         completed(),
     ]]);
     let registry = registry(vec![boxed(tool)]);
-    let mut app = SiralosApplication::new(&provider, &registry, None, None);
+    let mut app = Conversation::new(&provider, &registry, None, None);
     app.send_prompt("hello".to_owned()).unwrap();
     let events = run_to_end(&mut app);
     assert_eq!(events.last(), Some(&ToolLoopEvent::ResponseCancelled));
@@ -773,8 +766,7 @@ fn tool_result_statuses_map_to_the_closed_event_surface() {
             tool_call("c1", "stub.tool", json!({})),
             completed(),
         ]]);
-        let mut app =
-            SiralosApplication::new(&provider, &registry, None, None);
+        let mut app = Conversation::new(&provider, &registry, None, None);
         app.send_prompt("hello".to_owned()).unwrap();
         let events = run_to_end(&mut app);
         assert!(events.contains(&expected_event), "{events:?}");
@@ -794,7 +786,7 @@ fn display_input_uses_host_supplied_object_key_order() {
         ),
         completed(),
     ]]);
-    let mut app = SiralosApplication::new(&provider, &registry, None, None);
+    let mut app = Conversation::new(&provider, &registry, None, None);
     app.send_prompt("hello".to_owned()).unwrap();
     let events = run_to_end(&mut app);
     let started = events.iter().find_map(|event| match event {
@@ -840,8 +832,7 @@ fn over_budget_round_executes_zero_tools() {
         vec![tool_call("c1", "a.tool", json!({})), completed()],
         vec![tool_call("c2", "a.tool", json!({})), completed()],
     ]);
-    let mut app =
-        SiralosApplication::new(&provider, &registry, None, Some(1.0));
+    let mut app = Conversation::new(&provider, &registry, None, Some(1.0));
     app.send_prompt("hello".to_owned()).unwrap();
     let events = run_to_end(&mut app);
     assert_eq!(calls.get(), 1);
@@ -861,7 +852,7 @@ fn provider_failure_after_a_round_retains_the_paired_transcript() {
         vec![tool_call("c1", "a.tool", json!({})), completed()],
         vec![ProviderEvent::Failed("provider exploded".to_owned())],
     ]);
-    let mut app = SiralosApplication::new(&provider, &registry, None, None);
+    let mut app = Conversation::new(&provider, &registry, None, None);
     app.send_prompt("hello".to_owned()).unwrap();
     let events = run_to_end(&mut app);
     assert_eq!(
@@ -884,7 +875,7 @@ fn panicking_tool_becomes_a_recoverable_failed_result() {
         vec![tool_call("c1", "panic.tool", json!({})), completed()],
         vec![text("recovered"), completed()],
     ]);
-    let mut app = SiralosApplication::new(&provider, &registry, None, None);
+    let mut app = Conversation::new(&provider, &registry, None, None);
     app.send_prompt("hello".to_owned()).unwrap();
     let events = run_to_end(&mut app);
     assert!(events.iter().any(|event| matches!(
@@ -958,7 +949,7 @@ fn approval_request_reports_the_current_task_revision() {
         vec![tool_call("c1", "gated.tool", input), completed()],
         vec![text("done"), completed()],
     ]);
-    let mut app = SiralosApplication::new(&provider, &registry, None, None)
+    let mut app = Conversation::new(&provider, &registry, None, None)
         .with_projection(
             crate::projection::ProjectionService::new(),
             ApplicationProjectionConfig {
@@ -1041,7 +1032,7 @@ fn stub_preview() -> ApprovalPreview {
 fn gated_app(
     tool: ApprovalStubTool,
     turns: Vec<Vec<ProviderEvent>>,
-) -> (SiralosApplication<'static, TurnScriptProvider>, Rc<Cell<usize>>) {
+) -> (Conversation<'static, TurnScriptProvider>, Rc<Cell<usize>>) {
     // The application borrows its provider and registry; leaking
     // both keeps this helper total without lifetime plumbing in
     // every caller.
@@ -1051,8 +1042,7 @@ fn gated_app(
     let registry_static: &'static ToolRegistry = Box::leak(Box::new(registry));
     let provider_static: &'static TurnScriptProvider =
         Box::leak(Box::new(provider));
-    let app =
-        SiralosApplication::new(provider_static, registry_static, None, None);
+    let app = Conversation::new(provider_static, registry_static, None, None);
     (app, calls)
 }
 
@@ -1355,7 +1345,7 @@ fn prepared_same_input_asks_the_reviewer_for_each_binding() {
     let registry = registry(vec![boxed(tool)]);
     let provider =
         TurnScriptProvider::new(prepared_turns(input, &["c1", "c2"]));
-    let mut app = SiralosApplication::new(&provider, &registry, None, None);
+    let mut app = Conversation::new(&provider, &registry, None, None);
     let prompts = Rc::new(Cell::new(0));
     let prompts_moved = prompts.clone();
     let seen: Rc<RefCell<Vec<ApprovalRequest>>> =
@@ -1402,7 +1392,7 @@ fn prepared_post_approval_recheck_refusal_denies_without_executing() {
     let tool = PreparedStubTool::new(state.clone());
     let registry = registry(vec![boxed(tool)]);
     let provider = TurnScriptProvider::new(prepared_turns(input, &["c1"]));
-    let mut app = SiralosApplication::new(&provider, &registry, None, None);
+    let mut app = Conversation::new(&provider, &registry, None, None);
     let prompts = Rc::new(Cell::new(0));
     let prompts_moved = prompts.clone();
     app.set_approval_resolver(SharedApprovalResolver::new(move |_| {
@@ -1441,7 +1431,7 @@ fn prepared_post_approval_recheck_panic_is_contained() {
     let tool = PreparedStubTool::new(state.clone());
     let registry = registry(vec![boxed(tool)]);
     let provider = TurnScriptProvider::new(prepared_turns(input, &["c1"]));
-    let mut app = SiralosApplication::new(&provider, &registry, None, None);
+    let mut app = Conversation::new(&provider, &registry, None, None);
     app.set_approval_resolver(SharedApprovalResolver::new(|_| {
         ApprovalVerdict::Approve
     }))
@@ -1472,7 +1462,7 @@ fn prepared_reviewer_denial_releases_without_effect() {
         json!({"path": "a.txt"}),
         &["c1"],
     ));
-    let mut app = SiralosApplication::new(&provider, &registry, None, None);
+    let mut app = Conversation::new(&provider, &registry, None, None);
     let prompts = Rc::new(Cell::new(0));
     let prompts_moved = prompts.clone();
     app.set_approval_resolver(SharedApprovalResolver::new(move |_| {
@@ -1505,7 +1495,7 @@ fn prepared_failure_denies_without_prompt_or_effect() {
         json!({"path": "a.txt"}),
         &["c1"],
     ));
-    let mut app = SiralosApplication::new(&provider, &registry, None, None);
+    let mut app = Conversation::new(&provider, &registry, None, None);
     let prompts = Rc::new(Cell::new(0));
     let prompts_moved = prompts.clone();
     app.set_approval_resolver(SharedApprovalResolver::new(move |_| {
@@ -1537,7 +1527,7 @@ fn prepared_changed_during_review_denies_and_releases() {
         json!({"path": "a.txt"}),
         &["c1"],
     ));
-    let mut app = SiralosApplication::new(&provider, &registry, None, None);
+    let mut app = Conversation::new(&provider, &registry, None, None);
     let prompts = Rc::new(Cell::new(0));
     let prompts_moved = prompts.clone();
     let resolver_state = state.clone();
@@ -1571,7 +1561,7 @@ fn prepared_resolver_approval_executes_exactly_once() {
         json!({"path": "a.txt"}),
         &["c1"],
     ));
-    let mut app = SiralosApplication::new(&provider, &registry, None, None);
+    let mut app = Conversation::new(&provider, &registry, None, None);
     let prompts = Rc::new(Cell::new(0));
     let prompts_moved = prompts.clone();
     let seen: Rc<RefCell<Vec<ApprovalRequest>>> =
@@ -1617,7 +1607,7 @@ fn prepared_missing_binding_denies_without_prompt_or_effect() {
         json!({"path": "a.txt"}),
         &["c1"],
     ));
-    let mut app = SiralosApplication::new(&provider, &registry, None, None);
+    let mut app = Conversation::new(&provider, &registry, None, None);
     let prompts = Rc::new(Cell::new(0));
     let prompts_moved = prompts.clone();
     app.set_approval_resolver(SharedApprovalResolver::new(move |_| {
@@ -1649,7 +1639,7 @@ fn prepared_cancellation_during_review_releases_without_effect() {
         json!({"path": "a.txt"}),
         &["c1"],
     ));
-    let mut app = SiralosApplication::new(&provider, &registry, None, None);
+    let mut app = Conversation::new(&provider, &registry, None, None);
     let cancel_flag =
         std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     app.set_external_cancel_flag(cancel_flag.clone());
@@ -1688,7 +1678,7 @@ fn prepared_review_read_panic_pairs_generic_failed_result_without_execution() {
         json!({"path": "a.txt"}),
         &["c1"],
     ));
-    let mut app = SiralosApplication::new(&provider, &registry, None, None);
+    let mut app = Conversation::new(&provider, &registry, None, None);
     let prompts = Rc::new(Cell::new(0));
     let prompts_moved = prompts.clone();
     app.set_approval_resolver(SharedApprovalResolver::new(move |_| {
@@ -1732,7 +1722,7 @@ fn a_denied_read_records_the_typed_status_and_event_identity() {
         vec![tool_call("c1", "read", json!({})), completed()],
         vec![text("recovered"), completed()],
     ]);
-    let mut app = SiralosApplication::new(&provider, &registry, None, None);
+    let mut app = Conversation::new(&provider, &registry, None, None);
     app.send_prompt("hello".to_owned()).unwrap();
     run_to_end(&mut app);
 
@@ -1753,7 +1743,7 @@ fn an_invalid_retained_call_records_the_stable_invalid_input_status() {
         vec![tool_call("c1", "", json!({})), completed()],
         vec![text("recovered"), completed()],
     ]);
-    let mut app = SiralosApplication::new(&provider, &registry, None, None);
+    let mut app = Conversation::new(&provider, &registry, None, None);
     app.send_prompt("hello".to_owned()).unwrap();
     run_to_end(&mut app);
 
@@ -1805,7 +1795,7 @@ fn a_cancelled_call_is_not_a_failure_record() {
         vec![tool_call("c1", "stub.tool", json!({})), completed()],
         vec![completed()],
     ]);
-    let mut app = SiralosApplication::new(&provider, &registry, None, None);
+    let mut app = Conversation::new(&provider, &registry, None, None);
     app.send_prompt("hello".to_owned()).unwrap();
     let events = run_to_end(&mut app);
 
@@ -1822,7 +1812,7 @@ fn seed_history_validates_budget_pairing_and_keeps_previous_on_refusal() {
     let provider =
         TurnScriptProvider::new(vec![vec![text("ok"), completed()]]);
     let registry = registry(vec![]);
-    let mut app = SiralosApplication::new(&provider, &registry, None, None);
+    let mut app = Conversation::new(&provider, &registry, None, None);
     let valid = vec![
         ConversationItem::UserMessage { content: "question".to_owned() },
         ConversationItem::AssistantToolCall {
@@ -1905,7 +1895,7 @@ fn seeding_prunes_oldest_turns_when_the_next_response_exceeds_the_history_bound(
     let provider =
         TurnScriptProvider::new(vec![vec![text("done"), completed()]]);
     let registry = registry(vec![]);
-    let mut app = SiralosApplication::new(&provider, &registry, None, None);
+    let mut app = Conversation::new(&provider, &registry, None, None);
     let mut seeded = Vec::new();
     for index in 0..127 {
         seeded.push(ConversationItem::UserMessage {
@@ -1933,7 +1923,7 @@ fn a_seed_at_the_exact_item_limit_still_accepts_the_next_prompt() {
     let provider =
         TurnScriptProvider::new(vec![vec![text("done"), completed()]]);
     let registry = registry(vec![]);
-    let mut app = SiralosApplication::new(&provider, &registry, None, None);
+    let mut app = Conversation::new(&provider, &registry, None, None);
     let mut seeded = Vec::new();
     for index in 0..128 {
         seeded.push(ConversationItem::UserMessage {
@@ -1961,7 +1951,7 @@ fn a_seed_at_the_exact_byte_limit_still_accepts_the_next_prompt() {
     let provider =
         TurnScriptProvider::new(vec![vec![text("done"), completed()]]);
     let registry = registry(vec![]);
-    let mut app = SiralosApplication::new(&provider, &registry, None, None);
+    let mut app = Conversation::new(&provider, &registry, None, None);
     let budget = crate::tool::session::MAX_HISTORY_BYTES;
     let first = "a".repeat(262_000);
     let second = "b".repeat((budget - 128 - 524_000) / 2);
@@ -1989,7 +1979,7 @@ fn a_single_turn_seed_at_the_exact_byte_limit_clears_to_admit_the_prompt() {
     let provider =
         TurnScriptProvider::new(vec![vec![text("done"), completed()]]);
     let registry = registry(vec![]);
-    let mut app = SiralosApplication::new(&provider, &registry, None, None);
+    let mut app = Conversation::new(&provider, &registry, None, None);
     let content =
         "z".repeat((crate::tool::session::MAX_HISTORY_BYTES - 64) / 2);
     let seeded = vec![
@@ -2023,7 +2013,7 @@ fn clear_conversation_clears_history_and_failures_while_idle() {
         vec![tool_call("c2", "read", json!({})), completed()],
         vec![text("again"), completed()],
     ]);
-    let mut app = SiralosApplication::new(&provider, &registry, None, None);
+    let mut app = Conversation::new(&provider, &registry, None, None);
     app.seed_history(vec![
         ConversationItem::UserMessage { content: "old".to_owned() },
         ConversationItem::AssistantMessage { content: "turn".to_owned() },
@@ -2055,7 +2045,7 @@ fn auto_approval_runs_reviewable_tool() {
         vec![tool_call("c1", "gated.tool", input), completed()],
         vec![text("done"), completed()],
     ]);
-    let mut app = SiralosApplication::new(&provider, &registry, None, None);
+    let mut app = Conversation::new(&provider, &registry, None, None);
     assert_eq!(app.approval_mode(), ApprovalMode::Manual);
     app.set_approval_mode(ApprovalMode::Auto).expect("idle mode switch");
     app.send_prompt("hello".to_owned()).unwrap();
@@ -2077,7 +2067,7 @@ fn manual_approval_still_gates_reviewable_tool() {
         vec![tool_call("c1", "gated.tool", input), completed()],
         vec![text("done"), completed()],
     ]);
-    let mut app = SiralosApplication::new(&provider, &registry, None, None);
+    let mut app = Conversation::new(&provider, &registry, None, None);
     app.send_prompt("hello".to_owned()).unwrap();
     run_to_end(&mut app);
     assert_eq!(calls.get(), 0, "manual requires approval even when allowed");
@@ -2093,7 +2083,7 @@ fn approval_mode_cannot_change_during_an_active_turn() {
     let registry = registry(vec![boxed(tool)]);
     let provider =
         TurnScriptProvider::new(vec![vec![text("done"), completed()]]);
-    let mut app = SiralosApplication::new(&provider, &registry, None, None);
+    let mut app = Conversation::new(&provider, &registry, None, None);
     app.send_prompt("hello".to_owned()).unwrap();
     assert!(app.set_approval_mode(ApprovalMode::Auto).is_err());
     assert_eq!(app.approval_mode(), ApprovalMode::Manual);
@@ -2112,7 +2102,7 @@ fn auto_approval_runs_a_prepared_action_after_recheck() {
         vec![tool_call("c1", "prepared.tool", input), completed()],
         vec![text("done"), completed()],
     ]);
-    let mut app = SiralosApplication::new(&provider, &registry, None, None);
+    let mut app = Conversation::new(&provider, &registry, None, None);
     app.set_approval_mode(ApprovalMode::Auto).expect("idle switch");
     app.send_prompt("hello".to_owned()).unwrap();
     run_to_end(&mut app);
@@ -2143,7 +2133,7 @@ fn auto_approval_denies_prepared_action_when_recheck_refuses() {
         vec![tool_call("c1", "prepared.tool", input), completed()],
         vec![text("done"), completed()],
     ]);
-    let mut app = SiralosApplication::new(&provider, &registry, None, None);
+    let mut app = Conversation::new(&provider, &registry, None, None);
     app.set_approval_mode(ApprovalMode::Auto).expect("idle switch");
     app.send_prompt("hello".to_owned()).unwrap();
     run_to_end(&mut app);
@@ -2198,7 +2188,7 @@ fn pre_tool_use_deny_blocks_auto_execution() {
         vec![text("done"), completed()],
     ]);
     let (hooks, hook_calls) = shared_hook(PreToolUseDecision::Deny);
-    let mut app = SiralosApplication::new(&provider, &registry, None, None)
+    let mut app = Conversation::new(&provider, &registry, None, None)
         .with_pre_tool_use_hooks(hooks);
     app.set_approval_mode(ApprovalMode::Auto).unwrap();
     app.send_prompt("hello".to_owned()).unwrap();
@@ -2223,7 +2213,7 @@ fn pre_tool_use_ask_forces_manual_review_in_auto() {
         vec![text("done"), completed()],
     ]);
     let (hooks, hook_calls) = shared_hook(PreToolUseDecision::Ask);
-    let mut app = SiralosApplication::new(&provider, &registry, None, None)
+    let mut app = Conversation::new(&provider, &registry, None, None)
         .with_pre_tool_use_hooks(hooks);
     app.set_approval_mode(ApprovalMode::Auto).unwrap();
     let prompts = Rc::new(Cell::new(0));
@@ -2251,7 +2241,7 @@ fn pre_tool_use_ask_without_interactive_review_denies_plain_tool() {
         vec![text("done"), completed()],
     ]);
     let (hooks, _hook_calls) = shared_hook(PreToolUseDecision::Ask);
-    let mut app = SiralosApplication::new(&provider, &registry, None, None)
+    let mut app = Conversation::new(&provider, &registry, None, None)
         .with_pre_tool_use_hooks(hooks);
     app.set_approval_mode(ApprovalMode::Auto).unwrap();
     app.send_prompt("hello".to_owned()).unwrap();
@@ -2275,7 +2265,7 @@ fn pre_tool_use_ask_reviews_plain_tool_with_generic_preview() {
         vec![text("done"), completed()],
     ]);
     let (hooks, _hook_calls) = shared_hook(PreToolUseDecision::Ask);
-    let mut app = SiralosApplication::new(&provider, &registry, None, None)
+    let mut app = Conversation::new(&provider, &registry, None, None)
         .with_pre_tool_use_hooks(hooks);
     app.set_approval_mode(ApprovalMode::Auto).unwrap();
     let titles = Rc::new(RefCell::new(Vec::new()));

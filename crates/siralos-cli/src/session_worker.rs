@@ -2,7 +2,7 @@
 //! and the worker thread that owns the session.
 //!
 //! The session **cannot cross threads**: the providers carry their live cells
-//! as \`Rc<RefCell<..>>\`, so \`SiralosApplication\` is \`!Send\`. The worker
+//! as \`Rc<RefCell<..>>\`, so \`Conversation\` is \`!Send\`. The worker
 //! therefore CONSTRUCTS the session and the two sides speak only in plain data.
 //! Every type here must be \`Send\`; the assertions at the bottom of this file
 //! are the compile-time proof, so the wiring cannot accidentally depend on a

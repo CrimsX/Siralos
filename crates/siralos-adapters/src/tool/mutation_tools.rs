@@ -1641,7 +1641,7 @@ mod tests {
     // The tests above call `tool.execute()` directly, which bypasses
     // the application gate by construction (adapters never decide
     // Host authorization). The tests below drive the same tools
-    // through `SiralosApplication`, proving the gate refuses without
+    // through `Conversation`, proving the gate refuses without
     // Host approval and executes only after the resolver approves the
     // exact prepared action.
 
@@ -1653,8 +1653,8 @@ mod tests {
         ModelRequest, ProviderEvent, ToolCallInput,
     };
     use siralos_core::tool::{
-        ApprovalVerdict, SharedApprovalResolver, SiralosApplication,
-        ToolLoopEvent, ToolRegistry,
+        ApprovalVerdict, Conversation, SharedApprovalResolver, ToolLoopEvent,
+        ToolRegistry,
     };
 
     struct ScriptProvider {
@@ -1707,7 +1707,7 @@ mod tests {
     }
 
     fn drive<P: ModelProvider>(
-        application: &mut SiralosApplication<'_, P>,
+        application: &mut Conversation<'_, P>,
     ) -> Vec<ToolLoopEvent> {
         let mut events = Vec::new();
         while let Some(event) = application.poll_event() {
@@ -1748,8 +1748,7 @@ mod tests {
             vec![proposed_call("c1", "write", input), completed()],
             vec![completed()],
         ]);
-        let mut app =
-            SiralosApplication::new(&provider, &registry, None, None);
+        let mut app = Conversation::new(&provider, &registry, None, None);
         app.send_prompt("create it".to_owned()).unwrap();
         drive(&mut app);
         assert!(
@@ -1782,8 +1781,7 @@ mod tests {
             vec![proposed_call("c1", "edit", input), completed()],
             vec![completed()],
         ]);
-        let mut app =
-            SiralosApplication::new(&provider, &registry, None, None);
+        let mut app = Conversation::new(&provider, &registry, None, None);
         app.send_prompt("edit it".to_owned()).unwrap();
         drive(&mut app);
         assert!(
@@ -1814,8 +1812,7 @@ mod tests {
             vec![proposed_call("c1", "write", input), completed()],
             vec![completed()],
         ]);
-        let mut app =
-            SiralosApplication::new(&provider, &registry, None, None);
+        let mut app = Conversation::new(&provider, &registry, None, None);
         app.send_prompt("create it".to_owned()).unwrap();
         drive(&mut app);
         assert!(
@@ -1843,8 +1840,7 @@ mod tests {
             vec![proposed_call("c1", "write", input), completed()],
             vec![completed()],
         ]);
-        let mut app =
-            SiralosApplication::new(&provider, &registry, None, None);
+        let mut app = Conversation::new(&provider, &registry, None, None);
         app.set_approval_resolver(SharedApprovalResolver::new(|_| {
             ApprovalVerdict::Approve
         }))
@@ -1881,8 +1877,7 @@ mod tests {
             vec![proposed_call("c1", "edit", input), completed()],
             vec![completed()],
         ]);
-        let mut app =
-            SiralosApplication::new(&provider, &registry, None, None);
+        let mut app = Conversation::new(&provider, &registry, None, None);
         app.set_approval_resolver(SharedApprovalResolver::new(|_| {
             ApprovalVerdict::Approve
         }))
@@ -1917,8 +1912,7 @@ mod tests {
             vec![proposed_call("c1", "write", dispatched), completed()],
             vec![completed()],
         ]);
-        let mut app =
-            SiralosApplication::new(&provider, &registry, None, None);
+        let mut app = Conversation::new(&provider, &registry, None, None);
         let seen: Rc<RefCell<Vec<String>>> = Rc::new(RefCell::new(Vec::new()));
         let seen_moved = Rc::clone(&seen);
         app.set_approval_resolver(SharedApprovalResolver::new(
@@ -1963,8 +1957,7 @@ mod tests {
             vec![proposed_call("c1", "edit", dispatched), completed()],
             vec![completed()],
         ]);
-        let mut app =
-            SiralosApplication::new(&provider, &registry, None, None);
+        let mut app = Conversation::new(&provider, &registry, None, None);
         let seen: Rc<RefCell<Vec<String>>> = Rc::new(RefCell::new(Vec::new()));
         let seen_moved = Rc::clone(&seen);
         app.set_approval_resolver(SharedApprovalResolver::new(

@@ -1,20 +1,12 @@
-//! Generic Application Tool Loop (Stage 3R R7.2).
+//! Core tool contracts and the conversation loop.
 //!
-//! This module owns the closed generic R7.2 slice: a domain-neutral
-//! capability identifier, the immutable ordered Tool Registry, the one
-//! generic callable Tool seam, the Tool
-//! Round with the one-call/one-result pairing invariant, the
-//! approved-visible-surface execution guard, synchronous per-dispatch
-//! approval resolution, the round budget, the
-//! closed Tool-loop event set, and the synchronous pull-based
-//! Application loop around the R7.1 bounded provider turn.
-//!
-//! The TypeScript reference is
-//! `packages/core/src/application/application.ts` (with `tool-round.ts`
-//! and `application-events.ts`) plus the security/tool modules it
-//! composes. Rust keeps the observable behavior but represents the
-//! async generator as an explicit pull machine; no async runtime,
-//! threads, locks, or shared synchronization are introduced.
+//! This module owns the domain-neutral tool surface: the capability
+//! identifier, immutable ordered Tool Registry, callable Tool seam, the
+//! one-call/one-result pairing invariant, approved-visible-surface guard,
+//! per-dispatch approval resolution, round budget, closed Tool-loop event
+//! set, and the synchronous pull-based [`session::Conversation`] around the
+//! bounded provider turn. No async runtime, threads, locks, or shared
+//! synchronization are introduced.
 
 pub mod approval;
 pub mod audit;
@@ -65,6 +57,5 @@ pub use registry::{
     ToolRegistryError,
 };
 pub use session::{
-    HistorySeedError, PromptStartError, SiralosApplication,
-    validate_history_seed,
+    Conversation, HistorySeedError, PromptStartError, validate_history_seed,
 };

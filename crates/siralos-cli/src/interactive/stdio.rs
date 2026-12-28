@@ -1,11 +1,10 @@
 //! Test-only blocking session driver and its slash-command dispatch.
 
 use super::{
-    BufRead, ContextPolicy, HostCredential, InteractiveError,
-    InteractiveOptions, Path, Rc, RefCell, SessionProvider,
-    SiralosApplication, SlashCommand, StdioApprovalPrompter, Write,
-    compose_session_with_threads, drain_events, io,
-    is_unknown_slash_command_for, parse_input_command,
+    BufRead, ContextPolicy, Conversation, HostCredential, InteractiveError,
+    InteractiveOptions, Path, Rc, RefCell, SessionProvider, SlashCommand,
+    StdioApprovalPrompter, Write, compose_session_with_threads, drain_events,
+    io, is_unknown_slash_command_for, parse_input_command,
     read_approval_via_input_queue, render_context_segment,
     render_cost_segment, render_model_line, render_provider_line,
     render_startup_notices, render_tools_segment, safe_alias_for_display,
@@ -468,7 +467,7 @@ pub(super) fn dispatch_stdio_command<P, W, R>(
     _config_path: &Path,
     tool_definitions: &[siralos_core::tool::registry::RegisteredToolInfo],
     modules_report: &str,
-    application: &mut SiralosApplication<'_, P>,
+    application: &mut Conversation<'_, P>,
     writer: &Rc<RefCell<W>>,
     reader: &Rc<RefCell<R>>,
     context_control: Option<&ContextPolicy>,

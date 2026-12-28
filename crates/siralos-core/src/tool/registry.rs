@@ -1,13 +1,13 @@
 //! Immutable generic Tool Registry and the one callable Tool seam.
 //!
-//! The registry is a heterogeneous runtime boundary by design: R7.2
+//! The registry is a heterogeneous runtime boundary by design: the host
 //! composes multiple concrete adapter Tools (workspace list/read/search
-//! in `siralos-adapters`) plus harness-local deterministic stub Tools.
+//! in `siralos-adapters`) plus deterministic stub Tools.
 //! Static dispatch cannot represent a runtime selection of different
 //! concrete Tool implementations in one ordered table without making
 //! the registry generic over every composition, so `Box<dyn Tool>` is
-//! confined to the registry entry storage. The application loop and
-//! Tool Round receive `&dyn Tool` only at the single lookup/call seam.
+//! confined to the registry entry storage. The conversation loop receives
+//! `&dyn Tool` only at the single lookup/call seam.
 
 use std::collections::HashMap;
 

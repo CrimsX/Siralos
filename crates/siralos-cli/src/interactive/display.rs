@@ -2,7 +2,7 @@
 //! redaction helpers, segment rendering, and transient status text.
 
 use super::{
-    ContextPolicy, HostCredential, InteractiveError, SiralosApplication,
+    ContextPolicy, Conversation, HostCredential, InteractiveError,
     TerminalSanitizer, TuiState, WorkerEvent, decide_context_control,
     format_context_status, format_tools, sanitize_for_display,
 };
@@ -250,7 +250,7 @@ pub(super) fn display_endpoint_redacted(
 /// is no longer part of the live CLI claim; the pinned graph subjects and the
 /// developer benchmark remain in the harness.
 pub(super) fn render_context_segment<P>(
-    application: &SiralosApplication<'_, P>,
+    application: &Conversation<'_, P>,
     context_control: Option<&ContextPolicy>,
 ) -> String
 where

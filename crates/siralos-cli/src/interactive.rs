@@ -32,8 +32,7 @@ use siralos_core::projection::{
 };
 use siralos_core::tool::session::ApplicationProjectionConfig;
 use siralos_core::tool::{
-    ApprovalMode, SiralosApplication, ToolLoopEvent, ToolRegistry,
-    ToolRegistryError,
+    ApprovalMode, Conversation, ToolLoopEvent, ToolRegistry, ToolRegistryError,
 };
 use std::rc::Rc;
 

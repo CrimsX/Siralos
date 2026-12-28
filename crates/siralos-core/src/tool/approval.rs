@@ -1,7 +1,7 @@
 //! Exact-action digests and synchronous approval resolution (ADR 0038 D4).
 //!
 //! A Tool opts into approval with `requires_approval`; this module is the
-//! reviewable preparation protocol the application gate consumes. A Tool
+//! reviewable preparation protocol the conversation gate consumes. A Tool
 //! either returns a read-only preview or prepares an immutable
 //! [`PreparedAction`], whose exact binding is hashed into
 //! [`prepared_action_digest`] for review and audit identity.
@@ -12,9 +12,9 @@
 //! calls: a replay, a mutated input, or a later task revision is resolved
 //! again. Without a resolver, approval-gated calls are denied.
 //!
-//! The shared resolver handle lets the response loop's tool executor ask
-//! the application's frontend mid-round without borrowing across pull
-//! steps. No thread, lock, or cross-thread synchronization is introduced.
+//! The shared resolver handle lets the conversation's host executor ask
+//! the frontend mid-round without borrowing across pull steps. No thread,
+//! lock, or cross-thread synchronization is introduced.
 
 use std::cell::RefCell;
 use std::rc::Rc;
