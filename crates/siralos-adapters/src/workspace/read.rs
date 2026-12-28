@@ -8,7 +8,6 @@
 //! content truncation. The path resolver owns containment and the read
 //! adapter owns only exact text and its requested line range.
 
-use crate::workspace::authorize_read;
 use crate::workspace::fs::{
     BoundedFileRead, DEFAULT_EXCLUDED_DIRECTORIES, decode_utf8,
     is_model_protected_workspace_path, looks_binary,
@@ -17,7 +16,6 @@ use crate::workspace::fs::{
 use crate::workspace::list::excluded_component;
 use crate::workspace::resolve::resolve_workspace_path;
 
-use siralos_core::tool::permission::ReadPolicy;
 use siralos_core::workspace::bounds::WorkspaceLimits;
 use std::path::Path;
 
@@ -133,7 +131,6 @@ pub fn read_file(
     input: &ReadInput,
     limits: &WorkspaceLimits,
     cancelled: bool,
-    policy: &ReadPolicy,
 ) -> ReadOutcome {
     let resolved = match resolve_workspace_path(root, &input.path) {
         Ok(resolved) => resolved,
@@ -157,13 +154,6 @@ pub fn read_file(
                 "Path is protected from model-facing workspace inspection."
                     .to_owned(),
         };
-    }
-    // Host read policy: decided against the same resolved path the checks
-    // above used, before any file is opened.
-    if let Err(reason) =
-        authorize_read(&resolved.workspace_relative_path, policy)
-    {
-        return ReadOutcome::Denied { message: reason };
     }
     if cancelled {
         return ReadOutcome::Cancelled;
@@ -282,7 +272,6 @@ fn project_read_bytes(
 mod tests {
     use super::{ReadInput, ReadOutcome, parse_read_input, read_file};
     use crate::test_support::unique;
-    use siralos_core::tool::permission::ReadPolicy;
     use siralos_core::workspace::bounds::WORKSPACE_LIMITS;
 
     fn workspace() -> std::path::PathBuf {
@@ -312,13 +301,7 @@ mod tests {
             start_line: 1,
             end_line: None,
         };
-        let outcome = read_file(
-            &base,
-            &input,
-            &WORKSPACE_LIMITS,
-            false,
-            &ReadPolicy::allow_all(),
-        );
+        let outcome = read_file(&base, &input, &WORKSPACE_LIMITS, false);
         let ReadOutcome::Success {
             path,
             content,
@@ -348,13 +331,9 @@ mod tests {
             start_line: 2,
             end_line: Some(99),
         };
-        let ReadOutcome::Success { content, end_line, .. } = read_file(
-            &base,
-            &ranged,
-            &WORKSPACE_LIMITS,
-            false,
-            &ReadPolicy::allow_all(),
-        ) else {
+        let ReadOutcome::Success { content, end_line, .. } =
+            read_file(&base, &ranged, &WORKSPACE_LIMITS, false)
+        else {
             panic!("ranged read failed");
         };
         assert_eq!(content, "line two");
@@ -365,13 +344,7 @@ mod tests {
             end_line: None,
         };
         assert!(matches!(
-            read_file(
-                &base,
-                &beyond,
-                &WORKSPACE_LIMITS,
-                false,
-                &ReadPolicy::allow_all()
-            ),
+            read_file(&base, &beyond, &WORKSPACE_LIMITS, false),
             ReadOutcome::Failed { .. },
         ));
         let _ = std::fs::remove_dir_all(&base);
@@ -388,13 +361,7 @@ mod tests {
             end_line: None,
         };
         assert!(matches!(
-            read_file(
-                &base,
-                &binary,
-                &WORKSPACE_LIMITS,
-                false,
-                &ReadPolicy::allow_all()
-            ),
+            read_file(&base, &binary, &WORKSPACE_LIMITS, false),
             ReadOutcome::Failed { .. },
         ));
         let directory = ReadInput {
@@ -403,13 +370,7 @@ mod tests {
             end_line: None,
         };
         assert!(matches!(
-            read_file(
-                &base,
-                &directory,
-                &WORKSPACE_LIMITS,
-                false,
-                &ReadPolicy::allow_all()
-            ),
+            read_file(&base, &directory, &WORKSPACE_LIMITS, false),
             ReadOutcome::Failed { .. },
         ));
         let excluded = ReadInput {
@@ -418,13 +379,7 @@ mod tests {
             end_line: None,
         };
         assert!(matches!(
-            read_file(
-                &base,
-                &excluded,
-                &WORKSPACE_LIMITS,
-                false,
-                &ReadPolicy::allow_all()
-            ),
+            read_file(&base, &excluded, &WORKSPACE_LIMITS, false),
             ReadOutcome::Denied { .. },
         ));
         let escape = ReadInput {
@@ -433,13 +388,7 @@ mod tests {
             end_line: None,
         };
         assert!(matches!(
-            read_file(
-                &base,
-                &escape,
-                &WORKSPACE_LIMITS,
-                false,
-                &ReadPolicy::allow_all()
-            ),
+            read_file(&base, &escape, &WORKSPACE_LIMITS, false),
             ReadOutcome::Denied { .. },
         ));
         let _ = std::fs::remove_dir_all(&base);
@@ -461,13 +410,7 @@ mod tests {
                 end_line: None,
             };
             assert!(matches!(
-                read_file(
-                    &base,
-                    &input,
-                    &WORKSPACE_LIMITS,
-                    false,
-                    &ReadPolicy::allow_all()
-                ),
+                read_file(&base, &input, &WORKSPACE_LIMITS, false),
                 ReadOutcome::Denied { .. }
             ));
         }

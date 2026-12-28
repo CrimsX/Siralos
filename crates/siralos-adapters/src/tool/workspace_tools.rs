@@ -7,7 +7,6 @@ use serde_json::{Value, json};
 use siralos_core::provider::{
     CancellationSignal, ToolDefinition, ToolExecutionResult,
 };
-use siralos_core::tool::permission::ReadPolicy;
 use siralos_core::tool::{CapabilityId, Tool};
 use siralos_core::workspace::bounds::WORKSPACE_LIMITS;
 
@@ -36,7 +35,6 @@ pub struct WorkspaceListTool {
     definition: ToolDefinition,
     capability: CapabilityId,
     root: PathBuf,
-    policy: ReadPolicy,
 }
 
 impl WorkspaceListTool {
@@ -61,21 +59,7 @@ impl WorkspaceListTool {
             },
             capability: workspace_read_capability(),
             root: workspace_root(root)?,
-            policy: ReadPolicy::allow_all(),
         })
-    }
-
-    /// Construct the adapter with a Host-supplied path policy.
-    ///
-    /// The policy can only narrow: the capability gate, containment, and the
-    /// protected-path classifiers are decided separately and still apply.
-    pub fn with_read_policy(
-        root: &Path,
-        policy: ReadPolicy,
-    ) -> Result<Self, WorkspaceRootError> {
-        let mut tool = Self::new(root)?;
-        tool.policy = policy;
-        Ok(tool)
     }
 }
 
@@ -105,12 +89,7 @@ impl Tool for WorkspaceListTool {
             };
         }
         map_list_outcome(
-            list_directory(
-                &self.root,
-                &requested,
-                &WORKSPACE_LIMITS,
-                &self.policy,
-            ),
+            list_directory(&self.root, &requested, &WORKSPACE_LIMITS),
             cancellation,
         )
     }
@@ -189,7 +168,6 @@ pub struct ReadTool {
     definition: ToolDefinition,
     capability: CapabilityId,
     root: PathBuf,
-    policy: ReadPolicy,
 }
 
 impl ReadTool {
@@ -224,21 +202,7 @@ impl ReadTool {
             },
             capability: workspace_read_capability(),
             root: workspace_root(root)?,
-            policy: ReadPolicy::allow_all(),
         })
-    }
-
-    /// Construct the adapter with a Host-supplied path policy.
-    ///
-    /// The policy can only narrow: the capability gate, containment, and the
-    /// protected-path classifiers are decided separately and still apply.
-    pub fn with_read_policy(
-        root: &Path,
-        policy: ReadPolicy,
-    ) -> Result<Self, WorkspaceRootError> {
-        let mut tool = Self::new(root)?;
-        tool.policy = policy;
-        Ok(tool)
     }
 }
 
@@ -262,7 +226,7 @@ impl Tool for ReadTool {
                     .to_owned(),
             };
         }
-        execute_read(&self.root, input, cancellation, &self.policy)
+        execute_read(&self.root, input, cancellation)
     }
 }
 
@@ -271,7 +235,6 @@ fn execute_read(
     root: &Path,
     input: &Value,
     cancellation: CancellationSignal<'_>,
-    policy: &ReadPolicy,
 ) -> ToolExecutionResult {
     let parsed = match parse_read_input(input) {
         Ok(parsed) => parsed,
@@ -291,7 +254,6 @@ fn execute_read(
         &parsed,
         &WORKSPACE_LIMITS,
         cancellation.is_cancelled(),
-        policy,
     ))
 }
 
@@ -346,7 +308,6 @@ pub struct WorkspaceSearchTool {
     definition: ToolDefinition,
     capability: CapabilityId,
     root: PathBuf,
-    policy: ReadPolicy,
 }
 
 impl WorkspaceSearchTool {
@@ -381,21 +342,7 @@ impl WorkspaceSearchTool {
             },
             capability: workspace_read_capability(),
             root: workspace_root(root)?,
-            policy: ReadPolicy::allow_all(),
         })
-    }
-
-    /// Construct the adapter with a Host-supplied path policy.
-    ///
-    /// The policy can only narrow: the capability gate, containment, and the
-    /// protected-path classifiers are decided separately and still apply.
-    pub fn with_read_policy(
-        root: &Path,
-        policy: ReadPolicy,
-    ) -> Result<Self, WorkspaceRootError> {
-        let mut tool = Self::new(root)?;
-        tool.policy = policy;
-        Ok(tool)
     }
 }
 
@@ -430,7 +377,6 @@ impl Tool for WorkspaceSearchTool {
                 &parsed,
                 &WORKSPACE_LIMITS,
                 cancellation,
-                &self.policy,
             ),
             cancellation,
         )
@@ -539,10 +485,6 @@ mod tests {
     use serde_json::json;
     use siralos_core::provider::{CancellationToken, ToolExecutionResult};
     use siralos_core::tool::Tool;
-    use siralos_core::tool::permission::{
-        PermissionRule, ReadPolicy, ReadRule, ReadRuleScope,
-    };
-    use siralos_core::workspace::path::WorkspaceRelativePath;
 
     use super::{ReadTool, WorkspaceListTool, WorkspaceSearchTool};
 
@@ -706,242 +648,6 @@ mod tests {
             evaluate_permission(&id, &deny),
             PermissionDecision::Deny { .. }
         ));
-    }
-
-    /// A workspace with an allowed folder, a denied file inside it, a
-    /// lookalike sibling folder, and protected configuration.
-    struct PolicyFixture {
-        root: std::path::PathBuf,
-    }
-
-    impl PolicyFixture {
-        fn new() -> Self {
-            let root = std::env::temp_dir().join(format!(
-                "siralos-tool-policy-{}-{}",
-                std::process::id(),
-                unique()
-            ));
-            let _ = fs::remove_dir_all(&root);
-            fs::create_dir_all(root.join("allowed").join("sub")).unwrap();
-            fs::create_dir_all(root.join("allowed2")).unwrap();
-            fs::create_dir_all(root.join(".git")).unwrap();
-            fs::write(
-                root.join("allowed").join("note.txt"),
-                b"needle in note\n",
-            )
-            .unwrap();
-            fs::write(
-                root.join("allowed").join("secret.txt"),
-                b"needle in secret\n",
-            )
-            .unwrap();
-            fs::write(
-                root.join("allowed2").join("other.txt"),
-                b"needle in other\n",
-            )
-            .unwrap();
-            fs::write(root.join(".git").join("config"), b"needle in git\n")
-                .unwrap();
-            Self { root }
-        }
-
-        /// Root deny, one allowed folder, one denied file inside it.
-        fn policy() -> ReadPolicy {
-            let rule =
-                |path: &str, scope: ReadRuleScope, rule: PermissionRule| {
-                    ReadRule {
-                        path: WorkspaceRelativePath::parse(path)
-                            .expect("rule path"),
-                        scope,
-                        rule,
-                    }
-                };
-            ReadPolicy::new(
-                PermissionRule::Deny,
-                [
-                    rule(
-                        "allowed",
-                        ReadRuleScope::Folder,
-                        PermissionRule::Allow,
-                    ),
-                    rule(
-                        "allowed/secret.txt",
-                        ReadRuleScope::File,
-                        PermissionRule::Deny,
-                    ),
-                ],
-            )
-        }
-    }
-
-    impl Drop for PolicyFixture {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.root);
-        }
-    }
-
-    /// Names in one successful list output.
-    fn listed_names(result: ToolExecutionResult) -> Vec<String> {
-        let ToolExecutionResult::Success { output, .. } = result else {
-            panic!("list failed: {result:?}");
-        };
-        output["entries"]
-            .as_array()
-            .expect("entries")
-            .iter()
-            .map(|entry| entry["name"].as_str().expect("name").to_owned())
-            .collect()
-    }
-
-    /// Workspace-relative paths in one successful search output.
-    fn searched_paths(result: ToolExecutionResult) -> Vec<String> {
-        let ToolExecutionResult::Success { output, .. } = result else {
-            panic!("search failed: {result:?}");
-        };
-        output["matches"]
-            .as_array()
-            .expect("matches")
-            .iter()
-            .map(|hit| hit["path"].as_str().expect("path").to_owned())
-            .collect()
-    }
-
-    #[test]
-    fn the_read_policy_allows_denies_and_hides_the_denied_file() {
-        let fixture = PolicyFixture::new();
-        let token = CancellationToken::new();
-        let policy = PolicyFixture::policy();
-        let read =
-            ReadTool::with_read_policy(&fixture.root, policy.clone()).unwrap();
-        // Allowed file: read succeeds through the live tool.
-        let allowed = read
-            .execute(&json!({ "path": "allowed/note.txt" }), token.signal());
-        let ToolExecutionResult::Success { output, .. } = allowed else {
-            panic!("allowed read failed: {allowed:?}");
-        };
-        assert_eq!(output["content"], "needle in note");
-        // Explicitly denied file, lookalike sibling (root deny), and an
-        // outside-root path are all denied without any effect.
-        for path in ["allowed/secret.txt", "allowed2/other.txt", "../x"] {
-            let denied =
-                read.execute(&json!({ "path": path }), token.signal());
-            assert!(
-                matches!(denied, ToolExecutionResult::Denied { .. }),
-                "{path} must be denied: {denied:?}"
-            );
-        }
-        // The denied file is absent from the listing of its allowed folder.
-        let list =
-            WorkspaceListTool::with_read_policy(&fixture.root, policy.clone())
-                .unwrap();
-        let names = listed_names(
-            list.execute(&json!({ "path": "allowed" }), token.signal()),
-        );
-        assert_eq!(names, vec!["note.txt".to_owned(), "sub".to_owned()]);
-        // The denied file is absent from search results AND never scanned.
-        let search =
-            WorkspaceSearchTool::with_read_policy(&fixture.root, policy)
-                .unwrap();
-        let found = search.execute(
-            &json!({ "query": "needle", "path": "allowed" }),
-            token.signal(),
-        );
-        let ToolExecutionResult::Success { output, .. } = found else {
-            panic!("search failed: {found:?}");
-        };
-        let paths: Vec<String> = output["matches"]
-            .as_array()
-            .expect("matches")
-            .iter()
-            .map(|hit| hit["path"].as_str().expect("path").to_owned())
-            .collect();
-        assert_eq!(paths, vec!["allowed/note.txt".to_owned()]);
-        assert_eq!(
-            output["scannedFiles"], 1,
-            "the denied file must never be read for content"
-        );
-    }
-
-    #[test]
-    fn a_file_created_after_the_policy_inherits_its_folder_rule() {
-        let fixture = PolicyFixture::new();
-        let token = CancellationToken::new();
-        // The policy exists before the file does: inheritance is derived from
-        // the target's components, not from a snapshot of the tree.
-        let policy = PolicyFixture::policy();
-        fs::write(
-            fixture.root.join("allowed").join("sub").join("new.txt"),
-            b"needle later\n",
-        )
-        .unwrap();
-        let read =
-            ReadTool::with_read_policy(&fixture.root, policy.clone()).unwrap();
-        let ok = read.execute(
-            &json!({ "path": "allowed/sub/new.txt" }),
-            token.signal(),
-        );
-        assert!(
-            matches!(ok, ToolExecutionResult::Success { .. }),
-            "an inherited allow must cover a new file: {ok:?}"
-        );
-        let list =
-            WorkspaceListTool::with_read_policy(&fixture.root, policy.clone())
-                .unwrap();
-        assert_eq!(
-            listed_names(
-                list.execute(
-                    &json!({ "path": "allowed/sub" }),
-                    token.signal()
-                )
-            ),
-            vec!["new.txt".to_owned()]
-        );
-        let search =
-            WorkspaceSearchTool::with_read_policy(&fixture.root, policy)
-                .unwrap();
-        assert_eq!(
-            searched_paths(search.execute(
-                &json!({ "query": "later", "path": "allowed" }),
-                token.signal()
-            )),
-            vec!["allowed/sub/new.txt".to_owned()]
-        );
-    }
-
-    #[test]
-    fn the_read_policy_cannot_widen_protected_paths_or_containment() {
-        let fixture = PolicyFixture::new();
-        let token = CancellationToken::new();
-        // Allow everything: the protected-path classifier and the containment
-        // resolver are separate gates and must still refuse.
-        let allow_everything =
-            ReadPolicy::new(PermissionRule::Allow, Vec::new());
-        let read = ReadTool::with_read_policy(&fixture.root, allow_everything)
-            .unwrap();
-        for path in [".git/config", "../x", "C:\\Windows\\win.ini"] {
-            let denied =
-                read.execute(&json!({ "path": path }), token.signal());
-            assert!(
-                matches!(denied, ToolExecutionResult::Denied { .. }),
-                "{path} must stay denied: {denied:?}"
-            );
-        }
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn the_read_policy_denies_a_case_variant_on_windows() {
-        let fixture = PolicyFixture::new();
-        let token = CancellationToken::new();
-        let read =
-            ReadTool::with_read_policy(&fixture.root, PolicyFixture::policy())
-                .unwrap();
-        let denied = read
-            .execute(&json!({ "path": "ALLOWED/secret.txt" }), token.signal());
-        assert!(
-            matches!(denied, ToolExecutionResult::Denied { .. }),
-            "a case variant must not reach the denied file: {denied:?}"
-        );
     }
 
     #[test]
