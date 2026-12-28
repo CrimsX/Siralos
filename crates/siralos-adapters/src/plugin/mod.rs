@@ -1,4 +1,4 @@
-//! Trusted out-of-process plugin modules (tool and prompt-guidance phases).
+//! Trusted out-of-process plugin modules (tools, guidance, and hooks phases).
 //!
 //! Global module folders live beside the trusted user configuration under
 //! `modules/`; each valid folder is auto-loaded. Workspace-local folders under
@@ -17,12 +17,13 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::{Value, json};
-use siralos_core::provider::CancellationToken;
-use siralos_core::tool::Tool;
+use siralos_core::provider::{CancellationSignal, CancellationToken};
+use siralos_core::tool::{PreToolUseDecision, PreToolUseHooks, Tool};
 use siralos_plugin_sdk::{
-    GuidanceSegment, MAX_GUIDANCE_CONTENT_BYTES, MAX_GUIDANCE_ID_BYTES,
-    MAX_GUIDANCE_SEGMENTS, MAX_GUIDANCE_TITLE_BYTES, MAX_GUIDANCE_TOTAL_BYTES,
-    MAX_TOOLS, PROTOCOL_VERSION, ToolSpec, valid_identifier, valid_tool_name,
+    GuidanceSegment, HookSpec, MAX_GUIDANCE_CONTENT_BYTES,
+    MAX_GUIDANCE_ID_BYTES, MAX_GUIDANCE_SEGMENTS, MAX_GUIDANCE_TITLE_BYTES,
+    MAX_GUIDANCE_TOTAL_BYTES, MAX_HOOK_ID_BYTES, MAX_HOOKS, MAX_TOOLS,
+    PROTOCOL_VERSION, ToolSpec, valid_identifier, valid_tool_name,
 };
 
 use manifest::{ModuleManifest, module_directories, read_manifest};
@@ -41,6 +42,10 @@ const CALL_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_TOTAL_GUIDANCE_SEGMENTS: usize = 32;
 /// Maximum aggregate guidance body bytes across all loaded modules.
 const MAX_TOTAL_GUIDANCE_BYTES: usize = MAX_GUIDANCE_TOTAL_BYTES;
+/// Maximum plugin PreToolUse hooks registered across all loaded modules.
+const MAX_TOTAL_HOOKS: usize = 32;
+/// How long the host waits for one plugin PreToolUse hook decision.
+const HOOK_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// One refused module catalog, manifest, or process operation.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -82,7 +87,74 @@ pub struct PluginGuidance {
     pub content: String,
 }
 
-/// Loaded module tools plus the deterministic `/modules` report.
+#[derive(Clone)]
+struct PluginHook {
+    id: String,
+    transport: Arc<dyn ModuleTransport>,
+}
+
+/// Fail-closed chain of plugin-contributed PreToolUse hooks.
+///
+/// Hooks may only restrict a call (`ask` or `deny`); a protocol error,
+/// transport failure, cancellation, or invalid decision denies the call.
+#[derive(Clone, Default)]
+pub struct PluginHookChain {
+    hooks: Vec<PluginHook>,
+}
+
+impl PluginHookChain {
+    /// Whether the chain contains no plugin hooks.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.hooks.is_empty()
+    }
+}
+
+impl PreToolUseHooks for PluginHookChain {
+    fn decide(
+        &self,
+        tool_name: &str,
+        input: &Value,
+        cancellation: CancellationSignal<'_>,
+    ) -> PreToolUseDecision {
+        let mut decision = PreToolUseDecision::Allow;
+        for hook in &self.hooks {
+            if cancellation.is_cancelled() {
+                return PreToolUseDecision::Deny;
+            }
+            let hook_decision = match hook.transport.request(
+                "hooks/pre_tool_use",
+                json!({"hook": hook.id, "tool": tool_name, "input": input}),
+                cancellation,
+                HOOK_TIMEOUT,
+            ) {
+                Ok(value) => parse_hook_decision(&value)
+                    .unwrap_or(PreToolUseDecision::Deny),
+                Err(_) => PreToolUseDecision::Deny,
+            };
+            match hook_decision {
+                PreToolUseDecision::Deny => return PreToolUseDecision::Deny,
+                PreToolUseDecision::Ask => {
+                    decision = PreToolUseDecision::Ask;
+                }
+                PreToolUseDecision::Allow => {}
+            }
+        }
+        decision
+    }
+}
+
+fn parse_hook_decision(value: &Value) -> Option<PreToolUseDecision> {
+    match value.get("decision").and_then(Value::as_str)? {
+        "allow" => Some(PreToolUseDecision::Allow),
+        "ask" => Some(PreToolUseDecision::Ask),
+        "deny" => Some(PreToolUseDecision::Deny),
+        _ => None,
+    }
+}
+
+/// Loaded module tools, prompt guidance, hooks, and the deterministic
+/// `/modules` report.
 pub struct LoadedPlugins {
     /// Tool adapters ready for the session Tool registry.
     pub tools: Vec<Box<dyn Tool>>,
@@ -90,6 +162,8 @@ pub struct LoadedPlugins {
     pub report: String,
     /// Stable prompt-guidance segments contributed by loaded modules.
     pub guidance: Vec<PluginGuidance>,
+    /// Fail-closed PreToolUse hook chain contributed by loaded modules.
+    pub hooks: PluginHookChain,
 }
 
 /// Discover and load the global modules and the explicitly enabled local modules.
@@ -164,11 +238,19 @@ fn load_plugins_with(
     let mut full_names = BTreeSet::new();
     let mut guidance: Vec<PluginGuidance> = Vec::new();
     let mut guidance_bytes = 0usize;
+    let mut plugin_hooks: Vec<PluginHook> = Vec::new();
     let mut report_lines: Vec<(String, String)> = Vec::new();
     for (name, folder) in &global_dirs {
         let manifest = read_manifest(name, folder)?;
         let started =
             start_module(name, folder, &manifest, factory, &mut full_names)?;
+        if plugin_hooks.len() + started.hooks.len() > MAX_TOTAL_HOOKS {
+            return Err(module_error(
+                name,
+                "hooks exceed the aggregate bound",
+            ));
+        }
+        plugin_hooks.extend(started.hooks);
         let guidance_count = started.guidance.len();
         let module_guidance_bytes: usize =
             started.guidance.iter().map(|segment| segment.content.len()).sum();
@@ -185,13 +267,15 @@ fn load_plugins_with(
         guidance.extend(started.guidance);
         tools.extend(started.tools);
         let guidance_suffix = guidance_suffix(guidance_count);
+        let hook_suffix = hook_suffix(started.hook_count);
         report_lines.push((
             name.clone(),
             format!(
-                "{name} {} [global] tools: {}{}",
+                "{name} {} [global] tools: {}{}{}",
                 manifest.version,
                 joined_tools(&started.names),
-                guidance_suffix
+                guidance_suffix,
+                hook_suffix
             ),
         ));
     }
@@ -200,6 +284,13 @@ fn load_plugins_with(
         let manifest = read_manifest(name, folder)?;
         let started =
             start_module(name, folder, &manifest, factory, &mut full_names)?;
+        if plugin_hooks.len() + started.hooks.len() > MAX_TOTAL_HOOKS {
+            return Err(module_error(
+                name,
+                "hooks exceed the aggregate bound",
+            ));
+        }
+        plugin_hooks.extend(started.hooks);
         let guidance_count = started.guidance.len();
         let module_guidance_bytes: usize =
             started.guidance.iter().map(|segment| segment.content.len()).sum();
@@ -216,13 +307,15 @@ fn load_plugins_with(
         guidance.extend(started.guidance);
         tools.extend(started.tools);
         let guidance_suffix = guidance_suffix(guidance_count);
+        let hook_suffix = hook_suffix(started.hook_count);
         report_lines.push((
             (*name).to_owned(),
             format!(
-                "{name} {} [local, enabled] tools: {}{}",
+                "{name} {} [local, enabled] tools: {}{}{}",
                 manifest.version,
                 joined_tools(&started.names),
-                guidance_suffix
+                guidance_suffix,
+                hook_suffix
             ),
         ));
     }
@@ -248,7 +341,12 @@ fn load_plugins_with(
         }
         text
     };
-    Ok(LoadedPlugins { tools, report, guidance })
+    Ok(LoadedPlugins {
+        tools,
+        report,
+        guidance,
+        hooks: PluginHookChain { hooks: plugin_hooks },
+    })
 }
 
 fn joined_tools(names: &[String]) -> String {
@@ -259,6 +357,10 @@ fn guidance_suffix(count: usize) -> String {
     if count == 0 { String::new() } else { format!("; guidance: {count}") }
 }
 
+fn hook_suffix(count: usize) -> String {
+    if count == 0 { String::new() } else { format!("; hooks: {count}") }
+}
+
 fn module_error(name: &str, message: &str) -> PluginHostError {
     PluginHostError::new(format!("module '{name}': {message}"))
 }
@@ -267,6 +369,8 @@ struct StartedModule {
     tools: Vec<Box<dyn Tool>>,
     names: Vec<String>,
     guidance: Vec<PluginGuidance>,
+    hooks: Vec<PluginHook>,
+    hook_count: usize,
 }
 
 fn start_module(
@@ -346,7 +450,24 @@ fn start_module(
         Err(TransportError::Rpc { code: -32601, .. }) => Vec::new(),
         Err(_) => return Err(module_error(name, "guidance listing failed")),
     };
-    Ok(StartedModule { tools: module_tools, names, guidance })
+    let hooks = match transport.request(
+        "hooks/list",
+        json!({}),
+        token.signal(),
+        STARTUP_TIMEOUT,
+    ) {
+        Ok(value) => parse_hooks(name, &value, &transport)?,
+        Err(TransportError::Rpc { code: -32601, .. }) => Vec::new(),
+        Err(_) => return Err(module_error(name, "hook listing failed")),
+    };
+    let hook_count = hooks.len();
+    Ok(StartedModule {
+        tools: module_tools,
+        names,
+        guidance,
+        hooks,
+        hook_count,
+    })
 }
 
 fn parse_guidance(
@@ -391,14 +512,46 @@ fn parse_guidance(
     Ok(segments)
 }
 
+fn parse_hooks(
+    name: &str,
+    value: &Value,
+    transport: &Arc<dyn ModuleTransport>,
+) -> Result<Vec<PluginHook>, PluginHostError> {
+    let items = value
+        .get("hooks")
+        .and_then(Value::as_array)
+        .ok_or_else(|| module_error(name, "hook listing is invalid"))?;
+    if items.len() > MAX_HOOKS {
+        return Err(module_error(name, "hook listing exceeds the bound"));
+    }
+    let mut ids = BTreeSet::new();
+    let mut hooks = Vec::with_capacity(items.len());
+    for item in items {
+        let spec: HookSpec = serde_json::from_value(item.clone())
+            .map_err(|_| module_error(name, "hook listing is invalid"))?;
+        if !valid_identifier(&spec.id)
+            || spec.id.len() > MAX_HOOK_ID_BYTES
+            || !ids.insert(spec.id.clone())
+        {
+            return Err(module_error(name, "hook listing is invalid"));
+        }
+        hooks.push(PluginHook {
+            id: spec.id,
+            transport: Arc::clone(transport),
+        });
+    }
+    Ok(hooks)
+}
+
 #[cfg(test)]
 mod tests {
+    use std::collections::HashMap;
     use std::path::{Path, PathBuf};
     use std::sync::{Arc, Mutex};
 
     use serde_json::{Value, json};
     use siralos_core::provider::{CancellationToken, ToolExecutionResult};
-    use siralos_core::tool::Tool;
+    use siralos_core::tool::{PreToolUseDecision, PreToolUseHooks, Tool};
     use siralos_plugin_sdk::{GuidanceSegment, ToolSpec};
 
     use super::process::{ModuleTransport, TransportError};
@@ -452,6 +605,7 @@ mod tests {
                         })
                     }
                 }
+                "hooks/list" => Ok(json!({"hooks": []})),
                 "tools/call" => match self.behavior {
                     Behavior::Echo => Ok(json!({
                         "output": params.get("input").cloned().unwrap_or(Value::Null),
@@ -552,7 +706,8 @@ mod tests {
             vec![
                 "alpha.initialize",
                 "alpha.tools/list",
-                "alpha.guidance/list"
+                "alpha.guidance/list",
+                "alpha.hooks/list"
             ]
         );
         let tool = &disabled.tools[0];
@@ -568,7 +723,7 @@ mod tests {
         };
         assert_eq!(output, json!({"message": "hi"}));
         assert_eq!(summary, "echoed");
-        assert_eq!(calls.lock().unwrap().len(), 4);
+        assert_eq!(calls.lock().unwrap().len(), 5);
 
         let enabled =
             load_plugins_with(&global, &local, &["beta".to_owned()], &f)
@@ -695,6 +850,115 @@ mod tests {
         assert!(
             error.message().contains("guidance listing is invalid"),
             "{error}"
+        );
+        let _ = std::fs::remove_dir_all(scratch);
+    }
+
+    #[test]
+    fn plugin_hooks_combine_fail_closed_and_are_reported() {
+        struct HookMock {
+            module: String,
+            decision: Result<PreToolUseDecision, ()>,
+            calls: Arc<Mutex<Vec<String>>>,
+        }
+        impl ModuleTransport for HookMock {
+            fn request(
+                &self,
+                method: &str,
+                _params: Value,
+                _cancellation: siralos_core::provider::CancellationSignal<'_>,
+                _timeout: std::time::Duration,
+            ) -> Result<Value, TransportError> {
+                self.calls
+                    .lock()
+                    .unwrap()
+                    .push(format!("{}.{method}", self.module));
+                match method {
+                    "initialize" => Ok(json!({"protocol": 1})),
+                    "tools/list" => Ok(json!({"tools": []})),
+                    "guidance/list" => Ok(json!({"segments": []})),
+                    "hooks/list" => Ok(json!({"hooks": [{"id": "guard"}]})),
+                    "hooks/pre_tool_use" => match self.decision {
+                        Ok(decision) => Ok(json!({
+                            "decision": match decision {
+                                PreToolUseDecision::Allow => "allow",
+                                PreToolUseDecision::Ask => "ask",
+                                PreToolUseDecision::Deny => "deny",
+                            }
+                        })),
+                        Err(()) => Err(TransportError::Rpc {
+                            code: -32000,
+                            message: "hook failed".to_owned(),
+                        }),
+                    },
+                    _ => Err(TransportError::Protocol),
+                }
+            }
+        }
+        let scratch = scratch("hooks");
+        let global = scratch.join("global");
+        let local = scratch.join("local");
+        std::fs::create_dir_all(&global).unwrap();
+        std::fs::create_dir_all(&local).unwrap();
+        add_module(&global, "alpha");
+        add_module(&global, "beta");
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let decisions: Arc<
+            Mutex<HashMap<String, Result<PreToolUseDecision, ()>>>,
+        > = Arc::new(Mutex::new(HashMap::from([
+            ("alpha".to_owned(), Ok(PreToolUseDecision::Allow)),
+            ("beta".to_owned(), Ok(PreToolUseDecision::Ask)),
+        ])));
+        let decision_map = Arc::clone(&decisions);
+        let call_log = Arc::clone(&calls);
+        let f = move |name: &str,
+                      _folder: &Path,
+                      _manifest: &super::ModuleManifest|
+              -> Result<Arc<dyn ModuleTransport>, PluginHostError> {
+            let decision = *decision_map
+                .lock()
+                .unwrap()
+                .get(name)
+                .unwrap_or(&Ok(PreToolUseDecision::Allow));
+            Ok(Arc::new(HookMock {
+                module: name.to_owned(),
+                decision,
+                calls: Arc::clone(&call_log),
+            }) as Arc<dyn ModuleTransport>)
+        };
+        let loaded = load_plugins_with(&global, &local, &[], &f).unwrap();
+        assert!(!loaded.hooks.is_empty());
+        assert!(
+            loaded
+                .report
+                .contains("alpha 0.1.0 [global] tools: (none); hooks: 1")
+        );
+        let token = CancellationToken::new();
+        assert_eq!(
+            loaded.hooks.decide("read", &json!({}), token.signal()),
+            PreToolUseDecision::Ask
+        );
+
+        *decisions.lock().unwrap().get_mut("beta").unwrap() =
+            Ok(PreToolUseDecision::Deny);
+        let loaded = load_plugins_with(&global, &local, &[], &f).unwrap();
+        assert_eq!(
+            loaded.hooks.decide("read", &json!({}), token.signal()),
+            PreToolUseDecision::Deny
+        );
+
+        *decisions.lock().unwrap().get_mut("beta").unwrap() = Err(());
+        let loaded = load_plugins_with(&global, &local, &[], &f).unwrap();
+        assert_eq!(
+            loaded.hooks.decide("read", &json!({}), token.signal()),
+            PreToolUseDecision::Deny
+        );
+        assert!(
+            calls
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|call| call == "beta.hooks/pre_tool_use")
         );
         let _ = std::fs::remove_dir_all(scratch);
     }

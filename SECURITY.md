@@ -85,6 +85,14 @@ namespaced and appended to stable system instructions; it is advisory only and
 grants no authority. Modules without a `guidance/list` method are accepted
 with no guidance, while malformed or oversized guidance refuses startup.
 
+Modules may advertise at most 8 PreToolUse hooks each and 32 across all loaded
+modules. Plugin hooks run after the workspace whitelist and configured hooks,
+receive the exact tool name and input, and return only `allow`, `ask`, or
+`deny`. Their decisions combine to the most restrictive outcome and can never
+grant authority. Any transport failure, timeout, cancellation, malformed
+reply, invalid decision, or hook error denies the call; hook invocation is
+bounded to 5 seconds and cancellation terminates the module process.
+
 ## PreToolUse hooks
 
 Hooks come only from trusted user configuration. Each command is an executable
@@ -120,6 +128,6 @@ and oversize streams fail closed as deny. Hooks cannot rewrite tool input.
   act as the user.
 - Full-access mode has no containment or protected-path boundary; grant it only
   when host-wide model file access is intended.
-- The plugin host implements tools and stable prompt guidance only. Context
-  contributions, hooks, services, providers, UI, and app extension phases
-  remain unimplemented.
+- The plugin host implements tools, stable prompt guidance, and PreToolUse hooks
+  only. Context contributions, services, providers, UI, and app extension
+  phases remain unimplemented.

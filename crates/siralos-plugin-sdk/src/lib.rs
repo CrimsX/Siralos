@@ -9,6 +9,8 @@
 //! - `tools/list` -> `{"tools":[{"name","description","inputSchema"}]}`
 //! - `tools/call` with `{"name","input"}` -> `{"output","summary"}`
 //! - `guidance/list` -> `{"segments":[{"id","title","content"}]}`
+//! - `hooks/list` -> `{"hooks":[{"id"}]}`
+//! - `hooks/pre_tool_use` with `{"hook","tool","input"}` -> `{"decision"}`
 //!
 //! A plugin implements [`Plugin`] and hands it to [`run_plugin`]. The host
 //! launches the module executable, owns approval and permissions, and never
@@ -44,6 +46,12 @@ pub const MAX_GUIDANCE_TITLE_BYTES: usize = 128;
 pub const MAX_GUIDANCE_CONTENT_BYTES: usize = 16 * 1024;
 /// Maximum aggregate guidance body bytes one plugin may publish.
 pub const MAX_GUIDANCE_TOTAL_BYTES: usize = 64 * 1024;
+/// Maximum PreToolUse hooks one plugin may publish.
+pub const MAX_HOOKS: usize = 8;
+/// Maximum bytes in one plugin hook id.
+pub const MAX_HOOK_ID_BYTES: usize = 64;
+/// Maximum bytes in one hook tool name.
+pub const MAX_HOOK_TOOL_NAME_BYTES: usize = 256;
 
 /// One tool advertised by a plugin.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -68,6 +76,26 @@ pub struct GuidanceSegment {
     pub title: String,
     /// Bounded UTF-8 guidance body. Guidance carries no authority.
     pub content: String,
+}
+
+/// One PreToolUse hook advertised by a plugin.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HookSpec {
+    /// Hook id, unique within the plugin and using the lowercase identifier grammar.
+    pub id: String,
+}
+
+/// Closed PreToolUse hook decision returned by a plugin.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HookDecision {
+    /// Keep the session's normal permission and approval behavior.
+    Allow,
+    /// Force manual review even in Auto mode.
+    Ask,
+    /// Deny the call before execution.
+    Deny,
 }
 
 /// One successful tool result.
@@ -117,6 +145,22 @@ pub trait Plugin {
     /// The default is no guidance, so tool-only plugins need not implement it.
     fn guidance(&self) -> Vec<GuidanceSegment> {
         Vec::new()
+    }
+    /// Return optional PreToolUse hooks advertised by this plugin.
+    fn hooks(&self) -> Vec<HookSpec> {
+        Vec::new()
+    }
+    /// Evaluate one advertised hook for a proposed tool call.
+    ///
+    /// Hooks may only restrict: they can ask for review or deny, never grant
+    /// authority or rewrite the call. The default rejects unknown hooks.
+    fn pre_tool_use(
+        &mut self,
+        _hook_id: &str,
+        _tool_name: &str,
+        _input: &Value,
+    ) -> Result<HookDecision, PluginError> {
+        Err(PluginError::new("unknown hook"))
     }
 }
 
@@ -197,6 +241,18 @@ fn valid_guidance(segments: &[GuidanceSegment]) -> bool {
             && content_ok
             && total <= MAX_GUIDANCE_TOTAL_BYTES
             && ids.insert(segment.id.as_str())
+    })
+}
+
+fn valid_hooks(hooks: &[HookSpec]) -> bool {
+    if hooks.len() > MAX_HOOKS {
+        return false;
+    }
+    let mut ids = std::collections::BTreeSet::new();
+    hooks.iter().all(|hook| {
+        valid_identifier(&hook.id)
+            && hook.id.len() <= MAX_HOOK_ID_BYTES
+            && ids.insert(hook.id.as_str())
     })
 }
 
@@ -345,6 +401,41 @@ fn handle_request<P: Plugin>(plugin: &mut P, text: &[u8]) -> Value {
                 return rpc_error(id, -32603, "plugin guidance is invalid");
             }
             rpc_result(id, json!({"segments": segments}))
+        }
+        "hooks/list" => {
+            let hooks = plugin.hooks();
+            if !valid_hooks(&hooks) {
+                return rpc_error(
+                    id,
+                    -32603,
+                    "plugin hook catalog is invalid",
+                );
+            }
+            rpc_result(id, json!({"hooks": hooks}))
+        }
+        "hooks/pre_tool_use" => {
+            let hook = params.get("hook").and_then(Value::as_str);
+            let tool = params.get("tool").and_then(Value::as_str);
+            let input = params.get("input");
+            let (Some(hook), Some(tool), Some(input)) = (hook, tool, input)
+            else {
+                return rpc_error(id, -32602, "invalid hook parameters");
+            };
+            if !valid_identifier(hook)
+                || tool.is_empty()
+                || tool.len() > MAX_HOOK_TOOL_NAME_BYTES
+                || tool.chars().any(char::is_control)
+            {
+                return rpc_error(id, -32602, "invalid hook parameters");
+            }
+            match plugin.pre_tool_use(hook, tool, input) {
+                Ok(decision) => rpc_result(id, json!({"decision": decision})),
+                Err(error) => {
+                    let message =
+                        truncate_utf8(&error.message, MAX_TOOL_ERROR_BYTES);
+                    rpc_error(id, -32000, message)
+                }
+            }
         }
         _ => rpc_error(id, -32601, "method not found"),
     }
@@ -607,5 +698,97 @@ mod tests {
         serve(&mut plugin, &mut reader, &mut writer).unwrap();
         let response: Value = serde_json::from_slice(&writer).unwrap();
         assert_eq!(response["result"]["segments"], json!([]));
+    }
+
+    #[test]
+    fn serves_optional_hooks_with_closed_decisions() {
+        struct Hooked;
+        impl Plugin for Hooked {
+            fn tools(&self) -> Vec<ToolSpec> {
+                Vec::new()
+            }
+            fn call_tool(
+                &mut self,
+                _name: &str,
+                _input: &Value,
+            ) -> Result<ToolResult, PluginError> {
+                Err(PluginError::new("unused"))
+            }
+            fn hooks(&self) -> Vec<HookSpec> {
+                vec![HookSpec { id: "guard".to_owned() }]
+            }
+            fn pre_tool_use(
+                &mut self,
+                hook_id: &str,
+                tool_name: &str,
+                _input: &Value,
+            ) -> Result<HookDecision, PluginError> {
+                if hook_id != "guard" {
+                    return Err(PluginError::new("unknown hook"));
+                }
+                Ok(match tool_name {
+                    "review" => HookDecision::Ask,
+                    "danger" => HookDecision::Deny,
+                    _ => HookDecision::Allow,
+                })
+            }
+        }
+        let input = concat!(
+            "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"hooks/list\"}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"hooks/pre_tool_use\",\"params\":{\"hook\":\"guard\",\"tool\":\"read\",\"input\":{}}}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"hooks/pre_tool_use\",\"params\":{\"hook\":\"guard\",\"tool\":\"review\",\"input\":{}}}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"hooks/pre_tool_use\",\"params\":{\"hook\":\"guard\",\"tool\":\"danger\",\"input\":{}}}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"hooks/pre_tool_use\",\"params\":{\"hook\":\"missing\",\"tool\":\"read\",\"input\":{}}}\n"
+        );
+        let mut plugin = Hooked;
+        let mut reader = Cursor::new(input.as_bytes().to_vec());
+        let mut writer = Vec::new();
+        serve(&mut plugin, &mut reader, &mut writer).unwrap();
+        let lines: Vec<Value> = String::from_utf8(writer)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(lines[0]["result"]["hooks"][0]["id"], "guard");
+        assert_eq!(lines[1]["result"]["decision"], "allow");
+        assert_eq!(lines[2]["result"]["decision"], "ask");
+        assert_eq!(lines[3]["result"]["decision"], "deny");
+        assert_eq!(lines[4]["error"]["code"], -32000);
+
+        struct BadHooks;
+        impl Plugin for BadHooks {
+            fn tools(&self) -> Vec<ToolSpec> {
+                Vec::new()
+            }
+            fn call_tool(
+                &mut self,
+                _name: &str,
+                _input: &Value,
+            ) -> Result<ToolResult, PluginError> {
+                Err(PluginError::new("unused"))
+            }
+            fn hooks(&self) -> Vec<HookSpec> {
+                vec![HookSpec { id: "Bad Hook".to_owned() }]
+            }
+        }
+        let mut plugin = BadHooks;
+        let mut reader = Cursor::new(
+            b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"hooks/list\"}\n"
+                .to_vec(),
+        );
+        let mut writer = Vec::new();
+        serve(&mut plugin, &mut reader, &mut writer).unwrap();
+        let response: Value = serde_json::from_slice(&writer).unwrap();
+        assert_eq!(response["error"]["code"], -32603);
+
+        let mut plugin = Echo;
+        let mut reader = Cursor::new(
+            b"{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"hooks/list\"}\n"
+                .to_vec(),
+        );
+        let mut writer = Vec::new();
+        serve(&mut plugin, &mut reader, &mut writer).unwrap();
+        let response: Value = serde_json::from_slice(&writer).unwrap();
+        assert_eq!(response["result"]["hooks"], json!([]));
     }
 }

@@ -45,9 +45,9 @@ Startup session flags work for interactive and headless runs:
 - Durable conversation threads containing only provider-visible history.
 - Trusted user configuration at `~/.siralos/config.json` with `provider` and
   `hooks` sections; workspace `siralos.toml` accepts only `[context]`.
-- Out-of-process JSON-RPC plugin modules for the tool and stable
-  prompt-guidance extension phases, with the `siralos-plugin-sdk` crate and a
-  reference echo executable.
+- Out-of-process JSON-RPC plugin modules for the tool, stable prompt-guidance,
+  and PreToolUse hook extension phases, with the `siralos-plugin-sdk` crate
+  and a reference echo executable.
 
 ## Plugin modules
 
@@ -74,6 +74,13 @@ bounded, namespaced as `siralos-project-plugin/<module>/<id>`, titled
 `Plugin <module>: <title>`, and ordered after built-in, personal, and project
 instructions and before one-turn skill guidance.
 
+A module may advertise PreToolUse hooks from `hooks/list` and implement
+`Plugin::pre_tool_use()` returning `allow`, `ask`, or `deny`. Plugin hooks
+join the session's fail-closed PreToolUse chain after workspace and configured
+hooks; they can only restrict a call, and any hook error, timeout, cancellation,
+or invalid decision denies. Each module may advertise at most 8 hooks, with at
+most 32 across all loaded modules.
+
 ## Current limits
 
 - Full-access mode is explicit and host-wide: `list`, `read`, `search`,
@@ -82,11 +89,12 @@ instructions and before one-turn skill guidance.
   normalized absolute host paths for targets outside the workspace. Approval
   and PreToolUse hook gates still apply. Workspace-contained defaults remain
   active without this mode.
-- The plugin host currently implements tools and stable prompt guidance only.
-  Module-provided context contributions, hooks, services, providers, UI, and app
-  extension phases are not implemented. Modules are trusted local executables,
-  not sandboxed code, and there is no remote installation. Module folders are
-  loaded at session startup, so module changes take effect on the next session.
+- The plugin host currently implements tools, stable prompt guidance, and
+  PreToolUse hooks only. Module-provided context contributions, services,
+  providers, UI, and app extension phases are not implemented. Modules are
+  trusted local executables, not sandboxed code, and there is no remote
+  installation. Module folders are loaded at session startup, so module changes
+  take effect on the next session.
 - `bash` is permission-only: an approved or Auto-mode command runs with the
   launching account's filesystem and network access. No OS sandbox is claimed.
 

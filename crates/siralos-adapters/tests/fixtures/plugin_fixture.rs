@@ -2,7 +2,8 @@
 
 use serde_json::{Value, json};
 use siralos_plugin_sdk::{
-    GuidanceSegment, Plugin, PluginError, ToolResult, ToolSpec, run_plugin,
+    GuidanceSegment, HookDecision, HookSpec, Plugin, PluginError, ToolResult,
+    ToolSpec, run_plugin,
 };
 
 struct Fixture;
@@ -50,6 +51,26 @@ impl Plugin for Fixture {
             title: "Fixture guidance".to_owned(),
             content: "Fixture module guidance.".to_owned(),
         }]
+    }
+
+    fn hooks(&self) -> Vec<HookSpec> {
+        vec![HookSpec { id: "guard".to_owned() }]
+    }
+
+    fn pre_tool_use(
+        &mut self,
+        hook_id: &str,
+        tool_name: &str,
+        _input: &Value,
+    ) -> Result<HookDecision, PluginError> {
+        if hook_id != "guard" {
+            return Err(PluginError::new("unknown hook"));
+        }
+        Ok(if tool_name == "echo.echo" {
+            HookDecision::Ask
+        } else {
+            HookDecision::Allow
+        })
     }
 }
 

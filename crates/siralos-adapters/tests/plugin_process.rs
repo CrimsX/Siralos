@@ -9,7 +9,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde_json::json;
 use siralos_adapters::plugin::load_plugins;
 use siralos_core::provider::{CancellationToken, ToolExecutionResult};
-use siralos_core::tool::Tool;
+use siralos_core::tool::{PreToolUseDecision, PreToolUseHooks, Tool};
 
 fn scratch() -> PathBuf {
     let nanos = SystemTime::now()
@@ -71,7 +71,7 @@ fn real_module_process_initializes_lists_calls_fails_and_dies() {
         loaded.tools.iter().map(|tool| tool.definition().name).collect();
     assert_eq!(names, vec!["echo.die", "echo.echo", "echo.fail"]);
     assert!(loaded.report.contains(
-        "echo 0.1.0 [global] tools: echo.die, echo.echo, echo.fail; guidance: 1"
+        "echo 0.1.0 [global] tools: echo.die, echo.echo, echo.fail; guidance: 1; hooks: 1"
     ));
     assert_eq!(loaded.guidance.len(), 1);
     assert_eq!(loaded.guidance[0].id, "siralos-project-plugin/echo/fixture");
@@ -81,6 +81,14 @@ fn real_module_process_initializes_lists_calls_fails_and_dies() {
         "localmod [local, disabled; enable with --enable-module localmod]"
     ));
     let token = CancellationToken::new();
+    assert_eq!(
+        loaded.hooks.decide("read", &json!({}), token.signal()),
+        PreToolUseDecision::Allow
+    );
+    assert_eq!(
+        loaded.hooks.decide("echo.echo", &json!({}), token.signal()),
+        PreToolUseDecision::Ask
+    );
     let echo = tool_by_name(&loaded.tools, "echo.echo");
     let ToolExecutionResult::Success { output, summary } =
         echo.execute(&json!({"message": "hello"}), token.signal())
@@ -113,10 +121,14 @@ fn real_module_process_initializes_lists_calls_fails_and_dies() {
             .expect("local load");
     assert_eq!(enabled.tools.len(), 6);
     assert_eq!(enabled.guidance.len(), 2);
+    assert_eq!(
+        enabled.hooks.decide("read", &json!({}), token.signal()),
+        PreToolUseDecision::Allow
+    );
     assert!(enabled.guidance.iter().any(|segment| {
         segment.id == "siralos-project-plugin/localmod/fixture"
     }));
-    assert!(enabled.report.contains("localmod 0.1.0 [local, enabled] tools: localmod.die, localmod.echo, localmod.fail; guidance: 1"));
+    assert!(enabled.report.contains("localmod 0.1.0 [local, enabled] tools: localmod.die, localmod.echo, localmod.fail; guidance: 1; hooks: 1"));
     let local_echo = tool_by_name(&enabled.tools, "localmod.echo");
     let ToolExecutionResult::Success { output, .. } =
         local_echo.execute(&json!({"local": true}), token.signal())

@@ -1234,6 +1234,7 @@ fn compose_session_inner<R>(
     )
     .map_err(|error| InteractiveError::Modules(error.to_string()))?;
     let plugin_guidance = loaded_plugins.guidance;
+    let plugin_hooks = loaded_plugins.hooks;
     tools.extend(loaded_plugins.tools);
     let modules_report = loaded_plugins.report;
     let registry = ToolRegistry::new(tools)?;
@@ -1297,7 +1298,8 @@ fn compose_session_inner<R>(
             workspace_access.clone(),
             &composed.config.hooks,
             &workspace_root,
-        ),
+        )
+        .with_plugins(plugin_hooks),
     ));
     if approval_audit {
         match approval_audit_root.as_deref() {

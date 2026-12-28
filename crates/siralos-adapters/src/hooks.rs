@@ -16,6 +16,7 @@ use siralos_core::runtime::command::CommandLimits;
 use siralos_core::tool::{PreToolUseDecision, PreToolUseHooks};
 
 use crate::config::UserHooks;
+use crate::plugin::PluginHookChain;
 use crate::process::supervise_child;
 use crate::workspace::access::WorkspaceAccess;
 
@@ -92,6 +93,7 @@ impl PreToolUseRunner {
 pub struct WorkspacePreToolUse {
     access: WorkspaceAccess,
     configured: PreToolUseRunner,
+    plugins: PluginHookChain,
 }
 
 impl WorkspacePreToolUse {
@@ -105,7 +107,15 @@ impl WorkspacePreToolUse {
         Self {
             access,
             configured: PreToolUseRunner::from_config(hooks, workspace_root),
+            plugins: PluginHookChain::default(),
         }
+    }
+
+    /// Add the fail-closed plugin hook chain after configured hooks.
+    #[must_use]
+    pub fn with_plugins(mut self, plugins: PluginHookChain) -> Self {
+        self.plugins = plugins;
+        self
     }
 }
 
@@ -137,7 +147,30 @@ impl PreToolUseHooks for WorkspacePreToolUse {
                 return PreToolUseDecision::Deny;
             }
         }
-        self.configured.decide(tool_name, input, cancellation)
+        let configured =
+            self.configured.decide(tool_name, input, cancellation);
+        if configured == PreToolUseDecision::Deny {
+            return PreToolUseDecision::Deny;
+        }
+        combine_decisions(
+            configured,
+            self.plugins.decide(tool_name, input, cancellation),
+        )
+    }
+}
+
+fn combine_decisions(
+    left: PreToolUseDecision,
+    right: PreToolUseDecision,
+) -> PreToolUseDecision {
+    match (left, right) {
+        (PreToolUseDecision::Deny, _) | (_, PreToolUseDecision::Deny) => {
+            PreToolUseDecision::Deny
+        }
+        (PreToolUseDecision::Ask, _) | (_, PreToolUseDecision::Ask) => {
+            PreToolUseDecision::Ask
+        }
+        _ => PreToolUseDecision::Allow,
     }
 }
 
@@ -357,5 +390,16 @@ mod tests {
             ),
             PreToolUseDecision::Allow
         );
+    }
+
+    #[test]
+    fn hook_decisions_combine_to_the_most_restrictive() {
+        use super::combine_decisions;
+        use siralos_core::tool::PreToolUseDecision::{Allow, Ask, Deny};
+        assert_eq!(combine_decisions(Allow, Allow), Allow);
+        assert_eq!(combine_decisions(Allow, Ask), Ask);
+        assert_eq!(combine_decisions(Ask, Allow), Ask);
+        assert_eq!(combine_decisions(Ask, Deny), Deny);
+        assert_eq!(combine_decisions(Deny, Allow), Deny);
     }
 }
