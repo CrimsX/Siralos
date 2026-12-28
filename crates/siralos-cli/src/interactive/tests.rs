@@ -241,6 +241,7 @@ fn ready_startup_notices_land_in_transcript_sanitized() {
                     "\u{1b}]0;evil\u{07}plain".to_owned(),
                 ],
                 skills: Vec::new(),
+                approval_mode: siralos_core::tool::ApprovalMode::Manual,
             },
         )))
         .expect("scripted ready");
@@ -344,6 +345,7 @@ fn the_dispatcher_applies_the_header_pane_and_failure_it_receives() {
                 },
                 startup_notices: Vec::new(),
                 skills: vec!["alpha".to_owned()],
+                approval_mode: siralos_core::tool::ApprovalMode::Auto,
             },
         )),
         crate::session_worker::WorkerEvent::Report("ok\n".to_owned()),
@@ -373,6 +375,10 @@ fn the_dispatcher_applies_the_header_pane_and_failure_it_receives() {
             })
         );
         assert_eq!(state.skills, vec!["alpha".to_owned()]);
+        assert_eq!(
+            state.approval_mode,
+            siralos_core::tool::ApprovalMode::Auto
+        );
     }
     assert!(
         tui.pane.borrow().is_some(),
@@ -646,6 +652,7 @@ fn a_model_switch_commands_the_worker_without_writing_config() {
             metrics: crate::tui::SessionMetrics::default(),
             startup_notices: Vec::new(),
             skills: Vec::new(),
+            approval_mode: siralos_core::tool::ApprovalMode::Manual,
         },
     ))]);
     let mut ticks = 0usize;
@@ -1792,7 +1799,7 @@ fn pre_prompt_context_digest_stays_fresh_and_a_loaded_prompt_is_visible() {
     // remains an addition for a loaded prompt, so a saved binding must
     // stay fresh.
     const PRE_PROMPT_CLAIM: &str =
-        "53d0e02331d3d0abbe9845e6d226e823dbae84cbadda56038b732a6eb424e638";
+        "a034acecab8e3a1ba17f4d36fa599ab2c0364aad510552192660edefe9450766";
     let root = temporary_directory("personal-prompt-claim-compat");
     write(
         root.join("siralos.toml"),
@@ -2590,8 +2597,8 @@ fn a_workspace_cannot_express_authority_and_reload_cannot_widen_it() {
         .collect();
     let expected: std::collections::BTreeSet<(String, &'static str)> = [
         ("workspace.read", "allow"),
-        ("workspace.write", "ask"),
-        ("process.execute", "ask"),
+        ("workspace.write", "allow"),
+        ("process.execute", "allow"),
     ]
     .into_iter()
     .map(|(capability, rule)| (capability.to_owned(), rule))
@@ -5983,25 +5990,45 @@ fn bash_permission_only_environment_swap_after_approval_never_spawns() {
 }
 
 #[test]
-fn process_execute_stays_ask_in_the_session_host_rules() {
-    // Decision 183 slice a2 changes the plan identity and the cap, not
-    // the permission posture: command execution still needs approval.
-    use siralos_core::tool::PermissionRule;
+fn session_host_rules_permit_the_default_surface_and_manual_approval_gates() {
+    use siralos_core::tool::{ApprovalMode, PermissionRule};
     let rules = super::session_host_rules();
-    assert!(
-        rules.iter().any(|rule| {
-            rule.capability.as_str() == "process.execute"
-                && rule.rule == PermissionRule::Ask
-        }),
-        "process.execute must stay Ask: {rules:?}"
-    );
-    assert!(
-        rules.iter().any(|rule| {
-            rule.capability.as_str() == "workspace.read"
-                && rule.rule == PermissionRule::Allow
-        }),
-        "read stays the only broadly allowed surface: {rules:?}"
-    );
+    for capability in ["workspace.read", "workspace.write", "process.execute"]
+    {
+        assert!(
+            rules.iter().any(|rule| {
+                rule.capability.as_str() == capability
+                    && rule.rule == PermissionRule::Allow
+            }),
+            "{capability} must be allowed by default: {rules:?}"
+        );
+    }
+    let root = temporary_directory("approval-mode-default");
+    compose_session_without_audit(
+        InteractiveOptions { workspace_root: Some(&root), config_path: None },
+        |mut session| {
+            use crate::session_worker::WorkerSession;
+            assert_eq!(session.approval_mode(), ApprovalMode::Manual);
+            assert_eq!(
+                session.toggle_approval_mode().expect("toggle"),
+                ApprovalMode::Auto
+            );
+            assert_eq!(
+                session.application.approval_mode(),
+                ApprovalMode::Auto
+            );
+            assert_eq!(
+                session.toggle_approval_mode().expect("toggle back"),
+                ApprovalMode::Manual
+            );
+            assert_eq!(
+                session.application.approval_mode(),
+                ApprovalMode::Manual
+            );
+        },
+    )
+    .expect("compose");
+    let _ = remove_dir_all(root);
 }
 
 // --- Part B3: approval UI-seam adversarial coverage ---

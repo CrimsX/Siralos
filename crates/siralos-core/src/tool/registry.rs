@@ -34,13 +34,11 @@ pub trait Tool {
     /// The opaque capability required by this Tool.
     fn capability(&self) -> &CapabilityId;
 
-    /// Whether every call requires a one-time host approval from the
-    /// per-action ledger, even under an `allow` permission rule.
+    /// Whether the call is a reviewable action gated by manual approval.
     ///
-    /// Plain tools return `false` (the permission gate alone decides).
-    /// Mutation and execution tools opt in: their security property is
-    /// explicit per-action approval, which no permission rule can
-    /// grant implicitly (ADR 0038 D4).
+    /// Plain tools return `false`. Mutation and execution tools opt in:
+    /// Manual mode requires the exact one-time ledger approval; Auto mode
+    /// prepares and rechecks the same action before running it.
     fn requires_approval(&self) -> bool {
         false
     }

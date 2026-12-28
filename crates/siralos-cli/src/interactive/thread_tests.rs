@@ -252,7 +252,7 @@ fn auto_resume_sends_prior_typed_history_with_fresh_system_tools_and_policy() {
             .find(|(capability, _)| capability.as_str() == "workspace.write")
             .map(|(_, rule)| *rule);
         assert_eq!(read, Some(PermissionRule::Allow));
-        assert_eq!(write, Some(PermissionRule::Ask));
+        assert_eq!(write, Some(PermissionRule::Allow));
         assert!(session.application.failures().is_empty());
         WorkerSession::send_prompt(&mut session, "second prompt").unwrap();
         let events = drain(&mut session);

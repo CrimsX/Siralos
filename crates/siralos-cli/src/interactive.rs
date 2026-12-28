@@ -32,8 +32,8 @@ use siralos_core::projection::{
 };
 use siralos_core::tool::session::ApplicationProjectionConfig;
 use siralos_core::tool::{
-    PermissionPolicy, PermissionRule, PolicyRule, SiralosApplication,
-    ToolLoopEvent, ToolRegistry, ToolRegistryError,
+    ApprovalMode, PermissionPolicy, PermissionRule, PolicyRule,
+    SiralosApplication, ToolLoopEvent, ToolRegistry, ToolRegistryError,
 };
 use std::rc::Rc;
 

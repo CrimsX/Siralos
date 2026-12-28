@@ -40,7 +40,7 @@ use crate::tool::capability::CapabilityId;
 use crate::tool::events::ToolLoopEvent;
 use crate::tool::failure::{FailureLedger, FailureObservation, FailureRecord};
 use crate::tool::permission::{
-    PermissionDecision, PermissionPolicy, evaluate_permission,
+    ApprovalMode, PermissionDecision, PermissionPolicy, evaluate_permission,
 };
 use crate::tool::registry::{ApprovedToolSurface, Tool, ToolRegistry};
 use crate::tool::round::{
@@ -268,6 +268,9 @@ struct PreparedAudit {
 enum ApprovalGate {
     /// Legacy path: invoke the Tool's normal `execute`.
     Execute,
+    /// Reviewable prepared action running under Auto approval: execute the
+    /// reviewed preparation without a user decision or approval audit record.
+    AutoPrepared(Box<dyn PreparedAction>),
     /// Exact prepared action: invoke the preparation instead, with the
     /// identity the audit ties the decision and terminal status to.
     Prepared(Box<dyn PreparedAction>, PreparedAudit),
@@ -287,6 +290,7 @@ enum ApprovalGate {
 struct HostToolExecutor<'a> {
     registry: &'a ToolRegistry,
     policy: PermissionPolicy,
+    approval_mode: ApprovalMode,
     surface: Option<ApprovedToolSurface>,
     /// Host-owned one-time per-action approvals shared with the
     /// application (see [`SharedApprovals`]: the round runner owns
@@ -365,6 +369,83 @@ impl HostToolExecutor<'_> {
                 audit_failure: None,
             },
         }
+    }
+
+    /// Auto-mode reviewable path: prepare and recheck the exact action, then
+    /// execute it without recording a human approval that never happened.
+    fn auto_approval_gate(
+        &mut self,
+        capability: &CapabilityId,
+        call: ExecutableToolCall<'_>,
+        cancellation: crate::provider::CancellationSignal<'_>,
+    ) -> ApprovalGate {
+        let preparation = match catch_unwind(AssertUnwindSafe(|| {
+            let tool = self
+                .registry
+                .get(call.tool_name)
+                .expect("tool resolved before approval gate");
+            tool.prepare_approval(call.input, cancellation)
+        })) {
+            Ok(preparation) => preparation,
+            Err(_) => return ApprovalGate::Failed,
+        };
+        match preparation {
+            ApprovalPreparation::Unprepared => ApprovalGate::Execute,
+            ApprovalPreparation::Prepared(prepared) => {
+                self.auto_prepared_gate(capability, prepared, cancellation)
+            }
+            ApprovalPreparation::Refused(reason) => ApprovalGate::Denied {
+                message: preparation_refused_denial(capability, &reason),
+                audit_failure: None,
+            },
+        }
+    }
+
+    fn auto_prepared_gate(
+        &mut self,
+        capability: &CapabilityId,
+        prepared: Box<dyn PreparedAction>,
+        cancellation: crate::provider::CancellationSignal<'_>,
+    ) -> ApprovalGate {
+        let (preview, binding) =
+            match read_prepared_review_state(prepared.as_ref()) {
+                Ok(state) => state,
+                Err(()) => return ApprovalGate::Failed,
+            };
+        if binding.trim().is_empty() {
+            return ApprovalGate::Denied {
+                message: prepared_missing_binding_denial(capability),
+                audit_failure: None,
+            };
+        }
+        if cancellation.is_cancelled() {
+            return ApprovalGate::Cancelled {
+                message: PREPARED_CANCELLED_MESSAGE.to_owned(),
+                audit_failure: None,
+            };
+        }
+        let (current_preview, current_binding) =
+            match read_prepared_review_state(prepared.as_ref()) {
+                Ok(state) => state,
+                Err(()) => return ApprovalGate::Failed,
+            };
+        if current_binding != binding || current_preview != preview {
+            return ApprovalGate::Denied {
+                message: prepared_review_mismatch_denial(capability),
+                audit_failure: None,
+            };
+        }
+        match catch_unwind(AssertUnwindSafe(|| prepared.recheck())) {
+            Ok(Ok(())) => {}
+            Ok(Err(reason)) => {
+                return ApprovalGate::Denied {
+                    message: prepared_recheck_denial(capability, &reason),
+                    audit_failure: None,
+                };
+            }
+            Err(_) => return ApprovalGate::Failed,
+        }
+        ApprovalGate::AutoPrepared(prepared)
     }
 
     /// The unchanged legacy approval path for tools without prepared
@@ -712,12 +793,20 @@ impl ToolCallExecutor for HostToolExecutor<'_> {
                 }
             }
             PermissionDecision::Allow => {
-                // The permission gate is unchanged, but approval is
-                // an independent gate (ADR 0038 D4): tools that
-                // require per-action approval never execute on a
-                // permission rule alone.
+                // Manual approval still gates every reviewable action even when
+                // its capability is allowed. Auto runs the prepared action
+                // after its exact recheck; hooks can still force manual review.
                 if tool.requires_approval() {
-                    self.approval_gate(tool, capability, call, cancellation)
+                    if self.approval_mode == ApprovalMode::Auto {
+                        self.auto_approval_gate(capability, call, cancellation)
+                    } else {
+                        self.approval_gate(
+                            tool,
+                            capability,
+                            call,
+                            cancellation,
+                        )
+                    }
                 } else {
                     ApprovalGate::Execute
                 }
@@ -726,6 +815,9 @@ impl ToolCallExecutor for HostToolExecutor<'_> {
         let result = match gate {
             ApprovalGate::Execute => {
                 execute_guarded(tool, call.input, cancellation)
+            }
+            ApprovalGate::AutoPrepared(prepared) => {
+                execute_prepared_guarded(prepared, cancellation)
             }
             ApprovalGate::Prepared(prepared, subject) => {
                 let result = execute_prepared_guarded(prepared, cancellation);
@@ -1438,6 +1530,7 @@ pub struct SiralosApplication<'a, P: ModelProvider> {
     provider: &'a P,
     registry: &'a ToolRegistry,
     policy: PermissionPolicy,
+    approval_mode: ApprovalMode,
     surface: Option<ApprovedToolSurface>,
     max_tool_rounds: RoundBudget,
     history: Vec<ConversationItem>,
@@ -1494,6 +1587,7 @@ impl<'a, P: ModelProvider> SiralosApplication<'a, P> {
             provider,
             registry,
             policy,
+            approval_mode: ApprovalMode::Manual,
             surface,
             max_tool_rounds: RoundBudget::normalize(max_tool_rounds),
             history: Vec::new(),
@@ -1537,6 +1631,27 @@ impl<'a, P: ModelProvider> SiralosApplication<'a, P> {
     ) -> Self {
         self.approvals = approvals;
         self
+    }
+
+    /// Set the session approval behavior (manual by default).
+    ///
+    /// Runtime changes are accepted only while no turn is active so an
+    /// in-flight approval cannot change meaning mid-turn.
+    pub fn set_approval_mode(
+        &mut self,
+        mode: ApprovalMode,
+    ) -> Result<(), PromptStartError> {
+        if matches!(&self.state, AppState::Responding(_)) {
+            return Err(PromptStartError::AlreadyResponding);
+        }
+        self.approval_mode = mode;
+        Ok(())
+    }
+
+    /// The current session approval behavior.
+    #[must_use]
+    pub fn approval_mode(&self) -> ApprovalMode {
+        self.approval_mode
     }
 
     /// Install the host-owned approval audit sink.
@@ -1635,6 +1750,7 @@ impl<'a, P: ModelProvider> SiralosApplication<'a, P> {
         let host = HostToolExecutor {
             registry: self.registry,
             policy: self.policy.clone(),
+            approval_mode: self.approval_mode,
             // R7.3 refreshes the surface from the current projection before
             // each provider request. The direct R7.2 path keeps its caller-
             // supplied surface unchanged.

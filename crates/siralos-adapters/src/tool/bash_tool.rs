@@ -179,16 +179,17 @@ impl BashTool {
             definition: ToolDefinition {
                 name: BASH_TOOL_NAME.to_owned(),
                 description: format!(
-                    "Run one shell command after a one-time host approval \
-                     for the exact command. Approval authorizes one \
-                     invocation. {BASH_PERMISSION_ONLY_NOTICE}"
+                    "Run one shell command. Manual approval mode requires \
+                     one-time host approval for the exact prepared command; \
+                     Auto runs it unless a hook asks or denies. \
+                     {BASH_PERMISSION_ONLY_NOTICE}"
                 ),
                 input_schema: json!({
                     "type": "object",
                     "properties": {
                         "command": {
                             "type": "string",
-                            "description": "Exact shell command to run after approval."
+                            "description": "Exact shell command to run."
                         }
                     },
                     "required": ["command"],

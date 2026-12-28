@@ -58,8 +58,8 @@ pub use failure::{
     MAX_FAILURE_RECORDS, MAX_FAILURE_TOOL_NAME_BYTES, OBSERVED_FAILURE_STATUS,
 };
 pub use permission::{
-    PermissionDecision, PermissionPolicy, PermissionRule, PolicyRule,
-    evaluate_permission,
+    ApprovalMode, PermissionDecision, PermissionPolicy, PermissionRule,
+    PolicyRule, evaluate_permission,
 };
 pub use registry::{
     ApprovedToolSurface, RegisteredToolInfo, Tool, ToolRegistry,

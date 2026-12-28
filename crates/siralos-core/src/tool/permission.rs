@@ -14,6 +14,46 @@ use std::collections::BTreeMap;
 
 use crate::tool::capability::CapabilityId;
 
+/// Session approval behavior for reviewable actions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ApprovalMode {
+    /// Every reviewable action requires a one-time host approval.
+    #[default]
+    Manual,
+    /// Reviewable actions run without prompting unless a hook asks or denies.
+    Auto,
+}
+
+impl ApprovalMode {
+    /// Stable wire vocabulary.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Manual => "manual",
+            Self::Auto => "auto",
+        }
+    }
+
+    /// Parse the stable vocabulary.
+    #[must_use]
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "manual" => Some(Self::Manual),
+            "auto" => Some(Self::Auto),
+            _ => None,
+        }
+    }
+
+    /// Toggle manual and auto.
+    #[must_use]
+    pub const fn toggled(self) -> Self {
+        match self {
+            Self::Manual => Self::Auto,
+            Self::Auto => Self::Manual,
+        }
+    }
+}
+
 /// One Host permission rule.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PermissionRule {

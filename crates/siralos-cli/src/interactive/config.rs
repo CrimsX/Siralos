@@ -461,12 +461,11 @@ pub(super) fn apply_reloaded_config(
     true
 }
 
-/// The session's Host rules — read-only workspace inspection,
-/// Allow; workspace mutation, Ask (ADR 0038: every mutation needs a
-/// one-time host approval for the exact action, and the approval gate
-/// holds even under an allow rule); command execution, Ask (approval
-/// is the only authority — no enforcing backend remains to gate it,
-/// ADR 0043 slice (c)).
+/// The session's permission rules: workspace inspection, workspace mutation,
+/// and command execution are all permitted by default. Manual approval mode
+/// still gates every reviewable mutation and command; Auto mode runs them
+/// unless a PreToolUse hook asks or denies. Full-access narrowing and path
+/// whitelists compose on top of this baseline.
 ///
 /// This is the ONE rule table the binary carries (ADR 0045). Nothing
 /// composes against it any more: no workspace document can add, remove, or
@@ -486,14 +485,14 @@ pub(super) fn session_host_rules() -> Vec<PolicyRule> {
                 "workspace.write",
             )
             .expect("workspace.write is a valid capability id"),
-            rule: PermissionRule::Ask,
+            rule: PermissionRule::Allow,
         },
         PolicyRule {
             capability: siralos_core::tool::CapabilityId::parse(
                 "process.execute",
             )
             .expect("process.execute is a valid capability id"),
-            rule: PermissionRule::Ask,
+            rule: PermissionRule::Allow,
         },
     ]
 }

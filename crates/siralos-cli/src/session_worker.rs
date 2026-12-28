@@ -14,7 +14,7 @@
 
 use crate::interactive::ApprovalExchange;
 use crate::sanitize::{TerminalSanitizer, sanitize_for_display};
-use siralos_core::tool::{FailureRecord, ToolLoopEvent};
+use siralos_core::tool::{ApprovalMode, FailureRecord, ToolLoopEvent};
 
 /// Bounded cooperative drain budget used before a stopping worker flushes.
 const SHUTDOWN_QUIESCE_TIMEOUT: std::time::Duration =
@@ -103,6 +103,8 @@ pub enum WorkerCommand {
     /// self-rebuild restart (path-free notices answer as Reports, then
     /// `TurnFinished`). The session stays idle; nothing is cleared.
     FlushThread,
+    /// Toggle manual/auto approval behavior for this session.
+    ToggleApprovalMode,
 }
 
 /// An event from the worker to the UI.
@@ -204,6 +206,8 @@ pub struct SessionStatus {
     pub startup_notices: Vec<String>,
     /// Loaded skill command names, in catalog order.
     pub skills: Vec<String>,
+    /// Current session approval behavior.
+    pub approval_mode: ApprovalMode,
 }
 
 impl std::fmt::Debug for SessionStatus {
@@ -230,6 +234,7 @@ impl std::fmt::Debug for SessionStatus {
             .field("metrics", &self.metrics)
             .field("startup_notices", &self.startup_notices.len())
             .field("skills", &self.skills.len())
+            .field("approval_mode", &self.approval_mode.as_str())
             .finish()
     }
 }
@@ -340,6 +345,14 @@ pub trait WorkerSession {
         _task: &str,
     ) -> Result<(), String> {
         Err("skill invocation is unavailable in this session".to_owned())
+    }
+    /// Current session approval behavior.
+    fn approval_mode(&self) -> ApprovalMode {
+        ApprovalMode::Manual
+    }
+    /// Toggle manual/auto approval behavior; returns the new mode.
+    fn toggle_approval_mode(&mut self) -> Result<ApprovalMode, String> {
+        Err("approval mode is unavailable in this session".to_owned())
     }
     /// The next session event, or `None` when the turn is over.
     fn poll_event(&mut self) -> Option<ToolLoopEvent>;
@@ -877,6 +890,25 @@ fn run_worker_loop_with_stop<S: WorkerSession>(
                 let _ = events.send(WorkerEvent::Report(report));
                 let _ = events.send(WorkerEvent::TurnFinished);
             }
+            WorkerCommand::ToggleApprovalMode => {
+                match session.toggle_approval_mode() {
+                    Ok(mode) => {
+                        let _ = events.send(WorkerEvent::Report(format!(
+                            "Approvals: {}\n",
+                            mode.as_str()
+                        )));
+                        let _ = events.send(WorkerEvent::Ready(Box::new(
+                            session.status(),
+                        )));
+                    }
+                    Err(message) => {
+                        let _ = events.send(WorkerEvent::Failed(message));
+                        let _ = events.send(WorkerEvent::Ready(Box::new(
+                            session.status(),
+                        )));
+                    }
+                }
+            }
             WorkerCommand::SetModel(model) => {
                 match session.set_model(&model) {
                     // No report of its own: the frontend owns the profile
@@ -1010,6 +1042,7 @@ impl WorkerHandle {
             | WorkerCommand::Reload
             | WorkerCommand::ModelsFetch
             | WorkerCommand::FlushThread
+            | WorkerCommand::ToggleApprovalMode
             | WorkerCommand::Shutdown => None,
         };
         if string_len.is_some_and(|length| length > MAX_COMMAND_STRING_BYTES) {
@@ -2171,6 +2204,8 @@ mod loop_tests {
         thread_notices: Vec<String>,
         /// Path-free notices `flush_thread_snapshot` answers with.
         thread_flush_notices: Vec<String>,
+        /// Current approval behavior for the toggle test.
+        approval_mode: siralos_core::tool::ApprovalMode,
     }
 
     impl WorkerSession for FakeSession {
@@ -2193,6 +2228,15 @@ mod loop_tests {
             self.skill_prompts.push((name.to_owned(), task.to_owned()));
             self.responding = true;
             Ok(())
+        }
+        fn approval_mode(&self) -> siralos_core::tool::ApprovalMode {
+            self.approval_mode
+        }
+        fn toggle_approval_mode(
+            &mut self,
+        ) -> Result<siralos_core::tool::ApprovalMode, String> {
+            self.approval_mode = self.approval_mode.toggled();
+            Ok(self.approval_mode)
         }
         fn poll_event(&mut self) -> Option<ToolLoopEvent> {
             self.polls += 1;
@@ -2296,6 +2340,7 @@ mod loop_tests {
                 metrics,
                 startup_notices: Vec::new(),
                 skills: Vec::new(),
+                approval_mode: self.approval_mode,
             }
         }
         fn enable_progress_ticks(&mut self) {}
@@ -2469,6 +2514,7 @@ mod loop_tests {
                     metrics: crate::tui::SessionMetrics::default(),
                     startup_notices: Vec::new(),
                     skills: Vec::new(),
+                    approval_mode: siralos_core::tool::ApprovalMode::Manual,
                 })),
                 WorkerEvent::Report(
                     "reload applied: model=beta (restart to converge)\n"
@@ -2486,6 +2532,7 @@ mod loop_tests {
                     metrics: crate::tui::SessionMetrics::default(),
                     startup_notices: Vec::new(),
                     skills: Vec::new(),
+                    approval_mode: siralos_core::tool::ApprovalMode::Manual,
                 })),
                 // The command channel closed without a Shutdown: the loop
                 // still flushes once, and says so.
@@ -2880,6 +2927,7 @@ mod loop_tests {
                 metrics: crate::tui::SessionMetrics::default(),
                 startup_notices: Vec::new(),
                 skills: Vec::new(),
+                approval_mode: siralos_core::tool::ApprovalMode::Manual,
             }
         }
         fn cancel(&mut self) {
@@ -3017,6 +3065,7 @@ mod loop_tests {
             },
             startup_notices: Vec::new(),
             skills: Vec::new(),
+            approval_mode: siralos_core::tool::ApprovalMode::Manual,
         };
         let mut session = FakeSession {
             events: vec![
@@ -3116,5 +3165,32 @@ mod loop_tests {
                 .any(|event| matches!(event, WorkerEvent::TurnFinished))
         );
         assert_eq!(session.settled, 1);
+    }
+
+    #[test]
+    fn approval_toggle_reports_and_republishes_status() {
+        use siralos_core::tool::ApprovalMode;
+        let mut session = FakeSession::default();
+        let cancel = CancelFlag::new();
+        let events = run(
+            vec![WorkerCommand::ToggleApprovalMode, WorkerCommand::Shutdown],
+            &mut session,
+            &cancel,
+        );
+        assert_eq!(session.approval_mode, ApprovalMode::Auto);
+        assert!(
+            events.contains(&WorkerEvent::Report(
+                "Approvals: auto\n".to_owned()
+            )),
+            "got: {events:?}"
+        );
+        assert!(
+            events.iter().any(|event| matches!(
+                event,
+                WorkerEvent::Ready(status)
+                    if status.approval_mode == ApprovalMode::Auto
+            )),
+            "got: {events:?}"
+        );
     }
 }

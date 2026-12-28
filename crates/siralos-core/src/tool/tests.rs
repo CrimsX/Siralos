@@ -23,7 +23,9 @@ use crate::tool::approval::{
 };
 use crate::tool::capability::CapabilityId;
 use crate::tool::events::ToolLoopEvent;
-use crate::tool::permission::{PermissionPolicy, PermissionRule, PolicyRule};
+use crate::tool::permission::{
+    ApprovalMode, PermissionPolicy, PermissionRule, PolicyRule,
+};
 use crate::tool::registry::{ApprovedToolSurface, Tool, ToolRegistry};
 use crate::tool::session::{ApplicationProjectionConfig, SiralosApplication};
 
@@ -2379,4 +2381,145 @@ fn clear_conversation_clears_history_failures_and_approvals_while_idle() {
         app.failures()[0].sequence() > first_sequence,
         "clearing must not reuse a failure sequence"
     );
+}
+
+#[test]
+fn auto_approval_runs_reviewable_tool_under_allow_policy() {
+    let tool = ApprovalStubTool::new(Some(stub_preview()));
+    let calls = tool.calls.clone();
+    let registry = registry(vec![boxed(tool)]);
+    let input = json!({"path": "a.txt"});
+    let provider = TurnScriptProvider::new(vec![
+        vec![tool_call("c1", "gated.tool", input), completed()],
+        vec![text("done"), completed()],
+    ]);
+    let mut app = SiralosApplication::new(
+        &provider,
+        &registry,
+        default_policy(),
+        None,
+        None,
+    );
+    assert_eq!(app.approval_mode(), ApprovalMode::Manual);
+    app.set_approval_mode(ApprovalMode::Auto).expect("idle mode switch");
+    app.send_prompt("hello".to_owned()).unwrap();
+    run_to_end(&mut app);
+    assert_eq!(calls.get(), 1, "auto executes one reviewable call");
+    assert!(matches!(
+        result_in_history(app.history(), "c1"),
+        Some(ToolExecutionResult::Success { .. })
+    ));
+}
+
+#[test]
+fn manual_approval_still_gates_an_allowed_reviewable_tool() {
+    let tool = ApprovalStubTool::new(Some(stub_preview()));
+    let calls = tool.calls.clone();
+    let registry = registry(vec![boxed(tool)]);
+    let input = json!({"path": "a.txt"});
+    let provider = TurnScriptProvider::new(vec![
+        vec![tool_call("c1", "gated.tool", input), completed()],
+        vec![text("done"), completed()],
+    ]);
+    let mut app = SiralosApplication::new(
+        &provider,
+        &registry,
+        default_policy(),
+        None,
+        None,
+    );
+    app.send_prompt("hello".to_owned()).unwrap();
+    run_to_end(&mut app);
+    assert_eq!(calls.get(), 0, "manual requires approval even when allowed");
+    assert!(matches!(
+        result_in_history(app.history(), "c1"),
+        Some(ToolExecutionResult::Denied { .. })
+    ));
+}
+
+#[test]
+fn approval_mode_cannot_change_during_an_active_turn() {
+    let tool = ApprovalStubTool::new(Some(stub_preview()));
+    let registry = registry(vec![boxed(tool)]);
+    let provider =
+        TurnScriptProvider::new(vec![vec![text("done"), completed()]]);
+    let mut app = SiralosApplication::new(
+        &provider,
+        &registry,
+        default_policy(),
+        None,
+        None,
+    );
+    app.send_prompt("hello".to_owned()).unwrap();
+    assert!(app.set_approval_mode(ApprovalMode::Auto).is_err());
+    assert_eq!(app.approval_mode(), ApprovalMode::Manual);
+    run_to_end(&mut app);
+    app.set_approval_mode(ApprovalMode::Auto).expect("idle switch");
+    assert_eq!(app.approval_mode(), ApprovalMode::Auto);
+}
+
+#[test]
+fn auto_approval_runs_a_prepared_action_after_recheck() {
+    let state = PreparedStubState::with_bindings(["binding-auto"]);
+    let tool = PreparedStubTool::new(state.clone());
+    let registry = registry(vec![boxed(tool)]);
+    let input = json!({"path": "a.txt"});
+    let provider = TurnScriptProvider::new(vec![
+        vec![tool_call("c1", "prepared.tool", input), completed()],
+        vec![text("done"), completed()],
+    ]);
+    let mut app = SiralosApplication::new(
+        &provider,
+        &registry,
+        default_policy(),
+        None,
+        None,
+    );
+    app.set_approval_mode(ApprovalMode::Auto).expect("idle switch");
+    app.send_prompt("hello".to_owned()).unwrap();
+    run_to_end(&mut app);
+    assert_eq!(state.prepares.get(), 1);
+    assert_eq!(state.rechecks.get(), 1);
+    assert_eq!(state.executions.get(), 1);
+    assert_eq!(state.unprepared_executions.get(), 0);
+    assert_eq!(
+        state.releases.get(),
+        1,
+        "the prepared action is released exactly once"
+    );
+    assert!(matches!(
+        result_in_history(app.history(), "c1"),
+        Some(ToolExecutionResult::Success { .. })
+    ));
+}
+
+#[test]
+fn auto_approval_denies_prepared_action_when_recheck_refuses() {
+    let state = PreparedStubState::with_bindings(["binding-auto"]);
+    *state.recheck.borrow_mut() =
+        RecheckOutcome::Refuse("trusted resolver changed".to_owned());
+    let tool = PreparedStubTool::new(state.clone());
+    let registry = registry(vec![boxed(tool)]);
+    let input = json!({"path": "a.txt"});
+    let provider = TurnScriptProvider::new(vec![
+        vec![tool_call("c1", "prepared.tool", input), completed()],
+        vec![text("done"), completed()],
+    ]);
+    let mut app = SiralosApplication::new(
+        &provider,
+        &registry,
+        default_policy(),
+        None,
+        None,
+    );
+    app.set_approval_mode(ApprovalMode::Auto).expect("idle switch");
+    app.send_prompt("hello".to_owned()).unwrap();
+    run_to_end(&mut app);
+    assert_eq!(state.rechecks.get(), 1);
+    assert_eq!(state.executions.get(), 0);
+    assert!(matches!(
+        result_in_history(app.history(), "c1"),
+        Some(ToolExecutionResult::Denied { message })
+            if message.contains("trusted resolver changed")
+    ));
 }

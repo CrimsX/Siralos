@@ -469,6 +469,7 @@ mod tests {
                 metrics: crate::tui::SessionMetrics::default(),
                 startup_notices: Vec::new(),
                 skills: Vec::new(),
+                approval_mode: siralos_core::tool::ApprovalMode::Manual,
             }
         }
         fn cancel(&mut self) {

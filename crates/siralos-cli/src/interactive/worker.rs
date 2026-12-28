@@ -91,6 +91,7 @@ fn apply_status(
     state.live_model_switchable = status.live_model_switchable;
     state.metrics = status.metrics.clone();
     state.skills = status.skills.clone();
+    state.approval_mode = status.approval_mode;
     if state.palette.is_some() {
         state.update_palette();
     }

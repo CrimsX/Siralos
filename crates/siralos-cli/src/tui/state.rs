@@ -164,6 +164,8 @@ pub struct TuiState {
     pub metrics: SessionMetrics,
     /// Loaded skill names, used by the command palette and its completion.
     pub skills: Vec<String>,
+    /// Current session approval behavior (manual by default).
+    pub approval_mode: siralos_core::tool::ApprovalMode,
     /// Submitted prompt history (I4): oldest first, bounded to 100, per-session
     /// in-memory with no persistence.
     pub prompt_history: Vec<String>,
@@ -260,6 +262,7 @@ impl Default for TuiState {
             live_model_switchable: true,
             metrics: SessionMetrics::default(),
             skills: Vec::new(),
+            approval_mode: siralos_core::tool::ApprovalMode::Manual,
             prompt_history: Vec::new(),
             history_index: None,
             history_draft: None,

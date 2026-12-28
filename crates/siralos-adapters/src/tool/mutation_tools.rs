@@ -381,7 +381,7 @@ impl WriteTool {
             definition: ToolDefinition {
                 name: "write".to_owned(),
                 description:
-                    "Create one new text file inside the workspace. Create-only: the target must not exist. Requires a one-time host approval for the exact bytes; an undo entry is recorded before it applies."
+                        "Create one new text file inside the workspace. Create-only: the target must not exist. Manual approval mode requires one-time host approval for the exact bytes; Auto runs it unless a hook asks or denies. An undo entry is recorded before it applies."
                         .to_owned(),
                 input_schema: json!({
                     "type": "object",
@@ -685,7 +685,7 @@ impl EditTool {
             definition: ToolDefinition {
                 name: "edit".to_owned(),
                 description:
-                    "Replace one exact substring occurrence in an existing text file inside the workspace. The old string must occur exactly once; ambiguous or stale matches refuse. Requires a one-time host approval for the exact old and new strings; the mutation is undoed before it applies."
+                    "Replace one exact substring occurrence in an existing text file inside the workspace. The old string must occur exactly once; ambiguous or stale matches refuse. Manual approval mode requires one-time host approval for the exact old and new strings; Auto runs it unless a hook asks or denies. An undo entry is recorded before it applies."
                         .to_owned(),
                 input_schema: json!({
                     "type": "object",

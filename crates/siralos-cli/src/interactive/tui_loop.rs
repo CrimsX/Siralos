@@ -986,6 +986,24 @@ fn run_interactive_tui_inner(
                                         );
                                     }
                                 }
+                            } else if key.code
+                                == crossterm::event::KeyCode::BackTab
+                                || (key.code == crossterm::event::KeyCode::Tab
+                                    && key.modifiers.contains(
+                                        crossterm::event::KeyModifiers::SHIFT,
+                                    ))
+                            {
+                                let effects = ask_worker_effects(
+                                    worker.source(),
+                                    &mut sink,
+                                    &tui_state,
+                                    &pane_cache,
+                                    &mut progress,
+                                    &mut reasoning_sink,
+                                    WorkerCommand::ToggleApprovalMode,
+                                    Until::Applied,
+                                )?;
+                                render_answer(effects.answer, &mut sink)?;
                             } else {
                                 let viewport = terminal
                                     .borrow()

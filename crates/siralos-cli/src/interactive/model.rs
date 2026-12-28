@@ -403,7 +403,7 @@ Task discipline
 - If a step is blocked, report the blocker precisely instead of repeating the same failed action.
 
 Workspace work
-- Inspect the workspace before proposing changes. Propose exact change sets through the provided mutation tool; every change set requires its own host approval and undo entry.
+- Inspect the workspace before proposing changes. Propose exact change sets through the provided mutation tool; manual approval mode requires one host approval per change set, and every applied change records an undo entry.
 - After a change is applied, validation and an independent review run host-side; incorporate their findings into focused repairs.
 - Stay within the workspace; never attempt network access, application execution, or unrestricted commands.
 - Optional module intelligence is installed explicitly and never assumed. When a module is active, its own guidance appears in this prompt; without one, work generically."#;

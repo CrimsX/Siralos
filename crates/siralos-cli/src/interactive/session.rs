@@ -3,7 +3,7 @@
 //! context audit the `/context` command reports.
 
 use super::{
-    ApplicationProjectionConfig, BashTool, ContextCapacity,
+    ApplicationProjectionConfig, ApprovalMode, BashTool, ContextCapacity,
     ContextClaimDecision, ContextPolicy, EditTool, HostCredential,
     HostProvider, InteractiveError, InteractiveOptions, PermissionPolicy,
     ProjectionService, Rc, ReadTool, SIRALOS_SYSTEM_INSTRUCTIONS,
@@ -56,6 +56,8 @@ pub(crate) struct SessionComposition<'a> {
     base_segments: Vec<SegmentInput>,
     /// Whether the current turn carries one temporary skill segment.
     skill_turn_active: bool,
+    /// Current session approval behavior (manual by default).
+    pub(super) approval_mode: ApprovalMode,
     /// Registration-ordered tool definitions snapshot (same content as
     /// `registry.definitions()` — immutable, so byte-equal forever).
     pub(super) tool_definitions:
@@ -280,6 +282,19 @@ impl crate::session_worker::WorkerSession for SessionComposition<'_> {
         SessionComposition::send_skill_prompt(self, name, task)
     }
 
+    fn approval_mode(&self) -> ApprovalMode {
+        self.approval_mode
+    }
+
+    fn toggle_approval_mode(&mut self) -> Result<ApprovalMode, String> {
+        let mode = self.approval_mode.toggled();
+        self.application
+            .set_approval_mode(mode)
+            .map_err(|error| format!("approval mode unchanged: {error}"))?;
+        self.approval_mode = mode;
+        Ok(mode)
+    }
+
     fn turn_settled(&mut self) {
         self.settle_skill_turn();
         let notices = self.flush_thread_snapshot();
@@ -498,6 +513,7 @@ impl crate::session_worker::WorkerSession for SessionComposition<'_> {
                 metrics: crate::tui::SessionMetrics::default(),
                 startup_notices: Vec::new(),
                 skills: Vec::new(),
+                approval_mode: self.approval_mode,
             };
         }
         // The same recipe the TUI entry used before the session moved here: a
@@ -573,6 +589,7 @@ impl crate::session_worker::WorkerSession for SessionComposition<'_> {
             // notice); only the startup path renders them.
             startup_notices: self.startup_notices.clone(),
             skills: self.skill_names(),
+            approval_mode: self.approval_mode,
         }
     }
 
@@ -1192,6 +1209,7 @@ fn compose_session_inner<R>(
         skills,
         base_segments,
         skill_turn_active: false,
+        approval_mode: ApprovalMode::Manual,
         tool_definitions,
         #[cfg(test)]
         policy,
