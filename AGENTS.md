@@ -12,10 +12,12 @@ Siralos is a Rust workspace (`crates/siralos-core`, `crates/siralos-adapters`,
 - The host owns conversation state, tools, permissions, approvals, undo entries,
   and credentials. Model output and external content are untrusted data.
 - Keep workspace containment and protected-path checks independent from approval
-  and permission checks. Never weaken a gate with a pathname recheck hidden in
-  an adapter.
-- Terminal output crosses the shared sanitizer. Never expose credentials or
-  absolute workspace paths in model-facing or report-safe output.
+  checks. They may be bypassed only by the explicit FullAccess permission mode,
+  never by approval, hooks, skills, or model input.
+- Terminal output crosses the shared sanitizer. Host diagnostics, reports, and
+  default-mode file output must not expose credentials or absolute workspace
+  paths; full-access file tools intentionally return authorized host content
+  and absolute paths for targets outside the workspace.
 - Commands run permission-only with the launching account's access; no OS
   sandbox is claimed. Treat approvals and Auto mode accordingly.
 - Do not push without owner approval. Work stays on the current branch.
@@ -25,6 +27,7 @@ Siralos is a Rust workspace (`crates/siralos-core`, `crates/siralos-adapters`,
 
 ## Current refactor notes
 
-The Wasm module platform is removed. Full-access host-wide permissions and the
-out-of-process JSON-RPC plugin host are approved targets that are not yet
-implemented; selecting full-access currently refuses.
+The Wasm module platform is removed, and host-wide full-access permissions are
+implemented for the file tools. The out-of-process JSON-RPC plugin host and Rust
+SDK remain an approved target not yet implemented; `/modules` reports no
+installed modules.

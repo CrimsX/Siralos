@@ -45,7 +45,7 @@ pub enum UndoConfirmation {
 }
 
 impl UndoConfirmation {
-    /// Whether undo may touch the workspace.
+    /// Whether undo may touch the recorded target.
     #[must_use]
     pub fn is_confirmed(self) -> bool {
         matches!(self, Self::Confirmed)
@@ -57,7 +57,8 @@ impl UndoConfirmation {
 pub struct UndoPlan {
     /// Entry id consumed on success.
     pub id: String,
-    /// Workspace-relative target path.
+    /// Recorded target path (workspace-relative, or absolute for a full-access
+    /// host target outside the workspace).
     pub target: String,
     /// Recorded preimage byte length (zero for creates).
     pub bytes: u64,

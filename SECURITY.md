@@ -11,9 +11,11 @@ an executed shell command: an approved command (or an Auto-mode command) runs
 with the launching account's access. The runner bounds output, applies a
 wall-clock timeout, and kills the direct shell child on timeout or cancellation.
 
-The workspace tools still enforce canonical-root containment, bounded reads and
-listings, and protected write targets. Deletion is not available. Bash is not
-confined by the workspace whitelist.
+In the default permission mode the workspace tools enforce canonical-root
+containment, bounded reads and listings, and protected write targets.
+Full-access mode intentionally removes those file-tool gates. Deletion is not
+available as a tool. Bash is not confined by the workspace whitelist in any
+mode.
 
 ## Permissions and approvals
 
@@ -30,9 +32,23 @@ before execution. Auto mode runs the prepared action only after its exact
 binding and recheck. A hook `ask` forces manual review even in Auto, and
 noninteractive `ask` denies. Hook `deny` is final.
 
-Host-wide full-access mode is not implemented yet. `/permissions full-access`
-and `--full-access` fail with an explicit refusal, and default containment
-remains active.
+Full-access mode is selected explicitly with `/permissions full-access` or
+`--full-access`. It is host-wide: the whitelist is ignored, and `list`,
+`read`, `search`, `write`, and `edit` can reach any absolute host path or
+workspace-escaping relative path the launching account can access. Exclusion
+and protected-path checks are bypassed, so protected control files,
+credential-bearing project files, and files under excluded directories such as
+`.git` and `.siralos` become readable and writable through those tools. The
+workspace defaults are unchanged when full access is not selected. Switching
+back to default mode restores the previous whitelist and workspace gates.
+
+Approval mode and trusted PreToolUse hooks still gate full-access calls. A
+manual approval is bound to the exact action; Auto still denies when a hook
+asks or denies. Targets outside the workspace are reported to the model and in
+undo prompts as normalized absolute host paths. Full-access mutations record
+undo entries; `/undo` may restore a recorded full-access target when its exact
+after digest still matches, even after returning to default mode. Treat
+full-access mode as granting the model the launching account's file access.
 
 ## PreToolUse hooks
 
@@ -47,13 +63,17 @@ and oversize streams fail closed as deny. Hooks cannot rewrite tool input.
 - Provider credentials live only in trusted user configuration and are redacted
   from display and diagnostics. A child command does not receive them from
   Siralos.
-- Ordinary workspace reads exclude protected credential and control paths;
-  ordinary writes refuse protected behavioral configuration and secret paths.
+- Default-mode workspace reads exclude protected credential and control paths,
+  and default-mode writes refuse protected behavioral configuration and secret
+  paths. Full-access mode bypasses these protections by design, including for
+  `AGENTS.md`, `siralos.toml`, `.siralos`, `.git`, `.env`, SSH keys, and
+  other credential-shaped names. Session mode changes are only in memory.
 - The terminal sanitizer is the single output boundary for model text and
   diagnostics.
 - Undo entries live outside the workspace under the state directory and carry
-  exact before/after digests. Restores use atomic compare-and-swap checks;
-  legacy checkpoint directories are never modified.
+  exact before/after digests. Full-access entries may record a protected or
+  absolute host target path in that private metadata. Restores use atomic
+  compare-and-swap checks; legacy checkpoint directories are never modified.
 - Conversation threads store only provider-visible history. They restore no
   grants, approvals, or filesystem authority and use last-writer-wins saves.
 - Skills and prompts are bounded declarative guidance only. They cannot grant
@@ -63,5 +83,7 @@ and oversize streams fail closed as deny. Hooks cannot rewrite tool input.
 
 - No OS sandbox or network isolation exists; approved commands are trusted to
   act as the user.
-- Full-access host-wide permissions and the out-of-process plugin host remain
-  approved targets not yet implemented.
+- Full-access mode has no containment or protected-path boundary; grant it only
+  when host-wide model file access is intended.
+- The out-of-process JSON-RPC plugin host remains an approved target not yet
+  implemented.

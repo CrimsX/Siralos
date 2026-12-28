@@ -1816,14 +1816,12 @@ fn project_guidance_reaches_context_and_invalid_is_reported() {
 
 #[test]
 fn pre_prompt_context_digest_stays_fresh_and_a_loaded_prompt_is_visible() {
-    // The no-prompt inspector claim is pinned to the digest observed
-    // after ADR 0043 slice (b) re-baselined it: the `bash` tool
-    // description now states the permission-only limits, and the inspector
-    // claim binds the tool-projection fingerprint. The guidance section
-    // remains an addition for a loaded prompt, so a saved binding must
-    // stay fresh.
+    // The no-prompt inspector claim is pinned to the digest observed after
+    // the full-access tool descriptions were updated. The inspector claim
+    // binds the tool-projection fingerprint. The guidance section remains
+    // an addition for a loaded prompt, so a saved binding must stay fresh.
     const PRE_PROMPT_CLAIM: &str =
-        "a034acecab8e3a1ba17f4d36fa599ab2c0364aad510552192660edefe9450766";
+        "f4e18ca814f3c9f5d3b7dbd1a7ff1fc281309047a1b154ba3a2bb1f236e5cd5b";
     let root = temporary_directory("personal-prompt-claim-compat");
     write(
         root.join("siralos.toml"),
@@ -7178,15 +7176,20 @@ fn permissions_commands_narrow_the_shared_whitelist_and_reset() {
             assert!(write.contains("Write whitelist: src/"), "{write}");
             assert!(session.workspace_access.allows_write("src/new.txt"));
             assert!(session.allow_whitelist(false, "../outside").is_err());
-            assert!(matches!(
-                session.set_permission_mode(PermissionMode::FullAccess),
-                Err(message) if message.contains("not available yet")
-            ));
-            assert_eq!(
-                session.permission_mode,
-                PermissionMode::Default,
-                "a refused mode change leaves default active"
-            );
+            let full = session
+                .set_permission_mode(PermissionMode::FullAccess)
+                .expect("full-access mode");
+            assert!(full.contains("Permissions: full-access"), "{full}");
+            assert!(full.contains("ignored in full-access mode"), "{full}");
+            assert_eq!(session.permission_mode, PermissionMode::FullAccess);
+            assert!(session.workspace_access.is_full_access());
+            assert!(session.workspace_access.allows_read("README.md"));
+            assert!(session.workspace_access.allows_write("README.md"));
+            let back = session
+                .set_permission_mode(PermissionMode::Default)
+                .expect("return to default mode");
+            assert!(back.contains("Read whitelist: src/"), "{back}");
+            assert!(!session.workspace_access.allows_read("README.md"));
             let reset = session.reset_whitelist().expect("reset");
             assert!(
                 reset.contains("Read whitelist: whole workspace"),
@@ -7250,7 +7253,7 @@ fn the_dispatcher_routes_permissions_commands_to_the_worker() {
 }
 
 #[test]
-fn startup_options_apply_and_full_access_is_refused_until_implemented() {
+fn startup_options_apply_including_full_access() {
     use siralos_core::tool::{ApprovalMode, PermissionMode};
     let root = temporary_directory("startup-session-options");
     create_dir_all(root.join("src")).expect("src");
@@ -7277,18 +7280,24 @@ fn startup_options_apply_and_full_access_is_refused_until_implemented() {
         },
     )
     .expect("compose with startup options");
-    let refused = compose_session_without_audit(
+    compose_session_without_audit(
         InteractiveOptions {
             workspace_root: Some(&root),
             permission_mode: PermissionMode::FullAccess,
             ..Default::default()
         },
-        |_session| (),
-    );
-    assert!(matches!(
-        refused,
-        Err(super::InteractiveError::Permission(message))
-            if message.contains("not available yet")
-    ));
+        |mut session| {
+            assert_eq!(session.permission_mode, PermissionMode::FullAccess);
+            assert!(session.workspace_access.is_full_access());
+            assert!(session.workspace_access.allows_read("../outside.txt"));
+            assert!(session.workspace_access.allows_write("../outside.txt"));
+            let back = session
+                .set_permission_mode(PermissionMode::Default)
+                .expect("return to default mode");
+            assert!(back.contains("Permissions: default"), "{back}");
+            assert!(session.workspace_access.allows_write("other.txt"));
+        },
+    )
+    .expect("compose with startup full-access mode");
     let _ = remove_dir_all(root);
 }

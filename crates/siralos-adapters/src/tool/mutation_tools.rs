@@ -35,10 +35,11 @@ use crate::workspace::fs::{
 };
 use crate::workspace::list::excluded_component;
 use crate::workspace::mutation_target::{
-    resolve_create_target, split_requested_parent,
+    resolve_create_target, resolve_host_create_target, split_requested_parent,
 };
 use crate::workspace::resolve::{
-    PathRejection, ResolvedWorkspacePath, resolve_workspace_path,
+    PathRejection, ResolvedWorkspacePath, host_display_path,
+    resolve_host_path, resolve_workspace_path,
 };
 use crate::workspace::root::{WorkspaceRootError, resolve_workspace_root};
 use crate::workspace::undo::{UndoStore, UndoStoreError};
@@ -98,6 +99,12 @@ fn undo_failed(error: UndoStoreError) -> ToolExecutionResult {
     ToolExecutionResult::Failed { message: error.to_string() }
 }
 
+fn discard_undo(backend: &MutationBackend, undo_id: Option<&str>) {
+    if let Some(undo_id) = undo_id {
+        let _ = backend.store.discard(undo_id);
+    }
+}
+
 /// Map an atomic commit failure: a lost compare-and-swap race is a
 /// conflict (newer work won); a parent that moved under the write is
 /// a conflict (never retried into the substituted parent); a symlink
@@ -131,9 +138,15 @@ fn commit_failed(error: AtomicWriteFailure) -> ToolExecutionResult {
 fn resolve_existing(
     backend: &MutationBackend,
     path: &str,
+    full_access: bool,
 ) -> Result<ResolvedWorkspacePath, ToolExecutionResult> {
-    resolve_workspace_path(&backend.root, path).map_err(|rejection| {
-        ToolExecutionResult::Denied { message: rejection.to_string() }
+    let resolution = if full_access {
+        resolve_host_path(&backend.root, path)
+    } else {
+        resolve_workspace_path(&backend.root, path)
+    };
+    resolution.map_err(|rejection| ToolExecutionResult::Denied {
+        message: rejection.to_string(),
     })
 }
 
@@ -150,11 +163,17 @@ fn resolve_existing(
 fn revalidate_parent(
     root: &Path,
     parent: &Path,
+    full_access: bool,
 ) -> Result<(), AtomicWriteFailure> {
     let canonical = std::fs::canonicalize(parent).map_err(|_| {
         AtomicWriteFailure::ParentChanged { path: parent.to_path_buf() }
     })?;
-    if canonical == root || canonical.starts_with(root) {
+    let allowed = if full_access {
+        canonical == parent
+    } else {
+        canonical == root || canonical.starts_with(root)
+    };
+    if allowed {
         Ok(())
     } else {
         Err(AtomicWriteFailure::ParentChanged { path: parent.to_path_buf() })
@@ -331,11 +350,15 @@ fn edit_preview(
     path: &str,
     old_string: &str,
     new_string: &str,
+    full_access: bool,
 ) -> ApprovalPreview {
     let mut lines = vec![format!("path: {path}")];
-    match resolve_workspace_path(root, path)
-        .ok()
-        .and_then(|resolved| read_edit_target(&resolved).ok())
+    let resolution = if full_access {
+        resolve_host_path(root, path)
+    } else {
+        resolve_workspace_path(root, path)
+    };
+    match resolution.ok().and_then(|resolved| read_edit_target(&resolved).ok())
     {
         Some((_, current)) => {
             let matches = current.match_indices(old_string).count();
@@ -383,14 +406,14 @@ impl WriteTool {
             definition: ToolDefinition {
                 name: "write".to_owned(),
                 description:
-                        "Create one new text file inside the workspace. Create-only: the target must not exist. Manual approval mode requires one-time host approval for the exact bytes; Auto runs it unless a hook asks or denies. An undo entry is recorded before it applies."
+                        "Create one new text file inside the workspace, or at an accessible host path in full-access mode. Create-only: the target must not exist. Manual approval mode requires one-time host approval for the exact bytes; Auto runs it unless a hook asks or denies. An undo entry is recorded before it applies."
                         .to_owned(),
                 input_schema: json!({
                     "type": "object",
                     "properties": {
                         "path": {
                             "type": "string",
-                            "description": "File path relative to the workspace root. Parent directories must exist."
+                            "description": "File path relative to the workspace root, or an absolute host path in full-access mode. Parent directories must exist."
                         },
                         "content": {
                             "type": "string",
@@ -519,7 +542,12 @@ fn execute_write(
             message: "Path is not in the write whitelist.".to_owned(),
         };
     }
-    let target = match resolve_create_target(&backend.root, &path) {
+    let full_access = access.is_full_access();
+    let target = match if full_access {
+        resolve_host_create_target(&backend.root, &path)
+    } else {
+        resolve_create_target(&backend.root, &path)
+    } {
         Ok(target) => target,
         Err(rejection) => {
             return ToolExecutionResult::Denied {
@@ -532,30 +560,36 @@ fn execute_write(
     // so the approval stays bound to the requested path. The parent
     // derivation shares the resolver's own split, so both agree on
     // what was asked regardless of separator style.
-    let (requested_parent, _) = split_requested_parent(&path);
-    if let Err(error) = require_requested_parent_name(
-        &backend.root,
-        requested_parent,
-        &target.parent,
-    ) {
-        return commit_failed(error);
-    };
-    let relative =
-        create_relative(&backend.root, &target.parent, &target.leaf);
-    let Some(relative) = relative else {
-        return ToolExecutionResult::Denied {
-            message: PathRejection::OutsideWorkspace.to_string(),
-        };
-    };
-    if validate_relative_path(&relative).is_err() {
-        return ToolExecutionResult::Denied {
-            message: PathRejection::OutsideWorkspace.to_string(),
-        };
-    }
-    if let Some(denied) = backend.guarded(&relative) {
-        return denied;
-    }
     let absolute = target.parent.join(&target.leaf);
+    let relative = if full_access {
+        create_relative(&backend.root, &target.parent, &target.leaf)
+            .unwrap_or_else(|| host_display_path(&absolute))
+    } else {
+        let (requested_parent, _) = split_requested_parent(&path);
+        if let Err(error) = require_requested_parent_name(
+            &backend.root,
+            requested_parent,
+            &target.parent,
+        ) {
+            return commit_failed(error);
+        }
+        let Some(relative) =
+            create_relative(&backend.root, &target.parent, &target.leaf)
+        else {
+            return ToolExecutionResult::Denied {
+                message: PathRejection::OutsideWorkspace.to_string(),
+            };
+        };
+        if validate_relative_path(&relative).is_err() {
+            return ToolExecutionResult::Denied {
+                message: PathRejection::OutsideWorkspace.to_string(),
+            };
+        }
+        if let Some(denied) = backend.guarded(&relative) {
+            return denied;
+        }
+        relative
+    };
     if std::fs::symlink_metadata(&absolute).is_ok() {
         return ToolExecutionResult::Conflict {
             message: "The file already exists; write creates new files only."
@@ -564,16 +598,28 @@ fn execute_write(
     }
     let bytes = content.as_bytes();
     let after_sha256 = sha256_hex(bytes);
-    let undo_id = match backend.store.prepare_create(&relative, &after_sha256)
-    {
-        Ok(id) => id,
-        Err(error) => return undo_failed(error),
+    let undo_id = if full_access {
+        match backend.store.prepare_create_in_mode(
+            &relative,
+            &after_sha256,
+            true,
+        ) {
+            Ok(id) => Some(id),
+            Err(error) => return undo_failed(error),
+        }
+    } else {
+        match backend.store.prepare_create(&relative, &after_sha256) {
+            Ok(id) => Some(id),
+            Err(error) => return undo_failed(error),
+        }
     };
     // The parent resolved inside the root above; recheck it
     // immediately before staging so a swapped parent refuses here
     // instead of staging outside the workspace.
-    if let Err(error) = revalidate_parent(&backend.root, &target.parent) {
-        let _ = backend.store.discard(&undo_id);
+    if let Err(error) =
+        revalidate_parent(&backend.root, &target.parent, full_access)
+    {
+        discard_undo(backend, undo_id.as_deref());
         return commit_failed(error);
     }
     let staged = match stage_atomic(
@@ -585,25 +631,29 @@ fn execute_write(
     ) {
         Ok(staged) => staged,
         Err(error) => {
-            let _ = backend.store.discard(&undo_id);
+            discard_undo(backend, undo_id.as_deref());
             return commit_failed(error);
         }
     };
     // Recheck again before the irreversible rename: staging took
     // observable time, and a parent swapped during it must refuse
     // rather than commit outside the workspace.
-    if let Err(error) = revalidate_parent(&backend.root, &target.parent) {
-        let _ = backend.store.discard(&undo_id);
+    if let Err(error) =
+        revalidate_parent(&backend.root, &target.parent, full_access)
+    {
+        discard_undo(backend, undo_id.as_deref());
         return commit_failed(error);
     }
     if let Err(error) = staged.commit_if_absent() {
-        let _ = backend.store.discard(&undo_id);
+        discard_undo(backend, undo_id.as_deref());
         return commit_failed(error);
     }
     // A failed post-commit verification leaves the undo entry in place:
     // the mutation may have happened, and the entry's after digest lets
     // `/undo` decide whether restoring is still exact.
-    if let Err(result) = verify_committed(&backend.root, &absolute, bytes) {
+    if let Err(result) =
+        verify_committed(&backend.root, &absolute, bytes, full_access)
+    {
         return result;
     }
     ToolExecutionResult::Success {
@@ -645,6 +695,7 @@ fn verify_committed(
     root: &Path,
     absolute: &Path,
     expected: &[u8],
+    full_access: bool,
 ) -> Result<(), ToolExecutionResult> {
     let stats = std::fs::symlink_metadata(absolute).map_err(|_| {
         ToolExecutionResult::Failed {
@@ -658,7 +709,7 @@ fn verify_committed(
         });
     }
     if let Some(parent) = absolute.parent() {
-        if let Err(error) = revalidate_parent(root, parent) {
+        if let Err(error) = revalidate_parent(root, parent, full_access) {
             return Err(commit_failed(error));
         }
     }
@@ -702,14 +753,14 @@ impl EditTool {
             definition: ToolDefinition {
                 name: "edit".to_owned(),
                 description:
-                    "Replace one exact substring occurrence in an existing text file inside the workspace. The old string must occur exactly once; ambiguous or stale matches refuse. Manual approval mode requires one-time host approval for the exact old and new strings; Auto runs it unless a hook asks or denies. An undo entry is recorded before it applies."
+                    "Replace one exact substring occurrence in an existing text file inside the workspace, or at an accessible host path in full-access mode. The old string must occur exactly once; ambiguous or stale matches refuse. Manual approval mode requires one-time host approval for the exact old and new strings; Auto runs it unless a hook asks or denies. An undo entry is recorded before it applies."
                         .to_owned(),
                 input_schema: json!({
                     "type": "object",
                     "properties": {
                         "path": {
                             "type": "string",
-                            "description": "File path relative to the workspace root."
+                            "description": "File path relative to the workspace root, or an absolute host path in full-access mode."
                         },
                         "oldString": {
                             "type": "string",
@@ -757,7 +808,13 @@ impl Tool for EditTool {
         let path = parse_string_field(input, "path").ok()?;
         let old_string = parse_string_field(input, "oldString").ok()?;
         let new_string = parse_string_field(input, "newString").ok()?;
-        Some(edit_preview(&self.backend.root, &path, &old_string, &new_string))
+        Some(edit_preview(
+            &self.backend.root,
+            &path,
+            &old_string,
+            &new_string,
+            self.access.is_full_access(),
+        ))
     }
 
     fn execute(
@@ -816,7 +873,8 @@ fn execute_edit(
             };
         }
     }
-    let resolved = match resolve_existing(backend, &path) {
+    let full_access = access.is_full_access();
+    let resolved = match resolve_existing(backend, &path, full_access) {
         Ok(resolved) => resolved,
         Err(result) => return result,
     };
@@ -824,15 +882,19 @@ fn execute_edit(
     // file must still carry the requested name, or the approval is
     // evaded (the read below would otherwise inspect, and the
     // commit would rewrite, a path the caller never named).
-    if let Err(error) = require_requested_parent_name(
-        &backend.root,
-        &path,
-        &resolved.absolute_path,
-    ) {
-        return commit_failed(error);
-    };
-    if let Some(denied) = backend.guarded(&resolved.workspace_relative_path) {
-        return denied;
+    if !full_access {
+        if let Err(error) = require_requested_parent_name(
+            &backend.root,
+            &path,
+            &resolved.absolute_path,
+        ) {
+            return commit_failed(error);
+        };
+        if let Some(denied) =
+            backend.guarded(&resolved.workspace_relative_path)
+        {
+            return denied;
+        }
     }
     let (current_bytes, current_text) = match read_edit_target(&resolved) {
         Ok(target) => target,
@@ -855,20 +917,32 @@ fn execute_edit(
     let new_bytes = new_text.as_bytes();
     let current_sha256 = sha256_hex(&current_bytes);
     let after_sha256 = sha256_hex(new_bytes);
-    let undo_id = match backend.store.prepare_update(
-        &resolved.workspace_relative_path,
-        &current_bytes,
-        &after_sha256,
-    ) {
-        Ok(id) => id,
-        Err(error) => return undo_failed(error),
+    let undo_id = if full_access {
+        match backend.store.prepare_update_in_mode(
+            &resolved.workspace_relative_path,
+            &current_bytes,
+            &after_sha256,
+            true,
+        ) {
+            Ok(id) => Some(id),
+            Err(error) => return undo_failed(error),
+        }
+    } else {
+        match backend.store.prepare_update(
+            &resolved.workspace_relative_path,
+            &current_bytes,
+            &after_sha256,
+        ) {
+            Ok(id) => Some(id),
+            Err(error) => return undo_failed(error),
+        }
     };
     // The path resolved inside the canonical root, so a parent exists;
     // a non-UTF-8 leaf cannot be staged. Neither changed any bytes.
     let parent = match resolved.absolute_path.parent() {
         Some(parent) => parent.to_path_buf(),
         None => {
-            let _ = backend.store.discard(&undo_id);
+            discard_undo(backend, undo_id.as_deref());
             return ToolExecutionResult::Failed {
                 message: "Target has no parent directory.".to_owned(),
             };
@@ -881,7 +955,7 @@ fn execute_edit(
     {
         Some(leaf) => leaf.to_owned(),
         None => {
-            let _ = backend.store.discard(&undo_id);
+            discard_undo(backend, undo_id.as_deref());
             return ToolExecutionResult::Failed {
                 message: "Target name is not UTF-8.".to_owned(),
             };
@@ -890,8 +964,9 @@ fn execute_edit(
     // The file content was read through this parent; recheck it
     // before staging so a swapped parent refuses here instead of
     // staging outside the workspace.
-    if let Err(error) = revalidate_parent(&backend.root, &parent) {
-        let _ = backend.store.discard(&undo_id);
+    if let Err(error) = revalidate_parent(&backend.root, &parent, full_access)
+    {
+        discard_undo(backend, undo_id.as_deref());
         return commit_failed(error);
     }
     let staged = match stage_atomic(
@@ -903,27 +978,31 @@ fn execute_edit(
     ) {
         Ok(staged) => staged,
         Err(error) => {
-            let _ = backend.store.discard(&undo_id);
+            discard_undo(backend, undo_id.as_deref());
             return commit_failed(error);
         }
     };
     // Recheck again before the irreversible rename: staging took
     // observable time, and a parent swapped during it must refuse
     // rather than commit outside the workspace.
-    if let Err(error) = revalidate_parent(&backend.root, &parent) {
-        let _ = backend.store.discard(&undo_id);
+    if let Err(error) = revalidate_parent(&backend.root, &parent, full_access)
+    {
+        discard_undo(backend, undo_id.as_deref());
         return commit_failed(error);
     }
     if let Err(error) = staged.commit_if_digest(&current_sha256) {
-        let _ = backend.store.discard(&undo_id);
+        discard_undo(backend, undo_id.as_deref());
         return commit_failed(error);
     }
     // A failed post-commit verification leaves the undo entry in place:
     // the mutation may have happened, and the entry's after digest lets
     // `/undo` decide whether restoring is still exact.
-    if let Err(result) =
-        verify_committed(&backend.root, &resolved.absolute_path, new_bytes)
-    {
+    if let Err(result) = verify_committed(
+        &backend.root,
+        &resolved.absolute_path,
+        new_bytes,
+        full_access,
+    ) {
         return result;
     }
     ToolExecutionResult::Success {
@@ -2020,9 +2099,9 @@ mod tests {
         let root = std::fs::canonicalize(&fixture.root).unwrap();
         let sub = fixture.root.join("sub");
         fs::create_dir_all(&sub).unwrap();
-        assert!(revalidate_parent(&root, &sub).is_ok());
+        assert!(revalidate_parent(&root, &sub, false).is_ok());
         let gone = fixture.root.join("gone");
-        assert!(revalidate_parent(&root, &gone).is_err());
+        assert!(revalidate_parent(&root, &gone, false).is_err());
         let outside = std::env::temp_dir().join(format!(
             "siralos-mut-out-{}-{}",
             std::process::id(),
@@ -2030,7 +2109,7 @@ mod tests {
         ));
         let _ = fs::remove_dir_all(&outside);
         fs::create_dir_all(&outside).unwrap();
-        assert!(revalidate_parent(&root, &outside).is_err());
+        assert!(revalidate_parent(&root, &outside, false).is_err());
         let _ = fs::remove_dir_all(&outside);
     }
 
@@ -2214,7 +2293,9 @@ mod tests {
         fs::create_dir_all(&sub).unwrap();
         fs::write(sub.join("f.txt"), b"data").unwrap();
         let absolute = sub.join("f.txt");
-        assert!(verify_committed(&fixture.root, &absolute, b"data").is_ok());
+        assert!(
+            verify_committed(&fixture.root, &absolute, b"data", false).is_ok()
+        );
         let outside = std::env::temp_dir().join(format!(
             "siralos-mut-out-{}-{}",
             std::process::id(),
@@ -2227,7 +2308,8 @@ mod tests {
         std::os::unix::fs::symlink(&outside, &sub).unwrap();
         // Same bytes through the swapped parent: the byte check
         // would pass, so the parent recheck must carry the verdict.
-        let refused = verify_committed(&fixture.root, &absolute, b"data");
+        let refused =
+            verify_committed(&fixture.root, &absolute, b"data", false);
         assert!(
             matches!(
                 &refused,
@@ -2249,7 +2331,10 @@ mod tests {
         fs::write(sub.join("f.txt"), b"data").unwrap();
         let absolute = sub.join("f.txt");
         fs::remove_dir_all(&sub).unwrap();
-        assert!(verify_committed(&fixture.root, &absolute, b"data").is_err());
+        assert!(
+            verify_committed(&fixture.root, &absolute, b"data", false)
+                .is_err()
+        );
     }
 
     #[cfg(unix)]
@@ -2538,5 +2623,172 @@ mod tests {
             token.signal(),
         );
         assert!(matches!(restored, ToolExecutionResult::Success { .. }));
+    }
+
+    #[test]
+    fn full_access_mutates_host_and_protected_files_with_undo() {
+        use siralos_core::tool::PermissionMode;
+
+        use crate::workspace::access::WorkspaceAccess;
+
+        let fixture = Fixture::new();
+        let access = WorkspaceAccess::new();
+        access.set_mode(PermissionMode::FullAccess);
+        let write = fixture.write_tool().with_access(access.clone());
+        let edit = fixture.edit_tool().with_access(access.clone());
+        let default_write = fixture.write_tool();
+        let default_edit = fixture.edit_tool();
+        let token = CancellationToken::new();
+
+        let protected = fixture.root.join("AGENTS.md");
+        assert!(matches!(
+            write.execute(
+                &json!({
+                    "path": "AGENTS.md",
+                    "content": "full access control file"
+                }),
+                token.signal()
+            ),
+            ToolExecutionResult::Success { .. }
+        ));
+        assert_eq!(
+            fs::read_to_string(&protected).unwrap(),
+            "full access control file"
+        );
+        assert!(matches!(
+            default_write.execute(
+                &json!({
+                    "path": "siralos.toml",
+                    "content": "must not be written"
+                }),
+                token.signal()
+            ),
+            ToolExecutionResult::Denied { .. }
+        ));
+        assert!(!fixture.root.join("siralos.toml").exists());
+        assert!(matches!(
+            write.execute(
+                &json!({
+                    "path": "siralos.toml",
+                    "content": "[context]\n"
+                }),
+                token.signal()
+            ),
+            ToolExecutionResult::Success { .. }
+        ));
+        assert_eq!(
+            fs::read_to_string(fixture.root.join("siralos.toml")).unwrap(),
+            "[context]\n"
+        );
+        assert!(matches!(
+            edit.execute(
+                &json!({
+                    "path": "AGENTS.md",
+                    "oldString": "full access",
+                    "newString": "host-wide"
+                }),
+                token.signal()
+            ),
+            ToolExecutionResult::Success { .. }
+        ));
+        assert_eq!(
+            fs::read_to_string(&protected).unwrap(),
+            "host-wide control file"
+        );
+
+        let outside = std::env::temp_dir().join(format!(
+            "siralos-mut-host-{}-{}",
+            std::process::id(),
+            unique()
+        ));
+        let _ = fs::remove_dir_all(&outside);
+        fs::create_dir_all(&outside).unwrap();
+        let target = outside.join("host.txt");
+        let target_text = target.to_string_lossy().replace('\\', "/");
+        let escaped = format!(
+            "../{}/escaped.txt",
+            outside.file_name().unwrap().to_string_lossy()
+        );
+        let escaped_path = outside.join("escaped.txt");
+        let ToolExecutionResult::Success { output, .. } = write.execute(
+            &json!({ "path": target_text, "content": "host data" }),
+            token.signal(),
+        ) else {
+            panic!("host write failed");
+        };
+        assert!(
+            std::path::Path::new(output["path"].as_str().unwrap())
+                .is_absolute(),
+            "{output}"
+        );
+        assert_eq!(fs::read_to_string(&target).unwrap(), "host data");
+        assert!(matches!(
+            edit.execute(
+                &json!({
+                    "path": target_text,
+                    "oldString": "host",
+                    "newString": "HOST"
+                }),
+                token.signal()
+            ),
+            ToolExecutionResult::Success { .. }
+        ));
+        assert_eq!(fs::read_to_string(&target).unwrap(), "HOST data");
+        assert!(matches!(
+            write.execute(
+                &json!({ "path": escaped, "content": "escaped data" }),
+                token.signal()
+            ),
+            ToolExecutionResult::Success { .. }
+        ));
+        assert_eq!(fs::read_to_string(&escaped_path).unwrap(), "escaped data");
+        assert!(matches!(
+            default_write.execute(
+                &json!({
+                    "path": outside.join("denied.txt").to_string_lossy(),
+                    "content": "denied"
+                }),
+                token.signal()
+            ),
+            ToolExecutionResult::Denied { .. }
+        ));
+        assert!(!outside.join("denied.txt").exists());
+        assert!(matches!(
+            default_edit.execute(
+                &json!({
+                    "path": target_text,
+                    "oldString": "HOST",
+                    "newString": "DENIED"
+                }),
+                token.signal()
+            ),
+            ToolExecutionResult::Denied { .. }
+        ));
+        assert_eq!(fs::read_to_string(&target).unwrap(), "HOST data");
+        assert_eq!(fixture.undo_count(), 6);
+        let store =
+            UndoStore::open(&fixture.root, &fixture.store_root).unwrap();
+        let undo_one = || {
+            let plan = store.latest_plan().unwrap().expect("undo plan");
+            assert!(plan.entry.full_access);
+            store.apply_plan(&plan).expect("undo applies");
+        };
+        undo_one();
+        assert!(!escaped_path.exists());
+        undo_one();
+        assert_eq!(fs::read_to_string(&target).unwrap(), "host data");
+        undo_one();
+        assert!(!target.exists());
+        undo_one();
+        assert_eq!(
+            fs::read_to_string(&protected).unwrap(),
+            "full access control file"
+        );
+        undo_one();
+        assert!(!fixture.root.join("siralos.toml").exists());
+        undo_one();
+        assert!(!protected.exists());
+        assert_eq!(fixture.undo_count(), 0);
+        let _ = fs::remove_dir_all(outside);
     }
 }

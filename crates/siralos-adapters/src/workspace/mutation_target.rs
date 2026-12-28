@@ -2,6 +2,7 @@
 
 use std::path::Path;
 
+use crate::workspace::fs::normalize_join;
 use crate::workspace::resolve::{PathRejection, resolve_workspace_path};
 
 /// One resolved not-yet-existing workspace target: the canonical parent
@@ -64,4 +65,46 @@ pub(crate) fn resolve_create_target(
         parent: resolved_parent.absolute_path,
         leaf: leaf.to_owned(),
     })
+}
+
+/// Resolve a not-yet-existing creation target in host-wide full-access mode.
+///
+/// Absolute requests and relative requests that leave the workspace through
+/// `..` are allowed. The parent must exist; the target itself must not. The
+/// returned leaf is one validated OS file-name component.
+pub(crate) fn resolve_host_create_target(
+    root: &Path,
+    requested: &str,
+) -> Result<PendingTarget, PathRejection> {
+    if requested.contains('\0') {
+        return Err(PathRejection::NullByte);
+    }
+    if requested.is_empty() {
+        return Err(PathRejection::Empty);
+    }
+    if requested.ends_with('/') || requested.ends_with('\\') {
+        return Err(PathRejection::InvalidCharacter);
+    }
+    let canonical_root = std::fs::canonicalize(root).map_err(|_| {
+        PathRejection::Unresolvable(
+            "workspace root is not accessible".to_owned(),
+        )
+    })?;
+    let candidate = if std::path::Path::new(requested).is_absolute() {
+        std::path::PathBuf::from(requested)
+    } else {
+        normalize_join(&canonical_root, requested)
+    };
+    let leaf = candidate
+        .file_name()
+        .and_then(|name| name.to_str())
+        .filter(|name| !name.is_empty() && *name != "." && *name != "..")
+        .ok_or(PathRejection::InvalidCharacter)?;
+    let parent = candidate.parent().ok_or(PathRejection::InvalidCharacter)?;
+    let canonical_parent = std::fs::canonicalize(parent).map_err(|_| {
+        PathRejection::Unresolvable(
+            "requested parent is not accessible".to_owned(),
+        )
+    })?;
+    Ok(PendingTarget { parent: canonical_parent, leaf: leaf.to_owned() })
 }

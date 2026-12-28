@@ -11,13 +11,15 @@ use siralos_core::tool::{CapabilityId, Tool};
 use siralos_core::workspace::bounds::WORKSPACE_LIMITS;
 
 use crate::workspace::access::WorkspaceAccess;
-use crate::workspace::list::{EntryKind, ListOutcome, list_directory};
+use crate::workspace::list::{
+    EntryKind, ListOutcome, list_directory_with_access,
+};
 use crate::workspace::read::{
-    ReadInputError, ReadOutcome, parse_read_input, read_file,
+    ReadInputError, ReadOutcome, parse_read_input, read_file_with_access,
 };
 use crate::workspace::root::{WorkspaceRootError, resolve_workspace_root};
 use crate::workspace::search::{
-    SearchOutcome, parse_search_input, search_with_cancellation,
+    SearchOutcome, parse_search_input, search_with_cancellation_and_access,
 };
 
 const WORKSPACE_READ_CAPABILITY: &str = "workspace.read";
@@ -46,14 +48,14 @@ impl WorkspaceListTool {
             definition: ToolDefinition {
                 name: "list".to_owned(),
                 description:
-                    "List one directory within the approved workspace."
+                    "List one directory within the approved workspace, or an accessible host directory in full-access mode."
                         .to_owned(),
                 input_schema: json!({
                     "type": "object",
                     "properties": {
                         "path": {
                             "type": "string",
-                            "description": "Directory path relative to the workspace root. Defaults to the workspace root."
+                            "description": "Directory path relative to the workspace root, or an absolute host path in full-access mode. Defaults to the workspace root."
                         }
                     },
                     "additionalProperties": false
@@ -104,7 +106,12 @@ impl Tool for WorkspaceListTool {
             };
         }
         map_list_outcome(
-            list_directory(&self.root, &requested, &WORKSPACE_LIMITS),
+            list_directory_with_access(
+                &self.root,
+                &requested,
+                &WORKSPACE_LIMITS,
+                &self.access,
+            ),
             cancellation,
         )
     }
@@ -192,14 +199,14 @@ impl ReadTool {
         Ok(Self {
             definition: ToolDefinition {
                 name: "read".to_owned(),
-                description: "Read text from one workspace file. Returns the requested line range and content. Read a file before proposing edits."
+                description: "Read text from one workspace file, or an accessible host file in full-access mode. Returns the requested line range and content. Read a file before proposing edits."
                     .to_owned(),
                 input_schema: json!({
                     "type": "object",
                     "properties": {
                         "path": {
                             "type": "string",
-                            "description": "File path relative to the workspace root."
+                            "description": "File path relative to the workspace root, or an absolute host path in full-access mode."
                         },
                         "startLine": {
                             "type": "integer",
@@ -279,11 +286,12 @@ fn execute_read(
             message: "Path is not in the read whitelist.".to_owned(),
         };
     }
-    map_read_outcome(read_file(
+    map_read_outcome(read_file_with_access(
         root,
         &parsed,
         &WORKSPACE_LIMITS,
         cancellation.is_cancelled(),
+        access,
     ))
 }
 
@@ -347,7 +355,7 @@ impl WorkspaceSearchTool {
         Ok(Self {
             definition: ToolDefinition {
                 name: "search".to_owned(),
-                description: "Search text files recursively within a bounded workspace directory."
+                description: "Search text files recursively within a bounded workspace directory, or an accessible host directory in full-access mode."
                     .to_owned(),
                 input_schema: json!({
                     "type": "object",
@@ -359,7 +367,7 @@ impl WorkspaceSearchTool {
                         },
                         "path": {
                             "type": "string",
-                            "description": "Directory path relative to the workspace root. Defaults to the workspace root."
+                            "description": "Directory path relative to the workspace root, or an absolute host path in full-access mode. Defaults to the workspace root."
                         },
                         "maxResults": {
                             "type": "integer",
@@ -416,11 +424,12 @@ impl Tool for WorkspaceSearchTool {
             };
         }
         map_search_outcome(
-            search_with_cancellation(
+            search_with_cancellation_and_access(
                 &self.root,
                 &parsed,
                 &WORKSPACE_LIMITS,
                 cancellation,
+                &self.access,
             ),
             cancellation,
         )
@@ -765,5 +774,141 @@ mod tests {
             read.execute(&json!({ "path": "a.txt" }), token.signal()),
             ToolExecutionResult::Success { .. }
         ));
+    }
+
+    #[test]
+    fn full_access_reads_lists_and_searches_host_and_protected_paths() {
+        use std::path::Path;
+
+        use siralos_core::tool::PermissionMode;
+
+        use crate::workspace::access::WorkspaceAccess;
+
+        let fixture = Fixture::new();
+        fs::write(fixture.root.join("AGENTS.md"), "protected needle\n")
+            .unwrap();
+        let outside = std::env::temp_dir().join(format!(
+            "siralos-tool-host-{}-{}",
+            std::process::id(),
+            unique()
+        ));
+        let _ = fs::remove_dir_all(&outside);
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(outside.join("host.txt"), "outside needle\n").unwrap();
+        let outside_file =
+            outside.join("host.txt").to_string_lossy().into_owned();
+        let outside_file_forward = outside_file.replace('\\', "/");
+        let outside_dir = outside.to_string_lossy().into_owned();
+        let escaped = format!(
+            "../{}/host.txt",
+            outside.file_name().unwrap().to_string_lossy()
+        );
+        let access = WorkspaceAccess::new();
+        let token = CancellationToken::new();
+        let read =
+            ReadTool::new(&fixture.root).unwrap().with_access(access.clone());
+        let list = WorkspaceListTool::new(&fixture.root)
+            .unwrap()
+            .with_access(access.clone());
+        let search = WorkspaceSearchTool::new(&fixture.root)
+            .unwrap()
+            .with_access(access.clone());
+        assert!(matches!(
+            read.execute(&json!({ "path": "AGENTS.md" }), token.signal()),
+            ToolExecutionResult::Denied { .. }
+        ));
+        assert!(matches!(
+            read.execute(&json!({ "path": outside_file }), token.signal()),
+            ToolExecutionResult::Denied { .. }
+        ));
+        assert!(matches!(
+            list.execute(&json!({ "path": outside_dir }), token.signal()),
+            ToolExecutionResult::Denied { .. }
+        ));
+        assert!(matches!(
+            search.execute(
+                &json!({ "query": "outside", "path": outside_dir }),
+                token.signal()
+            ),
+            ToolExecutionResult::Denied { .. }
+        ));
+
+        access.set_mode(PermissionMode::FullAccess);
+        let ToolExecutionResult::Success { output, .. } =
+            read.execute(&json!({ "path": "AGENTS.md" }), token.signal())
+        else {
+            panic!("protected full-access read failed");
+        };
+        assert_eq!(output["path"], "AGENTS.md");
+        assert_eq!(output["content"], "protected needle");
+        for requested in [&outside_file, &outside_file_forward, &escaped] {
+            let ToolExecutionResult::Success { output, .. } =
+                read.execute(&json!({ "path": requested }), token.signal())
+            else {
+                panic!("host read failed for {requested}");
+            };
+            assert_eq!(output["content"], "outside needle");
+            let reported = output["path"].as_str().unwrap();
+            assert!(Path::new(reported).is_absolute(), "{reported}");
+            assert!(reported.ends_with("/host.txt"), "{reported}");
+        }
+        let ToolExecutionResult::Success { output, .. } =
+            list.execute(&json!({ "path": outside_dir }), token.signal())
+        else {
+            panic!("host list failed");
+        };
+        assert_eq!(output["entries"][0]["name"], "host.txt");
+        let ToolExecutionResult::Success { output, .. } = search.execute(
+            &json!({ "query": "outside", "path": outside_dir }),
+            token.signal(),
+        ) else {
+            panic!("host search failed");
+        };
+        assert!(
+            output["matches"][0]["path"]
+                .as_str()
+                .unwrap()
+                .ends_with("/host.txt")
+        );
+        let ToolExecutionResult::Success { output, .. } =
+            list.execute(&json!({}), token.signal())
+        else {
+            panic!("full-access root list failed");
+        };
+        let names: Vec<&str> = output["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|entry| entry["name"].as_str())
+            .collect();
+        assert!(names.contains(&"AGENTS.md"), "{names:?}");
+        let ToolExecutionResult::Success { output, .. } =
+            search.execute(&json!({ "query": "protected" }), token.signal())
+        else {
+            panic!("full-access root search failed");
+        };
+        assert!(
+            output["matches"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|found| found["path"] == "AGENTS.md"),
+            "{output}"
+        );
+
+        access.set_mode(PermissionMode::Default);
+        assert!(matches!(
+            read.execute(&json!({ "path": "AGENTS.md" }), token.signal()),
+            ToolExecutionResult::Denied { .. }
+        ));
+        assert!(matches!(
+            read.execute(&json!({ "path": outside_file }), token.signal()),
+            ToolExecutionResult::Denied { .. }
+        ));
+        assert!(matches!(
+            list.execute(&json!({ "path": outside_dir }), token.signal()),
+            ToolExecutionResult::Denied { .. }
+        ));
+        let _ = fs::remove_dir_all(outside);
     }
 }

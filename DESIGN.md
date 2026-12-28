@@ -33,15 +33,23 @@ so the UI clock stays responsive.
 ## Tools and effects
 
 The default registry contains `list`, `read`, `search`, `write`, `edit`,
-and `bash`. Workspace tools resolve paths against one canonical root and use
-bounded I/O. Mutations stage same-directory atomic replacements and record undo
-entries; created-file undo removes only an unchanged file.
+and `bash`. In the default permission mode, file tools resolve paths against
+one canonical root, enforce containment and protected-path rules, and use
+bounded I/O. Full-access mode instead accepts absolute host paths and paths that
+escape through `..`, skips exclusion and protected-path checks, and ignores the
+workspace whitelist; targets outside the workspace are reported by normalized
+absolute host path. Mutations in either mode stage same-directory atomic
+replacements and record undo entries; created-file undo removes only an
+unchanged file.
 
 Permissions and approvals are separate gates:
 
 - The default permission mode is workspace-scoped with a positive read/write
   whitelist. It starts as the whole workspace; explicit entries narrow it, write
   entries imply read entries, and reset restores the whole workspace.
+- Full-access permission mode is host-wide and has no effective whitelist. The
+  previously configured whitelist is retained but ignored until the session
+  returns to default mode. Full-access mutations remain undoable by exact digest.
 - Manual approval mode asks for each reviewable action. Auto runs the prepared
   action after its exact binding and recheck without creating a fake human
   approval record.
@@ -85,5 +93,5 @@ and restore no authority.
 
 The approved target replaces the retired Wasm module platform with standalone
 out-of-process JSON-RPC plugin folders and a Rust SDK executable. Full-access
-host-wide file permissions are also planned; both are explicitly not available
-yet.
+host-wide file permissions are implemented; the plugin host and SDK are not yet
+available.

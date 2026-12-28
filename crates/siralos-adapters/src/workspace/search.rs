@@ -7,13 +7,14 @@
 //! sorted by (path, line, column) at the authoritative boundary. No
 //! index, cache, or language intelligence is introduced.
 
+use crate::workspace::access::WorkspaceAccess;
 use crate::workspace::fs::{
     BoundedFileRead, DEFAULT_EXCLUDED_DIRECTORIES, decode_utf8,
     fold_path_component, is_link_or_reparse,
     is_model_protected_workspace_path, looks_binary,
     read_complete_file_bounded, split_into_lines, utf16_index_of, utf16_slice,
 };
-use crate::workspace::resolve::resolve_workspace_path;
+use crate::workspace::resolve::{resolve_host_path, resolve_workspace_path};
 
 use siralos_core::provider::CancellationSignal;
 use siralos_core::workspace::bounds::WorkspaceLimits;
@@ -197,20 +198,28 @@ pub fn search(
     cancelled: bool,
 ) -> SearchOutcome {
     let control = FrozenSearchCancellation(cancelled);
-    search_with_control(root, input, limits, &control)
+    search_with_control(root, input, limits, &control, false)
 }
 
-/// Search while observing a live Host cancellation signal.
+/// Search while observing a live Host cancellation signal, using host-wide
+/// resolution in full-access mode.
 ///
 /// The signal is kept by reference for the entire traversal and is polled
 /// at directory, entry, metadata, and bounded-read boundaries.
-pub(crate) fn search_with_cancellation(
+pub(crate) fn search_with_cancellation_and_access(
     root: &Path,
     input: &SearchInput,
     limits: &WorkspaceLimits,
     cancellation: CancellationSignal<'_>,
+    access: &WorkspaceAccess,
 ) -> SearchOutcome {
-    search_with_control(root, input, limits, &cancellation)
+    search_with_control(
+        root,
+        input,
+        limits,
+        &cancellation,
+        access.is_full_access(),
+    )
 }
 
 fn search_with_control<C: SearchCancellation>(
@@ -218,29 +227,37 @@ fn search_with_control<C: SearchCancellation>(
     input: &SearchInput,
     limits: &WorkspaceLimits,
     control: &C,
+    full_access: bool,
 ) -> SearchOutcome {
-    let resolved = match resolve_workspace_path(root, &input.path) {
+    let resolved = match if full_access {
+        resolve_host_path(root, &input.path)
+    } else {
+        resolve_workspace_path(root, &input.path)
+    } {
         Ok(resolved) => resolved,
         Err(rejection) => {
             return SearchOutcome::Denied { message: rejection.to_string() };
         }
     };
-    if let Some(component) = crate::workspace::list::excluded_component(
-        &resolved.workspace_relative_path,
-        &DEFAULT_EXCLUDED_DIRECTORIES,
-    ) {
-        return SearchOutcome::Denied {
-            message: format!(
-                "Path is inside the excluded directory {component}."
-            ),
-        };
-    }
-    if is_model_protected_workspace_path(&resolved.workspace_relative_path) {
-        return SearchOutcome::Denied {
-            message:
-                "Path is protected from model-facing workspace inspection."
-                    .to_owned(),
-        };
+    if !full_access {
+        if let Some(component) = crate::workspace::list::excluded_component(
+            &resolved.workspace_relative_path,
+            &DEFAULT_EXCLUDED_DIRECTORIES,
+        ) {
+            return SearchOutcome::Denied {
+                message: format!(
+                    "Path is inside the excluded directory {component}."
+                ),
+            };
+        }
+        if is_model_protected_workspace_path(&resolved.workspace_relative_path)
+        {
+            return SearchOutcome::Denied {
+                message:
+                    "Path is protected from model-facing workspace inspection."
+                        .to_owned(),
+            };
+        }
     }
     if control.is_cancelled() {
         return SearchOutcome::Cancelled;
@@ -336,9 +353,10 @@ fn search_with_control<C: SearchCancellation>(
                 continue;
             };
             let folded = fold_path_component(&name, fold);
-            if DEFAULT_EXCLUDED_DIRECTORIES
-                .iter()
-                .any(|excluded| fold_path_component(excluded, fold) == folded)
+            if !full_access
+                && DEFAULT_EXCLUDED_DIRECTORIES.iter().any(|excluded| {
+                    fold_path_component(excluded, fold) == folded
+                })
             {
                 continue;
             }
@@ -353,7 +371,7 @@ fn search_with_control<C: SearchCancellation>(
                 stop_search!(TruncationReason::TimeBudget);
             }
             let relative = child_relative_path(&directory.relative, &name);
-            if is_model_protected_workspace_path(&relative) {
+            if !full_access && is_model_protected_workspace_path(&relative) {
                 skipped_files += 1;
                 continue;
             }
@@ -545,10 +563,13 @@ fn fold_component_platform() -> bool {
 
 /// Child relative path with `/` separators (`"."` root handling).
 pub(crate) fn child_relative_path(directory_path: &str, name: &str) -> String {
-    if directory_path == "." {
+    let directory = directory_path.trim_end_matches('/');
+    if directory == "." {
         name.to_owned()
+    } else if directory.is_empty() {
+        format!("/{name}")
     } else {
-        format!("{directory_path}/{name}")
+        format!("{directory}/{name}")
     }
 }
 
@@ -667,6 +688,7 @@ mod tests {
             &input,
             &WORKSPACE_LIMITS,
             &cancellation,
+            false,
         );
         assert!(matches!(outcome, SearchOutcome::Cancelled));
         assert!(cancellation.checks.get() > 16);

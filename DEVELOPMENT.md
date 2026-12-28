@@ -18,6 +18,7 @@ Useful CLI commands:
 cargo run --bin siralos -- --help
 cargo run --bin siralos -- --print "hello"
 cargo run --bin siralos -- --auto --read src --write src/lib.rs --print "hello"
+cargo run --bin siralos -- --full-access --print "hello"
 ```
 
 Optional Node checks:

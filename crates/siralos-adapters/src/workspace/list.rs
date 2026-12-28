@@ -7,11 +7,13 @@
 //! platforms. Names are sorted at the authoritative boundary so
 //! filesystem enumeration order can never become semantic ordering.
 
+use crate::workspace::access::WorkspaceAccess;
 use crate::workspace::fs::{
     DEFAULT_EXCLUDED_DIRECTORIES, MUTATION_TEMP_PREFIX, fold_path_component,
     is_case_insensitive_platform, is_link_or_reparse,
     is_model_protected_workspace_path,
 };
+use crate::workspace::resolve::resolve_host_path;
 use crate::workspace::resolve::resolve_workspace_path;
 
 use siralos_core::workspace::bounds::WorkspaceLimits;
@@ -75,28 +77,54 @@ pub fn list_directory(
     requested: &str,
     limits: &WorkspaceLimits,
 ) -> ListOutcome {
-    let resolved = match resolve_workspace_path(root, requested) {
+    list_directory_impl(root, requested, limits, false)
+}
+
+/// List one directory, using host-wide resolution in full-access mode.
+pub(crate) fn list_directory_with_access(
+    root: &Path,
+    requested: &str,
+    limits: &WorkspaceLimits,
+    access: &WorkspaceAccess,
+) -> ListOutcome {
+    list_directory_impl(root, requested, limits, access.is_full_access())
+}
+
+fn list_directory_impl(
+    root: &Path,
+    requested: &str,
+    limits: &WorkspaceLimits,
+    full_access: bool,
+) -> ListOutcome {
+    let resolved = match if full_access {
+        resolve_host_path(root, requested)
+    } else {
+        resolve_workspace_path(root, requested)
+    } {
         Ok(resolved) => resolved,
         Err(rejection) => {
             return ListOutcome::Denied { message: rejection.to_string() };
         }
     };
-    if excluded_component(
-        &resolved.workspace_relative_path,
-        &DEFAULT_EXCLUDED_DIRECTORIES,
-    )
-    .is_some()
-    {
-        return ListOutcome::Denied {
-            message: "Path is inside the excluded directory.".to_owned(),
-        };
-    }
-    if is_model_protected_workspace_path(&resolved.workspace_relative_path) {
-        return ListOutcome::Denied {
-            message:
-                "Path is protected from model-facing workspace inspection."
-                    .to_owned(),
-        };
+    if !full_access {
+        if excluded_component(
+            &resolved.workspace_relative_path,
+            &DEFAULT_EXCLUDED_DIRECTORIES,
+        )
+        .is_some()
+        {
+            return ListOutcome::Denied {
+                message: "Path is inside the excluded directory.".to_owned(),
+            };
+        }
+        if is_model_protected_workspace_path(&resolved.workspace_relative_path)
+        {
+            return ListOutcome::Denied {
+                message:
+                    "Path is protected from model-facing workspace inspection."
+                        .to_owned(),
+            };
+        }
     }
     let metadata = match std::fs::symlink_metadata(&resolved.absolute_path) {
         Ok(metadata) => metadata,
@@ -117,16 +145,17 @@ pub fn list_directory(
         &resolved.absolute_path,
         limits.max_directory_entries.saturating_add(1),
         &mut |name| {
+            if full_access {
+                names.push(name);
+                return;
+            }
             let folded = fold_path_component(&name, fold);
             let excluded =
                 DEFAULT_EXCLUDED_DIRECTORIES.iter().any(|candidate| {
                     fold_path_component(candidate, fold) == folded
                 });
-            let relative = if resolved.workspace_relative_path == "." {
-                name.clone()
-            } else {
-                format!("{}/{}", resolved.workspace_relative_path, name)
-            };
+            let relative =
+                child_entry_path(&resolved.workspace_relative_path, &name);
             if !excluded
                 && !name.starts_with(MUTATION_TEMP_PREFIX)
                 && !is_model_protected_workspace_path(&relative)
@@ -147,11 +176,8 @@ pub fn list_directory(
     names.truncate(limits.max_directory_entries);
     let mut entries = Vec::with_capacity(names.len());
     for name in names {
-        let entry_path = if resolved.workspace_relative_path == "." {
-            name.clone()
-        } else {
-            format!("{}/{}", resolved.workspace_relative_path, name)
-        };
+        let entry_path =
+            child_entry_path(&resolved.workspace_relative_path, &name);
         let kind = match std::fs::symlink_metadata(
             resolved.absolute_path.join(&name),
         ) {
@@ -180,6 +206,18 @@ pub fn list_directory(
         truncated,
     }
 }
+
+fn child_entry_path(directory: &str, name: &str) -> String {
+    let directory = directory.trim_end_matches('/');
+    if directory == "." {
+        name.to_owned()
+    } else if directory.is_empty() {
+        format!("/{name}")
+    } else {
+        format!("{directory}/{name}")
+    }
+}
+
 /// The first excluded directory component of a workspace-relative
 /// path under the platform folding policy, if any.
 pub fn excluded_component(

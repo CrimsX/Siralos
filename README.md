@@ -17,7 +17,8 @@ Startup session flags work for interactive and headless runs:
 
 - `--auto` / `--manual` — select approval mode (manual is the default)
 - `--read <path>` / `--write <path>` — narrow the positive workspace whitelist (repeatable)
-- `--full-access` — request host-wide access (parsed, but currently refused)
+- `--full-access` — select host-wide access; the workspace whitelist,
+  containment, exclusion, and protected-path guards do not apply
 
 ## What is implemented
 
@@ -27,9 +28,11 @@ Startup session flags work for interactive and headless runs:
   permission-only `bash` tool. Deletion is not offered.
 - Manual and Auto approval modes, exact one-time approval binding, post-approval
   rechecks, and a path-free append-only approval audit.
-- Default workspace permissions with a positive read/write whitelist, runtime
-  `/permissions` commands, and the PreToolUse hook chain in trusted user config.
-- Durable per-change undo entries under the user state directory.
+- Default workspace permissions with a positive read/write whitelist, optional
+  host-wide full-access mode, runtime `/permissions` commands, and the
+  PreToolUse hook chain in trusted user config.
+- Durable per-change undo entries under the user state directory, including
+  exact-digest undo of full-access changes.
 - Folder skills as one-turn guidance commands: global
   `~/.siralos/skills/<name>/SKILL.md` and local
   `<cwd>/.agents/skills/<name>/SKILL.md`, with local overrides.
@@ -43,9 +46,12 @@ Startup session flags work for interactive and headless runs:
 
 ## Current limits
 
-- Host-wide full-access mode is approved but not implemented yet; selecting it
-  currently returns an explicit refusal. Workspace file tools remain
-  workspace-contained.
+- Full-access mode is explicit and host-wide: `list`, `read`, `search`,
+  `write`, and `edit` can reach any path the launching account can access,
+  including protected control files and credential-bearing files, and report
+  normalized absolute host paths for targets outside the workspace. Approval
+  and PreToolUse hook gates still apply. Workspace-contained defaults remain
+  active without this mode.
 - The out-of-process JSON-RPC plugin host and Rust plugin SDK are approved but
   not implemented yet; `/modules` reports no installed modules.
 - `bash` is permission-only: an approved or Auto-mode command runs with the

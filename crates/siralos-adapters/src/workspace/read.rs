@@ -8,13 +8,14 @@
 //! content truncation. The path resolver owns containment and the read
 //! adapter owns only exact text and its requested line range.
 
+use crate::workspace::access::WorkspaceAccess;
 use crate::workspace::fs::{
     BoundedFileRead, DEFAULT_EXCLUDED_DIRECTORIES, decode_utf8,
     is_model_protected_workspace_path, looks_binary,
     read_complete_file_bounded, split_into_lines, utf16_len, utf16_slice,
 };
 use crate::workspace::list::excluded_component;
-use crate::workspace::resolve::resolve_workspace_path;
+use crate::workspace::resolve::{resolve_host_path, resolve_workspace_path};
 
 use siralos_core::workspace::bounds::WorkspaceLimits;
 use std::path::Path;
@@ -132,28 +133,56 @@ pub fn read_file(
     limits: &WorkspaceLimits,
     cancelled: bool,
 ) -> ReadOutcome {
-    let resolved = match resolve_workspace_path(root, &input.path) {
+    read_file_impl(root, input, limits, cancelled, false)
+}
+
+/// Read one text file, using host-wide resolution in full-access mode.
+pub(crate) fn read_file_with_access(
+    root: &Path,
+    input: &ReadInput,
+    limits: &WorkspaceLimits,
+    cancelled: bool,
+    access: &WorkspaceAccess,
+) -> ReadOutcome {
+    read_file_impl(root, input, limits, cancelled, access.is_full_access())
+}
+
+fn read_file_impl(
+    root: &Path,
+    input: &ReadInput,
+    limits: &WorkspaceLimits,
+    cancelled: bool,
+    full_access: bool,
+) -> ReadOutcome {
+    let resolved = match if full_access {
+        resolve_host_path(root, &input.path)
+    } else {
+        resolve_workspace_path(root, &input.path)
+    } {
         Ok(resolved) => resolved,
         Err(rejection) => {
             return ReadOutcome::Denied { message: rejection.to_string() };
         }
     };
-    if excluded_component(
-        &resolved.workspace_relative_path,
-        &DEFAULT_EXCLUDED_DIRECTORIES,
-    )
-    .is_some()
-    {
-        return ReadOutcome::Denied {
-            message: "Path is inside the excluded directory.".to_owned(),
-        };
-    }
-    if is_model_protected_workspace_path(&resolved.workspace_relative_path) {
-        return ReadOutcome::Denied {
-            message:
-                "Path is protected from model-facing workspace inspection."
-                    .to_owned(),
-        };
+    if !full_access {
+        if excluded_component(
+            &resolved.workspace_relative_path,
+            &DEFAULT_EXCLUDED_DIRECTORIES,
+        )
+        .is_some()
+        {
+            return ReadOutcome::Denied {
+                message: "Path is inside the excluded directory.".to_owned(),
+            };
+        }
+        if is_model_protected_workspace_path(&resolved.workspace_relative_path)
+        {
+            return ReadOutcome::Denied {
+                message:
+                    "Path is protected from model-facing workspace inspection."
+                        .to_owned(),
+            };
+        }
     }
     if cancelled {
         return ReadOutcome::Cancelled;

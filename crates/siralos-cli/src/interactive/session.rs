@@ -258,14 +258,20 @@ impl<'a> SessionComposition<'a> {
     /// Report the current permission mode and whitelist without host paths.
     pub(super) fn permission_report(&self) -> String {
         let snapshot = self.workspace_access.snapshot();
-        let (read, write) = if snapshot.is_unrestricted() {
-            ("whole workspace".to_owned(), "whole workspace".to_owned())
-        } else {
-            (
-                format_whitelist_entries(snapshot.read_entries()),
-                format_whitelist_entries(snapshot.write_entries()),
-            )
-        };
+        let (read, write) =
+            if self.permission_mode == PermissionMode::FullAccess {
+                (
+                    "ignored in full-access mode".to_owned(),
+                    "ignored in full-access mode".to_owned(),
+                )
+            } else if snapshot.is_unrestricted() {
+                ("whole workspace".to_owned(), "whole workspace".to_owned())
+            } else {
+                (
+                    format_whitelist_entries(snapshot.read_entries()),
+                    format_whitelist_entries(snapshot.write_entries()),
+                )
+            };
         format!(
             "Permissions: {}\nRead whitelist: {}\nWrite whitelist: {}\n",
             self.permission_mode.as_str(),
@@ -274,7 +280,7 @@ impl<'a> SessionComposition<'a> {
         )
     }
 
-    /// Change the session permission mode. Full access is not yet available.
+    /// Change the session permission mode.
     pub(super) fn set_permission_mode(
         &mut self,
         mode: PermissionMode,
@@ -285,16 +291,9 @@ impl<'a> SessionComposition<'a> {
                     .to_owned(),
             );
         }
-        match mode {
-            PermissionMode::Default => {
-                self.permission_mode = PermissionMode::Default;
-                Ok(self.permission_report())
-            }
-            PermissionMode::FullAccess => {
-                Err("full-access permission mode is not available yet"
-                    .to_owned())
-            }
-        }
+        self.permission_mode = mode;
+        self.workspace_access.set_mode(mode);
+        Ok(self.permission_report())
     }
 
     /// Add one positive read or write whitelist entry.
@@ -1058,11 +1057,7 @@ fn compose_session_inner<R>(
     };
     let workspace_root = resolve_workspace_root(&workspace_root)?;
     let workspace_access = WorkspaceAccess::new();
-    if options.permission_mode == PermissionMode::FullAccess {
-        return Err(InteractiveError::Permission(
-            "full-access permission mode is not available yet".to_owned(),
-        ));
-    }
+    workspace_access.set_mode(options.permission_mode);
     for requested in options.read_whitelist {
         let (path, folder) = whitelist_target(&workspace_root, requested)
             .map_err(InteractiveError::Permission)?;

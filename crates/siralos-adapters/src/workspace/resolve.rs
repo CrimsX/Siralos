@@ -149,6 +149,68 @@ pub fn resolve_workspace_path(
     })
 }
 
+/// Resolve one requested path for host-wide full-access mode.
+///
+/// Absolute paths and relative paths that escape the workspace through `..`
+/// are canonicalized on the host. Paths staying inside the canonical root
+/// still report a workspace-relative logical name; paths outside report the
+/// normalized host path with `/` separators. Full access removes containment
+/// and protected-path gates deliberately; symlink canonicalization remains.
+pub fn resolve_host_path(
+    root: &Path,
+    requested: &str,
+) -> Result<ResolvedWorkspacePath, PathRejection> {
+    if requested.contains('\0') {
+        return Err(PathRejection::NullByte);
+    }
+    if requested.is_empty() {
+        return Err(PathRejection::Empty);
+    }
+    let canonical_root = std::fs::canonicalize(root).map_err(|_| {
+        PathRejection::Unresolvable(
+            "workspace root is not accessible".to_owned(),
+        )
+    })?;
+    let candidate = if Path::new(requested).is_absolute() {
+        std::path::PathBuf::from(requested)
+    } else {
+        normalize_join(&canonical_root, requested)
+    };
+    let canonical_target =
+        std::fs::canonicalize(&candidate).map_err(|_| {
+            PathRejection::Unresolvable(
+                "requested path is not accessible".to_owned(),
+            )
+        })?;
+    let workspace_relative_path = if canonical_target == canonical_root {
+        ".".to_owned()
+    } else if let Ok(relative) = canonical_target.strip_prefix(&canonical_root)
+    {
+        let mut components = Vec::new();
+        for component in relative.components() {
+            if let std::path::Component::Normal(name) = component {
+                components.push(name.to_string_lossy().into_owned());
+            }
+        }
+        components.join("/")
+    } else {
+        host_display_path(&canonical_target)
+    };
+    Ok(ResolvedWorkspacePath {
+        workspace_relative_path,
+        absolute_path: canonical_target,
+    })
+}
+
+pub(crate) fn host_display_path(path: &Path) -> String {
+    let text = path.to_string_lossy();
+    if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+        format!("//{}", rest.replace('\\', "/"))
+    } else {
+        text.strip_prefix(r"\\?\").unwrap_or(&text).replace('\\', "/")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{PathRejection, resolve_workspace_path};

@@ -1,10 +1,12 @@
 //! Small durable undo entries for approved workspace mutations.
 //!
 //! Each entry is a private directory under the trusted state root:
-//! `meta.json` names the workspace-relative target, operation, after digest,
-//! and preimage digest, while `before.bin` holds an update preimage. A create
-//! entry has no preimage and removes the file only when its exact after digest
-//! still matches. Legacy checkpoint directories are never read or modified.
+//! `meta.json` names the target, operation, after digest, and preimage digest,
+//! while `before.bin` holds an update preimage. Targets are workspace-relative
+//! for ordinary changes; full-access entries may instead name a normalized
+//! absolute host path outside the workspace. A create entry has no preimage and
+//! removes the file only when its exact after digest still matches. Legacy
+//! checkpoint directories are never read or modified.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -21,7 +23,7 @@ use crate::workspace::fs::{
     is_model_protected_workspace_path, read_complete_file_bounded,
 };
 use crate::workspace::list::excluded_component;
-use crate::workspace::resolve::resolve_workspace_path;
+use crate::workspace::resolve::{resolve_host_path, resolve_workspace_path};
 use crate::workspace::root::resolve_workspace_root;
 
 /// Maximum update preimage stored in one undo entry.
@@ -85,7 +87,8 @@ pub struct UndoEntry {
     pub version: u32,
     /// Stable entry id and directory name.
     pub id: String,
-    /// Exact workspace-relative target.
+    /// Exact target: workspace-relative, or an absolute host path for a
+    /// full-access entry outside the workspace.
     pub path: String,
     /// Create or update.
     pub operation: UndoOperation,
@@ -97,6 +100,13 @@ pub struct UndoEntry {
     pub before_sha256: Option<String>,
     /// Update preimage byte length, absent for creates.
     pub before_bytes: Option<u64>,
+    /// Whether this entry was recorded in full-access permission mode.
+    ///
+    /// Missing in older metadata and treated as false. Full-access entries may
+    /// target protected workspace paths, excluded directories, or absolute host
+    /// paths outside the workspace.
+    #[serde(default)]
+    pub full_access: bool,
 }
 
 /// One checked entry ready for a confirmation prompt and application.
@@ -113,14 +123,14 @@ pub enum UndoOutcome {
     Removed {
         /// Consumed entry id.
         id: String,
-        /// Workspace-relative target path.
+        /// Recorded target path.
         path: String,
     },
     /// An update's exact preimage was restored.
     Restored {
         /// Consumed entry id.
         id: String,
-        /// Workspace-relative target path.
+        /// Recorded target path.
         path: String,
     },
 }
@@ -196,12 +206,42 @@ impl UndoStore {
         after_sha256: &str,
         created_at_ns: u64,
     ) -> Result<String, UndoStoreError> {
-        self.prepare(
+        self.prepare_create_in_mode_at(
             relative_path,
+            after_sha256,
+            created_at_ns,
+            false,
+        )
+    }
+
+    pub(crate) fn prepare_create_in_mode_at(
+        &self,
+        target_path: &str,
+        after_sha256: &str,
+        created_at_ns: u64,
+        full_access: bool,
+    ) -> Result<String, UndoStoreError> {
+        self.prepare(
+            target_path,
             UndoOperation::Create,
             after_sha256,
             None,
             created_at_ns,
+            full_access,
+        )
+    }
+
+    pub(crate) fn prepare_create_in_mode(
+        &self,
+        target_path: &str,
+        after_sha256: &str,
+        full_access: bool,
+    ) -> Result<String, UndoStoreError> {
+        self.prepare_create_in_mode_at(
+            target_path,
+            after_sha256,
+            next_created_at_ns(),
+            full_access,
         )
     }
 
@@ -232,31 +272,68 @@ impl UndoStore {
         after_sha256: &str,
         created_at_ns: u64,
     ) -> Result<String, UndoStoreError> {
+        self.prepare_update_in_mode_at(
+            relative_path,
+            before,
+            after_sha256,
+            created_at_ns,
+            false,
+        )
+    }
+
+    pub(crate) fn prepare_update_in_mode_at(
+        &self,
+        target_path: &str,
+        before: &[u8],
+        after_sha256: &str,
+        created_at_ns: u64,
+        full_access: bool,
+    ) -> Result<String, UndoStoreError> {
         if before.len() > MAX_UNDO_PREIMAGE_BYTES {
             return Err(UndoStoreError::Invalid(
                 "update preimage exceeds the undo bound".to_owned(),
             ));
         }
         self.prepare(
-            relative_path,
+            target_path,
             UndoOperation::Update,
             after_sha256,
             Some(before),
             created_at_ns,
+            full_access,
+        )
+    }
+
+    pub(crate) fn prepare_update_in_mode(
+        &self,
+        target_path: &str,
+        before: &[u8],
+        after_sha256: &str,
+        full_access: bool,
+    ) -> Result<String, UndoStoreError> {
+        self.prepare_update_in_mode_at(
+            target_path,
+            before,
+            after_sha256,
+            next_created_at_ns(),
+            full_access,
         )
     }
 
     fn prepare(
         &self,
-        relative_path: &str,
+        target_path: &str,
         operation: UndoOperation,
         after_sha256: &str,
         before: Option<&[u8]>,
         created_at_ns: u64,
+        full_access: bool,
     ) -> Result<String, UndoStoreError> {
-        validate_relative_path(relative_path).map_err(|_| {
-            UndoStoreError::Invalid("undo target path is invalid".to_owned())
-        })?;
+        if !valid_undo_target_path(target_path, full_access) {
+            return Err(UndoStoreError::Invalid(
+                "undo target path is invalid".to_owned(),
+            ));
+        }
         if !is_lower_hex64(after_sha256) {
             return Err(UndoStoreError::Invalid(
                 "undo target digest is invalid".to_owned(),
@@ -285,12 +362,13 @@ impl UndoStore {
         let meta = UndoEntry {
             version: 1,
             id: id.clone(),
-            path: relative_path.to_owned(),
+            path: target_path.to_owned(),
             operation,
             created_at_ns,
             after_sha256: after_sha256.to_owned(),
             before_sha256: before.map(sha256_hex),
             before_bytes: before.map(|bytes| bytes.len() as u64),
+            full_access,
         };
         let temp = self.root.join(format!(".tmp-{id}"));
         let final_dir = self.root.join(&id);
@@ -483,27 +561,32 @@ impl UndoStore {
         &self,
         entry: &UndoEntry,
     ) -> Result<PathBuf, UndoStoreError> {
-        if validate_relative_path(&entry.path).is_err()
+        if !valid_undo_target_path(&entry.path, entry.full_access)
             || !is_lower_hex64(&entry.after_sha256)
         {
             return Err(UndoStoreError::Invalid(
                 "undo entry target is invalid".to_owned(),
             ));
         }
-        let resolved = resolve_workspace_path(&self.workspace, &entry.path)
-            .map_err(|_| {
-                UndoStoreError::Invalid(
-                    "undo target cannot be resolved".to_owned(),
-                )
-            })?;
-        if excluded_component(
-            &resolved.workspace_relative_path,
-            &DEFAULT_EXCLUDED_DIRECTORIES,
-        )
-        .is_some()
-            || is_model_protected_workspace_path(
-                &resolved.workspace_relative_path,
+        let resolved = if entry.full_access {
+            resolve_host_path(&self.workspace, &entry.path)
+        } else {
+            resolve_workspace_path(&self.workspace, &entry.path)
+        }
+        .map_err(|_| {
+            UndoStoreError::Invalid(
+                "undo target cannot be resolved".to_owned(),
             )
+        })?;
+        if !entry.full_access
+            && (excluded_component(
+                &resolved.workspace_relative_path,
+                &DEFAULT_EXCLUDED_DIRECTORIES,
+            )
+            .is_some()
+                || is_model_protected_workspace_path(
+                    &resolved.workspace_relative_path,
+                ))
         {
             return Err(UndoStoreError::Invalid(
                 "undo target is protected".to_owned(),
@@ -550,7 +633,7 @@ impl UndoStore {
             })?;
         if entry.version != 1
             || entry.id != id
-            || validate_relative_path(&entry.path).is_err()
+            || !valid_undo_target_path(&entry.path, entry.full_access)
             || !is_lower_hex64(&entry.after_sha256)
         {
             return Err(UndoStoreError::Invalid(
@@ -604,6 +687,19 @@ impl UndoStore {
             ));
         }
         Ok(bytes)
+    }
+}
+
+fn valid_undo_target_path(path: &str, full_access: bool) -> bool {
+    if path.is_empty() || path.contains('\0') {
+        return false;
+    }
+    if full_access && Path::new(path).is_absolute() {
+        !path
+            .split(['/', '\\'])
+            .any(|component| component == "." || component == "..")
+    } else {
+        validate_relative_path(path).is_ok()
     }
 }
 
@@ -804,6 +900,31 @@ mod tests {
             ),
             Err(UndoStoreError::Invalid(_))
         ));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn legacy_metadata_without_full_access_flag_still_loads() {
+        let (root, workspace, store) = scratch("legacy");
+        let after = b"after".to_vec();
+        std::fs::write(workspace.join("note.txt"), &after).unwrap();
+        let id = store
+            .prepare_update_at("note.txt", b"before", &sha256_hex(&after), 10)
+            .unwrap();
+        let meta_path = root.join("state").join(&id).join("meta.json");
+        let mut meta: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&meta_path).unwrap())
+                .unwrap();
+        meta.as_object_mut().unwrap().remove("full_access");
+        std::fs::write(&meta_path, serde_json::to_vec(&meta).unwrap())
+            .unwrap();
+        let plan = store.latest_plan().unwrap().expect("legacy plan");
+        assert!(!plan.entry.full_access);
+        store.apply_plan(&plan).expect("legacy restore");
+        assert_eq!(
+            std::fs::read(workspace.join("note.txt")).unwrap(),
+            b"before"
+        );
         let _ = std::fs::remove_dir_all(root);
     }
 }
