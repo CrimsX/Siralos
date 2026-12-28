@@ -10,12 +10,6 @@ use std::fmt;
 use std::io::{self, BufRead, Write};
 use std::path::Path;
 
-use std::collections::{BTreeMap, VecDeque};
-
-use siralos_adapters::module::{
-    ModuleHost, ModuleHostBounds, ModuleManifest, ResolvedModuleDeclaration,
-    load_module_declarations, resolve_module_declaration,
-};
 use siralos_adapters::workspace_config::{
     WorkspaceDocumentLoad, load_workspace_document,
     load_workspace_document_snapshot,
@@ -31,11 +25,6 @@ use siralos_adapters::workspace::root::{
 };
 use siralos_core::composition::decide_context_control;
 use siralos_core::context::ContextPolicy;
-use siralos_core::module::capability::HostAuthority;
-use siralos_core::module::failure::ModuleFailure;
-use siralos_core::module::lifecycle::{
-    ActivationRequest, LifecycleState, ModuleLifecycle, RuntimeCheckResult,
-};
 use siralos_core::projection::{
     ProjectionService,
     capacity::ContextCapacity,
@@ -51,7 +40,7 @@ use std::rc::Rc;
 use crate::configuration::{
     ComposedUserConfig, ConfigurationError, load_user_configuration,
 };
-use crate::output::{format_context_status, format_modules, format_tools};
+use crate::output::{format_context_status, format_tools};
 use crate::tui::TuiState;
 // `EventSource` is imported for its `cancel`: the relay cancels through the
 // same seam the shared drain uses, so one request covers both channels.
@@ -69,7 +58,6 @@ mod commands;
 mod config;
 mod display;
 mod model;
-mod modules;
 mod profile;
 mod provider_setup;
 mod session;
@@ -132,9 +120,6 @@ pub use model::InteractiveError;
 pub use model::InteractiveOptions;
 use model::SIRALOS_SYSTEM_INSTRUCTIONS;
 use model::SessionProvider;
-use modules::apply_declared_modules;
-use modules::modules_report;
-use modules::render_modules;
 use profile::observe_config_for_write;
 pub use profile::remove_provider_config;
 pub use profile::remove_provider_config_at;

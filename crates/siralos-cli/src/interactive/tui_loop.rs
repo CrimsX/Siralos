@@ -4,17 +4,18 @@
 use super::provider_setup::{ProviderSetup, SetupOutcome};
 use super::{
     InteractiveError, InteractiveOptions, Path, Rc, RefCell, SlashCommand,
-    TuiState, Until, VecDeque, WorkerCommand, WorkerEvent, WorkerGuard,
-    WorkerSource, Write, ask_worker, ask_worker_effects, await_worker_ready,
+    TuiState, Until, WorkerCommand, WorkerEvent, WorkerGuard, WorkerSource,
+    Write, ask_worker, ask_worker_effects, await_worker_ready,
     drain_pending_worker, handle_pending_approval_key_outcome, io,
     is_unknown_slash_command_for, observe_config_for_write,
     parse_input_command, relay_suspended_turn, remove_provider_config,
-    render_answer, render_cost_segment, render_model_line, render_modules,
+    render_answer, render_cost_segment, render_model_line,
     render_provider_line_display, resolve_workspace_root,
     safe_alias_for_display, sanitize_for_display, slash_command_catalog_for,
     slash_command_help_for, spawn_tui_worker, transient_status,
     write_provider_config_at,
 };
+use std::collections::VecDeque;
 
 /// Whether the running turn is suspended on approval.
 /// Status requests and queued chat prompts wait until it settles.
@@ -72,8 +73,8 @@ pub(super) fn cancel_queued_submissions(
 /// The session is NOT here any more (decision 167). An arm that needs it sends
 /// a [`WorkerCommand`] and relays the answer; an arm that only renders reads
 /// the cached `Ready` snapshot. The capability state the old signature carried
-/// — the tool definitions, the permission policy, the module hosts and
-/// manifests, the module selection and the context control — went with it
+/// — tool definitions, permission policy, module state, and context control
+/// — went with it
 /// (decision 168 R4: capability is authority, and the frontend may not hold
 /// authority it cannot enforce). Returns `true` when the loop must exit.
 /// Resolve one undo target and arm its confirmation modal: the
@@ -183,9 +184,17 @@ pub(super) fn dispatch_tui_command(
             let _ = sink.write_all(sanitize_for_display(&rendered).as_bytes());
         }
         SlashCommand::Modules => {
-            let rendered =
-                sanitize_for_display(&render_modules(workspace_root));
-            let _ = sink.write_all(rendered.as_bytes());
+            let answer = ask_worker(
+                worker,
+                sink,
+                state,
+                pane,
+                progress,
+                reasoning,
+                WorkerCommand::ModulesReport,
+                Until::Answer,
+            )?;
+            render_answer(answer, sink)?;
         }
         SlashCommand::New => {
             let effects = ask_worker_effects(

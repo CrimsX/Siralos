@@ -314,15 +314,12 @@ mod tests {
         root
     }
 
-    /// The same workspace, with a module declaration the Host cannot resolve,
-    /// so composition reports a startup notice.
+    /// The same workspace with invalid project guidance, so composition
+    /// reports a startup notice.
     fn notified_workspace(label: &str) -> PathBuf {
         let root = workspace(label);
-        std::fs::write(
-            root.join("siralos.toml"),
-            "[modules.missing]\npath = \"modules/missing\"\n",
-        )
-        .expect("notice");
+        std::fs::write(root.join("AGENTS.md"), [0xff_u8, 0xfe])
+            .expect("notice");
         root
     }
 
@@ -376,7 +373,7 @@ mod tests {
         let (plain, plain_out) = run(&root, "hello", false);
         assert!(plain.is_ok(), "{plain:?}");
         assert!(
-            plain_out.contains("MANIFEST_NOT_READABLE"),
+            plain_out.contains("AGENTS.md not applied"),
             "the fixture must produce a startup notice: {plain_out}"
         );
 
@@ -388,7 +385,7 @@ mod tests {
             value["answer"],
             serde_json::json!("Siralos received: hello")
         );
-        assert!(!out.contains("MANIFEST_NOT_READABLE"), "{out}");
+        assert!(!out.contains("AGENTS.md not applied"), "{out}");
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -438,24 +435,6 @@ mod tests {
             "{out}"
         );
         assert!(value["failure"].is_null(), "{out}");
-        let _ = std::fs::remove_dir_all(root);
-    }
-
-    #[test]
-    fn startup_applies_declarations_without_blocking_the_turn() {
-        let root = workspace("declarations");
-        let mut document = std::fs::read_to_string(root.join("siralos.toml"))
-            .expect("profile");
-        document.push_str("\n[modules.missing]\npath = \"modules/missing\"\n");
-        std::fs::write(root.join("siralos.toml"), document)
-            .expect("declaration");
-        let (result, out) = run(&root, "hello", false);
-        assert!(result.is_ok(), "{result:?}");
-        assert!(
-            out.contains("not resolved:"),
-            "a broken declaration is reported before the turn: {out}"
-        );
-        assert!(out.contains("Siralos received: hello"), "{out}");
         let _ = std::fs::remove_dir_all(root);
     }
 

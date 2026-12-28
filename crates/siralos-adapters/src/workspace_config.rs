@@ -1,10 +1,10 @@
 //! Bounded workspace-document parsing (Stage 5.1, decision 47; ADR 0045
 //! S3.2 and S3.3).
 //!
-//! Owns the portable `siralos.toml` workspace declaration shape. Since S3.3
-//! the top-level key set is **closed**: exactly `modules` and `context` are
-//! workspace-document keys. Every other top-level key, including the retired
-//! `[profile]` table, is refused as unknown. Parsing is pure, bounded, and deterministic:
+//! Owns the portable `siralos.toml` workspace declaration shape. The
+//! top-level key set is **closed**: exactly `context` is a workspace-document
+//! key. Every other top-level key, including the retired `[profile]` and
+//! `[modules]` tables, is refused as unknown. Parsing is pure, bounded, and deterministic:
 //! the document is size-capped, the context control is validated at the
 //! boundary, and no filesystem, network, or process access happens here -
 //! callers hand in the bytes they hold.
@@ -33,7 +33,7 @@ pub const MAX_WORKSPACE_DOCUMENT_BYTES: usize =
 /// The offending key is never echoed: a hand-written document can put anything,
 /// including a pasted secret, in a quoted key, and this diagnostic travels to
 /// report-safe output.
-pub const UNKNOWN_TOP_LEVEL_KEY_MESSAGE: &str = "The workspace document declares a top-level key this product does not define: siralos.toml accepts exactly [modules] and [context]. Remove the unknown key.";
+pub const UNKNOWN_TOP_LEVEL_KEY_MESSAGE: &str = "The workspace document declares a top-level key this product does not define: siralos.toml accepts exactly [context]. Remove the unknown key.";
 
 /// A typed workspace-document parse failure.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -50,24 +50,23 @@ fn error(message: impl Into<String>) -> WorkspaceDocumentError {
 ///
 /// The context control moved to the document level and applies whenever the
 /// document validates. S3.3 removed the `[profile]` table, so this document
-/// carries no authority at all; `modules` is a valid top-level key parsed by
-/// the module-declaration loader.
+/// carries no authority at all. The retired `[modules]` table is no longer a
+/// valid key.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkspaceDocument {
     /// The top-level context control, when the document declares one.
     pub context: Option<ContextPolicy>,
 }
 
-/// The bounded workspace-document load outcome (Stage 5.2, decision 48): the
-/// validated document when `siralos.toml` declares one, the typed invalid
-/// state otherwise. Per decision 48 C3 an invalid state never blocks session
-/// composition - the document simply contributes nothing, with a truthful
-/// diagnostic - so there is no error variant to propagate.
+/// The bounded workspace-document load outcome: the validated document when
+/// `siralos.toml` declares a context control, the absent state when no file or
+/// only empty/comment content exists, and a typed invalid state for every
+/// refused document. Callers decide how to surface the refusal; startup and
+/// rebuild both fail closed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[allow(clippy::large_enum_variant)]
 pub enum WorkspaceDocumentLoad {
-    /// No workspace document, or one that declares none of the recognised
-    /// keys.
+    /// No workspace document, or one with no content beyond whitespace/comments.
     Absent,
     /// A document that validated. The context control is optional.
     Loaded(WorkspaceDocument),
@@ -81,9 +80,8 @@ pub enum WorkspaceDocumentLoad {
 
 /// Load the workspace document from `<root>/siralos.toml`.
 ///
-/// The file is shared with `[modules]` (decision 38/39), so this reader
-/// validates only the document keys it owns and treats a missing file, or a
-/// document that declares none of them, as [`WorkspaceDocumentLoad::Absent`].
+/// A missing file, or a file with only whitespace/comments, is
+/// [`WorkspaceDocumentLoad::Absent`].
 /// The file is lstat-verified as a regular file (symlinks and special files are
 /// refused) and byte-bounded before parsing.
 #[must_use]
@@ -291,8 +289,6 @@ fn load_workspace_document_text(text: &str) -> WorkspaceDocumentLoad {
     match parse_workspace_document(text) {
         Ok(document) => {
             if document.context.is_none() {
-                // A document that carries only `[modules]` declares none of
-                // the keys this reader owns, so it is absent to this reader.
                 WorkspaceDocumentLoad::Absent
             } else {
                 WorkspaceDocumentLoad::Loaded(document)
@@ -306,8 +302,8 @@ fn load_workspace_document_text(text: &str) -> WorkspaceDocumentLoad {
 
 /// Parse exact already-read workspace-document text.
 ///
-/// The recognized top-level key set is closed: `modules` and `context`.
-/// Every other key, including the retired `[profile]` table, is refused as
+/// The recognized top-level key set is closed to `context`. Every other key,
+/// including the retired `[profile]` and `[modules]` tables, is refused as
 /// unknown.
 ///
 /// # Errors
@@ -339,7 +335,7 @@ fn document_from_value(
     // class only - never by a key or a value it carried.
     for key in root.keys() {
         match key.as_str() {
-            "modules" | "context" => {}
+            "context" => {}
             _ => return Err(error(UNKNOWN_TOP_LEVEL_KEY_MESSAGE)),
         }
     }
@@ -439,9 +435,8 @@ mod tests {
             panic!("a declared profile must be refused, got {snapshot:?}");
         };
         assert_eq!(diagnostic, UNKNOWN_TOP_LEVEL_KEY_MESSAGE);
-        for expected in ["[modules]", "[context]"] {
-            assert!(diagnostic.contains(expected), "{diagnostic}");
-        }
+        assert!(diagnostic.contains("[context]"), "{diagnostic}");
+        assert!(!diagnostic.contains("[modules]"), "{diagnostic}");
         for rendered in [snapshot_debug, diagnostic.clone()] {
             assert!(!rendered.contains("dev"), "{rendered}");
             assert!(!rendered.contains("deny"), "{rendered}");
@@ -463,6 +458,7 @@ mod tests {
             "provider = \"openai\"\n",
             "model = \"gpt-4o\"\n",
             "skills = [\"alpha\"]\n",
+            "[modules.example]\npath = \"example.wasm\"\n",
         ] {
             let error = parse_workspace_document(document)
                 .expect_err("a route key is refused");
@@ -488,11 +484,14 @@ mod tests {
             document.context,
             Some(ContextPolicy::Pinned { digest: bound })
         );
-        let empty = parse_workspace_document(
-            "[modules.example]\npath = \"example.wasm\"\n",
-        )
-        .expect("modules are a valid top-level key");
-        assert_eq!(empty.context, None);
+        assert_eq!(
+            parse_workspace_document(
+                "[modules.example]\npath = \"example.wasm\"\n"
+            )
+            .expect_err("module declarations are removed")
+            .message,
+            UNKNOWN_TOP_LEVEL_KEY_MESSAGE
+        );
         assert_eq!(
             parse_workspace_document("skills = [\"alpha\"]\n")
                 .expect_err("skills selection is removed")

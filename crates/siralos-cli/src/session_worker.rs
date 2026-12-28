@@ -23,6 +23,8 @@ const SHUTDOWN_QUIESCE_TIMEOUT: std::time::Duration =
 const MAX_SHUTDOWN_DRAIN_EVENTS: usize = 256;
 /// Shared UTF-8 byte bound for one string-bearing worker command.
 pub(crate) const MAX_COMMAND_STRING_BYTES: usize = 64 * 1024;
+/// The honest empty plugin/module view until the out-of-process host lands.
+pub(crate) const NO_MODULES_REPORT: &str = "No modules installed.\n";
 
 /// Project a worker shutdown detail onto the ONE reporting boundary the
 /// frontends use: sanitized, single-line, bounded, and with credential-shaped
@@ -92,9 +94,8 @@ pub enum WorkerCommand {
     /// credential, so it happens where they live (decision 168 R2): a secret
     /// never crosses to the frontend just so the frontend can fetch.
     ModelsFetch,
-    /// Re-read declarative `[modules.<id>]` entries and reconcile the
-    /// session's module registry. This belongs with the session
-    /// (decision 168 R4): the frontend cannot hold a registry it does not own.
+    /// Revalidate the workspace declaration and folder skills with the
+    /// session, where the live state lives.
     Rebuild,
     /// Stop: flush the recordings exactly once and exit the loop.
     Shutdown,
@@ -369,9 +370,9 @@ pub trait WorkerSession {
     fn context_report(&self) -> String;
     /// The tool projection report behind `/tools`.
     fn tools_report(&self) -> String;
-    /// The module view behind `/modules`, rendered from session state.
+    /// The installed-module view behind `/modules`.
     fn modules_report(&self) -> String {
-        "No modules declared.\n".to_owned()
+        NO_MODULES_REPORT.to_owned()
     }
     /// Apply a model switch the UI has already persisted (decision 167 D3).
     fn set_model(&mut self, model: &str) -> Result<(), String>;
@@ -407,8 +408,8 @@ pub trait WorkerSession {
         &mut self,
         cancellation: &CancelFlag,
     ) -> Result<Vec<String>, String>;
-    /// Re-read and apply declarative module entries, returning the report
-    /// the frontend shows.
+    /// Revalidate the workspace declaration and folder skills, returning
+    /// the report the frontend shows.
     fn rebuild(&mut self) -> Result<String, String>;
     /// The header the frontend shows (C2 step 3). The status segment is derived
     /// from the composition and its context metrics, so the frontend cannot

@@ -2,16 +2,15 @@
 //! frontends drive, its worker-session implementation, and the
 //! context audit the `/context` command reports.
 
-use super::apply_declared_modules;
 use super::{
-    ApplicationProjectionConfig, BTreeMap, BashTool, ContextCapacity,
+    ApplicationProjectionConfig, BashTool, ContextCapacity,
     ContextClaimDecision, ContextPolicy, EditTool, HostCredential,
-    HostProvider, InteractiveError, InteractiveOptions, ModuleHost,
-    ModuleLifecycle, ModuleManifest, PermissionPolicy, ProjectionService, Rc,
-    ReadTool, SIRALOS_SYSTEM_INSTRUCTIONS, SegmentInput, SessionProvider,
-    SiralosApplication, Stability, ToolLoopEvent, ToolRegistry,
-    WorkspaceDocumentLoad, WorkspaceListTool, WorkspaceSearchTool, WriteTool,
-    apply_reloaded_config, effective_profile_protocol, evaluate_context_claim,
+    HostProvider, InteractiveError, InteractiveOptions, PermissionPolicy,
+    ProjectionService, Rc, ReadTool, SIRALOS_SYSTEM_INSTRUCTIONS,
+    SegmentInput, SessionProvider, SiralosApplication, Stability,
+    ToolLoopEvent, ToolRegistry, WorkspaceDocumentLoad, WorkspaceListTool,
+    WorkspaceSearchTool, WriteTool, apply_reloaded_config,
+    effective_profile_protocol, evaluate_context_claim,
     load_user_configuration, load_workspace_document,
     load_workspace_document_snapshot, non_live_state_digest,
     redacted_credential_display, reload_config_is_revalidated,
@@ -36,7 +35,7 @@ use crate::configuration::{
 /// frontends diverge — the stdio loop owns `reader`/`writer` generics and
 /// the TUI loop owns the `TerminalGuard`/`Terminal`/`TuiState`/`TuiSink`
 /// terminal state. Nothing else is per-frontend: the provider, registry,
-/// policy, application, hosts, manifests, profile/context wiring, and the
+/// policy, application, profile/context wiring, and the
 /// replay-store flush inputs are all composed once here.
 ///
 /// Ownership note: `ToolRegistry` holds `Box<dyn Tool>`, is not `Clone`, and
@@ -71,13 +70,6 @@ pub(crate) struct SessionComposition<'a> {
     /// provider request uses the new id without re-composing
     /// provider/endpoint/credential.
     pub(super) live_provider: &'a SessionProvider,
-    /// Installed module hosts by module id.
-    pub(super) hosts: BTreeMap<String, ModuleHost>,
-    /// Spec-only module lifecycles by module id (manifests that name
-    /// no component; ADR 0039 §7).
-    pub(super) hostless: BTreeMap<String, ModuleLifecycle>,
-    /// Loaded module manifests by module id.
-    pub(super) manifests: BTreeMap<String, ModuleManifest>,
     /// The workspace document's context control, if any (S3.2: it applies
     /// whenever the document validates, not only when a profile applied).
     pub(super) context_control: Option<ContextPolicy>,
@@ -418,10 +410,6 @@ impl crate::session_worker::WorkerSession for SessionComposition<'_> {
         render_tools_segment(&self.tool_definitions)
     }
 
-    fn modules_report(&self) -> String {
-        super::modules_report(&self.workspace_root)
-    }
-
     fn set_model(&mut self, model: &str) -> Result<(), String> {
         if self.authority_revoked {
             return Err(
@@ -470,21 +458,30 @@ impl crate::session_worker::WorkerSession for SessionComposition<'_> {
                     .to_owned(),
             );
         }
-        // Revalidate every folder skill before changing any live state. A
-        // malformed skill fails the whole rebuild; the previous catalog stays.
+        // Revalidate the workspace declaration and every folder skill before
+        // changing any live state. One malformed input fails the whole
+        // rebuild; the previous state stays.
+        let document = load_workspace_document(&self.workspace_root);
+        let context_control = match &document {
+            WorkspaceDocumentLoad::Loaded(document) => {
+                document.context.clone()
+            }
+            WorkspaceDocumentLoad::Absent => None,
+            WorkspaceDocumentLoad::Invalid { diagnostic } => {
+                return Err(format!(
+                    "workspace document refused: {}",
+                    safe_profile_diagnostic(diagnostic)
+                ));
+            }
+        };
+        let non_live_digest = non_live_state_digest(&document);
         let skills = validated_skills(&self.config_path, &self.workspace_root)
             .map_err(|reason| format!("skills refused: {reason}"))?;
         self.settle_skill_turn();
-        // The registry and the hosts live here, so the mutation does too
-        // (decision 168 R4).
-        let outcome = apply_declared_modules(
-            &self.workspace_root,
-            &mut self.hosts,
-            &mut self.hostless,
-            &mut self.manifests,
-        );
+        self.context_control = context_control;
+        self.applied_non_live_digest = non_live_digest;
         self.skills = skills;
-        Ok(outcome.render())
+        Ok("Rebuild complete.\n".to_owned())
     }
 
     fn status(&self) -> crate::session_worker::SessionStatus {
@@ -751,8 +748,8 @@ impl SessionComposition<'_> {
 ///
 /// This is the verbatim T1 composition block both loops duplicated:
 /// configuration gate, workspace root, workspace tools, host rules, provider
-/// choice, module/context composition, registry, projection config,
-/// application, hosts/manifests. The ONLY
+/// choice, workspace/context composition, registry, projection config,
+/// and application. The ONLY
 /// per-frontend residual is the terminal I/O each loop owns after this
 /// returns (stdio: `reader`/`writer`; TUI: guard/terminal/state/sink).
 ///
@@ -1078,20 +1075,6 @@ fn compose_session_inner<R>(
         | WorkspaceDocumentLoad::Invalid { .. } => None,
     };
     let registry = ToolRegistry::new(tools)?;
-    // Declarative module application: `[modules.<id>]` is the desired set.
-    // Resolution and verification happen before any lifecycle mutation;
-    // a broken declaration is reported and skipped rather than blocking
-    // the session.
-    let mut hosts = BTreeMap::new();
-    let mut hostless = BTreeMap::new();
-    let mut manifests = BTreeMap::new();
-    let module_outcome = apply_declared_modules(
-        &workspace_root,
-        &mut hosts,
-        &mut hostless,
-        &mut manifests,
-    );
-    startup_notices.extend(module_outcome.failures.iter().cloned());
     let mut segments = vec![SegmentInput {
         id: "siralos-core-instructions".to_owned(),
         stability: Stability::Stable,
@@ -1214,9 +1197,6 @@ fn compose_session_inner<R>(
         policy,
         application,
         live_provider: &session_provider,
-        hosts,
-        hostless,
-        manifests,
         context_control,
         session_metrics: crate::tui::SessionMetrics::default(),
         applied_provider,

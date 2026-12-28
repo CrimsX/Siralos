@@ -7,9 +7,7 @@ use super::{
     write_provider_config,
 };
 use std::cell::RefCell;
-use std::fs::{
-    create_dir, create_dir_all, read, remove_dir_all, remove_file, write,
-};
+use std::fs::{create_dir, create_dir_all, read, remove_dir_all, write};
 use std::io::{Cursor, Write};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -280,12 +278,20 @@ fn the_dispatcher_asks_the_worker_and_renders_its_answer() {
             "Tool projection: 3 available",
         ),
         (
+            SlashCommand::Modules,
+            crate::session_worker::WorkerCommand::ModulesReport,
+            crate::session_worker::WorkerEvent::Report(
+                "No modules installed.\n".to_owned(),
+            ),
+            "No modules installed.",
+        ),
+        (
             SlashCommand::Rebuild,
             crate::session_worker::WorkerCommand::Rebuild,
             crate::session_worker::WorkerEvent::Report(
-                "No modules declared.\n".to_owned(),
+                "Rebuild complete.\n".to_owned(),
             ),
-            "No modules declared.",
+            "Rebuild complete.",
         ),
     ] {
         let mut tui = ScriptedTui::new();
@@ -1060,47 +1066,6 @@ fn a_symlinked_configuration_is_not_a_reload_authority() {
                 Some("model-b")
             );
         },
-    )
-    .expect("compose");
-    let _ = remove_dir_all(root);
-}
-
-#[test]
-fn rebuild_applies_new_module_declarations_without_rewriting_the_document() {
-    use crate::session_worker::WorkerSession;
-    let root = temporary_directory("rebuild-scope");
-    write_spec_module(&root, "example");
-    let config = route_config(
-        &root,
-        "\"provider\":\"deterministic-fake\",\"model\":\"echo\"",
-    );
-    let first = "[modules.example]\npath = \"modules/example\"\n";
-    write(root.join("siralos.toml"), first).expect("module declaration");
-    compose_session_without_audit(
-        InteractiveOptions {
-            workspace_root: Some(&root),
-            config_path: Some(&config),
-        },
-        |mut session| {
-    assert_eq!(session.applied_model.as_deref(), Some("echo"));
-
-    let second = "[modules.example]\npath = \"modules/example\"\n\n[modules.second]\npath = \"modules/second\"\n";
-    write(root.join("siralos.toml"), second).expect("module edit");
-    write_spec_module(&root, "second");
-    let report = session.rebuild().expect("rebuild");
-    assert!(report.contains("applied second (spec-only)"), "{report}");
-    assert_eq!(
-        session.applied_model.as_deref(),
-        Some("echo"),
-        "/rebuild must not apply user-config changes"
-    );
-    assert_eq!(
-        read(root.join("siralos.toml")).expect("config bytes"),
-        second.as_bytes(),
-        "/rebuild must not write siralos.toml"
-    );
-    assert!(session.hostless.contains_key("second"));
-    },
     )
     .expect("compose");
     let _ = remove_dir_all(root);
@@ -1902,120 +1867,6 @@ fn config_is_composed_before_rendering_without_granting_extra_authority() {
 }
 
 #[test]
-fn modules_renders_declarations_and_rebuild_applies_spec_only() {
-    let root = temporary_directory("modules-declarative-spec");
-    create_dir_all(root.join("modules/example")).expect("folder");
-    write(
-        root.join("modules/example/module-manifest.toml"),
-        format!(
-            "id = \"example\"\ndigest = \"{}\"\nabi = \"siralos:domain-abi@1.0.0\"\n",
-            "a".repeat(64)
-        ),
-    )
-    .expect("manifest");
-    write(
-        root.join("siralos.toml"),
-        "[modules.example]\npath = \"modules/example\"\n",
-    )
-    .expect("declaration");
-    let output = run("/modules\n/rebuild\n/exit\n", &root, None);
-    assert!(output.contains("Modules declared:\n"), "{output}");
-    assert!(
-        output.contains("example (digest manifest, path modules/example)"),
-        "{output}"
-    );
-    assert!(output.contains("1 declared, 1 applied, 0 failed"), "{output}");
-    assert!(!output.contains("not applied"), "{output}");
-    let _ = remove_dir_all(root);
-}
-
-#[test]
-fn modules_startup_reports_broken_declaration_and_continues() {
-    let root = temporary_directory("modules-declarative-broken");
-    write(
-        root.join("siralos.toml"),
-        "[modules.missing]\npath = \"modules/missing\"\n",
-    )
-    .expect("declaration");
-    let output = run("/modules\n/exit\n", &root, None);
-    assert!(output.contains("not resolved:"), "{output}");
-    assert!(output.contains("MANIFEST_NOT_READABLE"), "{output}");
-    assert!(output.contains("Modules declared:\n"), "{output}");
-    let _ = remove_dir_all(root);
-}
-
-#[test]
-fn an_invalid_profile_document_fails_startup_before_modules_apply() {
-    let root = temporary_directory("modules-profile-refused");
-    create_dir_all(root.join("modules/example")).expect("folder");
-    write(
-        root.join("modules/example/module-manifest.toml"),
-        format!(
-            "id = \"example\"\ndigest = \"{}\"\nabi = \"siralos:domain-abi@1.0.0\"\n",
-            "b".repeat(64)
-        ),
-    )
-    .expect("manifest");
-    write(
-        root.join("siralos.toml"),
-        "[profile]\nname = \"dev\"\nmodules = [\"other\"]\n\n[modules.example]\npath = \"modules/example\"\n",
-    )
-    .expect("declaration");
-    let error = run_result("/modules\n/rebuild\n/exit\n", &root, None)
-        .expect_err("an invalid document must fail startup");
-    let error = error.to_string();
-    assert!(error.contains("workspace document refused:"), "{error}");
-    assert!(error.contains("[modules]"), "{error}");
-    assert!(!error.contains("dev"), "{error}");
-    let _ = remove_dir_all(root);
-}
-
-#[test]
-fn component_declaration_is_activated_at_startup() {
-    use siralos_core::module::lifecycle::LifecycleState;
-    let root = temporary_directory("modules-declarative-component");
-    create_dir_all(root.join("modules/godot")).expect("folder");
-    let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../tests/domain-conformance/fixtures/conformance-module.component.wasm");
-    let bytes = std::fs::read(&fixture).expect("fixture");
-    let digest = {
-        use siralos_core::identity::sha256_hex;
-        sha256_hex(&bytes)
-    };
-    write(root.join("modules/godot/godot.component.wasm"), &bytes)
-        .expect("component");
-    write(
-        root.join("modules/godot/module-manifest.toml"),
-        format!(
-            "id = \"godot\"\ndigest = \"{digest}\"\nabi = \"siralos:domain-abi@1.0.0\"\ncomponent = \"godot.component.wasm\"\n"
-        ),
-    )
-    .expect("manifest");
-    write(
-        root.join("siralos.toml"),
-        "[modules.godot]\npath = \"modules/godot\"\n",
-    )
-    .expect("declaration");
-    compose_session_without_audit(
-        InteractiveOptions { workspace_root: Some(&root), config_path: None },
-        |session| {
-            assert_eq!(
-                session.hosts.get("godot").map(|host| host.state()),
-                Some(LifecycleState::Active),
-                "a declared component is installed, enabled, and activated"
-            );
-            assert!(
-                session.startup_notices.is_empty(),
-                "{:?}",
-                session.startup_notices
-            );
-        },
-    )
-    .expect("compose");
-    let _ = remove_dir_all(root);
-}
-
-#[test]
 fn profile_context_control_gates_context_claims() {
     // Transparent without a document control: byte-for-byte R7.5 render.
     let root = temporary_directory("context-control-gate");
@@ -2052,9 +1903,13 @@ fn profile_context_control_gates_context_claims() {
 fn invalid_workspace_documents_fail_startup_all_or_nothing() {
     let root = temporary_directory("invalid-workspace-startup");
     for (document, expected) in [
-        ("[profile]\nname = \"dev\"\n", "[modules]"),
+        ("[profile]\nname = \"dev\"\n", "[context]"),
+        (
+            "[modules.example]\npath = \"modules/example\"\n",
+            "accepts exactly [context]",
+        ),
         ("[context]\nkind = \"pinned\"\n", "Unknown context control kind"),
-        ("unknown_key = 1\n", "accepts exactly [modules] and [context]"),
+        ("unknown_key = 1\n", "accepts exactly [context]"),
     ] {
         write(root.join("siralos.toml"), document).expect("document");
         let error = run_result("/context\n/exit\n", &root, None)
@@ -4068,429 +3923,6 @@ fn model_switch_stdio_refuses_without_route() {
     let _ = remove_dir_all(root);
 }
 
-fn write_spec_module(root: &Path, id: &str) {
-    let folder = root.join("modules").join(id);
-    create_dir_all(&folder).expect("module folder");
-    write(
-        folder.join("module-manifest.toml"),
-        format!(
-            "id = \"{id}\"\ndigest = \"{}\"\nabi = \"siralos:domain-abi@1.0.0\"\n",
-            "c".repeat(64)
-        ),
-    )
-    .expect("manifest");
-}
-
-fn write_component_module(root: &Path, id: &str) -> String {
-    let folder = root.join("modules").join(id);
-    create_dir_all(&folder).expect("module folder");
-    let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../tests/domain-conformance/fixtures/conformance-module.component.wasm");
-    let bytes = std::fs::read(&fixture).expect("fixture");
-    let digest = siralos_core::identity::sha256_hex(&bytes);
-    write(folder.join("module.component.wasm"), &bytes).expect("component");
-    write(
-        folder.join("module-manifest.toml"),
-        format!(
-            "id = \"{id}\"\ndigest = \"{digest}\"\nabi = \"siralos:domain-abi@1.0.0\"\ncomponent = \"module.component.wasm\"\n"
-        ),
-    )
-    .expect("manifest");
-    digest
-}
-
-#[test]
-fn declarative_apply_installs_enables_and_removes_spec_only() {
-    use siralos_core::module::lifecycle::LifecycleState;
-    let root = temporary_directory("declarative-spec-lifecycle");
-    write_spec_module(&root, "example");
-    write(
-        root.join("siralos.toml"),
-        "[modules.example]\npath = \"modules/example\"\n",
-    )
-    .expect("declaration");
-    let mut hosts = std::collections::BTreeMap::new();
-    let mut hostless = std::collections::BTreeMap::new();
-    let mut manifests = std::collections::BTreeMap::new();
-    let first = super::apply_declared_modules(
-        &root,
-        &mut hosts,
-        &mut hostless,
-        &mut manifests,
-    );
-    assert_eq!(first.declared, 1, "{first:?}");
-    assert_eq!(first.applied, 1, "{first:?}");
-    assert!(first.failures.is_empty(), "{first:?}");
-    assert_eq!(
-        hostless.get("example").map(|lifecycle| lifecycle.state()),
-        Some(LifecycleState::Enabled)
-    );
-    assert!(manifests.contains_key("example"));
-
-    write(root.join("siralos.toml"), "").expect("remove declaration");
-    let second = super::apply_declared_modules(
-        &root,
-        &mut hosts,
-        &mut hostless,
-        &mut manifests,
-    );
-    assert!(second.failures.is_empty(), "{second:?}");
-    assert!(hostless.is_empty());
-    assert!(manifests.is_empty());
-    assert!(second.lines.iter().any(|line| line == "removed example"));
-    assert!(
-        second.render().contains("removed example"),
-        "a removal-only rebuild must not hide the removal: {}",
-        second.render()
-    );
-    let _ = remove_dir_all(root);
-}
-
-#[test]
-fn declarative_apply_activates_component_and_uses_manifest_digest() {
-    use siralos_core::module::lifecycle::LifecycleState;
-    let root = temporary_directory("declarative-component-lifecycle");
-    write_component_module(&root, "godot");
-    write(
-        root.join("siralos.toml"),
-        "[modules.godot]\npath = \"modules/godot\"\n",
-    )
-    .expect("declaration");
-    let mut hosts = std::collections::BTreeMap::new();
-    let mut hostless = std::collections::BTreeMap::new();
-    let mut manifests = std::collections::BTreeMap::new();
-    let outcome = super::apply_declared_modules(
-        &root,
-        &mut hosts,
-        &mut hostless,
-        &mut manifests,
-    );
-    assert!(outcome.failures.is_empty(), "{outcome:?}");
-    assert_eq!(
-        hosts.get("godot").map(|host| host.state()),
-        Some(LifecycleState::Active)
-    );
-    assert!(hostless.is_empty());
-    let _ = remove_dir_all(root);
-}
-
-#[test]
-fn declarative_apply_keeps_old_state_when_a_declaration_stops_resolving() {
-    use siralos_core::module::lifecycle::LifecycleState;
-    let root = temporary_directory("declarative-blocked");
-    write_spec_module(&root, "example");
-    let declaration = "[modules.example]\npath = \"modules/example\"\n";
-    write(root.join("siralos.toml"), declaration).expect("declaration");
-    let mut hosts = std::collections::BTreeMap::new();
-    let mut hostless = std::collections::BTreeMap::new();
-    let mut manifests = std::collections::BTreeMap::new();
-    let first = super::apply_declared_modules(
-        &root,
-        &mut hosts,
-        &mut hostless,
-        &mut manifests,
-    );
-    assert!(first.failures.is_empty(), "{first:?}");
-
-    write(
-        root.join("siralos.toml"),
-        "[modules.example]\npath = \"modules/missing\"\n",
-    )
-    .expect("broken declaration");
-    let second = super::apply_declared_modules(
-        &root,
-        &mut hosts,
-        &mut hostless,
-        &mut manifests,
-    );
-    assert!(
-        second.failures.iter().any(|failure| {
-            failure.contains("not resolved")
-                && failure.contains("MANIFEST_NOT_READABLE")
-        }),
-        "{second:?}"
-    );
-    assert_eq!(
-        hostless.get("example").map(|lifecycle| lifecycle.state()),
-        Some(LifecycleState::Enabled),
-        "a blocked edit must not remove the previous working module"
-    );
-    assert!(manifests.contains_key("example"));
-
-    write(root.join("siralos.toml"), "").expect("remove declaration");
-    let third = super::apply_declared_modules(
-        &root,
-        &mut hosts,
-        &mut hostless,
-        &mut manifests,
-    );
-    assert!(third.failures.is_empty(), "{third:?}");
-    assert!(hostless.is_empty());
-    let _ = remove_dir_all(root);
-}
-
-#[test]
-fn declarative_apply_keeps_old_state_when_a_declaration_is_malformed() {
-    use siralos_core::module::lifecycle::LifecycleState;
-    let root = temporary_directory("declarative-shape-blocked");
-    write_spec_module(&root, "example");
-    write(
-        root.join("siralos.toml"),
-        "[modules.example]\npath = \"modules/example\"\n",
-    )
-    .expect("declaration");
-    let mut hosts = std::collections::BTreeMap::new();
-    let mut hostless = std::collections::BTreeMap::new();
-    let mut manifests = std::collections::BTreeMap::new();
-    let first = super::apply_declared_modules(
-        &root,
-        &mut hosts,
-        &mut hostless,
-        &mut manifests,
-    );
-    assert!(first.failures.is_empty(), "{first:?}");
-
-    write(root.join("siralos.toml"), "[modules.example]\npath = 7\n")
-        .expect("malformed declaration");
-    let second = super::apply_declared_modules(
-        &root,
-        &mut hosts,
-        &mut hostless,
-        &mut manifests,
-    );
-    assert!(
-        second.failures.iter().any(|failure| {
-            failure.contains("declaration rejected")
-                && failure.contains("RECORD_CONFLICT")
-        }),
-        "{second:?}"
-    );
-    assert_eq!(
-        hostless.get("example").map(|lifecycle| lifecycle.state()),
-        Some(LifecycleState::Enabled),
-        "a shape-invalid edit must not remove the previous working module"
-    );
-    assert!(manifests.contains_key("example"));
-    assert!(
-        second.render().contains("1 declared, 0 applied, 1 failed"),
-        "{}",
-        second.render()
-    );
-    let _ = remove_dir_all(root);
-}
-
-#[test]
-fn declarative_apply_rejects_digest_mismatch_without_removing_old_state() {
-    use siralos_core::module::lifecycle::LifecycleState;
-    let root = temporary_directory("declarative-digest-mismatch");
-    write_spec_module(&root, "example");
-    write(
-        root.join("siralos.toml"),
-        "[modules.example]\npath = \"modules/example\"\n",
-    )
-    .expect("declaration");
-    let mut hosts = std::collections::BTreeMap::new();
-    let mut hostless = std::collections::BTreeMap::new();
-    let mut manifests = std::collections::BTreeMap::new();
-    let first = super::apply_declared_modules(
-        &root,
-        &mut hosts,
-        &mut hostless,
-        &mut manifests,
-    );
-    assert!(first.failures.is_empty(), "{first:?}");
-
-    write(
-        root.join("siralos.toml"),
-        format!(
-            "[modules.example]\npath = \"modules/example\"\ndigest = \"sha256:{}\"\n",
-            "d".repeat(64)
-        ),
-    )
-    .expect("mismatched declaration");
-    let second = super::apply_declared_modules(
-        &root,
-        &mut hosts,
-        &mut hostless,
-        &mut manifests,
-    );
-    assert!(
-        second.failures.iter().any(|failure| {
-            failure.contains("not resolved")
-                && failure.contains("RECORD_CONFLICT")
-        }),
-        "{second:?}"
-    );
-    assert_eq!(
-        hostless.get("example").map(|lifecycle| lifecycle.state()),
-        Some(LifecycleState::Enabled)
-    );
-    let _ = remove_dir_all(root);
-}
-
-#[test]
-fn declarative_apply_rolls_back_a_failed_activation_replacement() {
-    use siralos_core::module::lifecycle::LifecycleState;
-    let root = temporary_directory("declarative-rollback");
-    write_spec_module(&root, "example");
-    write(
-        root.join("siralos.toml"),
-        "[modules.example]\npath = \"modules/example\"\n",
-    )
-    .expect("declaration");
-    let mut hosts = std::collections::BTreeMap::new();
-    let mut hostless = std::collections::BTreeMap::new();
-    let mut manifests = std::collections::BTreeMap::new();
-    let first = super::apply_declared_modules(
-        &root,
-        &mut hosts,
-        &mut hostless,
-        &mut manifests,
-    );
-    assert!(first.failures.is_empty(), "{first:?}");
-    assert!(manifests["example"].component().is_none());
-
-    // Replace the spec-only manifest with a component that asks for a
-    // capability. Startup/rebuild authority is empty, so activation must be
-    // denied after staging and the old spec-only module must survive.
-    let folder = root.join("modules/example");
-    let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../tests/domain-conformance/fixtures/conformance-module.component.wasm");
-    let bytes = std::fs::read(&fixture).expect("fixture");
-    let digest = siralos_core::identity::sha256_hex(&bytes);
-    write(folder.join("module.component.wasm"), &bytes).expect("component");
-    write(
-        folder.join("module-manifest.toml"),
-        format!(
-            "id = \"example\"\ndigest = \"{digest}\"\nabi = \"siralos:domain-abi@1.0.0\"\ncomponent = \"module.component.wasm\"\ncapabilities = [\"workspace-read\"]\n"
-        ),
-    )
-    .expect("component manifest");
-
-    let second = super::apply_declared_modules(
-        &root,
-        &mut hosts,
-        &mut hostless,
-        &mut manifests,
-    );
-    assert!(
-        second.failures.iter().any(|failure| {
-            failure.contains("not applied")
-                && failure.contains("CAPABILITY_DENIED")
-        }),
-        "{second:?}"
-    );
-    assert!(hosts.is_empty(), "the denied host must not replace the old one");
-    assert_eq!(
-        hostless.get("example").map(|lifecycle| lifecycle.state()),
-        Some(LifecycleState::Enabled)
-    );
-    assert!(manifests["example"].component().is_none());
-    let _ = remove_dir_all(root);
-}
-
-#[test]
-fn declarative_apply_malformed_document_changes_nothing() {
-    use siralos_core::module::lifecycle::LifecycleState;
-    let root = temporary_directory("declarative-malformed");
-    write_spec_module(&root, "example");
-    write(
-        root.join("siralos.toml"),
-        "[modules.example]\npath = \"modules/example\"\n",
-    )
-    .expect("declaration");
-    let mut hosts = std::collections::BTreeMap::new();
-    let mut hostless = std::collections::BTreeMap::new();
-    let mut manifests = std::collections::BTreeMap::new();
-    let first = super::apply_declared_modules(
-        &root,
-        &mut hosts,
-        &mut hostless,
-        &mut manifests,
-    );
-    assert!(first.failures.is_empty(), "{first:?}");
-
-    write(
-        root.join("siralos.toml"),
-        "[modules.example\npath = \"modules/example\"\n",
-    )
-    .expect("malformed document");
-    let second = super::apply_declared_modules(
-        &root,
-        &mut hosts,
-        &mut hostless,
-        &mut manifests,
-    );
-    assert!(
-        second
-            .failures
-            .iter()
-            .any(|failure| failure.contains("module declarations rejected")),
-        "{second:?}"
-    );
-    assert!(
-        second.render().contains("0 declared, 0 applied, 1 failed"),
-        "a structurally rejected document declares nothing: {}",
-        second.render()
-    );
-    assert_eq!(
-        hostless.get("example").map(|lifecycle| lifecycle.state()),
-        Some(LifecycleState::Enabled),
-        "a malformed document must not remove the previous working module"
-    );
-    assert!(hosts.is_empty());
-    assert!(manifests.contains_key("example"));
-    let _ = remove_dir_all(root);
-}
-
-#[test]
-fn declarative_apply_replace_component_with_spec_only() {
-    use siralos_core::module::lifecycle::LifecycleState;
-    let root = temporary_directory("declarative-kind-change");
-    write_component_module(&root, "example");
-    write(
-        root.join("siralos.toml"),
-        "[modules.example]\npath = \"modules/example\"\n",
-    )
-    .expect("declaration");
-    let mut hosts = std::collections::BTreeMap::new();
-    let mut hostless = std::collections::BTreeMap::new();
-    let mut manifests = std::collections::BTreeMap::new();
-    let first = super::apply_declared_modules(
-        &root,
-        &mut hosts,
-        &mut hostless,
-        &mut manifests,
-    );
-    assert!(first.failures.is_empty(), "{first:?}");
-    assert!(hosts.contains_key("example"));
-
-    // Replace the manifest with a spec-only shape under the same id.
-    let folder = root.join("modules/example");
-    remove_file(folder.join("module.component.wasm")).expect("component");
-    write(
-        folder.join("module-manifest.toml"),
-        format!(
-            "id = \"example\"\ndigest = \"{}\"\nabi = \"siralos:domain-abi@1.0.0\"\n",
-            "e".repeat(64)
-        ),
-    )
-    .expect("spec manifest");
-    let second = super::apply_declared_modules(
-        &root,
-        &mut hosts,
-        &mut hostless,
-        &mut manifests,
-    );
-    assert!(second.failures.is_empty(), "{second:?}");
-    assert!(!hosts.contains_key("example"));
-    assert_eq!(
-        hostless.get("example").map(|lifecycle| lifecycle.state()),
-        Some(LifecycleState::Enabled)
-    );
-    let _ = remove_dir_all(root);
-}
-
 #[test]
 fn stale_mutation_attempt_consumes_the_observed_revision() {
     let root = temporary_directory("profile-stale-attempt-burn");
@@ -4700,12 +4132,6 @@ fn dispatch_prompt(
     live_provider: &super::SessionProvider,
     prompt: &str,
 ) -> bool {
-    use std::collections::BTreeMap;
-    let mut hosts: BTreeMap<String, super::ModuleHost> = BTreeMap::new();
-    let mut hostless: BTreeMap<String, super::ModuleLifecycle> =
-        BTreeMap::new();
-    let mut manifests: BTreeMap<String, super::ModuleManifest> =
-        BTreeMap::new();
     let mut applied_model = None;
     let mut applied_model_display_name = None;
     let mut applied_credential_raw = None;
@@ -4725,9 +4151,6 @@ fn dispatch_prompt(
         application,
         writer,
         reader,
-        &mut hosts,
-        &mut hostless,
-        &mut manifests,
         None,
         None,
         live_provider,
@@ -7210,30 +6633,6 @@ fn prompter_truncates_oversized_previews_with_a_count() {
 }
 
 #[test]
-fn a_declaration_renders_without_a_build_line() {
-    let root = temporary_directory("modules-render-plain");
-    write(
-        root.join("siralos.toml"),
-        format!(
-            "[modules.rust-outline]\npath = \"plugins/rust-outline\"\ndigest = \"sha256:{}\"\n",
-            "c".repeat(64),
-        ),
-    )
-    .expect("declaration");
-    let loaded = siralos_adapters::module::load_module_declarations(&root)
-        .expect("declarations");
-    assert_eq!(loaded.declarations.len(), 1);
-    let rendered = crate::output::format_modules(&loaded.declarations);
-    assert_eq!(
-        rendered,
-        "Modules declared:\n  rust-outline (digest cccccccc, path plugins/rust-outline)\n",
-        "{rendered}",
-    );
-    assert!(!rendered.contains("build:"), "{rendered}");
-    let _ = remove_dir_all(root);
-}
-
-#[test]
 fn loaded_skills_extend_the_shared_command_vocabulary() {
     let skills = vec!["alpha".to_owned()];
     assert_eq!(
@@ -7467,5 +6866,89 @@ fn the_dispatcher_routes_skill_runs_and_renders_usage() {
     );
     tui.dispatch(&SlashCommand::SkillUsage("alpha"), &root, &mut ticks);
     assert!(tui.transcript().contains("usage: /alpha <task>"));
+    let _ = remove_dir_all(root);
+}
+
+#[test]
+fn rebuild_revalidates_the_workspace_document_all_or_nothing() {
+    use crate::session_worker::WorkerSession;
+    use siralos_core::context::ContextPolicy;
+    let root = temporary_directory("rebuild-workspace-document");
+    let state = root.join("state");
+    let config = state.join("config.json");
+    let skill_dir = root.join(".agents").join("skills").join("alpha");
+    let skill_file = skill_dir.join("SKILL.md");
+    create_dir_all(&state).expect("state");
+    create_dir_all(&skill_dir).expect("skill folder");
+    write(&skill_file, "OLD-ALPHA").expect("old skill");
+    write(root.join("siralos.toml"), "context = \"live\"\n")
+        .expect("workspace document");
+    compose_session_without_audit(
+        InteractiveOptions {
+            workspace_root: Some(&root),
+            config_path: Some(&config),
+        },
+        |mut session| {
+            assert_eq!(session.context_control, Some(ContextPolicy::Live));
+            let bound = "a".repeat(64);
+            write(
+                root.join("siralos.toml"),
+                format!(
+                    "[context]\nkind = \"pinned\"\ndigest = \"{bound}\"\n"
+                ),
+            )
+            .expect("pinned document");
+            write(&skill_file, "NEW-ALPHA").expect("new skill");
+            assert_eq!(
+                session.rebuild().expect("valid rebuild"),
+                "Rebuild complete.\n"
+            );
+            assert_eq!(
+                session.context_control,
+                Some(ContextPolicy::Pinned { digest: bound.clone() })
+            );
+            assert_eq!(session.skills[0].content, "NEW-ALPHA");
+            let report = session
+                .reload()
+                .expect("reload after a rebuild sees the rebuilt context");
+            assert!(
+                !report.contains("non-live workspace state changed"),
+                "{report}"
+            );
+            assert!(!session.authority_revoked, "{report}");
+
+            write(
+                root.join("siralos.toml"),
+                "[modules.example]\npath = \"modules/example\"\n",
+            )
+            .expect("retired modules document");
+            write(&skill_file, "BAD-ALPHA").expect("changed skill");
+            let error = session.rebuild().expect_err("invalid document");
+            assert!(error.contains("workspace document refused:"), "{error}");
+            assert!(error.contains("accepts exactly [context]"), "{error}");
+            assert_eq!(
+                session.context_control,
+                Some(ContextPolicy::Pinned { digest: bound.clone() }),
+                "a refused document must not change the live control"
+            );
+            assert_eq!(
+                session.skills[0].content, "NEW-ALPHA",
+                "a refused document must not apply the new skill catalog"
+            );
+
+            write(root.join("siralos.toml"), "context = \"live\"\n")
+                .expect("valid document");
+            write(&skill_file, [0xff_u8, 0xfe]).expect("invalid skill");
+            let error = session.rebuild().expect_err("invalid skill");
+            assert!(error.contains("skills refused"), "{error}");
+            assert_eq!(
+                session.context_control,
+                Some(ContextPolicy::Pinned { digest: bound }),
+                "a refused skill must not apply the new context control"
+            );
+            assert_eq!(session.skills[0].content, "NEW-ALPHA");
+        },
+    )
+    .expect("compose");
     let _ = remove_dir_all(root);
 }

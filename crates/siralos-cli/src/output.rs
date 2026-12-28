@@ -6,7 +6,6 @@
 
 use std::collections::BTreeSet;
 
-use siralos_adapters::module::ModuleDeclaration;
 use siralos_core::projection::LastProjection;
 use siralos_core::provider::{ConversationItem, ToolExecutionResult};
 use siralos_core::tool::RegisteredToolInfo;
@@ -306,53 +305,6 @@ fn fingerprint_prefix(fingerprint: &str) -> &str {
     &fingerprint[..fingerprint.len().min(8)]
 }
 
-pub(crate) fn safe_module_label(value: &str) -> String {
-    let lower = value.to_ascii_lowercase();
-    if value.chars().any(char::is_control)
-        || value.len() > 512
-        || lower.contains("sk-")
-        || lower.contains("key:")
-        || lower.contains("token")
-        || lower.contains("secret")
-        || lower.contains("credential")
-    {
-        "[REDACTED]".to_owned()
-    } else {
-        value.to_owned()
-    }
-}
-
-/// Render the installed modules view (`/modules`): the deterministic
-/// empty state, or the recorded module list sorted by id.
-pub fn format_modules(declarations: &[ModuleDeclaration]) -> String {
-    if declarations.is_empty() {
-        return "No modules declared.\nDeclare [modules.<id>] in siralos.toml, then run /rebuild.\n"
-            .to_owned();
-    }
-    let lines = declarations
-        .iter()
-        .map(|declaration| {
-            let digest = declaration.digest.as_deref().map_or_else(
-                || "manifest".to_owned(),
-                |digest| {
-                    digest
-                        .strip_prefix("sha256:")
-                        .unwrap_or(digest)
-                        .chars()
-                        .take(8)
-                        .collect::<String>()
-                },
-            );
-            format!(
-                "  {} (digest {}, path {})",
-                safe_module_label(&declaration.id),
-                digest,
-                safe_module_label(&declaration.path),
-            )
-        })
-        .collect::<Vec<_>>();
-    format!("Modules declared:\n{}\n", lines.join("\n"))
-}
 #[cfg(test)]
 mod tests {
     use super::{

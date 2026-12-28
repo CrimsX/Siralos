@@ -1,17 +1,15 @@
 //! Test-only blocking session driver and its slash-command dispatch.
 
-use super::apply_declared_modules;
 use super::{
-    BTreeMap, BufRead, ContextPolicy, HostCredential, InteractiveError,
-    InteractiveOptions, ModuleHost, ModuleLifecycle, ModuleManifest, Path,
-    PermissionPolicy, Rc, RefCell, SessionProvider, SiralosApplication,
-    SlashCommand, StdioApprovalPrompter, Write, compose_session_with_threads,
-    drain_events, io, is_unknown_slash_command_for, parse_input_command,
+    BufRead, ContextPolicy, HostCredential, InteractiveError,
+    InteractiveOptions, Path, PermissionPolicy, Rc, RefCell, SessionProvider,
+    SiralosApplication, SlashCommand, StdioApprovalPrompter, Write,
+    compose_session_with_threads, drain_events, io,
+    is_unknown_slash_command_for, parse_input_command,
     read_approval_via_input_queue, render_context_segment,
-    render_cost_segment, render_model_line, render_modules,
-    render_provider_line, render_startup_notices, render_tools_segment,
-    safe_alias_for_display, sanitize_for_display, slash_command_catalog_for,
-    slash_command_help_for,
+    render_cost_segment, render_model_line, render_provider_line,
+    render_startup_notices, render_tools_segment, safe_alias_for_display,
+    sanitize_for_display, slash_command_catalog_for, slash_command_help_for,
 };
 /// Maximum bytes accepted for one stdio input line.
 const MAX_STDIO_INPUT_BYTES: usize = 64 * 1024;
@@ -326,9 +324,6 @@ where
                         &mut session.application,
                         &writer,
                         &reader,
-                        &mut session.hosts,
-                        &mut session.hostless,
-                        &mut session.manifests,
                         session.context_control.as_ref(),
                         session.applied_provider.as_deref(),
                         session.live_provider,
@@ -438,9 +433,6 @@ pub(super) fn dispatch_stdio_command<P, W, R>(
     application: &mut SiralosApplication<'_, P>,
     writer: &Rc<RefCell<W>>,
     reader: &Rc<RefCell<R>>,
-    hosts: &mut BTreeMap<String, ModuleHost>,
-    hostless: &mut BTreeMap<String, ModuleLifecycle>,
-    manifests: &mut BTreeMap<String, ModuleManifest>,
     context_control: Option<&ContextPolicy>,
     provider: Option<&str>,
     live_provider: &SessionProvider,
@@ -483,23 +475,16 @@ where
         }
         SlashCommand::Modules => {
             let rendered =
-                sanitize_for_display(&render_modules(workspace_root));
+                sanitize_for_display(crate::session_worker::NO_MODULES_REPORT);
             writer
                 .borrow_mut()
                 .write_all(rendered.as_bytes())
                 .map_err(InteractiveError::Io)?;
         }
         SlashCommand::Rebuild => {
-            let outcome = apply_declared_modules(
-                workspace_root,
-                hosts,
-                hostless,
-                manifests,
-            );
-            let rendered = sanitize_for_display(&outcome.render());
             writer
                 .borrow_mut()
-                .write_all(rendered.as_bytes())
+                .write_all(b"rebuild requires the session loop\n")
                 .map_err(InteractiveError::Io)?;
         }
         SlashCommand::Exit => return Ok(true),

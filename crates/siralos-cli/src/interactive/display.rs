@@ -484,7 +484,7 @@ mod tests {
         let message =
             siralos_adapters::workspace_config::UNKNOWN_TOP_LEVEL_KEY_MESSAGE;
         assert_eq!(safe_profile_diagnostic(message), message);
-        assert!(message.contains("[modules]"), "{message}");
+        assert!(!message.contains("[modules]"), "{message}");
         assert!(message.contains("[context]"), "{message}");
         // A diagnostic that really does carry source text is still hidden.
         assert_eq!(
