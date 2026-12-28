@@ -882,13 +882,6 @@ fn run_interactive_tui_inner(
                                 .and_then(|approval| approval.modal())
                                 .is_some()
                             {
-                                let removing_provider = tui_state
-                                    .borrow()
-                                    .pending_approval
-                                    .as_ref()
-                                    .is_some_and(|approval| {
-                                        approval.is_removal_confirm()
-                                    });
                                 let outcome =
                                     handle_pending_approval_key_outcome(
                                         &tui_state,
@@ -904,25 +897,10 @@ fn run_interactive_tui_inner(
                                     );
                                     tui_state.borrow_mut().status = composed;
                                 }
-                                if removing_provider
-                                    && outcome.is_some_and(|outcome| {
-                                        outcome.decision
-                                            == crate::tui::ApprovalDecision::Approve
-                                            && outcome.removal_committed
-                                            && !worker
-                                                .source()
-                                                .send(WorkerCommand::Reload)
-                                    })
-                                {
-                                    let _ = sink.write_all(
-                                        b"reload request failed (details hidden)\n",
-                                    );
-                                }
                                 // A tool-approval verdict goes straight
                                 // into the exchange (never a command: the
                                 // worker is blocked in the hook and serves
-                                // no queue). Provider removal carries no
-                                // exchange id and never reaches here.
+                                // no queue).
                                 if let Some(outcome) = outcome {
                                     deliver_tool_approval_verdict(
                                         &tui_state,
@@ -1030,142 +1008,6 @@ fn run_interactive_tui_inner(
                     &mut progress,
                     &mut reasoning_sink,
                 )?;
-            }
-            // C1/C2: handle completed add-flow form (atomically write profile).
-            let completed_opt = {
-                let mut guard = tui_state.borrow_mut();
-                if let Some(form) = guard.provider_add_form.as_mut() {
-                    form.completed.take()
-                } else {
-                    None
-                }
-            };
-            if let Some(data) = completed_opt {
-                let write_result = match observe_config_for_write(&config_path) {
-                Some(observed) => write_provider_config_at(
-                    &config_path,
-                    &observed,
-                    &data.provider,
-                    &data.model,
-                    data.credential_env.as_deref(),
-                    data.endpoint.as_deref(),
-                    Some(data.protocol.as_str()),
-                    data.model_display_name.as_deref(),
-                )
-                .map_err(|error| error.message),
-                None => Err(
-                    "configuration snapshot is unavailable; reload before retrying"
-                        .to_owned(),
-                ),
-            };
-                match write_result {
-                    Ok(()) => {
-                        let _ = sink.write_all(
-                        sanitize_for_display(
-                            "provider saved to ~/.siralos/config.json - restart the session to apply\n",
-                        )
-                        .as_bytes(),
-                    );
-                        tui_state.borrow_mut().provider_add_form = None;
-                    }
-                    Err(err) => {
-                        let msg = format!("provider config failed: {err}\n");
-                        let _ = sink
-                            .write_all(sanitize_for_display(&msg).as_bytes());
-                        tui_state.borrow_mut().provider_add_form = None;
-                    }
-                }
-                let composed = transient_status(&tui_state.borrow(), "");
-                tui_state.borrow_mut().status = composed;
-            }
-            // S2: model fetch integration — after ApiKey advance, fetch once (blocking, freeze documented).
-            let needs_fetch = {
-                let guard = tui_state.borrow();
-                guard
-                    .provider_add_form
-                    .as_ref()
-                    .is_some_and(|f| f.fetching_models)
-            };
-            if needs_fetch {
-                // Show fetching status while blocking. The add-flow's fetch is
-                // FRONTEND-side on purpose: it uses the values the user is typing
-                // into the form, not the session's credential (decision 168 R2 is
-                // about the composed credential, which stays in the worker).
-                {
-                    let fetching = transient_status(
-                        &tui_state.borrow(),
-                        "fetching models...",
-                    );
-                    tui_state.borrow_mut().status = fetching;
-                }
-                // Gather the form's provider, protocol, endpoint, and
-                // credential. The adapter routes named providers through their
-                // fixed effective route; only generic uses this endpoint.
-                let (provider_opt, url_opt, protocol_opt, cred_opt) = {
-                    let guard = tui_state.borrow();
-                    if let Some(form) = guard.provider_add_form.as_ref() {
-                        (
-                            form.provider.clone(),
-                            form.endpoint.clone(),
-                            form.protocol.clone(),
-                            form.credential_env.clone(),
-                        )
-                    } else {
-                        (None, None, None, None)
-                    }
-                };
-                let named_provider =
-                    provider_opt.as_deref().is_some_and(|provider| {
-                        matches!(
-                            provider.to_ascii_lowercase().as_str(),
-                            "openai" | "anthropic"
-                        )
-                    });
-                let protocol =
-                    if provider_opt.as_deref().is_some_and(|provider| {
-                        provider.eq_ignore_ascii_case("openai")
-                    }) {
-                        siralos_core::composition::Protocol::OpenAiCompletions
-                    } else if provider_opt.as_deref().is_some_and(|provider| {
-                        provider.eq_ignore_ascii_case("anthropic")
-                    }) {
-                        siralos_core::composition::Protocol::AnthropicMessages
-                    } else {
-                        protocol_opt
-                            .as_deref()
-                            .and_then(
-                                siralos_core::composition::Protocol::parse,
-                            )
-                            .unwrap_or_default()
-                    };
-                let url_opt = if named_provider { None } else { url_opt };
-                // Do not transmit a pasted credential during the pre-approval add
-                // flow. The profile is not written/digest-approved yet, so an
-                // endpoint probe has no consent binding; credentialed users enter
-                // the model id or fetch it after `/reload` from the worker-owned
-                // session. Public endpoints may still be probed without auth.
-                let credential = None;
-                let fetch_result = if cred_opt.is_some() {
-                    Err("credentialed model listing requires an approved provider route; enter the model manually".to_owned())
-                } else {
-                    siralos_adapters::provider::HostProvider::fetch_models_for_provider(
-                    provider_opt.as_deref(),
-                    url_opt.as_deref(),
-                    credential,
-                    protocol,
-                )
-                };
-                {
-                    let mut guard = tui_state.borrow_mut();
-                    if let Some(form) = guard.provider_add_form.as_mut() {
-                        form.apply_fetch_result(fetch_result);
-                    }
-                }
-                // Restore ready status after the fetch.
-                {
-                    let ready = transient_status(&tui_state.borrow(), "ready");
-                    tui_state.borrow_mut().status = ready;
-                }
             }
             // S1 (owner QoL 2026-09-12): paint BEFORE the turn runs. The turn is
             // synchronous, so without this frame the input box still shows the

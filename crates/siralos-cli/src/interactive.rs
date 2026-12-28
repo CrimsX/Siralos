@@ -12,7 +12,6 @@ use std::path::Path;
 
 use std::collections::{BTreeMap, VecDeque};
 
-use siralos_adapters::atomic::ObservedWriteToken;
 use siralos_adapters::module::{
     ModuleHost, ModuleHostBounds, ModuleManifest, ResolvedModuleDeclaration,
     load_module_declarations, resolve_module_declaration,
@@ -83,11 +82,8 @@ mod worker;
 #[cfg(test)]
 mod thread_tests;
 
-pub use approval::ProviderRemovalOutcome;
 #[cfg(test)]
 use approval::StdioApprovalPrompter;
-pub use approval::apply_provider_remove_confirmation;
-pub use approval::apply_provider_remove_confirmation_at;
 pub use approval::build_approval_modal;
 pub use approval::handle_pending_approval_key;
 use approval::handle_pending_approval_key_outcome;

@@ -1,17 +1,13 @@
-//! Frame drawing: the transcript frame rows, modal layout, the
-//! provider-add form rows, and headless buffer rendering.
+//! Frame drawing: the transcript frame rows, modal layout, and headless
+//! buffer rendering.
 
 use super::{
     APPROVAL_MODAL_MIN_WIDTH, APPROVAL_RESIZE_HINT, ApprovalModal, Block,
     BorderType, Borders, Buffer, CONTEXT_PANE_WIDTH, Color, Constraint,
-    ContextPaneData, Direction, Frame, Layout, Line, Paragraph,
-    ProviderAddField, ProviderAddForm, Rect, Span, Style, Text,
-    TranscriptEntry, TuiState, Widget, approval_fits, compose_bottom_row,
-    context_pane_lines, display_width, model_picker_lines,
-    redacted_form_credential, safe_approval_message, safe_form_endpoint_edit,
-    safe_form_endpoint_for_credential, safe_form_message,
-    safe_form_message_for_credential, safe_model_id, working_line,
-    wrap_line_to_width,
+    ContextPaneData, Direction, Frame, Layout, Line, Paragraph, Rect, Span,
+    Style, Text, TranscriptEntry, TuiState, Widget, approval_fits,
+    compose_bottom_row, context_pane_lines, display_width,
+    safe_approval_message, working_line, wrap_line_to_width,
 };
 
 /// The rows a frame paints that are NOT stored transcript, and where they
@@ -497,7 +493,6 @@ fn render_surface(
         .as_ref()
         .and_then(|approval| approval.modal())
         .is_none()
-        && state.provider_add_form.is_none()
     {
         let input_width =
             u16::try_from(display_width(&safe_input)).unwrap_or(u16::MAX);
@@ -548,117 +543,6 @@ fn render_surface(
         Paragraph::new(bottom).render(status_area, &mut buf);
     }
 
-    // Provider picker (H6) — rounded popup " providers ", up/down + Enter/Esc.
-    if let Some(picker) = &state.provider_picker {
-        let picker_lines: Vec<Line<'_>> = if picker.entries.is_empty() {
-            vec![
-                Line::from("no providers configured")
-                    .style(Style::default().fg(Color::DarkGray)),
-            ]
-        } else {
-            picker
-                .entries
-                .iter()
-                .enumerate()
-                .map(|(idx, entry)| {
-                    let is_selected = idx == picker.selected;
-                    let text = format!(
-                        "{} | {} | {}",
-                        entry.name, entry.host, entry.model
-                    );
-                    if is_selected {
-                        Line::from(text).style(
-                            Style::default()
-                                .fg(Color::Yellow)
-                                .add_modifier(ratatui::style::Modifier::BOLD),
-                        )
-                    } else {
-                        Line::from(text)
-                            .style(Style::default().fg(Color::White))
-                    }
-                })
-                .collect()
-        };
-        let picker_height = (picker_lines.len() as u16 + 2).min(10);
-        let picker_width = 50u16.min(transcript_area.width);
-        let picker_x = input_area.x;
-        let picker_y = input_area.y.saturating_sub(picker_height);
-        let picker_area =
-            Rect::new(picker_x, picker_y, picker_width, picker_height);
-        ratatui::widgets::Clear.render(picker_area, &mut buf);
-        let block = Block::default()
-            .borders(Borders::ALL)
-            .border_type(BorderType::Rounded)
-            .title(" providers ")
-            .title_style(
-                Style::default()
-                    .fg(Color::Cyan)
-                    .add_modifier(ratatui::style::Modifier::BOLD),
-            )
-            .style(Style::default().bg(Color::Black).fg(Color::Cyan));
-        let inner = block.inner(picker_area);
-        block.render(picker_area, &mut buf);
-        let para = Paragraph::new(Text::from(picker_lines))
-            .style(Style::default().bg(Color::Black).fg(Color::White));
-        para.render(inner, &mut buf);
-    }
-
-    // `/model` switch picker — rounded popup " switch model ", same
-    // `ModelPicker` lines (decision 138 viewport) as the add-flow form.
-    // `None` renders nothing (existing frames byte-identical).
-    if let Some(picker) = &state.model_switch_picker {
-        let picker_lines = model_picker_lines(picker);
-        let picker_height = (picker_lines.len() as u16 + 2).min(12);
-        let picker_width = 50u16.min(transcript_area.width);
-        let picker_x = input_area.x;
-        let picker_y = input_area.y.saturating_sub(picker_height);
-        let picker_area =
-            Rect::new(picker_x, picker_y, picker_width, picker_height);
-        ratatui::widgets::Clear.render(picker_area, &mut buf);
-        let block = Block::default()
-            .borders(Borders::ALL)
-            .border_type(BorderType::Rounded)
-            .title(" switch model ")
-            .title_style(
-                Style::default()
-                    .fg(Color::Cyan)
-                    .add_modifier(ratatui::style::Modifier::BOLD),
-            )
-            .style(Style::default().bg(Color::Black).fg(Color::Cyan));
-        let inner = block.inner(picker_area);
-        block.render(picker_area, &mut buf);
-        let para = Paragraph::new(Text::from(picker_lines))
-            .style(Style::default().bg(Color::Black).fg(Color::White));
-        para.render(inner, &mut buf);
-    }
-
-    // Provider add-flow form (C1) — rounded modal title " add provider " with current field highlighted.
-    // I1: modal grows to accommodate the D3 description lines.
-    if let Some(form) = &state.provider_add_form {
-        let backdrop = Block::default()
-            .style(Style::default().bg(Color::DarkGray).fg(Color::White));
-        backdrop.render(backdrop_area, &mut buf);
-        let modal_area = centered_rect(75, 75, backdrop_area);
-        ratatui::widgets::Clear.render(modal_area, &mut buf);
-        let modal_block = Block::default()
-            .borders(Borders::ALL)
-            .border_type(BorderType::Rounded)
-            .title(" add provider ")
-            .title_style(
-                Style::default()
-                    .fg(Color::Cyan)
-                    .add_modifier(ratatui::style::Modifier::BOLD),
-            )
-            .style(Style::default().bg(Color::Black).fg(Color::Cyan));
-        let inner = modal_block.inner(modal_area);
-        modal_block.render(modal_area, &mut buf);
-        let lines = provider_add_form_lines(form);
-        let paragraph = Paragraph::new(Text::from(lines))
-            .style(Style::default().fg(Color::White).bg(Color::Black))
-            .wrap(ratatui::widgets::Wrap { trim: false });
-        paragraph.render(inner, &mut buf);
-    }
-
     // Modal overlay (T2): dimmed backdrop + centered modal with the sanitized
     // approval request (bounded to MAX_APPROVAL_LINES). This reuses the same
     // sanitizer-bound lines the stdio path would render — no unsanitized content.
@@ -698,172 +582,6 @@ fn render_surface(
         paragraph.render(inner, &mut buf);
     }
     RenderedSurface { buffer: buf, cursor }
-}
-
-pub(super) fn provider_add_form_lines(
-    form: &ProviderAddForm,
-) -> Vec<Line<'static>> {
-    let mut lines: Vec<Line<'static>> = Vec::new();
-    let fields = [
-        (ProviderAddField::DisplayName, form.provider.as_deref()),
-        (ProviderAddField::Url, form.endpoint.as_deref()),
-        (ProviderAddField::ApiKey, form.credential_env.as_deref()),
-        (ProviderAddField::ApiProtocol, form.protocol.as_deref()),
-        (ProviderAddField::Model, form.model.as_deref()),
-        (
-            ProviderAddField::ModelDisplayName,
-            form.model_display_name.as_deref(),
-        ),
-    ];
-    for (field, stored) in fields {
-        let label = field.label();
-        let description = field.description();
-        let is_current = field == form.field && form.completed.is_none();
-        let display = if is_current {
-            // When a picker is open, the field shows the picker instead of raw input.
-            if (field == ProviderAddField::Model
-                && form.model_picker.is_some())
-                || (field == ProviderAddField::ApiProtocol
-                    && form.protocol_picker.is_some())
-            {
-                format!("> {label}:")
-            } else if field == ProviderAddField::ApiKey {
-                "> api key: key:***█".to_owned()
-            } else if field == ProviderAddField::Url {
-                format!(
-                    "> {}: {}█",
-                    label,
-                    safe_form_endpoint_edit(
-                        &form.input,
-                        form.credential_env.as_deref(),
-                    )
-                )
-            } else {
-                format!(
-                    "> {}: {}█",
-                    label,
-                    safe_form_message_for_credential(
-                        &form.input,
-                        form.credential_env.as_deref(),
-                    )
-                )
-            }
-        } else if let Some(val) = stored {
-            if val.is_empty() {
-                format!("  {label}: —")
-            } else {
-                let rendered = if field == ProviderAddField::ApiKey {
-                    redacted_form_credential(Some(val)).unwrap_or_default()
-                } else if field == ProviderAddField::Url {
-                    safe_form_endpoint_for_credential(
-                        val,
-                        form.credential_env.as_deref(),
-                    )
-                } else {
-                    safe_form_message_for_credential(
-                        val,
-                        form.credential_env.as_deref(),
-                    )
-                };
-                format!("  {label}: {rendered}")
-            }
-        } else {
-            format!("  {label}:")
-        };
-        // Highlight current field bold yellow, completed green, pending dark gray.
-        let style = if is_current {
-            Style::default()
-                .fg(Color::Yellow)
-                .add_modifier(ratatui::style::Modifier::BOLD)
-        } else if stored.is_some() {
-            Style::default().fg(Color::Green)
-        } else {
-            Style::default().fg(Color::DarkGray)
-        };
-        lines.push(Line::from(display).style(style));
-        // Dim description line below the label (short, dim, no examples).
-        lines.push(
-            Line::from(format!("    {description}"))
-                .style(Style::default().fg(Color::DarkGray)),
-        );
-        // Protocol picker: rendered inline under the api protocol field when open — bounded viewport 8.
-        if field == ProviderAddField::ApiProtocol && is_current {
-            if let Some(picker) = &form.protocol_picker {
-                const VISIBLE: usize = 8;
-                let total = picker.items.len();
-                let window_start = if total <= VISIBLE {
-                    0
-                } else {
-                    picker
-                        .selected
-                        .saturating_sub(VISIBLE - 1)
-                        .min(total.saturating_sub(VISIBLE))
-                };
-                let window_end = (window_start + VISIBLE).min(total);
-                // Position indicator at window top.
-                lines.push(
-                    Line::from(format!(
-                        "    {}/{} ",
-                        picker.selected + 1,
-                        total
-                    ))
-                    .style(Style::default().fg(Color::DarkGray)),
-                );
-                for idx in window_start..window_end {
-                    let item = &picker.items[idx];
-                    let prefix =
-                        if idx == picker.selected { "> " } else { "  " };
-                    let style = if idx == picker.selected {
-                        Style::default()
-                            .fg(Color::Yellow)
-                            .add_modifier(ratatui::style::Modifier::BOLD)
-                    } else {
-                        Style::default().fg(Color::White)
-                    };
-                    lines.push(
-                        Line::from(format!(
-                            "    {prefix}{}",
-                            safe_model_id(item)
-                        ))
-                        .style(style),
-                    );
-                }
-                lines.push(
-                    Line::from("    Up/Down to navigate, Enter to select, Esc for free text")
-                        .style(Style::default().fg(Color::DarkGray)),
-                );
-            }
-        }
-        // Model picker: rendered inline under the model field when open —
-        // the shared `model_picker_lines` (decision 138 viewport), also
-        // used by the `/model` switch picker popup.
-        if field == ProviderAddField::Model && is_current {
-            if let Some(picker) = &form.model_picker {
-                lines.extend(model_picker_lines(picker));
-            } else if form.fetching_models {
-                lines.push(
-                    Line::from("    fetching models...")
-                        .style(Style::default().fg(Color::DarkGray)),
-                );
-            } else if let Some(note) = &form.fetch_note {
-                lines.push(
-                    Line::from(format!("    {}", safe_form_message(note)))
-                        .style(Style::default().fg(Color::DarkGray)),
-                );
-            }
-        }
-    }
-    lines.push(
-        Line::from("    Enter to continue, Esc to cancel")
-            .style(Style::default().fg(Color::DarkGray)),
-    );
-    if let Some(err) = &form.error {
-        lines.push(
-            Line::from(format!("    error: {}", safe_form_message(err)))
-                .style(Style::default().fg(Color::Red)),
-        );
-    }
-    lines
 }
 
 fn body_union(transcript: Rect, input: Rect, pane: Rect) -> Rect {

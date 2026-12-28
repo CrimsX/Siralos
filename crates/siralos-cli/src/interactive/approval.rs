@@ -1,9 +1,8 @@
-//! Approval handling: provider-remove confirmation, pending-approval
-//! key routing, and the shared input-queue approval read.
+//! Approval handling: pending-approval key routing and the shared
+//! input-queue approval read.
 
 use super::{
-    BufRead, InteractiveError, ObservedWriteToken, Path, Write, io,
-    observe_config_for_write, remove_provider_config_at, sanitize_for_display,
+    BufRead, InteractiveError, Path, Write, io, sanitize_for_display,
 };
 #[cfg(test)]
 use super::{Rc, RefCell, render_approval_request};
@@ -75,93 +74,22 @@ impl<R: BufRead, W: Write> StdioApprovalPrompter<R, W> {
     }
 }
 
-/// Typed outcome of one `y/N` provider-removal confirmation.
-///
-/// `report` is the transcript message (worded exactly as before) and
-/// `committed` is the fact that the trusted route file was rewritten. Callers
-/// gate authority revocation on `committed`; the wording is never parsed.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ProviderRemovalOutcome {
-    /// Deterministic transcript message for this confirmation.
-    pub report: String,
-    /// Whether the provider route was actually removed from the file.
-    pub committed: bool,
-}
-
-impl ProviderRemovalOutcome {
-    fn failed() -> Self {
-        Self {
-            report: "provider removal failed (details hidden)\n".to_owned(),
-            committed: false,
-        }
-    }
-}
-
-/// Resolve a provider-removal confirmation using a fresh observation when
-/// the caller has not retained one. Callers that observed the trusted
-/// configuration before opening an approval prompt should use
-/// [`apply_provider_remove_confirmation_at`].
-#[must_use]
-pub fn apply_provider_remove_confirmation(
-    config_path: &Path,
-    decision: crate::tui::ApprovalDecision,
-) -> ProviderRemovalOutcome {
-    let Some(observed) = observe_config_for_write(config_path) else {
-        return ProviderRemovalOutcome::failed();
-    };
-    apply_provider_remove_confirmation_at(config_path, &observed, decision)
-}
-
-/// Resolve a `y/N` provider-removal confirmation — the SINGLE outcome both
-/// frontends call (one implementation). `Approve` removes via
-/// [`remove_provider_config_at`] and mirrors the save message; `Deny` cancels
-/// truthfully without touching the file. The caller revokes live authority
-/// exactly when `committed` is true, never by inspecting the report text.
-#[must_use]
-pub fn apply_provider_remove_confirmation_at(
-    config_path: &Path,
-    observed: &ObservedWriteToken,
-    decision: crate::tui::ApprovalDecision,
-) -> ProviderRemovalOutcome {
-    match decision {
-        crate::tui::ApprovalDecision::Approve => {
-            match remove_provider_config_at(config_path, observed) {
-                Ok(()) => ProviderRemovalOutcome {
-                    report: "provider removed from ~/.siralos/config.json - restart the session to apply\n"
-                        .to_owned(),
-                    committed: true,
-                },
-                Err(_error) => ProviderRemovalOutcome::failed(),
-            }
-        }
-        crate::tui::ApprovalDecision::Deny => ProviderRemovalOutcome {
-            report: "provider removal cancelled\n".to_owned(),
-            committed: false,
-        },
-    }
-}
-
 #[derive(Debug, Clone, Copy)]
 pub(super) struct ApprovalKeyOutcome {
     pub(super) decision: crate::tui::ApprovalDecision,
-    pub(super) removal_committed: bool,
 }
 
 /// Resolve one keypress while a TUI approval modal is pending — the SINGLE
 /// step the live event loop calls (same `&RefCell<TuiState>` shape the loop
-/// holds). The boolean wrapper preserves the historical public seam; the
-/// richer internal result lets the live loop gate reload on an approved,
-/// successful removal rather than on any key that merely closed the modal.
+/// holds). The boolean wrapper preserves the historical public seam.
 ///
-/// Provider-removal confirmations (armed by `/provider remove` or the picker
-/// row) resolve through [`apply_provider_remove_confirmation`] and report
-/// through the sink; ordinary approvals keep the historical `Approved.` /
-/// `Denied.` transcript line.
+/// Ordinary approvals keep the historical `Approved.` / `Denied.` transcript
+/// line.
 pub(super) fn handle_pending_approval_key_outcome(
     tui_state: &std::cell::RefCell<crate::tui::TuiState>,
     key: crossterm::event::KeyEvent,
     workspace_root: &Path,
-    config_path: &Path,
+    _config_path: &Path,
     sink: &mut crate::tui::TuiSink,
 ) -> Option<ApprovalKeyOutcome> {
     // Take the decision first: this block ends the mutable borrow before
@@ -208,73 +136,33 @@ pub(super) fn handle_pending_approval_key_outcome(
         };
         let rendered = sanitize_for_display(&text);
         let _ = sink.write_all(rendered.as_bytes());
-        return Some(ApprovalKeyOutcome {
-            decision,
-            removal_committed: false,
-        });
+        return Some(ApprovalKeyOutcome { decision });
     }
-    let (confirming_removal, observed, exchange_id) = match taken {
-        Some(crate::tui::PendingApproval::ProviderRemovalConfirm {
-            token,
-            ..
-        }) => (true, token, None),
-        Some(crate::tui::PendingApproval::ProviderRemovalArmed { token }) => {
-            (true, token, None)
-        }
+    let exchange_id = match taken {
         Some(crate::tui::PendingApproval::ToolApproval {
             exchange_id,
             ..
-        }) => (false, None, Some(exchange_id)),
-        // Undo restores return above; this arm is unreachable but
-        // keeps the match exhaustive over future variants.
-        Some(crate::tui::PendingApproval::UndoRestore { .. }) => {
-            (false, None, None)
-        }
-        Some(crate::tui::PendingApproval::ToolApprovalDecided { .. })
-        | None => (false, None, None),
+        }) => Some(exchange_id),
+        Some(crate::tui::PendingApproval::UndoRestore { .. })
+        | Some(crate::tui::PendingApproval::ToolApprovalDecided { .. })
+        | None => None,
     };
-    let mut removal_committed = false;
-    if confirming_removal {
-        // Provider-removal confirmation: resolve through the single
-        // outcome both frontends call. The production TUI path supplies the
-        // revision observed before the modal; the fallback keeps direct
-        // callers/tests truthful while still obtaining a fresh token.
-        let removal = if let Some(observed) = observed.as_ref() {
-            apply_provider_remove_confirmation_at(
-                config_path,
-                observed,
-                decision,
-            )
-        } else if let Some(observed) = observe_config_for_write(config_path) {
-            apply_provider_remove_confirmation_at(
-                config_path,
-                &observed,
-                decision,
-            )
-        } else {
-            ProviderRemovalOutcome::failed()
-        };
-        removal_committed = removal.committed;
-        let rendered = sanitize_for_display(&removal.report);
-        let _ = sink.write_all(rendered.as_bytes());
-    } else {
-        if let Some(exchange_id) = exchange_id {
-            tui_state.borrow_mut().pending_approval =
-                Some(crate::tui::PendingApproval::ToolApprovalDecided {
-                    exchange_id,
-                });
-        }
-        let verdict = match decision {
-            crate::tui::ApprovalDecision::Approve => "Approved.",
-            crate::tui::ApprovalDecision::Deny => "Denied.",
-        };
-        tui_state.borrow_mut().push_line(verdict.to_owned());
+    if let Some(exchange_id) = exchange_id {
+        tui_state.borrow_mut().pending_approval =
+            Some(crate::tui::PendingApproval::ToolApprovalDecided {
+                exchange_id,
+            });
     }
-    Some(ApprovalKeyOutcome { decision, removal_committed })
+    let verdict = match decision {
+        crate::tui::ApprovalDecision::Approve => "Approved.",
+        crate::tui::ApprovalDecision::Deny => "Denied.",
+    };
+    tui_state.borrow_mut().push_line(verdict.to_owned());
+    Some(ApprovalKeyOutcome { decision })
 }
 
 /// Resolve one approval-modal key while preserving the historical boolean
-/// return used by tests and non-removal callers.
+/// return used by tests.
 pub fn handle_pending_approval_key(
     tui_state: &std::cell::RefCell<crate::tui::TuiState>,
     key: crossterm::event::KeyEvent,

@@ -29,17 +29,15 @@ use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{Block, BorderType, Borders, Paragraph, Widget};
 
-use siralos_adapters::atomic::ObservedWriteToken;
-
 // Submodules hold the implementation; this module root keeps the
 // public surface at `crate::tui::*` through explicit
 // re-exports below.
 mod approval;
 mod context_pane;
-mod forms;
 mod input;
 mod limits;
 mod render;
+mod safety;
 mod state;
 mod status;
 mod terminal;
@@ -59,33 +57,6 @@ pub use context_pane::ContextPaneData;
 pub use context_pane::PaneControl;
 pub use context_pane::build_context_pane;
 pub use context_pane::context_pane_lines;
-pub use forms::ModelPicker;
-pub use forms::ProtocolPicker;
-pub use forms::ProviderAddData;
-pub use forms::ProviderAddField;
-pub use forms::ProviderAddForm;
-pub use forms::ProviderEntry;
-pub use forms::ProviderPicker;
-pub use forms::derive_provider_name;
-pub use forms::host_from_endpoint;
-pub use forms::model_picker_lines;
-pub use forms::model_picker_window;
-use forms::normalize_credential_input;
-use forms::open_protocol_picker;
-pub use forms::provider_entries_from_session;
-use forms::redacted_form_credential;
-use forms::safe_approval_message;
-use forms::safe_display_label;
-use forms::safe_form_endpoint_edit;
-use forms::safe_form_endpoint_for_credential;
-use forms::safe_form_message;
-use forms::safe_form_message_for_credential;
-use forms::safe_model_id;
-use forms::validate_api_protocol;
-use forms::validate_endpoint_value;
-use forms::validate_model_display_name;
-use forms::validate_model_name;
-use forms::validate_provider_name;
 pub use input::accept_submitted_input;
 pub use input::apply_turn_key;
 pub use input::handle_key;
@@ -108,21 +79,18 @@ pub use limits::TUI_IDLE_POLL;
 use render::FrameRows;
 pub use render::draw;
 pub use render::draw_with_pane;
-#[cfg(test)]
-use render::provider_add_form_lines;
 pub use render::render_to_buffer;
 pub use render::render_to_buffer_with_pane;
 pub use render::style_for_transcript_line;
 #[cfg(test)]
 use render::visible_transcript_rows;
+use safety::safe_approval_message;
+use safety::safe_display_label;
+use safety::safe_provider_message_for_credential;
 pub use state::PendingApproval;
 pub use state::TranscriptEntry;
 pub use state::TuiState;
 pub use state::command_catalog;
-pub use state::open_model_switch_picker;
-pub use state::open_provider_add_form;
-pub use state::open_provider_picker;
-pub use state::open_provider_remove_confirm;
 pub use state::push_banner_and_greeting;
 pub use status::ContextUse;
 pub use status::SessionMetrics;

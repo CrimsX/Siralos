@@ -3,10 +3,9 @@
 
 use super::{
     ApprovalModal, MAX_INPUT_BYTES, MAX_STREAM_BYTES,
-    MAX_TRANSCRIPT_LINE_BYTES, MAX_TRANSCRIPT_LINES, ModelPicker,
-    ObservedWriteToken, ProviderAddForm, ProviderEntry, ProviderPicker,
-    REASONING_BYTES, REASONING_ROWS, SIRALOS_BANNER, SIRALOS_GREETING,
-    SessionMetrics, THINKING_TAIL_CHARS, safe_form_message_for_credential,
+    MAX_TRANSCRIPT_LINE_BYTES, MAX_TRANSCRIPT_LINES, REASONING_BYTES,
+    REASONING_ROWS, SIRALOS_BANNER, SIRALOS_GREETING, SessionMetrics,
+    THINKING_TAIL_CHARS, safe_provider_message_for_credential,
 };
 
 /// One transcript entry — a sanitized line plus an optional local stamp.
@@ -39,19 +38,12 @@ pub fn command_catalog() -> Vec<(String, String)> {
         .collect()
 }
 
-/// One pending approval: the modal (when open) plus what its
-/// verdict resolves. This replaces four parallel fields (modal,
-/// removal flag, exchange id, profile token) whose combinations
-/// admitted impossible states (an exchange id with no modal, a
-/// staged revision lingering past an unrelated tool approval).
+/// One pending approval: the modal (when open) plus what its verdict
+/// resolves.
 ///
-/// Lifecycle: a worker approval request opens `ToolApproval`; the
-/// modal verdict closes it into `ToolApprovalDecided` for resume;
-/// provider removal arms `ProviderRemovalArmed` (revision staged,
-/// no modal yet) and opens `ProviderRemovalConfirm`. Arming any
-/// variant replaces the previous one: a stale staged revision
-/// never survives an unrelated approval (the removal path reloads
-/// a fresh token when none is staged).
+/// Lifecycle: a worker approval request opens `ToolApproval`; the modal
+/// verdict closes it into `ToolApprovalDecided` for resume. An undo
+/// modal resolves in place.
 #[derive(Clone, PartialEq)]
 pub enum PendingApproval {
     /// Suspended tool-approval turn: modal open, verdict goes
@@ -67,19 +59,6 @@ pub enum PendingApproval {
     ToolApprovalDecided {
         /// Exchange the resume helper clears.
         exchange_id: u64,
-    },
-    /// Provider-removal revision staged; no modal open yet. The
-    /// token is `None` when no profile existed to observe.
-    ProviderRemovalArmed {
-        /// Staged revision, if one was observable.
-        token: Option<ObservedWriteToken>,
-    },
-    /// Provider-removal y/N modal open with its staged revision.
-    ProviderRemovalConfirm {
-        /// The open y/N modal.
-        modal: ApprovalModal,
-        /// Staged revision, if one was observable.
-        token: Option<ObservedWriteToken>,
     },
     /// Checkpoint-undo y/N modal open with its addressed record.
     /// The verdict executes the restore behind the recorded
@@ -98,10 +77,8 @@ impl PendingApproval {
     pub fn modal(&self) -> Option<&ApprovalModal> {
         match self {
             Self::ToolApproval { modal, .. }
-            | Self::ProviderRemovalConfirm { modal, .. }
             | Self::UndoRestore { modal, .. } => Some(modal),
-            Self::ToolApprovalDecided { .. }
-            | Self::ProviderRemovalArmed { .. } => None,
+            Self::ToolApprovalDecided { .. } => None,
         }
     }
 
@@ -113,16 +90,8 @@ impl PendingApproval {
         match self {
             Self::ToolApproval { exchange_id, .. }
             | Self::ToolApprovalDecided { exchange_id } => Some(*exchange_id),
-            Self::ProviderRemovalArmed { .. }
-            | Self::ProviderRemovalConfirm { .. }
-            | Self::UndoRestore { .. } => None,
+            Self::UndoRestore { .. } => None,
         }
-    }
-
-    /// Whether this is an open provider-removal confirmation.
-    #[must_use]
-    pub fn is_removal_confirm(&self) -> bool {
-        matches!(self, Self::ProviderRemovalConfirm { .. })
     }
 }
 
@@ -183,21 +152,6 @@ pub struct TuiState {
     /// provider round time, context assembled). Host-observed only: an
     /// unobserved value stays absent and the row renders nothing for it.
     pub metrics: SessionMetrics,
-    /// Provider picker popup (H6) — when Some, Up/Down + Enter/Esc handle it.
-    pub provider_picker: Option<ProviderPicker>,
-    /// Provider add-flow form (C1) — sequential modal form; when Some, no other
-    /// keys pass (modal discipline).
-    pub provider_add_form: Option<ProviderAddForm>,
-    /// `/model` switch picker — when Some, Up/Down + Enter/Esc handle it.
-    /// Opened by bare `/model` over the provider's fetched models; this is
-    /// the same [`ModelPicker`] (+ sliding viewport, decision 138) the
-    /// add-flow uses, not a second picker. Enter arms
-    /// `pending_model_switch` for the loop to resolve through the same
-    /// switch-and-persist as the explicit-argument form.
-    pub model_switch_picker: Option<ModelPicker>,
-    /// Armed model id from the switch picker — consumed once by the
-    /// interactive loop (same switch-and-persist as `/model <id>`).
-    pub pending_model_switch: Option<String>,
     /// Submitted prompt history (I4): oldest first, bounded to 100, per-session
     /// in-memory with no persistence.
     pub prompt_history: Vec<String>,
@@ -249,7 +203,7 @@ impl std::fmt::Debug for TuiState {
             .field(
                 "provider",
                 &self.provider.as_deref().map(|value| {
-                    safe_form_message_for_credential(
+                    safe_provider_message_for_credential(
                         value,
                         self.credential_display.as_deref(),
                     )
@@ -258,7 +212,7 @@ impl std::fmt::Debug for TuiState {
             .field(
                 "model",
                 &self.model.as_deref().map(|value| {
-                    safe_form_message_for_credential(
+                    safe_provider_message_for_credential(
                         value,
                         self.credential_display.as_deref(),
                     )
@@ -293,10 +247,6 @@ impl Default for TuiState {
             credential_resolved: false,
             live_model_switchable: true,
             metrics: SessionMetrics::default(),
-            provider_picker: None,
-            provider_add_form: None,
-            model_switch_picker: None,
-            pending_model_switch: None,
             prompt_history: Vec::new(),
             history_index: None,
             history_draft: None,
@@ -370,10 +320,6 @@ impl TuiState {
         self.palette = None;
         self.palette_selected = None;
         self.metrics = SessionMetrics::default();
-        self.provider_picker = None;
-        self.provider_add_form = None;
-        self.model_switch_picker = None;
-        self.pending_model_switch = None;
         self.history_index = None;
         self.history_draft = None;
         self.reasoning.clear();
@@ -609,99 +555,6 @@ impl TuiState {
         self.history_index = None;
         self.history_draft = None;
     }
-}
-
-/// Open the provider picker (H6) — caller supplies entries from workspace config.
-/// Read-only: no config write; selection echo handled in `handle_key`.
-/// When entries is non-empty an extra "Add provider" entry is appended whose
-/// selection opens the add-flow form (C1), followed by a "- Remove provider"
-/// entry whose selection arms the y/N removal confirmation. An empty
-/// configuration shows only the add entry (there is nothing to remove).
-pub fn open_provider_picker(
-    state: &mut TuiState,
-    mut entries: Vec<ProviderEntry>,
-) {
-    // C1: add entry — present even when a provider exists so the user can
-    // re-configure; when no provider exists the picker shows only this entry.
-    if entries.is_empty() {
-        entries.push(ProviderEntry {
-            name: "+ Add provider".to_owned(),
-            host: "—".to_owned(),
-            model: "—".to_owned(),
-        });
-    } else {
-        entries.push(ProviderEntry {
-            name: "+ Add provider".to_owned(),
-            host: "add".to_owned(),
-            model: "new".to_owned(),
-        });
-        entries.push(ProviderEntry {
-            name: "- Remove provider".to_owned(),
-            host: "remove".to_owned(),
-            model: "profile".to_owned(),
-        });
-    }
-    state.provider_picker = Some(ProviderPicker::new(entries));
-    state.input.clear();
-    state.update_palette();
-}
-
-/// Open the provider-removal confirmation (y/N modal over the shared
-/// approval gate): `y` removes the `provider` section of the trusted user
-/// configuration, `n`/`Esc` cancels.
-/// Static host strings (sanitizer-clean); the decision resolves in the
-/// interactive loop through the single removal outcome.
-pub fn open_provider_remove_confirm(state: &mut TuiState) {
-    state.provider_picker = None;
-    // Preserve a staged revision if one is armed; otherwise the
-    // removal path reloads a fresh token when deciding.
-    let token = match state.pending_approval.take() {
-        Some(PendingApproval::ProviderRemovalArmed { token }) => token,
-        _ => None,
-    };
-    state.pending_approval = Some(PendingApproval::ProviderRemovalConfirm {
-        modal: ApprovalModal::new(vec![
-            "Remove the configured provider from ~/.siralos/config.json?".to_owned(),
-            "This deletes the provider section of the trusted user configuration. Restart the session to apply."
-                .to_owned(),
-        ]),
-        token,
-    });
-    state.input.clear();
-    state.update_palette();
-}
-
-/// Open the provider add-flow form (C1) — sequential modal form.
-pub fn open_provider_add_form(state: &mut TuiState) {
-    state.provider_picker = None;
-    state.provider_add_form = Some(ProviderAddForm::new());
-    state.input.clear();
-    state.update_palette();
-}
-
-/// Open the `/model` switch picker over the provider's fetched models.
-///
-/// Reuses the add-flow [`ModelPicker`] (decision 138 sliding viewport),
-/// not a second picker. Selecting an entry arms `pending_model_switch`,
-/// which the interactive loop resolves through the same switch-and-persist
-/// as `/model <id>`. An empty fetch never opens (the caller reports it
-/// truthfully instead). Fetched ids are retained byte-for-byte in the
-/// picker; `model_picker_lines` applies the display mask only at render
-/// time. The switch itself validates the id against the core model rule
-/// before anything is written or messaged.
-pub fn open_model_switch_picker(state: &mut TuiState, items: Vec<String>) {
-    let items: Vec<String> = items
-        .into_iter()
-        .filter(|item| siralos_core::composition::is_model_id(item))
-        .take(1024)
-        .collect();
-    if items.is_empty() {
-        return;
-    }
-    state.model_switch_picker = Some(ModelPicker { items, selected: 0 });
-    state.pending_model_switch = None;
-    state.input.clear();
-    state.update_palette();
 }
 
 /// Push the SIRALOS banner + greeting into the transcript at session start (H2).
