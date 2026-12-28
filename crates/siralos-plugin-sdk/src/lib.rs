@@ -14,6 +14,8 @@
 //! - `hooks/pre_tool_use` with `{"hook","tool","input"}` -> `{"decision"}`
 //! - `services/list` -> `{"services":[{"id","description"}]}`
 //! - `services/start` with `{"id"}` -> `{}`
+//! - `providers/list` -> `{"providers":[{"id","description","models"}]}`
+//! - `providers/complete` with a provider request -> `{"text","toolCalls"}`
 //!
 //! A plugin implements [`Plugin`] and hands it to [`run_plugin`]. The host
 //! launches the module executable, owns approval and permissions, and never
@@ -71,6 +73,20 @@ pub const MAX_SERVICES: usize = 8;
 pub const MAX_SERVICE_ID_BYTES: usize = 64;
 /// Maximum bytes in one service description.
 pub const MAX_SERVICE_DESCRIPTION_BYTES: usize = 256;
+/// Maximum model providers one plugin may publish.
+pub const MAX_PROVIDERS: usize = 4;
+/// Maximum bytes in one provider id.
+pub const MAX_PROVIDER_ID_BYTES: usize = 64;
+/// Maximum bytes in one provider description.
+pub const MAX_PROVIDER_DESCRIPTION_BYTES: usize = 256;
+/// Maximum models one provider may advertise.
+pub const MAX_PROVIDER_MODELS: usize = 32;
+/// Maximum bytes in one model id.
+pub const MAX_MODEL_ID_BYTES: usize = 256;
+/// Maximum bytes in a provider assistant text reply.
+pub const MAX_PROVIDER_TEXT_BYTES: usize = 512 * 1024;
+/// Maximum tool calls in one provider reply.
+pub const MAX_PROVIDER_TOOL_CALLS: usize = 64;
 
 /// One tool advertised by a plugin.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -149,6 +165,101 @@ pub struct ServiceSpec {
     pub id: String,
     /// Short single-line description of the service.
     pub description: String,
+}
+
+/// One model provider route advertised by a plugin.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProviderSpec {
+    /// Provider id, unique in the host and using the lowercase provider grammar.
+    pub id: String,
+    /// Short single-line description of the route.
+    pub description: String,
+    /// Supported model ids, at most 32.
+    pub models: Vec<String>,
+}
+
+/// One provider-visible conversation message.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ProviderMessage {
+    /// A user prompt.
+    User {
+        /// User text.
+        content: String,
+    },
+    /// A committed assistant message.
+    Assistant {
+        /// Assistant text.
+        content: String,
+    },
+    /// A recorded assistant tool call.
+    ToolCall {
+        /// Correlation id.
+        #[serde(rename = "callId")]
+        call_id: String,
+        /// Requested tool name.
+        #[serde(rename = "toolName")]
+        tool_name: String,
+        /// Exact input value, or absent when the host recorded omitted input.
+        input: Option<Value>,
+    },
+    /// A tool result paired with a call.
+    ToolResult {
+        /// Correlation id.
+        #[serde(rename = "callId")]
+        call_id: String,
+        /// Executed tool name.
+        #[serde(rename = "toolName")]
+        tool_name: String,
+        /// Stable tool-status string.
+        status: String,
+        /// Tool message, empty for success.
+        message: String,
+        /// Structured output for success results.
+        output: Option<Value>,
+    },
+}
+
+/// One provider completion request.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProviderRequest {
+    /// Provider id selected by the user.
+    pub provider: String,
+    /// Model id selected by the user, or the provider's default when absent.
+    pub model: Option<String>,
+    /// Optional host-selected system context.
+    pub system: Option<String>,
+    /// Provider-visible messages in order.
+    pub messages: Vec<ProviderMessage>,
+    /// Tools available for this turn.
+    pub tools: Vec<ToolSpec>,
+}
+
+/// One tool call proposed by a provider reply.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProviderToolCall {
+    /// Correlation id for the proposed call.
+    #[serde(rename = "callId")]
+    pub call_id: String,
+    /// Requested tool name.
+    #[serde(rename = "toolName")]
+    pub tool_name: String,
+    /// Input JSON value.
+    pub input: Value,
+}
+
+/// One complete provider turn returned by a plugin.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProviderReply {
+    /// Assistant text (may be empty).
+    pub text: String,
+    /// Proposed tool calls in order.
+    #[serde(rename = "toolCalls")]
+    pub tool_calls: Vec<ProviderToolCall>,
 }
 
 /// One successful tool result.
@@ -230,6 +341,21 @@ pub trait Plugin {
     /// services. The default rejects unknown service ids.
     fn start_service(&mut self, _service_id: &str) -> Result<(), PluginError> {
         Err(PluginError::new("unknown service"))
+    }
+    /// Return optional model provider routes advertised by this plugin.
+    fn providers(&self) -> Vec<ProviderSpec> {
+        Vec::new()
+    }
+    /// Complete one provider turn for a future plugin-host round.
+    ///
+    /// The default rejects unknown providers. This method is the server-side
+    /// contract for the provider phase; host route selection is added
+    /// separately.
+    fn complete(
+        &mut self,
+        _request: &ProviderRequest,
+    ) -> Result<ProviderReply, PluginError> {
+        Err(PluginError::new("unknown provider"))
     }
 }
 
@@ -361,6 +487,56 @@ fn valid_services(services: &[ServiceSpec]) -> bool {
             && !service.description.chars().any(char::is_control)
             && ids.insert(service.id.as_str())
     })
+}
+
+/// Whether a provider id uses the lowercase provider grammar.
+#[must_use]
+pub fn valid_provider_id(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= MAX_PROVIDER_ID_BYTES
+        && value.bytes().all(|byte| {
+            byte.is_ascii_lowercase()
+                || byte.is_ascii_digit()
+                || matches!(byte, b'-' | b'_')
+        })
+}
+
+/// Whether a model id is bounded and free of control characters.
+#[must_use]
+pub fn valid_model_id(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= MAX_MODEL_ID_BYTES
+        && value.bytes().all(|byte| {
+            byte.is_ascii_alphanumeric()
+                || matches!(byte, b'.' | b'_' | b'/' | b':' | b'@' | b'-')
+        })
+}
+
+fn valid_providers(providers: &[ProviderSpec]) -> bool {
+    if providers.len() > MAX_PROVIDERS {
+        return false;
+    }
+    let mut ids = std::collections::BTreeSet::new();
+    providers.iter().all(|provider| {
+        valid_provider_id(&provider.id)
+            && !provider.description.trim().is_empty()
+            && provider.description.len() <= MAX_PROVIDER_DESCRIPTION_BYTES
+            && !provider.description.chars().any(char::is_control)
+            && provider.models.len() <= MAX_PROVIDER_MODELS
+            && provider.models.iter().all(|model| valid_model_id(model))
+            && ids.insert(provider.id.as_str())
+    })
+}
+
+fn valid_reply(reply: &ProviderReply) -> bool {
+    reply.text.len() <= MAX_PROVIDER_TEXT_BYTES
+        && reply.tool_calls.len() <= MAX_PROVIDER_TOOL_CALLS
+        && reply.tool_calls.iter().all(|call| {
+            !call.call_id.is_empty()
+                && call.call_id.len() <= MAX_TOOL_NAME_BYTES
+                && !call.call_id.chars().any(char::is_control)
+                && valid_identifier(&call.tool_name)
+        })
 }
 
 fn truncate_utf8(text: &str, max: usize) -> &str {
@@ -574,6 +750,49 @@ fn handle_request<P: Plugin>(plugin: &mut P, text: &[u8]) -> Value {
             }
             match plugin.start_service(service) {
                 Ok(()) => rpc_result(id, json!({})),
+                Err(error) => {
+                    let message =
+                        truncate_utf8(&error.message, MAX_TOOL_ERROR_BYTES);
+                    rpc_error(id, -32000, message)
+                }
+            }
+        }
+        "providers/list" => {
+            let providers = plugin.providers();
+            if !valid_providers(&providers) {
+                return rpc_error(
+                    id,
+                    -32603,
+                    "plugin provider catalog is invalid",
+                );
+            }
+            rpc_result(id, json!({"providers": providers}))
+        }
+        "providers/complete" => {
+            let Ok(request) =
+                serde_json::from_value::<ProviderRequest>(params)
+            else {
+                return rpc_error(id, -32602, "invalid provider request");
+            };
+            if !valid_provider_id(&request.provider)
+                || request
+                    .model
+                    .as_deref()
+                    .is_some_and(|model| !valid_model_id(model))
+            {
+                return rpc_error(id, -32602, "invalid provider request");
+            }
+            match plugin.complete(&request) {
+                Ok(reply) => {
+                    if !valid_reply(&reply) {
+                        return rpc_error(
+                            id,
+                            -32603,
+                            "plugin provider reply is invalid",
+                        );
+                    }
+                    rpc_result(id, json!(reply))
+                }
                 Err(error) => {
                     let message =
                         truncate_utf8(&error.message, MAX_TOOL_ERROR_BYTES);
@@ -1114,5 +1333,71 @@ mod tests {
         serve(&mut plugin, &mut reader, &mut writer).unwrap();
         let response: Value = serde_json::from_slice(&writer).unwrap();
         assert_eq!(response["result"]["services"], json!([]));
+    }
+
+    #[test]
+    fn serves_provider_listing_and_completion() {
+        struct ProviderPlugin;
+        impl Plugin for ProviderPlugin {
+            fn tools(&self) -> Vec<ToolSpec> {
+                Vec::new()
+            }
+            fn call_tool(
+                &mut self,
+                _name: &str,
+                _input: &Value,
+            ) -> Result<ToolResult, PluginError> {
+                Err(PluginError::new("unused"))
+            }
+            fn providers(&self) -> Vec<ProviderSpec> {
+                vec![ProviderSpec {
+                    id: "echo-provider".to_owned(),
+                    description: "Echo provider.".to_owned(),
+                    models: vec!["echo-1".to_owned()],
+                }]
+            }
+            fn complete(
+                &mut self,
+                request: &ProviderRequest,
+            ) -> Result<ProviderReply, PluginError> {
+                if request.provider != "echo-provider" {
+                    return Err(PluginError::new("unknown provider"));
+                }
+                Ok(ProviderReply {
+                    text: "provider hello".to_owned(),
+                    tool_calls: vec![ProviderToolCall {
+                        call_id: "c1".to_owned(),
+                        tool_name: "read".to_owned(),
+                        input: json!({"path": "a.txt"}),
+                    }],
+                })
+            }
+        }
+        let input = concat!(
+            "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"providers/list\"}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"providers/complete\",\"params\":{\"provider\":\"echo-provider\",\"model\":\"echo-1\",\"system\":\"sys\",\"messages\":[{\"type\":\"user\",\"content\":\"hi\"}],\"tools\":[]}}\n"
+        );
+        let mut plugin = ProviderPlugin;
+        let mut reader = Cursor::new(input.as_bytes().to_vec());
+        let mut writer = Vec::new();
+        serve(&mut plugin, &mut reader, &mut writer).unwrap();
+        let lines: Vec<Value> = String::from_utf8(writer)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(lines[0]["result"]["providers"][0]["id"], "echo-provider");
+        assert_eq!(lines[1]["result"]["text"], "provider hello");
+        assert_eq!(lines[1]["result"]["toolCalls"][0]["callId"], "c1");
+
+        let mut plugin = Echo;
+        let mut reader = Cursor::new(
+            b"{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"providers/list\"}\n"
+                .to_vec(),
+        );
+        let mut writer = Vec::new();
+        serve(&mut plugin, &mut reader, &mut writer).unwrap();
+        let response: Value = serde_json::from_slice(&writer).unwrap();
+        assert_eq!(response["result"]["providers"], json!([]));
     }
 }

@@ -10,7 +10,9 @@
 
 mod manifest;
 mod process;
+mod provider;
 mod tool;
+pub use provider::PluginProvider;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -27,9 +29,9 @@ use siralos_plugin_sdk::{
     MAX_CONTEXT_TITLE_BYTES, MAX_CONTEXT_TOTAL_BYTES,
     MAX_GUIDANCE_CONTENT_BYTES, MAX_GUIDANCE_ID_BYTES, MAX_GUIDANCE_SEGMENTS,
     MAX_GUIDANCE_TITLE_BYTES, MAX_GUIDANCE_TOTAL_BYTES, MAX_HOOK_ID_BYTES,
-    MAX_HOOKS, MAX_SERVICE_DESCRIPTION_BYTES, MAX_SERVICE_ID_BYTES,
-    MAX_SERVICES, MAX_TOOLS, PROTOCOL_VERSION, ServiceSpec, ToolSpec,
-    valid_identifier, valid_tool_name,
+    MAX_HOOKS, MAX_PROVIDERS, MAX_SERVICE_DESCRIPTION_BYTES,
+    MAX_SERVICE_ID_BYTES, MAX_SERVICES, MAX_TOOLS, PROTOCOL_VERSION,
+    ProviderSpec, ServiceSpec, ToolSpec, valid_identifier, valid_tool_name,
 };
 
 use manifest::{ModuleManifest, module_directories, read_manifest};
@@ -56,6 +58,8 @@ const MAX_TOTAL_CONTEXT_BYTES: usize = MAX_CONTEXT_TOTAL_BYTES;
 const MAX_TOTAL_HOOKS: usize = 32;
 /// Maximum module services started across all loaded modules.
 const MAX_TOTAL_SERVICES: usize = 32;
+/// Maximum module-backed provider routes across all loaded modules.
+const MAX_TOTAL_PROVIDERS: usize = 8;
 /// How long the host waits for one plugin PreToolUse hook decision.
 const HOOK_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -189,8 +193,8 @@ fn parse_hook_decision(value: &Value) -> Option<PreToolUseDecision> {
     }
 }
 
-/// Loaded module tools, prompt guidance/context, hooks, started services, and
-/// the deterministic `/modules` report.
+/// Loaded module tools, prompt guidance/context, hooks, started services,
+/// provider routes, and the deterministic `/modules` report.
 pub struct LoadedPlugins {
     /// Tool adapters ready for the session Tool registry.
     pub tools: Vec<Box<dyn Tool>>,
@@ -204,6 +208,8 @@ pub struct LoadedPlugins {
     pub hooks: PluginHookChain,
     /// Background services started during module startup.
     pub services: Vec<PluginService>,
+    /// Module-backed model provider routes.
+    pub providers: Vec<PluginProvider>,
 }
 
 /// Discover and load the global modules and the explicitly enabled local modules.
@@ -299,6 +305,8 @@ fn load_plugins_with(
     let mut context_bytes = 0usize;
     let mut plugin_hooks: Vec<PluginHook> = Vec::new();
     let mut services: Vec<PluginService> = Vec::new();
+    let mut providers: Vec<PluginProvider> = Vec::new();
+    let mut provider_ids = BTreeSet::new();
     let mut report_lines: Vec<(String, String)> = Vec::new();
     for (name, folder) in &global_dirs {
         let manifest = read_manifest(name, folder)?;
@@ -319,6 +327,19 @@ fn load_plugins_with(
         }
         let service_count = started.services.len();
         services.extend(started.services);
+        let provider_count = started.providers.len();
+        if providers.len() + provider_count > MAX_TOTAL_PROVIDERS {
+            return Err(module_error(
+                name,
+                "providers exceed the aggregate bound",
+            ));
+        }
+        for provider in &started.providers {
+            if !provider_ids.insert(provider.provider_id().to_owned()) {
+                return Err(module_error(name, "duplicate provider id"));
+            }
+        }
+        providers.extend(started.providers);
         let guidance_count = started.guidance.len();
         let module_guidance_bytes: usize =
             started.guidance.iter().map(|segment| segment.content.len()).sum();
@@ -352,16 +373,18 @@ fn load_plugins_with(
         let context_suffix = context_suffix(context_count);
         let hook_suffix = hook_suffix(started.hook_count);
         let services_suffix = services_suffix(service_count);
+        let providers_suffix = providers_suffix(provider_count);
         report_lines.push((
             name.clone(),
             format!(
-                "{name} {} [global] tools: {}{}{}{}{}",
+                "{name} {} [global] tools: {}{}{}{}{}{}",
                 manifest.version,
                 joined_tools(&started.names),
                 guidance_suffix,
                 context_suffix,
                 hook_suffix,
-                services_suffix
+                services_suffix,
+                providers_suffix
             ),
         ));
     }
@@ -385,6 +408,19 @@ fn load_plugins_with(
         }
         let service_count = started.services.len();
         services.extend(started.services);
+        let provider_count = started.providers.len();
+        if providers.len() + provider_count > MAX_TOTAL_PROVIDERS {
+            return Err(module_error(
+                name,
+                "providers exceed the aggregate bound",
+            ));
+        }
+        for provider in &started.providers {
+            if !provider_ids.insert(provider.provider_id().to_owned()) {
+                return Err(module_error(name, "duplicate provider id"));
+            }
+        }
+        providers.extend(started.providers);
         let guidance_count = started.guidance.len();
         let module_guidance_bytes: usize =
             started.guidance.iter().map(|segment| segment.content.len()).sum();
@@ -418,16 +454,18 @@ fn load_plugins_with(
         let context_suffix = context_suffix(context_count);
         let hook_suffix = hook_suffix(started.hook_count);
         let services_suffix = services_suffix(service_count);
+        let providers_suffix = providers_suffix(provider_count);
         report_lines.push((
             (*name).to_owned(),
             format!(
-                "{name} {} [local, enabled] tools: {}{}{}{}{}",
+                "{name} {} [local, enabled] tools: {}{}{}{}{}{}",
                 manifest.version,
                 joined_tools(&started.names),
                 guidance_suffix,
                 context_suffix,
                 hook_suffix,
-                services_suffix
+                services_suffix,
+                providers_suffix
             ),
         ));
     }
@@ -460,6 +498,7 @@ fn load_plugins_with(
         context,
         hooks: PluginHookChain { hooks: plugin_hooks },
         services,
+        providers,
     })
 }
 
@@ -483,6 +522,10 @@ fn services_suffix(count: usize) -> String {
     if count == 0 { String::new() } else { format!("; services: {count}") }
 }
 
+fn providers_suffix(count: usize) -> String {
+    if count == 0 { String::new() } else { format!("; providers: {count}") }
+}
+
 fn module_error(name: &str, message: &str) -> PluginHostError {
     PluginHostError::new(format!("module '{name}': {message}"))
 }
@@ -495,6 +538,7 @@ struct StartedModule {
     hooks: Vec<PluginHook>,
     hook_count: usize,
     services: Vec<PluginService>,
+    providers: Vec<PluginProvider>,
 }
 
 fn start_module(
@@ -621,6 +665,26 @@ fn start_module(
             description: spec.description,
         });
     }
+    let provider_specs = match transport.request(
+        "providers/list",
+        json!({}),
+        token.signal(),
+        STARTUP_TIMEOUT,
+    ) {
+        Ok(value) => parse_provider_specs(name, &value)?,
+        Err(TransportError::Rpc { code: -32601, .. }) => Vec::new(),
+        Err(_) => return Err(module_error(name, "provider listing failed")),
+    };
+    let mut providers = Vec::with_capacity(provider_specs.len());
+    for spec in provider_specs {
+        if matches!(
+            spec.id.as_str(),
+            "openai" | "anthropic" | "deterministic-fake"
+        ) {
+            return Err(module_error(name, "provider id is reserved"));
+        }
+        providers.push(PluginProvider::new(spec, Arc::clone(&transport)));
+    }
     Ok(StartedModule {
         tools: module_tools,
         names,
@@ -629,6 +693,7 @@ fn start_module(
         hooks,
         hook_count,
         services,
+        providers,
     })
 }
 
@@ -752,6 +817,32 @@ fn parse_hooks(
     Ok(hooks)
 }
 
+fn parse_provider_specs(
+    name: &str,
+    value: &Value,
+) -> Result<Vec<ProviderSpec>, PluginHostError> {
+    let items = value
+        .get("providers")
+        .and_then(Value::as_array)
+        .ok_or_else(|| module_error(name, "provider listing is invalid"))?;
+    if items.len() > MAX_PROVIDERS {
+        return Err(module_error(name, "provider listing exceeds the bound"));
+    }
+    let mut ids = BTreeSet::new();
+    let mut specs = Vec::with_capacity(items.len());
+    for item in items {
+        let spec: ProviderSpec = serde_json::from_value(item.clone())
+            .map_err(|_| module_error(name, "provider listing is invalid"))?;
+        if !provider::validate_provider_spec(&spec)
+            || !ids.insert(spec.id.clone())
+        {
+            return Err(module_error(name, "provider listing is invalid"));
+        }
+        specs.push(spec);
+    }
+    Ok(specs)
+}
+
 fn parse_service_specs(
     name: &str,
     value: &Value,
@@ -790,7 +881,10 @@ mod tests {
 
     use serde_json::{Value, json};
     use siralos_core::projection::segments::Stability;
-    use siralos_core::provider::{CancellationToken, ToolExecutionResult};
+    use siralos_core::provider::{
+        CancellationToken, ConversationItem, ModelEvent, ModelProvider,
+        ModelRequest, ProviderEvent, ToolExecutionResult,
+    };
     use siralos_core::tool::{PreToolUseDecision, PreToolUseHooks, Tool};
     use siralos_plugin_sdk::{
         ContextSegment, ContextStability, GuidanceSegment, ToolSpec,
@@ -849,6 +943,7 @@ mod tests {
                 }
                 "hooks/list" => Ok(json!({"hooks": []})),
                 "context/list" => Ok(json!({"segments": []})),
+                "providers/list" => Ok(json!({"providers": []})),
                 "services/list" => Ok(json!({"services": []})),
                 "tools/call" => match self.behavior {
                     Behavior::Echo => Ok(json!({
@@ -953,7 +1048,8 @@ mod tests {
                 "alpha.guidance/list",
                 "alpha.hooks/list",
                 "alpha.context/list",
-                "alpha.services/list"
+                "alpha.services/list",
+                "alpha.providers/list"
             ]
         );
         let tool = &disabled.tools[0];
@@ -969,7 +1065,7 @@ mod tests {
         };
         assert_eq!(output, json!({"message": "hi"}));
         assert_eq!(summary, "echoed");
-        assert_eq!(calls.lock().unwrap().len(), 7);
+        assert_eq!(calls.lock().unwrap().len(), 8);
 
         let enabled =
             load_plugins_with(&global, &local, &["beta".to_owned()], &f)
@@ -1119,6 +1215,7 @@ mod tests {
                     "tools/list" => Ok(json!({"tools": []})),
                     "guidance/list" => Ok(json!({"segments": []})),
                     "hooks/list" => Ok(json!({"hooks": []})),
+                    "providers/list" => Ok(json!({"providers": []})),
                     "services/list" => Ok(json!({"services": []})),
                     "context/list" => {
                         if self.supported {
@@ -1247,6 +1344,7 @@ mod tests {
                     "guidance/list" => Ok(json!({"segments": []})),
                     "context/list" => Ok(json!({"segments": []})),
                     "hooks/list" => Ok(json!({"hooks": []})),
+                    "providers/list" => Ok(json!({"providers": []})),
                     "services/list" => {
                         if !self.supported {
                             Err(TransportError::Rpc {
@@ -1358,6 +1456,7 @@ mod tests {
                     "guidance/list" => Ok(json!({"segments": []})),
                     "context/list" => Ok(json!({"segments": []})),
                     "hooks/list" => Ok(json!({"hooks": [{"id": "guard"}]})),
+                    "providers/list" => Ok(json!({"providers": []})),
                     "services/list" => Ok(json!({"services": []})),
                     "hooks/pre_tool_use" => match self.decision {
                         Ok(decision) => Ok(json!({
@@ -1440,6 +1539,152 @@ mod tests {
                 .unwrap()
                 .iter()
                 .any(|call| call == "beta.hooks/pre_tool_use")
+        );
+        let _ = std::fs::remove_dir_all(scratch);
+    }
+
+    #[test]
+    fn provider_catalog_and_completion_map_to_model_events() {
+        struct ProviderMock {
+            invalid: bool,
+            captured: Arc<Mutex<Option<Value>>>,
+        }
+        impl ModuleTransport for ProviderMock {
+            fn request(
+                &self,
+                method: &str,
+                params: Value,
+                _cancellation: siralos_core::provider::CancellationSignal<'_>,
+                _timeout: std::time::Duration,
+            ) -> Result<Value, TransportError> {
+                match method {
+                    "initialize" => Ok(json!({"protocol": 1})),
+                    "tools/list" => Ok(json!({"tools": []})),
+                    "guidance/list" => Ok(json!({"segments": []})),
+                    "context/list" => Ok(json!({"segments": []})),
+                    "hooks/list" => Ok(json!({"hooks": []})),
+                    "services/list" => Ok(json!({"services": []})),
+                    "providers/list" => {
+                        if self.invalid {
+                            Ok(json!({"providers": [{
+                                "id": "Bad Provider",
+                                "description": "bad",
+                                "models": ["echo-1"]
+                            }]}))
+                        } else {
+                            Ok(json!({"providers": [{
+                                "id": "echo-provider",
+                                "description": "Echo provider.",
+                                "models": ["echo-1", "echo-2"]
+                            }]}))
+                        }
+                    }
+                    "providers/complete" => {
+                        *self.captured.lock().unwrap() = Some(params);
+                        Ok(json!({
+                            "text": "provider hello",
+                            "toolCalls": [{
+                                "callId": "c1",
+                                "toolName": "read",
+                                "input": {"path": "a.txt"}
+                            }]
+                        }))
+                    }
+                    _ => Err(TransportError::Protocol),
+                }
+            }
+        }
+        let scratch = scratch("providers");
+        let global = scratch.join("global");
+        let local = scratch.join("local");
+        std::fs::create_dir_all(&global).unwrap();
+        std::fs::create_dir_all(&local).unwrap();
+        add_module(&global, "alpha");
+        let captured = Arc::new(Mutex::new(None));
+        let capture = Arc::clone(&captured);
+        let f = move |_: &str,
+                      _: &Path,
+                      _: &super::ModuleManifest|
+              -> Result<Arc<dyn ModuleTransport>, PluginHostError> {
+            Ok(Arc::new(ProviderMock {
+                invalid: false,
+                captured: Arc::clone(&capture),
+            }) as Arc<dyn ModuleTransport>)
+        };
+        let loaded = load_plugins_with(&global, &local, &[], &f).unwrap();
+        assert_eq!(loaded.providers.len(), 1);
+        let provider = loaded.providers[0].clone();
+        assert_eq!(provider.provider_id(), "echo-provider");
+        assert_eq!(provider.description(), "Echo provider.");
+        assert_eq!(provider.models(), vec!["echo-1", "echo-2"]);
+        assert_eq!(provider.current_model().as_deref(), Some("echo-1"));
+        assert!(
+            loaded
+                .report
+                .contains("alpha 0.1.0 [global] tools: (none); providers: 1")
+        );
+        assert!(provider.set_model("echo-2"));
+        assert!(!provider.set_model("missing"));
+        assert_eq!(provider.current_model().as_deref(), Some("echo-2"));
+        let request = ModelRequest {
+            messages: vec![ConversationItem::UserMessage {
+                content: "hi".to_owned(),
+            }],
+            tools: Vec::new(),
+            system: Some("sys".to_owned()),
+        };
+        let token = CancellationToken::new();
+        let events: Vec<ProviderEvent> =
+            ModelProvider::stream(&provider, &request, token.signal())
+                .collect();
+        assert_eq!(events.len(), 3);
+        assert!(matches!(
+            &events[0],
+            ProviderEvent::Event(ModelEvent::TextDelta { text })
+                if text == "provider hello"
+        ));
+        match &events[1] {
+            ProviderEvent::Event(ModelEvent::ToolCall {
+                call_id,
+                tool_name,
+                input,
+            }) => {
+                assert_eq!(call_id, "c1");
+                assert_eq!(tool_name, "read");
+                assert_eq!(input.value(), &json!({"path": "a.txt"}));
+            }
+            other => panic!("unexpected event: {other:?}"),
+        }
+        assert!(matches!(
+            &events[2],
+            ProviderEvent::Event(ModelEvent::Completed)
+        ));
+        let wire = captured.lock().unwrap().clone().expect("captured request");
+        assert_eq!(wire["provider"], "echo-provider");
+        assert_eq!(wire["model"], "echo-2");
+        assert_eq!(wire["system"], "sys");
+        assert_eq!(wire["messages"][0]["type"], "user");
+        assert_eq!(wire["messages"][0]["content"], "hi");
+
+        let invalid_capture = Arc::new(Mutex::new(None));
+        let invalid = move |_: &str,
+                            _: &Path,
+                            _: &super::ModuleManifest|
+              -> Result<
+            Arc<dyn ModuleTransport>,
+            PluginHostError,
+        > {
+            Ok(Arc::new(ProviderMock {
+                invalid: true,
+                captured: Arc::clone(&invalid_capture),
+            }) as Arc<dyn ModuleTransport>)
+        };
+        let error = load_plugins_with(&global, &local, &[], &invalid)
+            .err()
+            .expect("invalid provider");
+        assert!(
+            error.message().contains("provider listing is invalid"),
+            "{error}"
         );
         let _ = std::fs::remove_dir_all(scratch);
     }

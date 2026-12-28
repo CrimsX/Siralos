@@ -102,6 +102,11 @@ PreToolUse hooks, and services are exposed in these phases. Providers, UI, and
 app extension points remain future phases, and modules are trusted local code
 rather than sandboxed plugins.
 
+The SDK and adapter host also define the bounded module-provider catalog and
+completion wire protocol (`providers/list`, `providers/complete`) plus the
+`PluginProvider` model adapter. Selecting a module provider in CLI
+composition remains the pending provider integration step.
+
 ## Guidance and skills
 
 System guidance is built-in text followed by optional `~/.siralos/prompt.md`,
