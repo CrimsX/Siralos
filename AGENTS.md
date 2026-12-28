@@ -33,7 +33,7 @@ coding harness. Read
 ## Current refactor notes
 
 The Wasm module platform, capability-policy engine, dead protected-config
-re-export, and unused artifact delta/validation helpers are removed. Host-wide
+re-export, and unused artifact/identity helpers are removed. Host-wide
 full-access permissions are implemented for the file tools. The out-of-process
 JSON-RPC plugin host and `siralos-plugin-sdk` implement the tool, stable
 prompt-guidance, context-contribution, and PreToolUse hook extension phases;

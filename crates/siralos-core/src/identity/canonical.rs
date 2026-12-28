@@ -10,7 +10,7 @@
 use std::collections::BTreeMap;
 
 /// JSON string escaping exactly matching `JSON.stringify` for strings.
-pub fn json_escape(value: &str) -> String {
+pub(crate) fn json_escape(value: &str) -> String {
     let mut out = String::with_capacity(value.len() + 2);
     out.push('"');
     for character in value.chars() {

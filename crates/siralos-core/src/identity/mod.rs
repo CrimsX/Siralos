@@ -16,9 +16,6 @@
 //! implementation (FIPS 180-4), verified against NIST known-answer vectors in
 //! tests.
 //!
-//! Revision (lifecycle identity) and digest (exact material content
-//! identity) stay distinct: the contract payload deliberately excludes
-//! the revision number, so content-identical revisions share a digest.
 
 mod artifact;
 mod canonical;
@@ -27,22 +24,7 @@ mod sha256;
 pub use artifact::{
     ArtifactDigest, ArtifactIdentityError, compute_artifact_digest,
 };
-pub use canonical::{
-    CanonicalValue, canonical_json_value, canonicalize, json_escape,
-};
-
-/// Canonicalize a JSON value to deterministic bytes (mirrors the oracle
-/// digest primitive). Equal semantic values always produce equal bytes.
-#[must_use]
-pub fn canonicalize_json(value: &serde_json::Value) -> String {
-    canonical_json_value(value)
-}
-
-/// Hex SHA-256 of the exact input text bytes (pure FIPS 180-4).
-#[must_use]
-pub fn sha256_hex_str(text: &str) -> String {
-    sha256_hex(text.as_bytes())
-}
+pub use canonical::{CanonicalValue, canonical_json_value, canonicalize};
 pub use sha256::{Sha256, sha256_hex};
 /// Hex SHA-256 digest of a domain-separated artifact payload.
 #[cfg(test)]
@@ -72,7 +54,8 @@ pub(crate) fn artifact_digest_hex(
 
 #[cfg(test)]
 mod tests {
-    use super::{artifact_digest_hex, json_escape, sha256_hex};
+    use super::canonical::json_escape;
+    use super::{artifact_digest_hex, sha256_hex};
 
     #[test]
     fn sha256_matches_nist_known_answer_vectors() {
