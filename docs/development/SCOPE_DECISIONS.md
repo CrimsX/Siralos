@@ -159,5 +159,7 @@ Completed on `refactor` (most recent last):
 - 2830a7a refactor: remove unused instruction and URI helpers
 - d66acd4 refactor: remove the Wasm module platform
 - 589e1a7 docs: remove stale user config schema
+- 2e73b00 refactor: remove unused per-path read policy
+- ee7899f refactor: remove dead projection revision field
 
 The scope is not yet fully implemented; the decisions above remain the target.
