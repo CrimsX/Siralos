@@ -2,14 +2,13 @@
 //!
 //! The frozen §14 contract: capacity, estimator, pressure, reduction,
 //! context segments, deterministic ordering/serialization, stable and Tool
-//! fingerprints, evidence model-view pipeline, watermark/revision cache,
-//! generic Tool visibility with `ApprovedToolSurface` coupling,
+//! fingerprints, evidence model-view pipeline, generic Tool visibility with
+//! `ApprovedToolSurface` coupling,
 //! `ProjectionMode`, and the one Host transformation into a
 //! provider-neutral `ProjectedRequest`. R7.5 consumes the detached
 //! observability snapshot at the CLI boundary; no R8/R9 or R10 semantics
 //! are implemented here.
 
-pub mod cache;
 pub mod capacity;
 pub mod estimator;
 pub mod evidence;
@@ -21,23 +20,18 @@ pub mod visibility;
 #[cfg(test)]
 mod adversarial;
 
-use crate::identity::{CanonicalValue, canonicalize, sha256_hex};
 use crate::provider::{ConversationItem, ToolDefinition, ToolExecutionResult};
 use crate::tool::permission::PermissionPolicy;
 use crate::tool::registry::RegisteredToolInfo;
-use cache::RevisionBoundCache;
 use capacity::ContextCapacity;
 use estimator::{estimate_conversation_tokens, estimate_tokens};
-use evidence::{
-    EvidenceProjectorOptions, ModelEvidenceView, project_for_model,
-};
+use evidence::{EvidenceProjectorOptions, project_for_model};
 use pressure::{
     ContextPressure, PressureLimits, PressureState, classify_pressure,
 };
 use segments::{
     ContextProjection, SegmentInput, project_segments, serialize_prefix,
 };
-use std::collections::BTreeMap;
 use trim::trim_conversation_preserving_pairs;
 use visibility::{
     ProjectionMode, ToolProjection, ToolProjectionInput, project_tools,
@@ -98,8 +92,6 @@ pub struct ProjectedRequest {
 pub struct LastProjection {
     /// Projected request (detached clone).
     pub request: ProjectedRequest,
-    /// Cache size at projection time.
-    pub evidence_cache_size: usize,
     /// Whether reduction occurred.
     pub reduced: bool,
     /// Dropped item count when reduced.
@@ -133,11 +125,10 @@ pub struct ProjectionInput<'a> {
     pub task_revision: Option<u64>,
 }
 
-/// Stateful projection service holding the disposable evidence cache,
-/// revision binding, and the detached last projection snapshot.
+/// Stateful projection service holding only the detached last projection
+/// snapshot for CLI observability.
 #[derive(Debug, Clone)]
 pub struct ProjectionService {
-    cache: RevisionBoundCache<ModelEvidenceView>,
     last_projection: Option<LastProjection>,
 }
 
@@ -148,9 +139,9 @@ impl Default for ProjectionService {
 }
 
 impl ProjectionService {
-    /// Create a fresh service with an empty cache.
+    /// Create a fresh service with no projection snapshot yet.
     pub fn new() -> Self {
-        Self { cache: RevisionBoundCache::new(), last_projection: None }
+        Self { last_projection: None }
     }
 
     /// Detached last projection snapshot (disposable, for CLI observability).
@@ -162,9 +153,6 @@ impl ProjectionService {
     ///
     /// Never mutates authoritative Host history or raw tool results.
     pub fn project(&mut self, input: ProjectionInput<'_>) -> ProjectedRequest {
-        // Ensure cache revision binding before any view is retained.
-        self.cache.ensure_revision(input.task_revision);
-
         // 1. Context projection first (needed for system tokens and pressure).
         let context_projection = project_segments(input.segments);
         let system_text = serialize_prefix(&context_projection);
@@ -194,7 +182,6 @@ impl ProjectionService {
             };
             self.last_projection = Some(LastProjection {
                 request: projected.clone(),
-                evidence_cache_size: self.cache.len(),
                 reduced: false,
                 dropped_items: 0,
             });
@@ -267,12 +254,8 @@ impl ProjectionService {
                     tool_name,
                     result,
                 } => {
-                    let projected = self.project_tool_result(
-                        input.task_revision,
-                        &tool_name,
-                        &result,
-                        &input.evidence_options,
-                    );
+                    let projected = self
+                        .project_tool_result(&result, &input.evidence_options);
                     projected_messages.push(ConversationItem::ToolResult {
                         call_id,
                         tool_name,
@@ -315,45 +298,21 @@ impl ProjectionService {
         };
         self.last_projection = Some(LastProjection {
             request: projected.clone(),
-            evidence_cache_size: self.cache.len(),
             reduced,
             dropped_items,
         });
         projected
     }
 
-    /// Project one tool result through the evidence pipeline with caching.
+    /// Project one tool result through the one evidence pipeline.
     fn project_tool_result(
-        &mut self,
-        revision: Option<u64>,
-        tool_name: &str,
+        &self,
         result: &ToolExecutionResult,
         options: &EvidenceProjectorOptions,
     ) -> ToolExecutionResult {
         match result {
             ToolExecutionResult::Success { output, summary } => {
-                // Cache key: toolName:sha256(output+summary):sha256(
-                // canonical projector options plus cache-key schema/version).
-                let canonical = format!(
-                    "{}:{}",
-                    serde_json::to_string(output).unwrap_or_default(),
-                    summary
-                );
-                let options_digest = evidence_projector_cache_digest(options);
-                let key = format!(
-                    "{}:{}:{}",
-                    tool_name,
-                    sha256_hex(canonical.as_bytes()),
-                    options_digest
-                );
-                if let Some(cached) = self.cache.get(&key) {
-                    return ToolExecutionResult::Success {
-                        output: output.clone(),
-                        summary: cached.text.clone(),
-                    };
-                }
                 let view = project_for_model(None, None, summary, options);
-                self.cache.insert(revision, key, view.clone());
                 ToolExecutionResult::Success {
                     output: output.clone(),
                     summary: view.text,
@@ -419,42 +378,6 @@ fn empty_tool_projection() -> ToolProjection {
         request_tools: Vec::new(),
         approved_names: Vec::new(),
     }
-}
-
-const EVIDENCE_CACHE_KEY_SCHEMA: &str =
-    "siralos:evidence-projection-cache-key";
-const EVIDENCE_CACHE_KEY_VERSION: u64 = 1;
-
-fn evidence_projector_cache_digest(
-    options: &EvidenceProjectorOptions,
-) -> String {
-    let numeric_budget = |value: usize| {
-        CanonicalValue::U64(u64::try_from(value).unwrap_or(u64::MAX))
-    };
-    let payload = CanonicalValue::Object(BTreeMap::from([
-        (
-            "schema".to_owned(),
-            CanonicalValue::Str(EVIDENCE_CACHE_KEY_SCHEMA.to_owned()),
-        ),
-        (
-            "version".to_owned(),
-            CanonicalValue::U64(EVIDENCE_CACHE_KEY_VERSION),
-        ),
-        (
-            "secrets".to_owned(),
-            CanonicalValue::Array(
-                options
-                    .secrets
-                    .iter()
-                    .cloned()
-                    .map(CanonicalValue::Str)
-                    .collect(),
-            ),
-        ),
-        ("maxTotalBytes".to_owned(), numeric_budget(options.max_total_bytes)),
-        ("maxLineBytes".to_owned(), numeric_budget(options.max_line_bytes)),
-    ]));
-    sha256_hex(canonicalize(&payload).as_bytes())
 }
 
 #[cfg(test)]
