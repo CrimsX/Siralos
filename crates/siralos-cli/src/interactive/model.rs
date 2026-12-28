@@ -155,10 +155,7 @@ impl SessionProvider {
     /// adapter. Cosmetic profile fields may be ignored for these routes;
     /// Fake has no live route at all and must be refused.
     pub(super) fn fixed_typed_route(&self) -> bool {
-        matches!(
-            self,
-            Self::Host(HostProvider::OpenAi(_) | HostProvider::Anthropic(_))
-        )
+        matches!(self, Self::Host(provider) if provider.is_fixed_route())
     }
 
     pub(super) fn set_live_model(&self, model: &str) -> bool {

@@ -35,9 +35,7 @@ pub use redaction::{
     redact_host_display, safe_endpoint_for_credential,
     safe_endpoint_for_output,
 };
-pub use registry::{
-    HostProvider, ProviderKind, UnknownProvider, provider_kind_from_str,
-};
+pub use registry::HostProvider;
 
 pub(crate) use constants::{
     ANTHROPIC_VERSION, CANCELLED_AFTER_HTTP_RESPONSE,
