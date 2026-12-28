@@ -155,5 +155,6 @@ Completed on `refactor` (most recent last):
 - a473cd1 refactor: replace checkpoints with small undo entries
 - da26520 refactor: remove disposable evidence projection cache
 - 995661d refactor: load folder skills as slash commands
+- 105eb34 refactor: remove workspace module declarations
 
 The scope is not yet fully implemented; the decisions above remain the target.
