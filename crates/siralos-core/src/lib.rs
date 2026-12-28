@@ -1,15 +1,12 @@
 //! Domain-neutral core of the Siralos harness.
 //!
 //! `siralos-core` owns host semantics and types that are independent of
-//! infrastructure implementations and of any optional domain. It must
-//! never depend on adapter infrastructure or on a domain implementation;
-//! the architecture check (`npm run check:rust`) enforces that boundary
-//! mechanically, and the crate compiles with every optional domain
-//! absent.
+//! infrastructure implementations and of any optional domain. It never depends
+//! on adapter infrastructure or on a domain implementation, and the crate
+//! compiles with every optional domain absent.
 //!
-//! The TypeScript implementation is the behavioral migration oracle;
-//! see `docs/development/RUST_STYLE.md` and ADR 0032 for the engineering
-//! rules this crate follows.
+//! Dependencies point one way: the CLI depends on adapters, adapters depend on
+//! core, and core stays domain-neutral and infrastructure-free.
 
 pub mod composition;
 pub mod context;
@@ -18,7 +15,6 @@ mod js_string;
 pub mod projection;
 pub mod provider;
 pub mod runtime;
-pub mod security;
 pub mod text;
 pub mod tool;
 pub mod version;

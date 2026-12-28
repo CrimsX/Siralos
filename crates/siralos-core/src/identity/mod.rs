@@ -1,6 +1,6 @@
-//! Canonical content identity (Stage 3R R3 minimum, ADR 0028).
+//! Canonical content identity.
 //!
-//! One domain-separated digest primitive for the R3 task kernel:
+//! One domain-separated digest primitive:
 //!
 //! ```text
 //! SHA-256("siralos:<ArtifactType>:v<SchemaVersion>\0" + canonicalPayload)
@@ -12,11 +12,9 @@
 //! Digest semantics are strictly content identity: a digest match never
 //! implies trust, authority, provenance, or approval.
 //!
-//! `siralos-core` remains dependency-free (architecture ratchet), so
-//! SHA-256 is a small, tested pure implementation (FIPS 180-4) exactly
-//! like the Node-free TypeScript reference primitive it mirrors. It is
-//! verified against NIST known-answer vectors in tests and against the
-//! TypeScript oracle through the differential digest scenarios.
+//! `siralos-core` remains dependency-free, so SHA-256 is a small, tested pure
+//! implementation (FIPS 180-4), verified against NIST known-answer vectors in
+//! tests.
 //!
 //! Revision (lifecycle identity) and digest (exact material content
 //! identity) stay distinct: the contract payload deliberately excludes
@@ -27,12 +25,7 @@ mod canonical;
 mod sha256;
 
 pub use artifact::{
-    ArtifactDigest, ArtifactIdentityError, ItemListDelta, SectionDelta,
-    abbreviate_digest, abbreviate_hex_digest, canonical_artifact_payload,
-    canonical_values_equal, compute_artifact_digest,
-    compute_artifact_digest_hex, compute_item_list_delta,
-    compute_section_delta, digest_item_list, digest_reference,
-    validate_artifact_digest,
+    ArtifactDigest, ArtifactIdentityError, compute_artifact_digest,
 };
 pub use canonical::{
     CanonicalValue, canonical_json_value, canonicalize, json_escape,
