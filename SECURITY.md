@@ -85,6 +85,13 @@ namespaced and appended to stable system instructions; it is advisory only and
 grants no authority. Modules without a `guidance/list` method are accepted
 with no guidance, while malformed or oversized guidance refuses startup.
 
+Optional module context segments are bounded identically: at most 16 segments
+and 64 KiB of total body text per module, 128 bytes per title, and at most 32
+segments and 64 KiB in aggregate. Context segments map only to the contextual
+or volatile stability layers, are advisory only, and grant no authority.
+Malformed or oversized context refuses startup; modules without a
+`context/list` method are accepted with no context.
+
 Modules may advertise at most 8 PreToolUse hooks each and 32 across all loaded
 modules. Plugin hooks run after the workspace whitelist and configured hooks,
 receive the exact tool name and input, and return only `allow`, `ask`, or
@@ -128,6 +135,6 @@ and oversize streams fail closed as deny. Hooks cannot rewrite tool input.
   act as the user.
 - Full-access mode has no containment or protected-path boundary; grant it only
   when host-wide model file access is intended.
-- The plugin host implements tools, stable prompt guidance, and PreToolUse hooks
-  only. Context contributions, services, providers, UI, and app extension
-  phases remain unimplemented.
+- The plugin host implements tools, stable prompt guidance,
+  contextual/volatile context contributions, and PreToolUse hooks only.
+  Services, providers, UI, and app extension phases remain unimplemented.

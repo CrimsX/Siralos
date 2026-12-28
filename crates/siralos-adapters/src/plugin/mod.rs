@@ -1,4 +1,4 @@
-//! Trusted out-of-process plugin modules (tools, guidance, and hooks phases).
+//! Trusted out-of-process plugin modules (tools, guidance/context, and hooks).
 //!
 //! Global module folders live beside the trusted user configuration under
 //! `modules/`; each valid folder is auto-loaded. Workspace-local folders under
@@ -17,13 +17,17 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::{Value, json};
+use siralos_core::projection::segments::Stability;
 use siralos_core::provider::{CancellationSignal, CancellationToken};
 use siralos_core::tool::{PreToolUseDecision, PreToolUseHooks, Tool};
 use siralos_plugin_sdk::{
-    GuidanceSegment, HookSpec, MAX_GUIDANCE_CONTENT_BYTES,
-    MAX_GUIDANCE_ID_BYTES, MAX_GUIDANCE_SEGMENTS, MAX_GUIDANCE_TITLE_BYTES,
-    MAX_GUIDANCE_TOTAL_BYTES, MAX_HOOK_ID_BYTES, MAX_HOOKS, MAX_TOOLS,
-    PROTOCOL_VERSION, ToolSpec, valid_identifier, valid_tool_name,
+    ContextSegment, ContextStability, GuidanceSegment, HookSpec,
+    MAX_CONTEXT_CONTENT_BYTES, MAX_CONTEXT_ID_BYTES, MAX_CONTEXT_SEGMENTS,
+    MAX_CONTEXT_TITLE_BYTES, MAX_CONTEXT_TOTAL_BYTES,
+    MAX_GUIDANCE_CONTENT_BYTES, MAX_GUIDANCE_ID_BYTES, MAX_GUIDANCE_SEGMENTS,
+    MAX_GUIDANCE_TITLE_BYTES, MAX_GUIDANCE_TOTAL_BYTES, MAX_HOOK_ID_BYTES,
+    MAX_HOOKS, MAX_TOOLS, PROTOCOL_VERSION, ToolSpec, valid_identifier,
+    valid_tool_name,
 };
 
 use manifest::{ModuleManifest, module_directories, read_manifest};
@@ -42,6 +46,10 @@ const CALL_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_TOTAL_GUIDANCE_SEGMENTS: usize = 32;
 /// Maximum aggregate guidance body bytes across all loaded modules.
 const MAX_TOTAL_GUIDANCE_BYTES: usize = MAX_GUIDANCE_TOTAL_BYTES;
+/// Maximum aggregate context segments across all loaded modules.
+const MAX_TOTAL_CONTEXT_SEGMENTS: usize = 32;
+/// Maximum aggregate context body bytes across all loaded modules.
+const MAX_TOTAL_CONTEXT_BYTES: usize = MAX_CONTEXT_TOTAL_BYTES;
 /// Maximum plugin PreToolUse hooks registered across all loaded modules.
 const MAX_TOTAL_HOOKS: usize = 32;
 /// How long the host waits for one plugin PreToolUse hook decision.
@@ -85,6 +93,19 @@ pub struct PluginGuidance {
     pub title: String,
     /// Bounded guidance body. Guidance carries no authority.
     pub content: String,
+}
+
+/// One validated contextual or volatile segment from a plugin module.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PluginContext {
+    /// Host-namespaced segment id.
+    pub id: String,
+    /// Display title.
+    pub title: String,
+    /// Bounded context body.
+    pub content: String,
+    /// Contextual or volatile stability class.
+    pub stability: Stability,
 }
 
 #[derive(Clone)]
@@ -153,7 +174,7 @@ fn parse_hook_decision(value: &Value) -> Option<PreToolUseDecision> {
     }
 }
 
-/// Loaded module tools, prompt guidance, hooks, and the deterministic
+/// Loaded module tools, prompt guidance/context, hooks, and the deterministic
 /// `/modules` report.
 pub struct LoadedPlugins {
     /// Tool adapters ready for the session Tool registry.
@@ -162,6 +183,8 @@ pub struct LoadedPlugins {
     pub report: String,
     /// Stable prompt-guidance segments contributed by loaded modules.
     pub guidance: Vec<PluginGuidance>,
+    /// Contextual and volatile prompt context contributed by loaded modules.
+    pub context: Vec<PluginContext>,
     /// Fail-closed PreToolUse hook chain contributed by loaded modules.
     pub hooks: PluginHookChain,
 }
@@ -238,6 +261,8 @@ fn load_plugins_with(
     let mut full_names = BTreeSet::new();
     let mut guidance: Vec<PluginGuidance> = Vec::new();
     let mut guidance_bytes = 0usize;
+    let mut context: Vec<PluginContext> = Vec::new();
+    let mut context_bytes = 0usize;
     let mut plugin_hooks: Vec<PluginHook> = Vec::new();
     let mut report_lines: Vec<(String, String)> = Vec::new();
     for (name, folder) in &global_dirs {
@@ -265,16 +290,32 @@ fn load_plugins_with(
         }
         guidance_bytes += module_guidance_bytes;
         guidance.extend(started.guidance);
+        let context_count = started.context.len();
+        let module_context_bytes: usize =
+            started.context.iter().map(|segment| segment.content.len()).sum();
+        if context.len() + context_count > MAX_TOTAL_CONTEXT_SEGMENTS
+            || context_bytes.saturating_add(module_context_bytes)
+                > MAX_TOTAL_CONTEXT_BYTES
+        {
+            return Err(module_error(
+                name,
+                "context exceeds the aggregate bound",
+            ));
+        }
+        context_bytes += module_context_bytes;
+        context.extend(started.context);
         tools.extend(started.tools);
         let guidance_suffix = guidance_suffix(guidance_count);
+        let context_suffix = context_suffix(context_count);
         let hook_suffix = hook_suffix(started.hook_count);
         report_lines.push((
             name.clone(),
             format!(
-                "{name} {} [global] tools: {}{}{}",
+                "{name} {} [global] tools: {}{}{}{}",
                 manifest.version,
                 joined_tools(&started.names),
                 guidance_suffix,
+                context_suffix,
                 hook_suffix
             ),
         ));
@@ -305,16 +346,32 @@ fn load_plugins_with(
         }
         guidance_bytes += module_guidance_bytes;
         guidance.extend(started.guidance);
+        let context_count = started.context.len();
+        let module_context_bytes: usize =
+            started.context.iter().map(|segment| segment.content.len()).sum();
+        if context.len() + context_count > MAX_TOTAL_CONTEXT_SEGMENTS
+            || context_bytes.saturating_add(module_context_bytes)
+                > MAX_TOTAL_CONTEXT_BYTES
+        {
+            return Err(module_error(
+                name,
+                "context exceeds the aggregate bound",
+            ));
+        }
+        context_bytes += module_context_bytes;
+        context.extend(started.context);
         tools.extend(started.tools);
         let guidance_suffix = guidance_suffix(guidance_count);
+        let context_suffix = context_suffix(context_count);
         let hook_suffix = hook_suffix(started.hook_count);
         report_lines.push((
             (*name).to_owned(),
             format!(
-                "{name} {} [local, enabled] tools: {}{}{}",
+                "{name} {} [local, enabled] tools: {}{}{}{}",
                 manifest.version,
                 joined_tools(&started.names),
                 guidance_suffix,
+                context_suffix,
                 hook_suffix
             ),
         ));
@@ -345,6 +402,7 @@ fn load_plugins_with(
         tools,
         report,
         guidance,
+        context,
         hooks: PluginHookChain { hooks: plugin_hooks },
     })
 }
@@ -355,6 +413,10 @@ fn joined_tools(names: &[String]) -> String {
 
 fn guidance_suffix(count: usize) -> String {
     if count == 0 { String::new() } else { format!("; guidance: {count}") }
+}
+
+fn context_suffix(count: usize) -> String {
+    if count == 0 { String::new() } else { format!("; context: {count}") }
 }
 
 fn hook_suffix(count: usize) -> String {
@@ -369,6 +431,7 @@ struct StartedModule {
     tools: Vec<Box<dyn Tool>>,
     names: Vec<String>,
     guidance: Vec<PluginGuidance>,
+    context: Vec<PluginContext>,
     hooks: Vec<PluginHook>,
     hook_count: usize,
 }
@@ -461,10 +524,21 @@ fn start_module(
         Err(_) => return Err(module_error(name, "hook listing failed")),
     };
     let hook_count = hooks.len();
+    let context = match transport.request(
+        "context/list",
+        json!({}),
+        token.signal(),
+        STARTUP_TIMEOUT,
+    ) {
+        Ok(value) => parse_context(name, &value)?,
+        Err(TransportError::Rpc { code: -32601, .. }) => Vec::new(),
+        Err(_) => return Err(module_error(name, "context listing failed")),
+    };
     Ok(StartedModule {
         tools: module_tools,
         names,
         guidance,
+        context,
         hooks,
         hook_count,
     })
@@ -512,6 +586,53 @@ fn parse_guidance(
     Ok(segments)
 }
 
+fn parse_context(
+    name: &str,
+    value: &Value,
+) -> Result<Vec<PluginContext>, PluginHostError> {
+    let items = value
+        .get("segments")
+        .and_then(Value::as_array)
+        .ok_or_else(|| module_error(name, "context listing is invalid"))?;
+    if items.len() > MAX_CONTEXT_SEGMENTS {
+        return Err(module_error(name, "context listing exceeds the bound"));
+    }
+    let mut ids = BTreeSet::new();
+    let mut total = 0usize;
+    let mut segments = Vec::with_capacity(items.len());
+    for item in items {
+        let segment: ContextSegment = serde_json::from_value(item.clone())
+            .map_err(|_| module_error(name, "context listing is invalid"))?;
+        let title_ok = !segment.title.trim().is_empty()
+            && segment.title.len() <= MAX_CONTEXT_TITLE_BYTES
+            && !segment.title.chars().any(char::is_control);
+        let content_ok = !segment.content.trim().is_empty()
+            && segment.content.len() <= MAX_CONTEXT_CONTENT_BYTES
+            && !segment.content.contains('\0');
+        total = total.saturating_add(segment.content.len());
+        if !valid_identifier(&segment.id)
+            || segment.id.len() > MAX_CONTEXT_ID_BYTES
+            || !title_ok
+            || !content_ok
+            || total > MAX_CONTEXT_TOTAL_BYTES
+            || !ids.insert(segment.id.clone())
+        {
+            return Err(module_error(name, "context listing is invalid"));
+        }
+        let stability = match segment.stability {
+            ContextStability::Contextual => Stability::Contextual,
+            ContextStability::Volatile => Stability::Volatile,
+        };
+        segments.push(PluginContext {
+            id: format!("siralos-context-plugin/{name}/{}", segment.id),
+            title: format!("Plugin {name}: {}", segment.title),
+            content: segment.content,
+            stability,
+        });
+    }
+    Ok(segments)
+}
+
 fn parse_hooks(
     name: &str,
     value: &Value,
@@ -550,9 +671,12 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     use serde_json::{Value, json};
+    use siralos_core::projection::segments::Stability;
     use siralos_core::provider::{CancellationToken, ToolExecutionResult};
     use siralos_core::tool::{PreToolUseDecision, PreToolUseHooks, Tool};
-    use siralos_plugin_sdk::{GuidanceSegment, ToolSpec};
+    use siralos_plugin_sdk::{
+        ContextSegment, ContextStability, GuidanceSegment, ToolSpec,
+    };
 
     use super::process::{ModuleTransport, TransportError};
     use super::{PluginHostError, load_plugins_with};
@@ -606,6 +730,7 @@ mod tests {
                     }
                 }
                 "hooks/list" => Ok(json!({"hooks": []})),
+                "context/list" => Ok(json!({"segments": []})),
                 "tools/call" => match self.behavior {
                     Behavior::Echo => Ok(json!({
                         "output": params.get("input").cloned().unwrap_or(Value::Null),
@@ -707,7 +832,8 @@ mod tests {
                 "alpha.initialize",
                 "alpha.tools/list",
                 "alpha.guidance/list",
-                "alpha.hooks/list"
+                "alpha.hooks/list",
+                "alpha.context/list"
             ]
         );
         let tool = &disabled.tools[0];
@@ -723,7 +849,7 @@ mod tests {
         };
         assert_eq!(output, json!({"message": "hi"}));
         assert_eq!(summary, "echoed");
-        assert_eq!(calls.lock().unwrap().len(), 5);
+        assert_eq!(calls.lock().unwrap().len(), 6);
 
         let enabled =
             load_plugins_with(&global, &local, &["beta".to_owned()], &f)
@@ -855,6 +981,131 @@ mod tests {
     }
 
     #[test]
+    fn context_contributions_map_stability_and_enforce_bounds() {
+        struct ContextMock {
+            segments: Vec<ContextSegment>,
+            supported: bool,
+        }
+        impl ModuleTransport for ContextMock {
+            fn request(
+                &self,
+                method: &str,
+                _params: Value,
+                _cancellation: siralos_core::provider::CancellationSignal<'_>,
+                _timeout: std::time::Duration,
+            ) -> Result<Value, TransportError> {
+                match method {
+                    "initialize" => Ok(json!({"protocol": 1})),
+                    "tools/list" => Ok(json!({"tools": []})),
+                    "guidance/list" => Ok(json!({"segments": []})),
+                    "hooks/list" => Ok(json!({"hooks": []})),
+                    "context/list" => {
+                        if self.supported {
+                            Ok(json!({"segments": self.segments}))
+                        } else {
+                            Err(TransportError::Rpc {
+                                code: -32601,
+                                message: "method not found".to_owned(),
+                            })
+                        }
+                    }
+                    _ => Err(TransportError::Protocol),
+                }
+            }
+        }
+        let scratch = scratch("context");
+        let global = scratch.join("global");
+        let local = scratch.join("local");
+        std::fs::create_dir_all(&global).unwrap();
+        std::fs::create_dir_all(&local).unwrap();
+        add_module(&global, "alpha");
+        let contextual = ContextSegment {
+            id: "task".to_owned(),
+            title: "Task".to_owned(),
+            content: "Current task state.".to_owned(),
+            stability: ContextStability::Contextual,
+        };
+        let volatile = ContextSegment {
+            id: "clock".to_owned(),
+            title: "Clock".to_owned(),
+            content: "Current clock state.".to_owned(),
+            stability: ContextStability::Volatile,
+        };
+        let segments = vec![contextual.clone(), volatile.clone()];
+        let make = move |_: &str,
+                         _: &Path,
+                         _: &super::ModuleManifest|
+              -> Result<
+            Arc<dyn ModuleTransport>,
+            PluginHostError,
+        > {
+            Ok(Arc::new(ContextMock {
+                segments: segments.clone(),
+                supported: true,
+            }) as Arc<dyn ModuleTransport>)
+        };
+        let loaded = load_plugins_with(&global, &local, &[], &make).unwrap();
+        assert_eq!(loaded.context.len(), 2);
+        assert_eq!(loaded.context[0].id, "siralos-context-plugin/alpha/task");
+        assert_eq!(loaded.context[0].stability, Stability::Contextual);
+        assert_eq!(loaded.context[0].title, "Plugin alpha: Task");
+        assert_eq!(loaded.context[1].stability, Stability::Volatile);
+        assert!(
+            loaded
+                .report
+                .contains("alpha 0.1.0 [global] tools: (none); context: 2")
+        );
+
+        let unsupported = move |_: &str,
+                                _: &Path,
+                                _: &super::ModuleManifest|
+              -> Result<
+            Arc<dyn ModuleTransport>,
+            PluginHostError,
+        > {
+            Ok(
+                Arc::new(ContextMock {
+                    segments: Vec::new(),
+                    supported: false,
+                }) as Arc<dyn ModuleTransport>,
+            )
+        };
+        let loaded =
+            load_plugins_with(&global, &local, &[], &unsupported).unwrap();
+        assert!(loaded.context.is_empty());
+        assert!(!loaded.report.contains("context:"));
+
+        let bad = vec![ContextSegment {
+            id: "Bad Id".to_owned(),
+            title: "Task".to_owned(),
+            content: "body".to_owned(),
+            stability: ContextStability::Contextual,
+        }];
+        let invalid = move |_: &str,
+                            _: &Path,
+                            _: &super::ModuleManifest|
+              -> Result<
+            Arc<dyn ModuleTransport>,
+            PluginHostError,
+        > {
+            Ok(
+                Arc::new(ContextMock {
+                    segments: bad.clone(),
+                    supported: true,
+                }) as Arc<dyn ModuleTransport>,
+            )
+        };
+        let error = load_plugins_with(&global, &local, &[], &invalid)
+            .err()
+            .expect("invalid context");
+        assert!(
+            error.message().contains("context listing is invalid"),
+            "{error}"
+        );
+        let _ = std::fs::remove_dir_all(scratch);
+    }
+
+    #[test]
     fn plugin_hooks_combine_fail_closed_and_are_reported() {
         struct HookMock {
             module: String,
@@ -877,6 +1128,7 @@ mod tests {
                     "initialize" => Ok(json!({"protocol": 1})),
                     "tools/list" => Ok(json!({"tools": []})),
                     "guidance/list" => Ok(json!({"segments": []})),
+                    "context/list" => Ok(json!({"segments": []})),
                     "hooks/list" => Ok(json!({"hooks": [{"id": "guard"}]})),
                     "hooks/pre_tool_use" => match self.decision {
                         Ok(decision) => Ok(json!({

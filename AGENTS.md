@@ -35,5 +35,5 @@ coding harness. Read
 The Wasm module platform and capability-policy engine are removed. Host-wide
 full-access permissions are implemented for the file tools. The out-of-process
 JSON-RPC plugin host and `siralos-plugin-sdk` implement the tool, stable
-prompt-guidance, and PreToolUse hook extension phases; context contributions,
+prompt-guidance, context-contribution, and PreToolUse hook extension phases;
 services, providers, UI, and apps remain future phases.

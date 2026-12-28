@@ -7214,3 +7214,29 @@ fn plugin_guidance_becomes_stable_prompt_segments() {
     assert_eq!(segments[0].title, "Plugin echo: Workflow");
     assert_eq!(segments[0].content, "Guidance body.");
 }
+
+#[test]
+fn plugin_context_preserves_stability_and_segment_fields() {
+    use siralos_adapters::plugin::PluginContext;
+    use siralos_core::projection::segments::Stability;
+    let segments = super::session::plugin_context_segments(vec![
+        PluginContext {
+            id: "siralos-context-plugin/echo/state".to_owned(),
+            title: "Plugin echo: State".to_owned(),
+            content: "Context body.".to_owned(),
+            stability: Stability::Contextual,
+        },
+        PluginContext {
+            id: "siralos-context-plugin/echo/clock".to_owned(),
+            title: "Plugin echo: Clock".to_owned(),
+            content: "Volatile body.".to_owned(),
+            stability: Stability::Volatile,
+        },
+    ]);
+    assert_eq!(segments.len(), 2);
+    assert_eq!(segments[0].stability, Stability::Contextual);
+    assert_eq!(segments[1].stability, Stability::Volatile);
+    assert_eq!(segments[0].id, "siralos-context-plugin/echo/state");
+    assert_eq!(segments[0].title, "Plugin echo: State");
+    assert_eq!(segments[1].content, "Volatile body.");
+}

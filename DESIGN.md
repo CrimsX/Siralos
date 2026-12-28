@@ -64,8 +64,8 @@ Permissions and approvals are separate gates:
 
 ## Plugin modules
 
-The plugin host implements the tool, stable prompt-guidance, and PreToolUse hook
-phases of the approved extension model.
+The plugin host implements the tool, stable prompt-guidance, context-
+contribution, and PreToolUse hook phases of the approved extension model.
 Standalone module folders contain a strict `module.toml` (`format = 1`,
 bounded `version`, and a `command` executable inside that folder) and a
 Rust-SDK-built executable. Global folders under `~/.siralos/modules` auto-load;
@@ -75,21 +75,22 @@ per-run `--enable-module <name>` selection.
 The host starts each module executable in its folder with an allowlisted child
 environment and speaks bounded newline-delimited JSON-RPC 2.0 over standard
 I/O: `initialize`, `tools/list`, `tools/call`, `guidance/list`,
-`hooks/list`, and `hooks/pre_tool_use`. The catalog is strict and bounded;
-valid tools register as `<module>.<tool>` and opt into reviewable manual
-approval. Optional stable guidance segments are bounded per module and in
-aggregate, namespaced by module, and appended after built-in, personal, and
-project instructions. Advertised PreToolUse hooks join the session chain after
-workspace and configured hooks; they can only ask or deny, and every failure
-denies. Startup failures refuse the session, process calls have a bounded
-timeout, and cancellation or protocol failure terminates the module process.
-The standalone `siralos-plugin-sdk` crate owns the wire types, serve loop, and
-reference echo executable.
+`context/list`, `hooks/list`, and `hooks/pre_tool_use`. The catalog is strict
+and bounded; valid tools register as `<module>.<tool>` and opt into reviewable
+manual approval. Optional stable guidance segments are bounded per module and
+in aggregate, namespaced by module, and appended after built-in, personal, and
+project instructions. Optional context segments are likewise bounded and map to
+the contextual or volatile stability layers. Advertised PreToolUse hooks join
+the session chain after workspace and configured hooks; they can only ask or
+deny, and every failure denies. Startup failures refuse the session, process
+calls have a bounded timeout, and cancellation or protocol failure terminates
+the module process. The standalone `siralos-plugin-sdk` crate owns the wire
+types, serve loop, and reference echo executable.
 
-Only tools, stable prompt guidance, and PreToolUse hooks are exposed in these
-phases. Context contributions, services, providers, UI, and app extension
-points remain future phases, and modules are trusted local code rather than
-sandboxed plugins.
+Only tools, stable prompt guidance, contextual/volatile context contributions,
+and PreToolUse hooks are exposed in these phases. Services, providers, UI, and
+app extension points remain future phases, and modules are trusted local code
+rather than sandboxed plugins.
 
 ## Guidance and skills
 
@@ -124,6 +125,6 @@ persist provider-visible history only and restore no authority.
 ## Planned extensions
 
 The retired Wasm module platform is replaced by trusted out-of-process JSON-RPC
-plugin folders and the Rust SDK. The tool, prompt-guidance, and PreToolUse hook
-phases are implemented; the remaining approved plugin phases are context
-contributions, services, providers, UI, and app/thing kinds.
+plugin folders and the Rust SDK. The tool, prompt-guidance, context-contribution,
+and PreToolUse hook phases are implemented; the remaining approved plugin
+phases are services, providers, UI, and app/thing kinds.

@@ -46,8 +46,8 @@ Startup session flags work for interactive and headless runs:
 - Trusted user configuration at `~/.siralos/config.json` with `provider` and
   `hooks` sections; workspace `siralos.toml` accepts only `[context]`.
 - Out-of-process JSON-RPC plugin modules for the tool, stable prompt-guidance,
-  and PreToolUse hook extension phases, with the `siralos-plugin-sdk` crate
-  and a reference echo executable.
+  context-contribution, and PreToolUse hook extension phases, with the
+  `siralos-plugin-sdk` crate and a reference echo executable.
 
 ## Plugin modules
 
@@ -74,6 +74,12 @@ bounded, namespaced as `siralos-project-plugin/<module>/<id>`, titled
 `Plugin <module>: <title>`, and ordered after built-in, personal, and project
 instructions and before one-turn skill guidance.
 
+A module may contribute contextual or volatile prompt segments from
+`context/list` by implementing `Plugin::context()`. Segments are bounded,
+namespaced as `siralos-context-plugin/<module>/<id>`, titled `Plugin <module>:
+<title>`, and mapped to the contextual or volatile stability layer. Stable
+instructions belong to `guidance/list`.
+
 A module may advertise PreToolUse hooks from `hooks/list` and implement
 `Plugin::pre_tool_use()` returning `allow`, `ask`, or `deny`. Plugin hooks
 join the session's fail-closed PreToolUse chain after workspace and configured
@@ -89,8 +95,8 @@ most 32 across all loaded modules.
   normalized absolute host paths for targets outside the workspace. Approval
   and PreToolUse hook gates still apply. Workspace-contained defaults remain
   active without this mode.
-- The plugin host currently implements tools, stable prompt guidance, and
-  PreToolUse hooks only. Module-provided context contributions, services,
+- The plugin host currently implements tools, stable prompt guidance,
+  contextual/volatile context contributions, and PreToolUse hooks. Services,
   providers, UI, and app extension phases are not implemented. Modules are
   trusted local executables, not sandboxed code, and there is no remote
   installation. Module folders are loaded at session startup, so module changes

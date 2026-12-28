@@ -2,8 +2,8 @@
 
 use serde_json::{Value, json};
 use siralos_plugin_sdk::{
-    GuidanceSegment, HookDecision, HookSpec, Plugin, PluginError, ToolResult,
-    ToolSpec, run_plugin,
+    ContextSegment, ContextStability, GuidanceSegment, HookDecision, HookSpec,
+    Plugin, PluginError, ToolResult, ToolSpec, run_plugin,
 };
 
 struct Fixture;
@@ -50,6 +50,15 @@ impl Plugin for Fixture {
             id: "fixture".to_owned(),
             title: "Fixture guidance".to_owned(),
             content: "Fixture module guidance.".to_owned(),
+        }]
+    }
+
+    fn context(&self) -> Vec<ContextSegment> {
+        vec![ContextSegment {
+            id: "state".to_owned(),
+            title: "Fixture state".to_owned(),
+            content: "Fixture contextual state.".to_owned(),
+            stability: ContextStability::Contextual,
         }]
     }
 

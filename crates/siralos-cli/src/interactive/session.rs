@@ -1234,6 +1234,7 @@ fn compose_session_inner<R>(
     )
     .map_err(|error| InteractiveError::Modules(error.to_string()))?;
     let plugin_guidance = loaded_plugins.guidance;
+    let plugin_context = loaded_plugins.context;
     let plugin_hooks = loaded_plugins.hooks;
     tools.extend(loaded_plugins.tools);
     let modules_report = loaded_plugins.report;
@@ -1261,6 +1262,7 @@ fn compose_session_inner<R>(
         });
     }
     segments.extend(plugin_guidance_segments(plugin_guidance));
+    segments.extend(plugin_context_segments(plugin_context));
     let base_segments = segments.clone();
     let projection_config = ApplicationProjectionConfig {
         capacity: Some(ContextCapacity::default()),
@@ -1422,6 +1424,21 @@ pub(super) fn plugin_guidance_segments(
             stability: Stability::Stable,
             title: guidance.title,
             content: guidance.content,
+        })
+        .collect()
+}
+
+/// Map loaded plugin context into contextual/volatile prompt segments.
+pub(super) fn plugin_context_segments(
+    context: impl IntoIterator<Item = siralos_adapters::plugin::PluginContext>,
+) -> Vec<SegmentInput> {
+    context
+        .into_iter()
+        .map(|context| SegmentInput {
+            id: context.id,
+            stability: context.stability,
+            title: context.title,
+            content: context.content,
         })
         .collect()
 }

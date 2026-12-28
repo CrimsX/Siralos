@@ -9,6 +9,7 @@
 //! - `tools/list` -> `{"tools":[{"name","description","inputSchema"}]}`
 //! - `tools/call` with `{"name","input"}` -> `{"output","summary"}`
 //! - `guidance/list` -> `{"segments":[{"id","title","content"}]}`
+//! - `context/list` -> `{"segments":[{"id","title","content","stability"}]}`
 //! - `hooks/list` -> `{"hooks":[{"id"}]}`
 //! - `hooks/pre_tool_use` with `{"hook","tool","input"}` -> `{"decision"}`
 //!
@@ -46,6 +47,16 @@ pub const MAX_GUIDANCE_TITLE_BYTES: usize = 128;
 pub const MAX_GUIDANCE_CONTENT_BYTES: usize = 16 * 1024;
 /// Maximum aggregate guidance body bytes one plugin may publish.
 pub const MAX_GUIDANCE_TOTAL_BYTES: usize = 64 * 1024;
+/// Maximum context segments one plugin may publish.
+pub const MAX_CONTEXT_SEGMENTS: usize = 16;
+/// Maximum bytes in one context segment id.
+pub const MAX_CONTEXT_ID_BYTES: usize = 64;
+/// Maximum bytes in one context segment title.
+pub const MAX_CONTEXT_TITLE_BYTES: usize = 128;
+/// Maximum bytes in one context segment body.
+pub const MAX_CONTEXT_CONTENT_BYTES: usize = 16 * 1024;
+/// Maximum aggregate context body bytes one plugin may publish.
+pub const MAX_CONTEXT_TOTAL_BYTES: usize = 64 * 1024;
 /// Maximum PreToolUse hooks one plugin may publish.
 pub const MAX_HOOKS: usize = 8;
 /// Maximum bytes in one plugin hook id.
@@ -76,6 +87,30 @@ pub struct GuidanceSegment {
     pub title: String,
     /// Bounded UTF-8 guidance body. Guidance carries no authority.
     pub content: String,
+}
+
+/// Stability class for one plugin context segment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ContextStability {
+    /// Task-specific context that changes less often than volatile state.
+    Contextual,
+    /// Frequently changing context.
+    Volatile,
+}
+
+/// One contextual or volatile prompt segment contributed by a plugin.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ContextSegment {
+    /// Segment id, unique within the plugin and using the lowercase identifier grammar.
+    pub id: String,
+    /// Human-readable segment title.
+    pub title: String,
+    /// Bounded UTF-8 context body.
+    pub content: String,
+    /// Contextual or volatile stability class.
+    pub stability: ContextStability,
 }
 
 /// One PreToolUse hook advertised by a plugin.
@@ -144,6 +179,10 @@ pub trait Plugin {
     ///
     /// The default is no guidance, so tool-only plugins need not implement it.
     fn guidance(&self) -> Vec<GuidanceSegment> {
+        Vec::new()
+    }
+    /// Return optional contextual/volatile prompt context segments.
+    fn context(&self) -> Vec<ContextSegment> {
         Vec::new()
     }
     /// Return optional PreToolUse hooks advertised by this plugin.
@@ -240,6 +279,29 @@ fn valid_guidance(segments: &[GuidanceSegment]) -> bool {
             && title_ok
             && content_ok
             && total <= MAX_GUIDANCE_TOTAL_BYTES
+            && ids.insert(segment.id.as_str())
+    })
+}
+
+fn valid_context(segments: &[ContextSegment]) -> bool {
+    if segments.len() > MAX_CONTEXT_SEGMENTS {
+        return false;
+    }
+    let mut ids = std::collections::BTreeSet::new();
+    let mut total = 0usize;
+    segments.iter().all(|segment| {
+        let title_ok = !segment.title.trim().is_empty()
+            && segment.title.len() <= MAX_CONTEXT_TITLE_BYTES
+            && !segment.title.chars().any(char::is_control);
+        let content_ok = !segment.content.trim().is_empty()
+            && segment.content.len() <= MAX_CONTEXT_CONTENT_BYTES
+            && !segment.content.contains('\0');
+        total = total.saturating_add(segment.content.len());
+        valid_identifier(&segment.id)
+            && segment.id.len() <= MAX_CONTEXT_ID_BYTES
+            && title_ok
+            && content_ok
+            && total <= MAX_CONTEXT_TOTAL_BYTES
             && ids.insert(segment.id.as_str())
     })
 }
@@ -399,6 +461,13 @@ fn handle_request<P: Plugin>(plugin: &mut P, text: &[u8]) -> Value {
             let segments = plugin.guidance();
             if !valid_guidance(&segments) {
                 return rpc_error(id, -32603, "plugin guidance is invalid");
+            }
+            rpc_result(id, json!({"segments": segments}))
+        }
+        "context/list" => {
+            let segments = plugin.context();
+            if !valid_context(&segments) {
+                return rpc_error(id, -32603, "plugin context is invalid");
             }
             rpc_result(id, json!({"segments": segments}))
         }
@@ -790,5 +859,92 @@ mod tests {
         serve(&mut plugin, &mut reader, &mut writer).unwrap();
         let response: Value = serde_json::from_slice(&writer).unwrap();
         assert_eq!(response["result"]["hooks"], json!([]));
+    }
+
+    #[test]
+    fn serves_context_segments_and_rejects_invalid_context() {
+        struct Contextual;
+        impl Plugin for Contextual {
+            fn tools(&self) -> Vec<ToolSpec> {
+                Vec::new()
+            }
+            fn call_tool(
+                &mut self,
+                _name: &str,
+                _input: &Value,
+            ) -> Result<ToolResult, PluginError> {
+                Err(PluginError::new("unused"))
+            }
+            fn context(&self) -> Vec<ContextSegment> {
+                vec![
+                    ContextSegment {
+                        id: "task".to_owned(),
+                        title: "Task state".to_owned(),
+                        content: "Current task context.".to_owned(),
+                        stability: ContextStability::Contextual,
+                    },
+                    ContextSegment {
+                        id: "clock".to_owned(),
+                        title: "Clock".to_owned(),
+                        content: "Current clock context.".to_owned(),
+                        stability: ContextStability::Volatile,
+                    },
+                ]
+            }
+        }
+        let mut plugin = Contextual;
+        let mut reader = Cursor::new(
+            b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"context/list\"}\n"
+                .to_vec(),
+        );
+        let mut writer = Vec::new();
+        serve(&mut plugin, &mut reader, &mut writer).unwrap();
+        let response: Value = serde_json::from_slice(&writer).unwrap();
+        assert_eq!(
+            response["result"]["segments"][0]["stability"],
+            "contextual"
+        );
+        assert_eq!(response["result"]["segments"][1]["stability"], "volatile");
+
+        struct BadContext;
+        impl Plugin for BadContext {
+            fn tools(&self) -> Vec<ToolSpec> {
+                Vec::new()
+            }
+            fn call_tool(
+                &mut self,
+                _name: &str,
+                _input: &Value,
+            ) -> Result<ToolResult, PluginError> {
+                Err(PluginError::new("unused"))
+            }
+            fn context(&self) -> Vec<ContextSegment> {
+                vec![ContextSegment {
+                    id: "task".to_owned(),
+                    title: "two\nlines".to_owned(),
+                    content: "body".to_owned(),
+                    stability: ContextStability::Contextual,
+                }]
+            }
+        }
+        let mut plugin = BadContext;
+        let mut reader = Cursor::new(
+            b"{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"context/list\"}\n"
+                .to_vec(),
+        );
+        let mut writer = Vec::new();
+        serve(&mut plugin, &mut reader, &mut writer).unwrap();
+        let response: Value = serde_json::from_slice(&writer).unwrap();
+        assert_eq!(response["error"]["code"], -32603);
+
+        let mut plugin = Echo;
+        let mut reader = Cursor::new(
+            b"{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"context/list\"}\n"
+                .to_vec(),
+        );
+        let mut writer = Vec::new();
+        serve(&mut plugin, &mut reader, &mut writer).unwrap();
+        let response: Value = serde_json::from_slice(&writer).unwrap();
+        assert_eq!(response["result"]["segments"], json!([]));
     }
 }
