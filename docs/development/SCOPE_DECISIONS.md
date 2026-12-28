@@ -162,5 +162,6 @@ Completed on `refactor` (most recent last):
 - 2e73b00 refactor: remove unused per-path read policy
 - ee7899f refactor: remove dead projection revision field
 - 9d1ad1b refactor: collapse provider wrappers onto shared client
+- 8d8b0cb refactor: add manual and auto approval modes
 
 The scope is not yet fully implemented; the decisions above remain the target.
