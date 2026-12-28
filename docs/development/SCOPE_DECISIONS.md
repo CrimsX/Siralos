@@ -152,5 +152,8 @@ Completed on `refactor` (most recent last):
 - bf39428 refactor: add confirmed /clear command
 - cbe3b25 refactor: collapse named providers onto shared adapter
 - 7d2af23 refactor: fail startup on invalid workspace documents
+- a473cd1 refactor: replace checkpoints with small undo entries
+- da26520 refactor: remove disposable evidence projection cache
+- 995661d refactor: load folder skills as slash commands
 
 The scope is not yet fully implemented; the decisions above remain the target.
