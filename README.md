@@ -46,8 +46,9 @@ Startup session flags work for interactive and headless runs:
 - Trusted user configuration at `~/.siralos/config.json` with `provider` and
   `hooks` sections; workspace `siralos.toml` accepts only `[context]`.
 - Out-of-process JSON-RPC plugin modules for the tool, stable prompt-guidance,
-  context-contribution, PreToolUse hook, service, and provider extension
-  phases, with the `siralos-plugin-sdk` crate and a reference echo executable.
+  context-contribution, PreToolUse hook, service, provider, and read-only UI
+  notice phases, with the `siralos-plugin-sdk` crate and a reference echo
+  executable.
 
 ## Plugin modules
 
@@ -101,6 +102,13 @@ provider id; the configured model must be one of the route's advertised models
 credential and endpoint settings, report the protocol label `module`, and
 participate in `/models` and `/model` for their advertised models.
 
+A module may publish read-only startup notices from `ui/list` by implementing
+`Plugin::ui()`. Each module may publish at most 4 single-line notices (at most
+256 bytes each), with at most 16 notices across loaded modules; malformed or
+oversized listings refuse startup. Interactive frontends render them once at
+startup as `module <name>: <text>`, through the terminal sanitizer. Notices
+never enter model context and do not add commands, panels, or form controls.
+
 ## Current limits
 
 - Full-access mode is explicit and host-wide: `list`, `read`, `search`,
@@ -110,10 +118,11 @@ participate in `/models` and `/model` for their advertised models.
   and PreToolUse hook gates still apply. Workspace-contained defaults remain
   active without this mode.
 - The plugin host currently implements tools, stable prompt guidance,
-  contextual/volatile context contributions, PreToolUse hooks, services, and
-  module-backed providers. UI and app extension phases are not implemented. Modules are
-  trusted local executables, not sandboxed code, and there is no remote
-  installation. Module folders are loaded at session startup, so module changes
+  contextual/volatile context contributions, PreToolUse hooks, services,
+  module-backed providers, and read-only startup UI notices. App/thing-kind
+  extension phases are not implemented. Modules are trusted local executables,
+  not sandboxed code, and there is no remote installation. Module folders are
+  loaded at session startup, so module changes
   take effect on the next session; `/rebuild` revalidates the active module
   catalog, manifests, and startup handshakes (including service starts in
   temporary processes that are dropped) all-or-nothing alongside the workspace

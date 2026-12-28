@@ -33,10 +33,10 @@ an exact-name projection filter excludes them, and approval is requested only
 for tools that opt in with a reviewable action; hook `ask` can also force
 review.
 
-Manual approval mode requires one host approval per reviewable action. The
-approval binds the exact input/action digest, is single-use, and is rechecked
-before execution. Auto mode runs the prepared action only after its exact
-binding and recheck. A hook `ask` forces manual review even in Auto, and
+Manual approval mode requires one host approval per reviewable action. Each
+dispatch is approved anew; no approval is retained between calls. The approval
+binds the exact input/action digest and is rechecked before execution. Auto
+mode runs the prepared action only after its exact binding and recheck. A hook `ask` forces manual review even in Auto, and
 noninteractive `ask` denies. Hook `deny` is final.
 
 Full-access mode is selected explicitly with `/permissions full-access` or
@@ -118,6 +118,15 @@ module provider route are rejected. Model selection is limited to advertised
 model ids. Replies, tool calls, and text are bounded before becoming native
 provider events.
 
+Optional module UI notices are read-only startup lines. Each module may publish
+at most 4 notices; each has an id of at most 64 bytes and single-line text of
+at most 256 bytes with no control characters. At most 16 notices are accepted
+across all loaded modules. Interactive frontends render them once through the
+sanitized startup-notice path, prefixed with `module <name>: `. Notices never
+enter model context and grant no authority. Malformed or oversized listings
+refuse startup; modules without a `ui/list` method are accepted with no
+notices.
+
 ## PreToolUse hooks
 
 Hooks come only from trusted user configuration. Each command is an executable
@@ -153,6 +162,7 @@ and oversize streams fail closed as deny. Hooks cannot rewrite tool input.
   act as the user.
 - Full-access mode has no containment or protected-path boundary; grant it only
   when host-wide model file access is intended.
-- The plugin host implements tools, stable prompt guidance,
-  contextual/volatile context contributions, PreToolUse hooks, services, and
-  module providers only. UI and app extension phases remain unimplemented.
+- The plugin host implements tools, stable prompt guidance, contextual/volatile
+  context contributions, PreToolUse hooks, services, module providers, and
+  read-only startup UI notices. App/thing-kind extension phases remain
+  unimplemented.

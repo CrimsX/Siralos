@@ -8,7 +8,7 @@ use siralos_plugin_sdk::{
     ContextSegment, ContextStability, GuidanceSegment, HookDecision, HookSpec,
     Plugin, PluginError, ProviderMessage, ProviderReply, ProviderRequest,
     ProviderSpec, ProviderToolCall, ServiceSpec, ToolResult, ToolSpec,
-    run_plugin,
+    UiNotice, run_plugin,
 };
 
 #[derive(Default)]
@@ -17,15 +17,18 @@ struct Fixture {
 }
 
 impl Fixture {
-    fn provider_id(&self) -> String {
-        let module = std::env::current_dir()
+    fn module_name(&self) -> String {
+        std::env::current_dir()
             .ok()
             .and_then(|path| {
                 path.file_name()
                     .map(|name| name.to_string_lossy().into_owned())
             })
-            .unwrap_or_else(|| "fixture".to_owned());
-        format!("{module}-provider")
+            .unwrap_or_else(|| "fixture".to_owned())
+    }
+
+    fn provider_id(&self) -> String {
+        format!("{}-provider", self.module_name())
     }
 }
 
@@ -173,6 +176,13 @@ impl Plugin for Fixture {
             text: format!("fixture provider replied to {last_user}"),
             tool_calls,
         })
+    }
+
+    fn ui(&self) -> Vec<UiNotice> {
+        vec![UiNotice {
+            id: "ready".to_owned(),
+            text: format!("fixture {} ready", self.module_name()),
+        }]
     }
 }
 

@@ -1,5 +1,5 @@
 //! Trusted out-of-process plugin modules (tools, guidance/context, hooks,
-//! services).
+//! services, providers, and read-only UI notices).
 //!
 //! Global module folders live beside the trusted user configuration under
 //! `modules/`; each valid folder is auto-loaded. Workspace-local folders under
@@ -30,8 +30,9 @@ use siralos_plugin_sdk::{
     MAX_GUIDANCE_CONTENT_BYTES, MAX_GUIDANCE_ID_BYTES, MAX_GUIDANCE_SEGMENTS,
     MAX_GUIDANCE_TITLE_BYTES, MAX_GUIDANCE_TOTAL_BYTES, MAX_HOOK_ID_BYTES,
     MAX_HOOKS, MAX_PROVIDERS, MAX_SERVICE_DESCRIPTION_BYTES,
-    MAX_SERVICE_ID_BYTES, MAX_SERVICES, MAX_TOOLS, PROTOCOL_VERSION,
-    ProviderSpec, ServiceSpec, ToolSpec, valid_identifier, valid_tool_name,
+    MAX_SERVICE_ID_BYTES, MAX_SERVICES, MAX_TOOLS, MAX_UI_ID_BYTES,
+    MAX_UI_NOTICES, MAX_UI_TEXT_BYTES, PROTOCOL_VERSION, ProviderSpec,
+    ServiceSpec, ToolSpec, UiNotice, valid_identifier, valid_tool_name,
 };
 
 use manifest::{ModuleManifest, module_directories, read_manifest};
@@ -60,6 +61,8 @@ const MAX_TOTAL_HOOKS: usize = 32;
 const MAX_TOTAL_SERVICES: usize = 32;
 /// Maximum module-backed provider routes across all loaded modules.
 const MAX_TOTAL_PROVIDERS: usize = 8;
+/// Maximum read-only UI notices across all loaded modules.
+const MAX_TOTAL_UI_NOTICES: usize = 16;
 /// How long the host waits for one plugin PreToolUse hook decision.
 const HOOK_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -125,6 +128,17 @@ pub struct PluginService {
     pub id: String,
     /// Bounded service description.
     pub description: String,
+}
+
+/// One validated read-only UI notice contributed by a plugin module.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PluginUiNotice {
+    /// Host-namespaced notice id.
+    pub id: String,
+    /// Module that owns the notice.
+    pub module: String,
+    /// Bounded single-line display text.
+    pub text: String,
 }
 
 #[derive(Clone)]
@@ -194,7 +208,7 @@ fn parse_hook_decision(value: &Value) -> Option<PreToolUseDecision> {
 }
 
 /// Loaded module tools, prompt guidance/context, hooks, started services,
-/// provider routes, and the deterministic `/modules` report.
+/// provider routes, UI notices, and the deterministic `/modules` report.
 pub struct LoadedPlugins {
     /// Tool adapters ready for the session Tool registry.
     pub tools: Vec<Box<dyn Tool>>,
@@ -210,6 +224,8 @@ pub struct LoadedPlugins {
     pub services: Vec<PluginService>,
     /// Module-backed model provider routes.
     pub providers: Vec<PluginProvider>,
+    /// Read-only notices for interactive startup display.
+    pub ui: Vec<PluginUiNotice>,
 }
 
 /// Discover and load the global modules and the explicitly enabled local modules.
@@ -307,6 +323,7 @@ fn load_plugins_with(
     let mut services: Vec<PluginService> = Vec::new();
     let mut providers: Vec<PluginProvider> = Vec::new();
     let mut provider_ids = BTreeSet::new();
+    let mut ui_notices: Vec<PluginUiNotice> = Vec::new();
     let mut report_lines: Vec<(String, String)> = Vec::new();
     for (name, folder) in &global_dirs {
         let manifest = read_manifest(name, folder)?;
@@ -340,6 +357,14 @@ fn load_plugins_with(
             }
         }
         providers.extend(started.providers);
+        let ui_count = started.ui.len();
+        if ui_notices.len() + ui_count > MAX_TOTAL_UI_NOTICES {
+            return Err(module_error(
+                name,
+                "UI notices exceed the aggregate bound",
+            ));
+        }
+        ui_notices.extend(started.ui);
         let guidance_count = started.guidance.len();
         let module_guidance_bytes: usize =
             started.guidance.iter().map(|segment| segment.content.len()).sum();
@@ -374,17 +399,19 @@ fn load_plugins_with(
         let hook_suffix = hook_suffix(started.hook_count);
         let services_suffix = services_suffix(service_count);
         let providers_suffix = providers_suffix(provider_count);
+        let ui_suffix = ui_suffix(ui_count);
         report_lines.push((
             name.clone(),
             format!(
-                "{name} {} [global] tools: {}{}{}{}{}{}",
+                "{name} {} [global] tools: {}{}{}{}{}{}{}",
                 manifest.version,
                 joined_tools(&started.names),
                 guidance_suffix,
                 context_suffix,
                 hook_suffix,
                 services_suffix,
-                providers_suffix
+                providers_suffix,
+                ui_suffix
             ),
         ));
     }
@@ -421,6 +448,14 @@ fn load_plugins_with(
             }
         }
         providers.extend(started.providers);
+        let ui_count = started.ui.len();
+        if ui_notices.len() + ui_count > MAX_TOTAL_UI_NOTICES {
+            return Err(module_error(
+                name,
+                "UI notices exceed the aggregate bound",
+            ));
+        }
+        ui_notices.extend(started.ui);
         let guidance_count = started.guidance.len();
         let module_guidance_bytes: usize =
             started.guidance.iter().map(|segment| segment.content.len()).sum();
@@ -455,17 +490,19 @@ fn load_plugins_with(
         let hook_suffix = hook_suffix(started.hook_count);
         let services_suffix = services_suffix(service_count);
         let providers_suffix = providers_suffix(provider_count);
+        let ui_suffix = ui_suffix(ui_count);
         report_lines.push((
             (*name).to_owned(),
             format!(
-                "{name} {} [local, enabled] tools: {}{}{}{}{}{}",
+                "{name} {} [local, enabled] tools: {}{}{}{}{}{}{}",
                 manifest.version,
                 joined_tools(&started.names),
                 guidance_suffix,
                 context_suffix,
                 hook_suffix,
                 services_suffix,
-                providers_suffix
+                providers_suffix,
+                ui_suffix
             ),
         ));
     }
@@ -499,6 +536,7 @@ fn load_plugins_with(
         hooks: PluginHookChain { hooks: plugin_hooks },
         services,
         providers,
+        ui: ui_notices,
     })
 }
 
@@ -526,6 +564,10 @@ fn providers_suffix(count: usize) -> String {
     if count == 0 { String::new() } else { format!("; providers: {count}") }
 }
 
+fn ui_suffix(count: usize) -> String {
+    if count == 0 { String::new() } else { format!("; ui: {count}") }
+}
+
 fn module_error(name: &str, message: &str) -> PluginHostError {
     PluginHostError::new(format!("module '{name}': {message}"))
 }
@@ -539,6 +581,7 @@ struct StartedModule {
     hook_count: usize,
     services: Vec<PluginService>,
     providers: Vec<PluginProvider>,
+    ui: Vec<PluginUiNotice>,
 }
 
 fn start_module(
@@ -685,6 +728,16 @@ fn start_module(
         }
         providers.push(PluginProvider::new(spec, Arc::clone(&transport)));
     }
+    let ui = match transport.request(
+        "ui/list",
+        json!({}),
+        token.signal(),
+        STARTUP_TIMEOUT,
+    ) {
+        Ok(value) => parse_ui_notices(name, &value)?,
+        Err(TransportError::Rpc { code: -32601, .. }) => Vec::new(),
+        Err(_) => return Err(module_error(name, "UI listing failed")),
+    };
     Ok(StartedModule {
         tools: module_tools,
         names,
@@ -694,6 +747,7 @@ fn start_module(
         hook_count,
         services,
         providers,
+        ui,
     })
 }
 
@@ -873,6 +927,40 @@ fn parse_service_specs(
     Ok(specs)
 }
 
+fn parse_ui_notices(
+    name: &str,
+    value: &Value,
+) -> Result<Vec<PluginUiNotice>, PluginHostError> {
+    let items = value
+        .get("notices")
+        .and_then(Value::as_array)
+        .ok_or_else(|| module_error(name, "UI listing is invalid"))?;
+    if items.len() > MAX_UI_NOTICES {
+        return Err(module_error(name, "UI listing exceeds the bound"));
+    }
+    let mut ids = BTreeSet::new();
+    let mut notices = Vec::with_capacity(items.len());
+    for item in items {
+        let notice: UiNotice = serde_json::from_value(item.clone())
+            .map_err(|_| module_error(name, "UI listing is invalid"))?;
+        if !valid_identifier(&notice.id)
+            || notice.id.len() > MAX_UI_ID_BYTES
+            || notice.text.trim().is_empty()
+            || notice.text.len() > MAX_UI_TEXT_BYTES
+            || notice.text.chars().any(char::is_control)
+            || !ids.insert(notice.id.clone())
+        {
+            return Err(module_error(name, "UI listing is invalid"));
+        }
+        notices.push(PluginUiNotice {
+            id: format!("siralos-ui-plugin/{name}/{}", notice.id),
+            module: name.to_owned(),
+            text: notice.text,
+        });
+    }
+    Ok(notices)
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
@@ -887,7 +975,8 @@ mod tests {
     };
     use siralos_core::tool::{PreToolUseDecision, PreToolUseHooks, Tool};
     use siralos_plugin_sdk::{
-        ContextSegment, ContextStability, GuidanceSegment, ToolSpec,
+        ContextSegment, ContextStability, GuidanceSegment, MAX_UI_NOTICES,
+        ToolSpec, UiNotice,
     };
 
     use super::process::{ModuleTransport, TransportError};
@@ -944,6 +1033,7 @@ mod tests {
                 "hooks/list" => Ok(json!({"hooks": []})),
                 "context/list" => Ok(json!({"segments": []})),
                 "providers/list" => Ok(json!({"providers": []})),
+                "ui/list" => Ok(json!({"notices": []})),
                 "services/list" => Ok(json!({"services": []})),
                 "tools/call" => match self.behavior {
                     Behavior::Echo => Ok(json!({
@@ -1049,7 +1139,8 @@ mod tests {
                 "alpha.hooks/list",
                 "alpha.context/list",
                 "alpha.services/list",
-                "alpha.providers/list"
+                "alpha.providers/list",
+                "alpha.ui/list"
             ]
         );
         let tool = &disabled.tools[0];
@@ -1065,7 +1156,7 @@ mod tests {
         };
         assert_eq!(output, json!({"message": "hi"}));
         assert_eq!(summary, "echoed");
-        assert_eq!(calls.lock().unwrap().len(), 8);
+        assert_eq!(calls.lock().unwrap().len(), 9);
 
         let enabled =
             load_plugins_with(&global, &local, &["beta".to_owned()], &f)
@@ -1216,6 +1307,7 @@ mod tests {
                     "guidance/list" => Ok(json!({"segments": []})),
                     "hooks/list" => Ok(json!({"hooks": []})),
                     "providers/list" => Ok(json!({"providers": []})),
+                    "ui/list" => Ok(json!({"notices": []})),
                     "services/list" => Ok(json!({"services": []})),
                     "context/list" => {
                         if self.supported {
@@ -1324,6 +1416,116 @@ mod tests {
     }
 
     #[test]
+    fn ui_notices_are_bounded_and_reported() {
+        struct UiMock {
+            notices: Vec<UiNotice>,
+            supported: bool,
+            excessive: bool,
+        }
+        impl ModuleTransport for UiMock {
+            fn request(
+                &self,
+                method: &str,
+                _params: Value,
+                _cancellation: siralos_core::provider::CancellationSignal<'_>,
+                _timeout: std::time::Duration,
+            ) -> Result<Value, TransportError> {
+                match method {
+                    "initialize" => Ok(json!({"protocol": 1})),
+                    "tools/list" => Ok(json!({"tools": []})),
+                    "guidance/list" => Ok(json!({"segments": []})),
+                    "context/list" => Ok(json!({"segments": []})),
+                    "hooks/list" => Ok(json!({"hooks": []})),
+                    "providers/list" => Ok(json!({"providers": []})),
+                    "services/list" => Ok(json!({"services": []})),
+                    "ui/list" => {
+                        if !self.supported {
+                            Err(TransportError::Rpc {
+                                code: -32601,
+                                message: "method not found".to_owned(),
+                            })
+                        } else if self.excessive {
+                            let notices: Vec<UiNotice> = (0..=MAX_UI_NOTICES)
+                                .map(|index| UiNotice {
+                                    id: format!("notice{index}"),
+                                    text: "notice".to_owned(),
+                                })
+                                .collect();
+                            Ok(json!({"notices": notices}))
+                        } else {
+                            Ok(json!({"notices": self.notices}))
+                        }
+                    }
+                    _ => Err(TransportError::Protocol),
+                }
+            }
+        }
+        let scratch = scratch("ui");
+        let global = scratch.join("global");
+        let local = scratch.join("local");
+        std::fs::create_dir_all(&global).unwrap();
+        std::fs::create_dir_all(&local).unwrap();
+        add_module(&global, "alpha");
+        let factory_for =
+            |notices: Vec<UiNotice>, supported: bool, excessive: bool| {
+                move |_: &str,
+                      _: &Path,
+                      _: &super::ModuleManifest|
+                      -> Result<Arc<dyn ModuleTransport>, PluginHostError> {
+                    Ok(Arc::new(UiMock {
+                        notices: notices.clone(),
+                        supported,
+                        excessive,
+                    }) as Arc<dyn ModuleTransport>)
+                }
+            };
+        let valid = factory_for(
+            vec![UiNotice {
+                id: "ready".to_owned(),
+                text: "Ready for work.".to_owned(),
+            }],
+            true,
+            false,
+        );
+        let loaded = load_plugins_with(&global, &local, &[], &valid).unwrap();
+        assert_eq!(loaded.ui.len(), 1);
+        assert_eq!(loaded.ui[0].id, "siralos-ui-plugin/alpha/ready");
+        assert_eq!(loaded.ui[0].module, "alpha");
+        assert_eq!(loaded.ui[0].text, "Ready for work.");
+        assert!(
+            loaded
+                .report
+                .contains("alpha 0.1.0 [global] tools: (none); ui: 1")
+        );
+        let unsupported = factory_for(Vec::new(), false, false);
+        let loaded =
+            load_plugins_with(&global, &local, &[], &unsupported).unwrap();
+        assert!(loaded.ui.is_empty());
+        assert!(!loaded.report.contains("ui:"));
+        let invalid = factory_for(
+            vec![UiNotice {
+                id: "ready".to_owned(),
+                text: "two\nlines".to_owned(),
+            }],
+            true,
+            false,
+        );
+        let error = load_plugins_with(&global, &local, &[], &invalid)
+            .err()
+            .expect("invalid UI notice");
+        assert!(error.message().contains("UI listing is invalid"), "{error}");
+        let excessive = factory_for(Vec::new(), true, true);
+        let error = load_plugins_with(&global, &local, &[], &excessive)
+            .err()
+            .expect("oversized UI listing");
+        assert!(
+            error.message().contains("UI listing exceeds the bound"),
+            "{error}"
+        );
+        let _ = std::fs::remove_dir_all(scratch);
+    }
+
+    #[test]
     fn services_are_started_bounded_and_reported() {
         struct ServiceMock {
             supported: bool,
@@ -1345,6 +1547,7 @@ mod tests {
                     "context/list" => Ok(json!({"segments": []})),
                     "hooks/list" => Ok(json!({"hooks": []})),
                     "providers/list" => Ok(json!({"providers": []})),
+                    "ui/list" => Ok(json!({"notices": []})),
                     "services/list" => {
                         if !self.supported {
                             Err(TransportError::Rpc {
@@ -1457,6 +1660,7 @@ mod tests {
                     "context/list" => Ok(json!({"segments": []})),
                     "hooks/list" => Ok(json!({"hooks": [{"id": "guard"}]})),
                     "providers/list" => Ok(json!({"providers": []})),
+                    "ui/list" => Ok(json!({"notices": []})),
                     "services/list" => Ok(json!({"services": []})),
                     "hooks/pre_tool_use" => match self.decision {
                         Ok(decision) => Ok(json!({
@@ -1590,6 +1794,7 @@ mod tests {
                             }]
                         }))
                     }
+                    "ui/list" => Ok(json!({"notices": []})),
                     _ => Err(TransportError::Protocol),
                 }
             }
