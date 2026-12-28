@@ -38,7 +38,8 @@ removed. Manual approvals resolve through the Host resolver for each dispatch.
 Host-wide full-access permissions are implemented for the file tools. The
 out-of-process JSON-RPC plugin host and `siralos-plugin-sdk` implement the tool,
 stable prompt-guidance, context-contribution, PreToolUse hook, service,
-provider, and read-only startup UI notice phases; app/thing-kind extensions
-remain a future phase. The generic tool-round runner, phase enum, and former
-application/response-machine split are folded into one core `Conversation`
-loop with direct turn state.
+provider, read-only startup UI notice, and discovery-only app/thing-kind
+catalog phases; app execution and thing mutation are not implemented. The
+generic tool-round runner, phase enum, and
+former application/response-machine split are folded into one core
+`Conversation` loop with direct turn state.

@@ -127,6 +127,14 @@ enter model context and grant no authority. Malformed or oversized listings
 refuse startup; modules without a `ui/list` method are accepted with no
 notices.
 
+Optional app and thing-kind catalogs are discovery metadata. A module may
+publish at most 4 apps and 8 thing kinds; ids are at most 64 bytes, and
+descriptions are non-empty single-line text of at most 256 bytes without
+control characters. At most 16 apps and 32 thing kinds are accepted across
+loaded modules. Malformed or oversized catalogs refuse startup; modules without
+the methods are accepted with empty catalogs. Descriptors never enter model
+context, grant no authority, and do not execute apps or mutate things.
+
 ## PreToolUse hooks
 
 Hooks come only from trusted user configuration. Each command is an executable
@@ -164,5 +172,5 @@ and oversize streams fail closed as deny. Hooks cannot rewrite tool input.
   when host-wide model file access is intended.
 - The plugin host implements tools, stable prompt guidance, contextual/volatile
   context contributions, PreToolUse hooks, services, module providers, and
-  read-only startup UI notices. App/thing-kind extension phases remain
-  unimplemented.
+  read-only startup UI notices. App/thing-kind catalogs are discovery-only; app
+  execution and thing mutation are not implemented.

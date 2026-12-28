@@ -38,8 +38,8 @@ npm run check:secrets
   providers, config/hooks, threads, audit log, plugin module host.
 - `crates/siralos-plugin-sdk` — standalone plugin-facing JSON-RPC protocol
   for tools, prompt guidance, context contributions, PreToolUse hooks,
-  services, module providers, and read-only UI notices, serve loop, and
-  reference echo executable.
+  services, module providers, read-only UI notices, and app/thing-kind
+  catalogs, serve loop, and reference echo executable.
 - `crates/siralos-cli` — TUI, headless mode, worker bridge, commands, session
   composition, and tests.
 

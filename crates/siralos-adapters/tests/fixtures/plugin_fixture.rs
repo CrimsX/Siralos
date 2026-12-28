@@ -5,10 +5,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use serde_json::{Value, json};
 use siralos_plugin_sdk::{
-    ContextSegment, ContextStability, GuidanceSegment, HookDecision, HookSpec,
-    Plugin, PluginError, ProviderMessage, ProviderReply, ProviderRequest,
-    ProviderSpec, ProviderToolCall, ServiceSpec, ToolResult, ToolSpec,
-    UiNotice, run_plugin,
+    AppSpec, ContextSegment, ContextStability, GuidanceSegment, HookDecision,
+    HookSpec, Plugin, PluginError, ProviderMessage, ProviderReply,
+    ProviderRequest, ProviderSpec, ProviderToolCall, ServiceSpec,
+    ThingKindSpec, ToolResult, ToolSpec, UiNotice, run_plugin,
 };
 
 #[derive(Default)]
@@ -182,6 +182,20 @@ impl Plugin for Fixture {
         vec![UiNotice {
             id: "ready".to_owned(),
             text: format!("fixture {} ready", self.module_name()),
+        }]
+    }
+
+    fn apps(&self) -> Vec<AppSpec> {
+        vec![AppSpec {
+            id: "fixture".to_owned(),
+            description: "Fixture app.".to_owned(),
+        }]
+    }
+
+    fn thing_kinds(&self) -> Vec<ThingKindSpec> {
+        vec![ThingKindSpec {
+            id: "fixture-item".to_owned(),
+            description: "A fixture thing.".to_owned(),
         }]
     }
 }
