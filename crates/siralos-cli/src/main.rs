@@ -17,7 +17,7 @@ fn main() -> ExitCode {
     let approval_audit_root =
         siralos_cli::interactive::trusted_approval_audit_root();
     match parse_args(args) {
-        Ok(Command::Interactive) => {
+        Ok(Command::Interactive(startup)) => {
             // The interactive frontend is the TUI. A non-TTY invocation
             // cannot drive it; point the caller at the headless entry.
             if !siralos_cli::tui::stdout_is_tty() {
@@ -26,7 +26,15 @@ fn main() -> ExitCode {
                 );
                 return ExitCode::from(1);
             }
-            match siralos_cli::interactive::run_interactive_tui_stdio(
+            let options = siralos_cli::interactive::InteractiveOptions {
+                approval_mode: startup.approval_mode,
+                permission_mode: startup.permission_mode,
+                read_whitelist: &startup.read_whitelist,
+                write_whitelist: &startup.write_whitelist,
+                ..Default::default()
+            };
+            match siralos_cli::interactive::run_interactive_tui_with_options(
+                options,
                 approval_audit_root,
             ) {
                 Ok(siralos_cli::interactive::TuiRunOutcome::Closed) => {
@@ -46,11 +54,12 @@ fn main() -> ExitCode {
         Ok(Command::Headless(args)) => {
             // One prompt, one turn, no interactive frontend (headless mode).
             let mut stdout = std::io::stdout();
-            match siralos_cli::headless::run_headless(
+            match siralos_cli::headless::run_headless_with_settings(
                 args.prompt(),
                 args.json(),
                 args.workspace_root(),
                 approval_audit_root,
+                args.startup(),
                 &mut stdout,
             ) {
                 Ok(()) => ExitCode::SUCCESS,
@@ -106,7 +115,8 @@ fn print_usage() -> ExitCode {
          \n\
          USAGE:\n\
          \x20   siralos [--help | --version]\n\
-         \x20   siralos --print <prompt> [--json] [--cwd <dir>]\n\
+         \x20   siralos [session options]\n\
+         \x20   siralos --print <prompt> [--json] [--cwd <dir>] [session options]\n\
          \n\
          OPTIONS:\n\
          \x20   -h, --help      Print this usage information\n\
@@ -115,6 +125,11 @@ fn print_usage() -> ExitCode {
          \x20                   Send one prompt, print the answer, and exit without an interactive frontend\n\
          \x20       --json      With --print, emit one structured record instead of the answer text\n\
          \x20       --cwd <dir> With --print, use <dir> as the workspace root (default: the working directory)\n\
+         \x20       --auto      Auto approval mode (manual is the default)\n\
+         \x20       --manual    Require host approval for reviewable actions (default)\n\
+         \x20       --read <path>  Narrow the workspace read whitelist (repeatable)\n\
+         \x20       --write <path> Narrow the workspace write whitelist (repeatable; implies read)\n\
+         \x20       --full-access  Request host-wide full access\n\
          \n\
          With no arguments, start the interactive terminal session (requires a terminal; use --print when stdout is not a terminal).\n\
          Interactive command: /new clears the current conversation and starts a new thread (unscoped TUI; processed only while idle).\n\

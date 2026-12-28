@@ -6,6 +6,7 @@ use super::{
     ConfigurationError, HostCredential, HostProvider, Path, ToolRegistryError,
     WorkspaceRootError, fmt, io,
 };
+use siralos_core::tool::{ApprovalMode, PermissionMode};
 
 /// Session provider enum.
 pub(super) enum SessionProvider {
@@ -409,12 +410,33 @@ Workspace work
 - Optional module intelligence is installed explicitly and never assumed. When a module is active, its own guidance appears in this prompt; without one, work generically."#;
 
 /// Options used by the testable and stdio session entry points.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy)]
 pub struct InteractiveOptions<'a> {
     /// Optional explicit user configuration path.
     pub config_path: Option<&'a Path>,
     /// Optional explicit workspace root.
     pub workspace_root: Option<&'a Path>,
+    /// Startup approval mode (manual by default).
+    pub approval_mode: ApprovalMode,
+    /// Startup filesystem permission mode (default workspace mode).
+    pub permission_mode: PermissionMode,
+    /// Initial positive read whitelist entries (raw workspace-relative paths).
+    pub read_whitelist: &'a [String],
+    /// Initial positive write whitelist entries.
+    pub write_whitelist: &'a [String],
+}
+
+impl<'a> Default for InteractiveOptions<'a> {
+    fn default() -> Self {
+        Self {
+            config_path: None,
+            workspace_root: None,
+            approval_mode: ApprovalMode::Manual,
+            permission_mode: PermissionMode::Default,
+            read_whitelist: &[],
+            write_whitelist: &[],
+        }
+    }
 }
 
 /// Failure while composing or running the interactive session.
@@ -428,6 +450,8 @@ pub enum InteractiveError {
     WorkspaceRoot(WorkspaceRootError),
     /// The workspace declaration is invalid; startup applies nothing.
     WorkspaceDocument(String),
+    /// Startup permission or whitelist configuration was refused.
+    Permission(String),
     /// A folder skill or skills root is invalid; startup applies nothing.
     Skills(String),
     /// The immutable Tool Registry could not be constructed.
@@ -455,6 +479,12 @@ impl fmt::Display for InteractiveError {
             Self::WorkspaceRoot(error) => write!(formatter, "{error}"),
             Self::WorkspaceDocument(message) => {
                 write!(formatter, "workspace document refused: {message}")
+            }
+            Self::Permission(message) => {
+                write!(
+                    formatter,
+                    "permission configuration refused: {message}"
+                )
             }
             Self::Skills(message) => {
                 write!(formatter, "skills refused: {message}")

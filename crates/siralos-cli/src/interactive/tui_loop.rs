@@ -672,11 +672,18 @@ fn run_interactive_tui_inner(
     let pane_cache: Rc<RefCell<Option<crate::tui::ContextPaneData>>> =
         Rc::new(RefCell::new(None));
     let tui_state = Rc::new(RefCell::new(TuiState::new()));
+    let startup = crate::SessionStartup {
+        approval_mode: options.approval_mode,
+        permission_mode: options.permission_mode,
+        read_whitelist: options.read_whitelist.to_vec(),
+        write_whitelist: options.write_whitelist.to_vec(),
+    };
     let worker = await_worker_ready(
         WorkerSource::new(spawn_tui_worker(
             &workspace_root,
             options.config_path,
             approval_audit_root.clone(),
+            startup,
         )),
         &tui_state,
         &pane_cache,

@@ -993,6 +993,10 @@ fn the_worker_adapter_applies_a_reload_and_returns_the_report() {
         InteractiveOptions {
             workspace_root: Some(&root),
             config_path: Some(&config),
+            approval_mode: siralos_core::tool::ApprovalMode::Manual,
+            permission_mode: siralos_core::tool::PermissionMode::Default,
+            read_whitelist: &[],
+            write_whitelist: &[],
         },
         |mut session| {
             assert_eq!(
@@ -1033,6 +1037,10 @@ fn a_concurrently_changed_configuration_blocks_the_reload() {
         InteractiveOptions {
             workspace_root: Some(&root),
             config_path: Some(&config),
+            approval_mode: siralos_core::tool::ApprovalMode::Manual,
+            permission_mode: siralos_core::tool::PermissionMode::Default,
+            read_whitelist: &[],
+            write_whitelist: &[],
         },
         |mut session| {
             reload_fixture(&root, "model-b");
@@ -1063,6 +1071,10 @@ fn a_symlinked_configuration_is_not_a_reload_authority() {
         InteractiveOptions {
             workspace_root: Some(&root),
             config_path: Some(&config),
+            approval_mode: siralos_core::tool::ApprovalMode::Manual,
+            permission_mode: siralos_core::tool::PermissionMode::Default,
+            read_whitelist: &[],
+            write_whitelist: &[],
         },
         |mut session| {
             reload_fixture(&root, "model-b");
@@ -1268,6 +1280,10 @@ fn the_status_snapshot_never_carries_the_credential() {
         InteractiveOptions {
             workspace_root: Some(&root),
             config_path: Some(&config),
+            approval_mode: siralos_core::tool::ApprovalMode::Manual,
+            permission_mode: siralos_core::tool::PermissionMode::Default,
+            read_whitelist: &[],
+            write_whitelist: &[],
         },
         |session| {
             let status = session.status();
@@ -1309,6 +1325,10 @@ fn the_worker_adapter_reports_the_header_the_frontend_showed() {
         InteractiveOptions {
             workspace_root: Some(&root),
             config_path: Some(&config),
+            approval_mode: siralos_core::tool::ApprovalMode::Manual,
+            permission_mode: siralos_core::tool::PermissionMode::Default,
+            read_whitelist: &[],
+            write_whitelist: &[],
         },
         |mut session| {
     let status = session.status();
@@ -1692,6 +1712,10 @@ fn run_result(
         InteractiveOptions {
             config_path: effective_config,
             workspace_root: Some(root),
+            approval_mode: siralos_core::tool::ApprovalMode::Manual,
+            permission_mode: siralos_core::tool::PermissionMode::Default,
+            read_whitelist: &[],
+            write_whitelist: &[],
         },
         Some(root.join(".test-approval-audit")),
     )?;
@@ -2029,6 +2053,10 @@ fn t4_compose_session_is_the_single_shared_definition() {
         InteractiveOptions {
             config_path: None,
             workspace_root: Some(&root),
+            approval_mode: siralos_core::tool::ApprovalMode::Manual,
+            permission_mode: siralos_core::tool::PermissionMode::Default,
+            read_whitelist: &[],
+            write_whitelist: &[],
         },
         |session| {
     // The composed tool definitions carry the six default tools in
@@ -2993,6 +3021,10 @@ fn a_reload_that_cannot_read_the_configuration_revokes_authority() {
         InteractiveOptions {
             workspace_root: Some(&root),
             config_path: Some(&config),
+            approval_mode: siralos_core::tool::ApprovalMode::Manual,
+            permission_mode: siralos_core::tool::PermissionMode::Default,
+            read_whitelist: &[],
+            write_whitelist: &[],
         },
         |mut session| {
             // A configuration that now carries the retired approval key is an
@@ -3375,8 +3407,14 @@ fn compose_session_before_guard_no_terminal_needed() {
     // R6: composition must succeed without any terminal guard (startup
     // diagnostics visible).
     let root = temporary_directory("compose-ordering");
-    let opts =
-        InteractiveOptions { workspace_root: Some(&root), config_path: None };
+    let opts = InteractiveOptions {
+        workspace_root: Some(&root),
+        config_path: None,
+        approval_mode: siralos_core::tool::ApprovalMode::Manual,
+        permission_mode: siralos_core::tool::PermissionMode::Default,
+        read_whitelist: &[],
+        write_whitelist: &[],
+    };
     let composed = compose_session_without_audit(opts, |_session| ());
     assert!(composed.is_ok(), "compose_session should not need a terminal");
     let _ = remove_dir_all(root);
@@ -3450,6 +3488,10 @@ fn a_composed_session_exposes_its_typed_failure_ledger_to_the_worker() {
         InteractiveOptions {
             workspace_root: Some(&root),
             config_path: Some(&config),
+            approval_mode: siralos_core::tool::ApprovalMode::Manual,
+            permission_mode: siralos_core::tool::PermissionMode::Default,
+            read_whitelist: &[],
+            write_whitelist: &[],
         },
         provider,
         |mut session| {
@@ -6025,7 +6067,14 @@ fn session_host_rules_permit_the_default_surface_and_manual_approval_gates() {
     }
     let root = temporary_directory("approval-mode-default");
     compose_session_without_audit(
-        InteractiveOptions { workspace_root: Some(&root), config_path: None },
+        InteractiveOptions {
+            workspace_root: Some(&root),
+            config_path: None,
+            approval_mode: siralos_core::tool::ApprovalMode::Manual,
+            permission_mode: siralos_core::tool::PermissionMode::Default,
+            read_whitelist: &[],
+            write_whitelist: &[],
+        },
         |mut session| {
             use crate::session_worker::WorkerSession;
             assert_eq!(session.approval_mode(), ApprovalMode::Manual);
@@ -6748,6 +6797,10 @@ fn skill_guidance_is_appended_last_for_one_turn_only() {
         InteractiveOptions {
             workspace_root: Some(&root),
             config_path: Some(&config),
+            approval_mode: siralos_core::tool::ApprovalMode::Manual,
+            permission_mode: siralos_core::tool::PermissionMode::Default,
+            read_whitelist: &[],
+            write_whitelist: &[],
         },
         provider,
         |mut session| {
@@ -6828,6 +6881,10 @@ fn invalid_or_reserved_skills_refuse_session_startup() {
         InteractiveOptions {
             workspace_root: Some(&root),
             config_path: Some(&config),
+            approval_mode: siralos_core::tool::ApprovalMode::Manual,
+            permission_mode: siralos_core::tool::PermissionMode::Default,
+            read_whitelist: &[],
+            write_whitelist: &[],
         },
         |_session| (),
     );
@@ -6844,6 +6901,10 @@ fn invalid_or_reserved_skills_refuse_session_startup() {
         InteractiveOptions {
             workspace_root: Some(&root),
             config_path: Some(&config),
+            approval_mode: siralos_core::tool::ApprovalMode::Manual,
+            permission_mode: siralos_core::tool::PermissionMode::Default,
+            read_whitelist: &[],
+            write_whitelist: &[],
         },
         |_session| (),
     );
@@ -6870,6 +6931,10 @@ fn rebuild_revalidates_skills_all_or_nothing() {
         InteractiveOptions {
             workspace_root: Some(&root),
             config_path: Some(&config),
+            approval_mode: siralos_core::tool::ApprovalMode::Manual,
+            permission_mode: siralos_core::tool::PermissionMode::Default,
+            read_whitelist: &[],
+            write_whitelist: &[],
         },
         |mut session| {
             assert_eq!(session.skill_names(), vec!["alpha".to_owned()]);
@@ -6934,6 +6999,10 @@ fn rebuild_revalidates_the_workspace_document_all_or_nothing() {
         InteractiveOptions {
             workspace_root: Some(&root),
             config_path: Some(&config),
+            approval_mode: siralos_core::tool::ApprovalMode::Manual,
+            permission_mode: siralos_core::tool::PermissionMode::Default,
+            read_whitelist: &[],
+            write_whitelist: &[],
         },
         |mut session| {
             assert_eq!(session.context_control, Some(ContextPolicy::Live));
@@ -7037,6 +7106,10 @@ fn configured_pre_tool_use_hook_denies_before_tool_execution() {
         InteractiveOptions {
             workspace_root: Some(&root),
             config_path: Some(&config),
+            approval_mode: siralos_core::tool::ApprovalMode::Manual,
+            permission_mode: siralos_core::tool::PermissionMode::Default,
+            read_whitelist: &[],
+            write_whitelist: &[],
         },
         provider,
         |mut session| {
@@ -7075,7 +7148,14 @@ fn permissions_commands_narrow_the_shared_whitelist_and_reset() {
     create_dir_all(root.join("src")).expect("src");
     write(root.join("src").join("main.txt"), "hello").expect("file");
     compose_session_without_audit(
-        InteractiveOptions { workspace_root: Some(&root), config_path: None },
+        InteractiveOptions {
+            workspace_root: Some(&root),
+            config_path: None,
+            approval_mode: siralos_core::tool::ApprovalMode::Manual,
+            permission_mode: siralos_core::tool::PermissionMode::Default,
+            read_whitelist: &[],
+            write_whitelist: &[],
+        },
         |mut session| {
             let initial = session.permission_report();
             assert!(initial.contains("Permissions: default"), "{initial}");
@@ -7166,5 +7246,49 @@ fn the_dispatcher_routes_permissions_commands_to_the_worker() {
         tui.command(),
         Some(crate::session_worker::WorkerCommand::PermissionsReport)
     );
+    let _ = remove_dir_all(root);
+}
+
+#[test]
+fn startup_options_apply_and_full_access_is_refused_until_implemented() {
+    use siralos_core::tool::{ApprovalMode, PermissionMode};
+    let root = temporary_directory("startup-session-options");
+    create_dir_all(root.join("src")).expect("src");
+    let write = vec!["src".to_owned()];
+    compose_session_without_audit(
+        InteractiveOptions {
+            workspace_root: Some(&root),
+            approval_mode: ApprovalMode::Auto,
+            permission_mode: PermissionMode::Default,
+            read_whitelist: &[],
+            write_whitelist: &write,
+            ..Default::default()
+        },
+        |session| {
+            use crate::session_worker::WorkerSession;
+            assert_eq!(session.approval_mode(), ApprovalMode::Auto);
+            assert_eq!(
+                session.application.approval_mode(),
+                ApprovalMode::Auto
+            );
+            assert!(session.workspace_access.allows_write("src/new.txt"));
+            assert!(!session.workspace_access.allows_write("other.txt"));
+            assert!(!session.workspace_access.allows_read("other.txt"));
+        },
+    )
+    .expect("compose with startup options");
+    let refused = compose_session_without_audit(
+        InteractiveOptions {
+            workspace_root: Some(&root),
+            permission_mode: PermissionMode::FullAccess,
+            ..Default::default()
+        },
+        |_session| (),
+    );
+    assert!(matches!(
+        refused,
+        Err(super::InteractiveError::Permission(message))
+            if message.contains("not available yet")
+    ));
     let _ = remove_dir_all(root);
 }

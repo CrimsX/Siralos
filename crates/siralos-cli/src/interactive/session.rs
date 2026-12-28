@@ -966,8 +966,8 @@ pub(crate) fn compose_session_without_audit<R>(
 ) -> Result<R, InteractiveError> {
     let empty = options.config_path.is_none().then(test_empty_config_path);
     let options = InteractiveOptions {
-        workspace_root: options.workspace_root,
         config_path: options.config_path.or(empty.as_deref()),
+        ..options
     };
     compose_session_inner(
         options,
@@ -990,8 +990,8 @@ pub(crate) fn compose_session_with_provider_for_test<R>(
 ) -> Result<R, InteractiveError> {
     let empty = options.config_path.is_none().then(test_empty_config_path);
     let options = InteractiveOptions {
-        workspace_root: options.workspace_root,
         config_path: options.config_path.or(empty.as_deref()),
+        ..options
     };
     compose_session_inner(
         options,
@@ -1016,8 +1016,8 @@ pub(crate) fn compose_session_with_provider_and_state_for_test<R>(
 ) -> Result<R, InteractiveError> {
     let empty = options.config_path.is_none().then(test_empty_config_path);
     let options = InteractiveOptions {
-        workspace_root: options.workspace_root,
         config_path: options.config_path.or(empty.as_deref()),
+        ..options
     };
     compose_session_inner(
         options,
@@ -1058,6 +1058,25 @@ fn compose_session_inner<R>(
     };
     let workspace_root = resolve_workspace_root(&workspace_root)?;
     let workspace_access = WorkspaceAccess::new();
+    if options.permission_mode == PermissionMode::FullAccess {
+        return Err(InteractiveError::Permission(
+            "full-access permission mode is not available yet".to_owned(),
+        ));
+    }
+    for requested in options.read_whitelist {
+        let (path, folder) = whitelist_target(&workspace_root, requested)
+            .map_err(InteractiveError::Permission)?;
+        workspace_access
+            .allow_read(path.as_str(), folder)
+            .map_err(InteractiveError::Permission)?;
+    }
+    for requested in options.write_whitelist {
+        let (path, folder) = whitelist_target(&workspace_root, requested)
+            .map_err(InteractiveError::Permission)?;
+        workspace_access
+            .allow_write(path.as_str(), folder)
+            .map_err(InteractiveError::Permission)?;
+    }
     let skills = validated_skills(&composed.path, &workspace_root)
         .map_err(InteractiveError::Skills)?;
     let mut startup_notices = Vec::new();
@@ -1266,7 +1285,8 @@ fn compose_session_inner<R>(
         // allow; the reference default stays untouched for parity.
         Some(f64::from(siralos_core::tool::budget::MAX_TOOL_ROUNDS)),
     )
-    .with_projection(ProjectionService::new(), projection_config);
+    .with_projection(ProjectionService::new(), projection_config)
+    .with_approval_mode(options.approval_mode);
     application = application.with_pre_tool_use_hooks(Rc::new(
         WorkspacePreToolUse::new(
             workspace_access.clone(),
@@ -1336,8 +1356,8 @@ fn compose_session_inner<R>(
         skills,
         base_segments,
         skill_turn_active: false,
-        approval_mode: ApprovalMode::Manual,
-        permission_mode: PermissionMode::Default,
+        approval_mode: options.approval_mode,
+        permission_mode: options.permission_mode,
         workspace_access,
         tool_definitions,
         #[cfg(test)]

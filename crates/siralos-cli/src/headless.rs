@@ -22,6 +22,7 @@
 use std::io::Write;
 use std::path::Path;
 
+use crate::SessionStartup;
 use crate::interactive::{
     InteractiveOptions, compose_session, render_startup_notices,
     safe_alias_for_display,
@@ -130,6 +131,30 @@ pub fn run_headless<W: Write>(
     )
 }
 
+/// Headless run with startup approval and whitelist settings.
+///
+/// # Errors
+///
+/// Same failures as [`run_headless`].
+pub fn run_headless_with_settings<W: Write>(
+    prompt: &str,
+    json: bool,
+    workspace_root: Option<&Path>,
+    approval_audit_root: Option<std::path::PathBuf>,
+    startup: &SessionStartup,
+    out: &mut W,
+) -> Result<(), HeadlessError> {
+    run_headless_with_config_and_startup(
+        prompt,
+        json,
+        workspace_root,
+        None,
+        approval_audit_root,
+        startup,
+        out,
+    )
+}
+
 /// The same run under an explicit trusted configuration.
 ///
 /// The binary entry resolves the default user configuration itself; this seam
@@ -147,8 +172,35 @@ pub fn run_headless_with_config<W: Write>(
     approval_audit_root: Option<std::path::PathBuf>,
     out: &mut W,
 ) -> Result<(), HeadlessError> {
+    run_headless_with_config_and_startup(
+        prompt,
+        json,
+        workspace_root,
+        config_path,
+        approval_audit_root,
+        &SessionStartup::default(),
+        out,
+    )
+}
+
+fn run_headless_with_config_and_startup<W: Write>(
+    prompt: &str,
+    json: bool,
+    workspace_root: Option<&Path>,
+    config_path: Option<&Path>,
+    approval_audit_root: Option<std::path::PathBuf>,
+    startup: &SessionStartup,
+    out: &mut W,
+) -> Result<(), HeadlessError> {
     compose_session(
-        InteractiveOptions { config_path, workspace_root },
+        InteractiveOptions {
+            config_path,
+            workspace_root,
+            approval_mode: startup.approval_mode,
+            permission_mode: startup.permission_mode,
+            read_whitelist: &startup.read_whitelist,
+            write_whitelist: &startup.write_whitelist,
+        },
         approval_audit_root,
         |mut session| {
             // Degraded-surface notices go to the owned writer through the

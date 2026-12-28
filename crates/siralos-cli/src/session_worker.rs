@@ -1540,6 +1540,7 @@ pub fn spawn_worker(
         config_path,
         approval_audit_root,
         false,
+        crate::SessionStartup::default(),
     )
 }
 
@@ -1552,6 +1553,7 @@ pub fn spawn_worker_with_threads(
     config_path: Option<std::path::PathBuf>,
     approval_audit_root: Option<std::path::PathBuf>,
     threads_enabled: bool,
+    startup: crate::SessionStartup,
 ) -> WorkerHandle {
     const COMMAND_CAPACITY: usize = 256;
     const EVENT_CAPACITY: usize = 4096;
@@ -1575,6 +1577,10 @@ pub fn spawn_worker_with_threads(
         let options = crate::interactive::InteractiveOptions {
             config_path: config_path.as_deref(),
             workspace_root: workspace_root.as_deref(),
+            approval_mode: startup.approval_mode,
+            permission_mode: startup.permission_mode,
+            read_whitelist: &startup.read_whitelist,
+            write_whitelist: &startup.write_whitelist,
         };
         // The worker thread owns its session for the whole loop: composition
         // runs the callback here, so the provider and registry live exactly as

@@ -21,14 +21,28 @@ pub mod session_worker;
 pub mod tui;
 pub(crate) mod turn_runner;
 
+use siralos_core::tool::{ApprovalMode, PermissionMode};
 use std::ffi::OsString;
 use std::path::PathBuf;
+
+/// Startup-only session options shared by interactive and headless runs.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct SessionStartup {
+    /// Approval mode (manual by default).
+    pub approval_mode: ApprovalMode,
+    /// Filesystem permission mode (default workspace mode).
+    pub permission_mode: PermissionMode,
+    /// Initial positive read whitelist entries.
+    pub read_whitelist: Vec<String>,
+    /// Initial positive write whitelist entries.
+    pub write_whitelist: Vec<String>,
+}
 
 /// Outcome of parsing the command line.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
     /// Start the interactive terminal session (requires a TTY).
-    Interactive,
+    Interactive(SessionStartup),
     /// Print the version and exit successfully.
     Version,
     /// Print usage and exit successfully.
@@ -46,6 +60,7 @@ pub struct HeadlessArgs {
     prompt: String,
     json: bool,
     workspace_root: Option<PathBuf>,
+    startup: SessionStartup,
 }
 
 impl HeadlessArgs {
@@ -66,6 +81,12 @@ impl HeadlessArgs {
     pub fn workspace_root(&self) -> Option<&std::path::Path> {
         self.workspace_root.as_deref()
     }
+
+    /// Startup session options.
+    #[must_use]
+    pub fn startup(&self) -> &SessionStartup {
+        &self.startup
+    }
 }
 
 /// Parse the argument vector, excluding the program name.
@@ -74,7 +95,7 @@ impl HeadlessArgs {
 ///
 /// ```text
 /// siralos [--help | --version]
-/// siralos --print <prompt> [--json] [--cwd <dir>]
+/// siralos --print <prompt> [--json] [--cwd <dir>] [session options]
 /// ```
 ///
 /// `--print` takes the following argument verbatim as its prompt, so a flag
@@ -97,6 +118,9 @@ where
     let mut prompt: Option<String> = None;
     let mut json = false;
     let mut workspace_root: Option<PathBuf> = None;
+    let mut startup = SessionStartup::default();
+    let mut approval_flag_seen = false;
+    let mut full_access_flag_seen = false;
     let mut terminated = false;
     let mut args = args.into_iter().peekable();
 
@@ -140,17 +164,52 @@ where
                 }
                 json = true;
             }
+            "--auto" | "--manual" => {
+                if approval_flag_seen {
+                    return Err(UsageError::new(
+                        "approval mode was given more than once",
+                    ));
+                }
+                approval_flag_seen = true;
+                startup.approval_mode = if text == "--auto" {
+                    ApprovalMode::Auto
+                } else {
+                    ApprovalMode::Manual
+                };
+            }
+            "--full-access" => {
+                if full_access_flag_seen {
+                    return Err(UsageError::new(
+                        "`--full-access` was given more than once",
+                    ));
+                }
+                full_access_flag_seen = true;
+                startup.permission_mode = PermissionMode::FullAccess;
+            }
+            "--read" => {
+                startup.read_whitelist.push(flag_value(&mut args, text)?);
+            }
+            "--write" => {
+                startup.write_whitelist.push(flag_value(&mut args, text)?);
+            }
             _ => {
                 return Err(UsageError::new("unknown argument"));
             }
         }
     }
 
+    let has_startup_options = approval_flag_seen
+        || full_access_flag_seen
+        || !startup.read_whitelist.is_empty()
+        || !startup.write_whitelist.is_empty();
     if inspection.is_some()
-        && (prompt.is_some() || json || workspace_root.is_some())
+        && (prompt.is_some()
+            || json
+            || workspace_root.is_some()
+            || has_startup_options)
     {
         return Err(UsageError::new(
-            "`--help` and `--version` cannot be combined with `--print`, `--json` or `--cwd`",
+            "`--help` and `--version` cannot be combined with `--print`, `--json`, `--cwd`, or session options",
         ));
     }
     if let Some(command) = inspection {
@@ -161,12 +220,13 @@ where
             prompt,
             json,
             workspace_root,
+            startup,
         }));
     }
     if json || workspace_root.is_some() {
         return Err(UsageError::new("`--json` and `--cwd` require `--print`"));
     }
-    Ok(Command::Interactive)
+    Ok(Command::Interactive(startup))
 }
 
 /// Record an inspection flag, refusing a second one.
@@ -227,7 +287,7 @@ impl std::error::Error for UsageError {}
 
 #[cfg(test)]
 mod tests {
-    use super::{Command, UsageError, parse_args};
+    use super::{Command, SessionStartup, UsageError, parse_args};
     use std::ffi::OsString;
 
     fn args(input: &[&str]) -> Vec<OsString> {
@@ -238,7 +298,7 @@ mod tests {
     fn no_arguments_starts_interactive_session() {
         assert_eq!(
             parse_args(args(&[])).expect("valid"),
-            Command::Interactive
+            Command::Interactive(SessionStartup::default())
         );
     }
 
@@ -431,9 +491,59 @@ mod tests {
         // The grammar has no positional arguments, so `--` cannot introduce one.
         assert_eq!(
             parse_args(args(&["--"])).expect("valid"),
-            Command::Interactive
+            Command::Interactive(SessionStartup::default())
         );
         let error = parse_args(args(&["--", "stray"])).expect_err("must fail");
         assert!(error.detail().contains("after `--`"), "{}", error.detail());
+    }
+
+    #[test]
+    fn startup_session_flags_parse_for_interactive_and_headless() {
+        use siralos_core::tool::{ApprovalMode, PermissionMode};
+        let expected = SessionStartup {
+            approval_mode: ApprovalMode::Auto,
+            permission_mode: PermissionMode::FullAccess,
+            read_whitelist: vec!["src".to_owned()],
+            write_whitelist: vec!["src/lib.rs".to_owned()],
+        };
+        assert_eq!(
+            parse_args(args(&[
+                "--auto",
+                "--full-access",
+                "--read",
+                "src",
+                "--write",
+                "src/lib.rs",
+            ]))
+            .expect("interactive startup flags"),
+            Command::Interactive(expected.clone())
+        );
+        match parse_args(args(&["--auto", "--read", "src", "-p", "hello"]))
+            .expect("headless startup flags")
+        {
+            Command::Headless(headless) => {
+                assert_eq!(
+                    headless.startup().approval_mode,
+                    ApprovalMode::Auto
+                );
+                assert_eq!(
+                    headless.startup().read_whitelist,
+                    vec!["src".to_owned()]
+                );
+                assert!(headless.startup().write_whitelist.is_empty());
+            }
+            other => panic!("expected headless, got {other:?}"),
+        }
+        for input in [
+            vec!["--auto", "--manual"],
+            vec!["--full-access", "--full-access"],
+            vec!["--read"],
+            vec!["--write"],
+        ] {
+            assert!(
+                parse_args(args(&input)).is_err(),
+                "must reject {input:?}"
+            );
+        }
     }
 }

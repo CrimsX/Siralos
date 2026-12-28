@@ -1729,6 +1729,13 @@ impl<'a, P: ModelProvider> SiralosApplication<'a, P> {
         self.approval_mode
     }
 
+    /// Set the startup approval behavior for a fresh application.
+    #[must_use]
+    pub fn with_approval_mode(mut self, mode: ApprovalMode) -> Self {
+        self.approval_mode = mode;
+        self
+    }
+
     /// Install the Host-owned PreToolUse hook chain.
     pub fn with_pre_tool_use_hooks(
         mut self,

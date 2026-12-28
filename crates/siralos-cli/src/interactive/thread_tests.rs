@@ -76,6 +76,10 @@ fn compose_unscoped<R>(
         InteractiveOptions {
             workspace_root: Some(&scratch.workspace),
             config_path: None,
+            approval_mode: siralos_core::tool::ApprovalMode::Manual,
+            permission_mode: siralos_core::tool::PermissionMode::Default,
+            read_whitelist: &[],
+            write_whitelist: &[],
         },
         provider,
         scratch.state.clone(),
@@ -687,6 +691,10 @@ fn stdio_loop_saves_resumes_and_new_switches_the_active_thread() {
             InteractiveOptions {
                 workspace_root: Some(&scratch.workspace),
                 config_path: Some(&config),
+                approval_mode: siralos_core::tool::ApprovalMode::Manual,
+                permission_mode: siralos_core::tool::PermissionMode::Default,
+                read_whitelist: &[],
+                write_whitelist: &[],
             },
             Some(scratch.state.clone()),
         )
