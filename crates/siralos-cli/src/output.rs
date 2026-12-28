@@ -130,11 +130,11 @@ fn source_path(path: &str) -> Option<String> {
     (!safe.is_empty()).then_some(safe)
 }
 
-/// List the workspace files whose successful `read` or `workspace.search`
+/// List the workspace files whose successful `read` or `search`
 /// output was carried by the last projected model request.
 ///
 /// A direct `read` contributes its Host-reported `path` when `content` is
-/// non-empty. A `workspace.search` contributes each match's own `path` when
+/// non-empty. A `search` contributes each match's own `path` when
 /// that match's `text` is non-empty, so a names-only listing adds nothing.
 ///
 /// Scoped `/context` only: this is a detached local view of
@@ -173,7 +173,7 @@ pub fn context_source_paths(last: Option<&LastProjection>) -> Vec<String> {
                     paths.insert(safe);
                 }
             }
-            "workspace.search" => {
+            "search" => {
                 let Some(matches) =
                     output.get("matches").and_then(|value| value.as_array())
                 else {
@@ -203,11 +203,11 @@ pub fn context_source_paths(last: Option<&LastProjection>) -> Vec<String> {
     paths.into_iter().collect()
 }
 
-/// List the workspace files whose successful `read` or `workspace.search`
+/// List the workspace files whose successful `read` or `search`
 /// output was carried by the last projected model request.
 ///
 /// A direct `read` contributes its Host-reported `path` when `content` is
-/// non-empty. A `workspace.search` contributes each match's own `path` when
+/// non-empty. A `search` contributes each match's own `path` when
 /// that match's `text` is non-empty, so a names-only listing adds nothing.
 ///
 /// Scoped `/context` only: this is a detached local view of
@@ -358,7 +358,7 @@ mod tests {
         format_context_status, format_tools,
     };
     use siralos_adapters::tool::{
-        WorkspaceListTool, WorkspaceReadTool, WorkspaceSearchTool,
+        ReadTool, WorkspaceListTool, WorkspaceSearchTool,
     };
     use siralos_core::projection::{
         BlockedReason, ProjectionInput, ProjectionService,
@@ -375,7 +375,7 @@ mod tests {
         let root = std::env::temp_dir();
         let tools: Vec<Box<dyn siralos_core::tool::Tool>> = vec![
             Box::new(WorkspaceListTool::new(&root).expect("list tool")),
-            Box::new(WorkspaceReadTool::new(&root).expect("read tool")),
+            Box::new(ReadTool::new(&root).expect("read tool")),
             Box::new(WorkspaceSearchTool::new(&root).expect("search tool")),
         ];
         ToolRegistry::new(tools).expect("unique tool names")
@@ -472,7 +472,7 @@ mod tests {
             .collect();
         ConversationItem::ToolResult {
             call_id: call_id.to_owned(),
-            tool_name: "workspace.search".to_owned(),
+            tool_name: "search".to_owned(),
             result: ToolExecutionResult::Success {
                 output: serde_json::json!({
                     "query": "sharedword",
@@ -506,7 +506,7 @@ mod tests {
             read_success("c3", "src/public.txt", "public"),
             ConversationItem::ToolResult {
                 call_id: "c4".to_owned(),
-                tool_name: "workspace.list".to_owned(),
+                tool_name: "list".to_owned(),
                 result: ToolExecutionResult::Success {
                     output: serde_json::json!({
                         "path": ".",
@@ -517,7 +517,7 @@ mod tests {
             },
             ConversationItem::ToolResult {
                 call_id: "c5".to_owned(),
-                tool_name: "workspace.search".to_owned(),
+                tool_name: "search".to_owned(),
                 result: ToolExecutionResult::Denied {
                     message: "Path is denied by the Host read policy."
                         .to_owned(),
@@ -548,7 +548,7 @@ mod tests {
             },
             ConversationItem::ToolResult {
                 call_id: "c6".to_owned(),
-                tool_name: "workspace.list".to_owned(),
+                tool_name: "list".to_owned(),
                 result: ToolExecutionResult::Success {
                     output: serde_json::json!({
                         "path": ".",
@@ -733,7 +733,7 @@ mod tests {
             ContextCapacity::with_working_maximum(1),
             &registered,
             &policy,
-            Some(vec!["workspace.list".to_owned()]),
+            Some(vec!["list".to_owned()]),
         );
         let context = format_context_status(Some(&last));
         assert!(context.starts_with("Context projection (mode generic)\n"));
@@ -750,9 +750,9 @@ mod tests {
         let tools = registry();
         let definitions = tools.definitions();
         let rendered = format_tools(&definitions);
-        let list = rendered.find("workspace.list").expect("list");
-        let read = rendered.find("workspace.read").expect("read");
-        let search = rendered.find("workspace.search").expect("search");
+        let list = rendered.find("  list - ").expect("list");
+        let read = rendered.find("  read - ").expect("read");
+        let search = rendered.find("  search - ").expect("search");
         assert!(list < read && read < search);
         assert!(rendered.contains("(read-only)"));
         assert!(!rendered.contains("allowed"));

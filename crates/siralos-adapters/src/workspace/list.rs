@@ -1,5 +1,5 @@
 //! Deterministic bounded workspace listing (R4, reference
-//! `workspace.list`).
+//! `list`).
 //!
 //! Entries are enumerated incrementally with a hard cap so a hostile
 //! directory can never be materialized; the cap counts excluded and

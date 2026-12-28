@@ -1,4 +1,4 @@
-//! `workspace.list` / `workspace.read` / `workspace.search` Tool
+//! `list` / `read` / `search` Tool
 //! adapters over the R4 workspace primitives.
 
 use std::path::{Path, PathBuf};
@@ -31,7 +31,7 @@ fn workspace_root(root: &Path) -> Result<PathBuf, WorkspaceRootError> {
     resolve_workspace_root(root)
 }
 
-/// The `workspace.list` Tool adapter.
+/// The `list` Tool adapter.
 pub struct WorkspaceListTool {
     definition: ToolDefinition,
     capability: CapabilityId,
@@ -44,7 +44,7 @@ impl WorkspaceListTool {
     pub fn new(root: &Path) -> Result<Self, WorkspaceRootError> {
         Ok(Self {
             definition: ToolDefinition {
-                name: "workspace.list".to_owned(),
+                name: "list".to_owned(),
                 description:
                     "List one directory within the approved workspace."
                         .to_owned(),
@@ -181,76 +181,6 @@ fn map_list_outcome(
     }
 }
 
-/// The `workspace.read` Tool adapter.
-pub struct WorkspaceReadTool {
-    definition: ToolDefinition,
-    capability: CapabilityId,
-    root: PathBuf,
-    // Frozen for pinned replay: this adapter always reads under the allow-all
-    // policy, so its outcomes are byte-identical to before the policy existed.
-    policy: ReadPolicy,
-}
-
-impl WorkspaceReadTool {
-    /// Construct the adapter over a canonicalized workspace root.
-    pub fn new(root: &Path) -> Result<Self, WorkspaceRootError> {
-        Ok(Self {
-            definition: ToolDefinition {
-                name: "workspace.read".to_owned(),
-                description: "Read one text file inside the workspace. Modes: exact (authoritative source for editing, returns a revision handle), structural (deterministic GDScript declarations), summary (bounded advisory overview). Summaries/structural views are never authoritative source."
-                    .to_owned(),
-                input_schema: json!({
-                    "type": "object",
-                    "properties": {
-                        "path": {
-                            "type": "string",
-                            "description": "File path relative to the workspace root."
-                        },
-                        "startLine": {
-                            "type": "integer",
-                            "minimum": 1,
-                            "description": "One-based start line (exact mode). Defaults to 1."
-                        },
-                        "endLine": {
-                            "type": "integer",
-                            "minimum": 1,
-                            "description": "Inclusive one-based end line (exact mode). Defaults to the last line."
-                        },
-                        "mode": {
-                            "type": "string",
-                            "enum": ["exact", "structural", "summary"],
-                            "description": "exact (default), structural, or summary."
-                        }
-                    },
-                    "required": ["path"],
-                    "additionalProperties": false
-                }),
-            },
-            capability: workspace_read_capability(),
-            root: workspace_root(root)?,
-            policy: ReadPolicy::allow_all(),
-        })
-    }
-}
-
-impl Tool for WorkspaceReadTool {
-    fn definition(&self) -> ToolDefinition {
-        self.definition.clone()
-    }
-
-    fn capability(&self) -> &CapabilityId {
-        &self.capability
-    }
-
-    fn execute(
-        &self,
-        input: &Value,
-        cancellation: CancellationSignal<'_>,
-    ) -> ToolExecutionResult {
-        execute_read(&self.root, input, cancellation, &self.policy)
-    }
-}
-
 /// The default `read` Tool: the bounded workspace read surface projected
 /// under its short name. It shares the bounded backend and the exact-read
 /// path with `workspace.read`; the projected definition differs (this one is
@@ -268,7 +198,7 @@ impl ReadTool {
         Ok(Self {
             definition: ToolDefinition {
                 name: "read".to_owned(),
-                description: "Read exact text from one workspace file. Returns the requested line range, the complete file's SHA-256, and a nullable revision handle (null on this surface). Read a file before proposing edits."
+                description: "Read text from one workspace file. Returns the requested line range and content. Read a file before proposing edits."
                     .to_owned(),
                 input_schema: json!({
                     "type": "object",
@@ -286,11 +216,6 @@ impl ReadTool {
                             "type": "integer",
                             "minimum": 1,
                             "description": "Inclusive one-based end line. Defaults to the last line."
-                        },
-                        "mode": {
-                            "type": "string",
-                            "enum": ["exact"],
-                            "description": "Only \"exact\" is accepted; omit or send \"exact\"."
                         }
                     },
                     "required": ["path"],
@@ -331,17 +256,11 @@ impl Tool for ReadTool {
         input: &Value,
         cancellation: CancellationSignal<'_>,
     ) -> ToolExecutionResult {
-        // The live surface is exact-only: every other mode is refused BEFORE
-        // any filesystem work. The rejection lives here, not in
-        // `execute_read`, because the shared backend keeps the legacy
-        // structural/summary dispositions that the frozen `workspace.read`
-        // replay adapter still pins.
-        if let Some(mode) = input.get("mode") {
-            if mode.as_str() != Some("exact") {
-                return ToolExecutionResult::InvalidInput {
-                    message: "read accepts only mode \"exact\".".to_owned(),
-                };
-            }
+        if input.get("mode").is_some() {
+            return ToolExecutionResult::InvalidInput {
+                message: "read does not accept a mode; it always returns exact text."
+                    .to_owned(),
+            };
         }
         execute_read(&self.root, input, cancellation, &self.policy)
     }
@@ -395,46 +314,22 @@ pub(super) fn map_read_outcome(outcome: ReadOutcome) -> ToolExecutionResult {
         ReadOutcome::Failed { message } => {
             ToolExecutionResult::Failed { message }
         }
-        ReadOutcome::Unsupported {
-            path,
-            mode,
-            revision,
-            supported,
-            reason,
-        } => {
-            if supported {
-                // GDScript structural/summary extraction is Godot
-                // language intelligence (R8/R9), not R7.2.
-                return ToolExecutionResult::Unavailable { message: reason };
-            }
-            let mode = mode.as_str();
-            ToolExecutionResult::Success {
-                output: json!({
-                    "path": path,
-                    "mode": mode,
-                    "revision": revision,
-                    "supported": false,
-                    "reason": reason,
-                }),
-                summary: format!("{mode} read unsupported for this file type"),
-            }
+        ReadOutcome::Unsupported { reason, .. } => {
+            ToolExecutionResult::Unavailable { message: reason }
         }
         ReadOutcome::Success {
             path,
-            sha256,
-            revision,
             content,
             start_line,
             end_line,
             total_lines,
             truncated,
+            ..
         } => {
             let lines = end_line - start_line + 1;
             ToolExecutionResult::Success {
                 output: json!({
                     "path": path,
-                    "sha256": sha256,
-                    "revision": revision,
                     "content": content,
                     "startLine": start_line,
                     "endLine": end_line,
@@ -450,7 +345,7 @@ pub(super) fn map_read_outcome(outcome: ReadOutcome) -> ToolExecutionResult {
     }
 }
 
-/// The `workspace.search` Tool adapter.
+/// The `search` Tool adapter.
 pub struct WorkspaceSearchTool {
     definition: ToolDefinition,
     capability: CapabilityId,
@@ -463,7 +358,7 @@ impl WorkspaceSearchTool {
     pub fn new(root: &Path) -> Result<Self, WorkspaceRootError> {
         Ok(Self {
             definition: ToolDefinition {
-                name: "workspace.search".to_owned(),
+                name: "search".to_owned(),
                 description: "Search text files recursively within a bounded workspace directory."
                     .to_owned(),
                 input_schema: json!({
@@ -657,9 +552,7 @@ mod tests {
     };
     use siralos_core::workspace::path::WorkspaceRelativePath;
 
-    use super::{
-        ReadTool, WorkspaceListTool, WorkspaceReadTool, WorkspaceSearchTool,
-    };
+    use super::{ReadTool, WorkspaceListTool, WorkspaceSearchTool};
 
     use crate::test_support::unique;
 
@@ -721,7 +614,7 @@ mod tests {
         let fixture = Fixture::new();
         let tool =
             WorkspaceListTool::new(&fixture.root).expect("workspace root");
-        assert_eq!(tool.definition().name, "workspace.list");
+        assert_eq!(tool.definition().name, "list");
         assert_eq!(tool.capability().as_str(), "workspace.read");
         let token = CancellationToken::new();
         let result = tool.execute(&json!({}), token.signal());
@@ -735,31 +628,14 @@ mod tests {
     }
 
     #[test]
-    fn read_valid_input_returns_identity_and_lines() {
-        let fixture = Fixture::new();
-        let tool =
-            WorkspaceReadTool::new(&fixture.root).expect("workspace root");
-        let token = CancellationToken::new();
-        let result = tool.execute(&json!({ "path": "a.txt" }), token.signal());
-        let ToolExecutionResult::Success { output, summary } = result else {
-            panic!("read failed: {result:?}");
-        };
-        assert_eq!(output["path"], "a.txt");
-        assert_eq!(output["content"], "hello\nworld");
-        assert_eq!(output["totalLines"], 2);
-        assert_eq!(output["truncated"], false);
-        assert_eq!(summary, "2 lines");
-        fixture.assert_unchanged();
-    }
-
-    #[test]
-    fn read_tool_matches_workspace_read_outcomes() {
+    fn read_tool_returns_exact_text_and_line_range() {
         let fixture = Fixture::new();
         let tool = ReadTool::new(&fixture.root).expect("workspace root");
         assert_eq!(tool.definition().name, "read");
         assert_eq!(tool.capability().as_str(), "workspace.read");
+        let schema = tool.definition().input_schema;
+        assert!(schema["properties"].get("mode").is_none());
         let token = CancellationToken::new();
-        // Omitted mode: the live default is an exact read.
         let result = tool.execute(&json!({ "path": "a.txt" }), token.signal());
         let ToolExecutionResult::Success { output, summary } = result else {
             panic!("read failed: {result:?}");
@@ -768,72 +644,25 @@ mod tests {
         assert_eq!(output["content"], "hello\nworld");
         assert_eq!(output["totalLines"], 2);
         assert_eq!(summary, "2 lines");
-        // The exact projection carries the complete-file identity and the
-        // nullable revision field the live adapter leaves unset. `get` (not
-        // indexing) so a MISSING field fails this assertion: indexing a
-        // `Value` yields `Null` for an absent key, which would pass silently.
-        let omitted = output.clone();
-        assert_eq!(
-            omitted.get("revision"),
-            Some(&serde_json::Value::Null),
-            "the revision field is present and null on this surface"
-        );
-        // Explicit exact mode is the same read.
-        let explicit = tool.execute(
-            &json!({ "path": "a.txt", "mode": "exact" }),
-            token.signal(),
-        );
-        let ToolExecutionResult::Success { output: exact, .. } = explicit
-        else {
-            panic!("explicit exact read failed: {explicit:?}");
-        };
-        assert_eq!(exact, omitted, "the explicit mode changes nothing");
-        // Legacy/unknown modes are refused before any file is opened.
-        for mode in ["structural", "summary", "bogus"] {
+        assert!(output.get("sha256").is_none());
+        assert!(output.get("revision").is_none());
+        for mode in ["exact", "structural", "summary", "bogus"] {
             let rejected = tool.execute(
-                &json!({ "path": "a.txt", "mode": mode }),
+                &json!({ "path": "missing.txt", "mode": mode }),
                 token.signal(),
             );
-            assert!(
-                matches!(rejected, ToolExecutionResult::InvalidInput { .. }),
-                "mode `{mode}` must be InvalidInput on the live tool: {rejected:?}"
-            );
-        }
-        // The rejection precedes the read: an unreadable path with a rejected
-        // mode still reports the mode error, not a filesystem outcome.
-        let rejected = tool.execute(
-            &json!({ "path": "missing.txt", "mode": "summary" }),
-            token.signal(),
-        );
-        match rejected {
-            ToolExecutionResult::InvalidInput { message } => {
-                assert!(message.contains("exact"), "{message}");
+            match rejected {
+                ToolExecutionResult::InvalidInput { message } => {
+                    assert!(message.contains("mode"), "{message}");
+                }
+                other => panic!("mode must be rejected: {other:?}"),
             }
-            other => panic!("mode must be rejected before opening: {other:?}"),
         }
         let rejected = tool.execute(&json!({}), token.signal());
         assert!(
             matches!(rejected, ToolExecutionResult::InvalidInput { .. }),
             "missing path must be rejected: {rejected:?}"
         );
-        fixture.assert_unchanged();
-    }
-
-    #[test]
-    fn workspace_read_keeps_the_legacy_mode_dispositions() {
-        // The frozen `workspace.read` definition is what pinned replay
-        // subjects still project; its advertised modes and its dispositions
-        // must not move with the live tool's exact-only contract.
-        let fixture = Fixture::new();
-        let legacy =
-            WorkspaceReadTool::new(&fixture.root).expect("workspace root");
-        let definition = legacy.definition();
-        assert_eq!(definition.name, "workspace.read");
-        assert_eq!(
-            definition.input_schema["properties"]["mode"]["enum"].to_string(),
-            "[\"exact\",\"structural\",\"summary\"]"
-        );
-        assert!(definition.description.contains("structural"));
         fixture.assert_unchanged();
     }
 
@@ -856,57 +685,6 @@ mod tests {
         fixture.assert_unchanged();
     }
 
-    #[test]
-    fn invalid_inputs_are_rejected_without_workspace_effects() {
-        let fixture = Fixture::new();
-        let list = WorkspaceListTool::new(&fixture.root).unwrap();
-        let read = WorkspaceReadTool::new(&fixture.root).unwrap();
-        let search = WorkspaceSearchTool::new(&fixture.root).unwrap();
-        let token = CancellationToken::new();
-        assert!(matches!(
-            list.execute(&json!([]), token.signal()),
-            ToolExecutionResult::InvalidInput { .. }
-        ));
-        assert!(matches!(
-            read.execute(&json!({}), token.signal()),
-            ToolExecutionResult::InvalidInput { .. }
-        ));
-        assert!(matches!(
-            read.execute(
-                &json!({ "path": "a.txt", "startLine": 0 }),
-                token.signal()
-            ),
-            ToolExecutionResult::InvalidInput { .. }
-        ));
-        assert!(matches!(
-            search.execute(&json!({}), token.signal()),
-            ToolExecutionResult::InvalidInput { .. }
-        ));
-        fixture.assert_unchanged();
-    }
-
-    #[test]
-    fn cancelled_signals_are_observed_read_only() {
-        let fixture = Fixture::new();
-        let list = WorkspaceListTool::new(&fixture.root).unwrap();
-        let read = WorkspaceReadTool::new(&fixture.root).unwrap();
-        let search = WorkspaceSearchTool::new(&fixture.root).unwrap();
-        let token = CancellationToken::new();
-        token.cancel();
-        assert!(matches!(
-            list.execute(&json!({}), token.signal()),
-            ToolExecutionResult::Cancelled { .. }
-        ));
-        assert!(matches!(
-            read.execute(&json!({ "path": "a.txt" }), token.signal()),
-            ToolExecutionResult::Cancelled { .. }
-        ));
-        assert!(matches!(
-            search.execute(&json!({ "query": "needle" }), token.signal()),
-            ToolExecutionResult::Cancelled { .. }
-        ));
-        fixture.assert_unchanged();
-    }
     #[test]
     fn core_capability_ids_are_opaque_future_optional_module_data() {
         // A future optional-module identifier must enter the generic

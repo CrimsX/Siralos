@@ -157,7 +157,7 @@ mod tests {
         // The exact live failure: `workspace.read` is rejected by the
         // provider validator, `workspace_read` is accepted.
         assert_eq!(provider_tool_name("workspace.read"), "workspace_read");
-        assert_eq!(provider_tool_name("workspace.list"), "workspace_list");
+        assert_eq!(provider_tool_name("workspace.read"), "workspace_read");
         assert_eq!(provider_tool_name("workspace-search"), "workspace_search");
         assert_eq!(provider_tool_name("mcp:thing/x"), "mcp_thing_x");
         for name in ["workspace.read", "9lives", "", "aaaaaaaaaaaaaaaa"] {

@@ -1,5 +1,5 @@
 //! Deterministic bounded workspace search (R4, reference
-//! `workspace.search`).
+//! `search`).
 //!
 //! A direct bounded traversal with the reference budgets, exclusions,
 //! and stable result ordering. Filesystem enumeration order is never

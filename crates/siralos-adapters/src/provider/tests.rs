@@ -13,7 +13,7 @@ use super::deterministic_fake::{
 
 fn list_tool() -> ToolDefinition {
     ToolDefinition {
-        name: "workspace.list".to_owned(),
+        name: "list".to_owned(),
         description: "List one directory within the approved workspace."
             .to_owned(),
         input_schema: json!({}),
@@ -22,7 +22,7 @@ fn list_tool() -> ToolDefinition {
 
 fn read_tool() -> ToolDefinition {
     ToolDefinition {
-        name: "workspace.read".to_owned(),
+        name: "read".to_owned(),
         description:
             "Read a bounded range from one text file inside the workspace."
                 .to_owned(),
@@ -32,7 +32,7 @@ fn read_tool() -> ToolDefinition {
 
 fn search_tool() -> ToolDefinition {
     ToolDefinition {
-        name: "workspace.search".to_owned(),
+        name: "search".to_owned(),
         description: "Search text files recursively within a bounded workspace directory."
             .to_owned(),
         input_schema: json!({}),
@@ -229,7 +229,7 @@ fn workspace_list_scenario() {
         first_tool_call(&events),
         Some(&ModelEvent::ToolCall {
             call_id: "call-1".to_owned(),
-            tool_name: "workspace.list".to_owned(),
+            tool_name: "list".to_owned(),
             input: ToolCallInput::from_value(json!({"path": "."})),
         })
     );
@@ -242,10 +242,10 @@ fn workspace_list_final_response_after_result() {
     let request = ModelRequest {
         messages: vec![
             user("list files"),
-            assistant_call("call-1", "workspace.list", json!({"path": "."})),
+            assistant_call("call-1", "list", json!({"path": "."})),
             tool_result(
                 "call-1",
-                "workspace.list",
+                "list",
                 ToolExecutionResult::Success {
                     output: json!({
                         "path": ".",
@@ -276,7 +276,7 @@ fn workspace_read_scenario() {
         first_tool_call(&events),
         Some(&ModelEvent::ToolCall {
             call_id: "call-1".to_owned(),
-            tool_name: "workspace.read".to_owned(),
+            tool_name: "read".to_owned(),
             input: ToolCallInput::from_value(json!({"path": "README.md"})),
         })
     );
@@ -295,7 +295,7 @@ fn workspace_search_scenario() {
         first_tool_call(&events),
         Some(&ModelEvent::ToolCall {
             call_id: "call-1".to_owned(),
-            tool_name: "workspace.search".to_owned(),
+            tool_name: "search".to_owned(),
             input: ToolCallInput::from_value(
                 json!({"query": "modular monolith", "path": "."})
             ),
@@ -342,10 +342,10 @@ fn failed_tool_result_reported_truthfully() {
     let request = ModelRequest {
         messages: vec![
             user("list files"),
-            assistant_call("call-1", "workspace.list", json!({"path": "."})),
+            assistant_call("call-1", "list", json!({"path": "."})),
             tool_result(
                 "call-1",
-                "workspace.list",
+                "list",
                 ToolExecutionResult::Denied {
                     message: "Path is outside the Siralos workspace."
                         .to_owned(),
@@ -368,10 +368,10 @@ fn previous_turn_result_is_not_reused() {
     let request = ModelRequest {
         messages: vec![
             user("list files"),
-            assistant_call("call-1", "workspace.list", json!({"path": "."})),
+            assistant_call("call-1", "list", json!({"path": "."})),
             tool_result(
                 "call-1",
-                "workspace.list",
+                "list",
                 ToolExecutionResult::Success {
                     output: json!({"path": ".", "entries": [], "truncated": false}),
                     summary: "0 entries".to_owned(),
@@ -387,7 +387,7 @@ fn previous_turn_result_is_not_reused() {
         first_tool_call(&events),
         Some(&ModelEvent::ToolCall {
             call_id: "call-1".to_owned(),
-            tool_name: "workspace.read".to_owned(),
+            tool_name: "read".to_owned(),
             input: ToolCallInput::from_value(json!({"path": "README.md"})),
         })
     );

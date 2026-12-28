@@ -1898,9 +1898,9 @@ fn context_before_prompt_is_truthful_and_tools_list_the_registry() {
     assert!(output.contains(
         "Context projection: not yet computed (send a prompt first)\n"
     ));
-    assert!(output.contains("workspace.list"));
+    assert!(output.contains("list"));
     assert!(output.contains("  read - "));
-    assert!(output.contains("workspace.search"));
+    assert!(output.contains("search"));
     assert!(output.contains("(read-only)"));
     assert!(!output.contains("Tool projection:"));
     let _ = remove_dir_all(root);
@@ -1951,7 +1951,7 @@ fn pre_prompt_context_digest_stays_fresh_and_a_loaded_prompt_is_visible() {
     // remains an addition for a loaded prompt, so a saved binding must
     // stay fresh.
     const PRE_PROMPT_CLAIM: &str =
-        "6c187387f0f22f3059ba23f14e66cda9e44fcd67f460525ab4ff53668e363934";
+        "4a44fe92da7fa0566f2ca04e996c7a376992037818ac5571f5132d16fb72b209";
     let root = temporary_directory("personal-prompt-claim-compat");
     write(
         root.join("siralos.toml"),
@@ -2017,7 +2017,7 @@ fn config_is_composed_before_rendering_without_granting_extra_authority() {
     let config_path = root.join("config.json");
     write(&config_path, br#"{}"#).expect("config");
     let output = run("hello\n/tools\n/exit\n", &root, Some(&config_path));
-    assert!(output.contains("workspace.list"));
+    assert!(output.contains("list"));
     assert!(output.contains("(read-only)"));
     assert!(!output.contains("allowed"));
     assert!(!output.contains("approval required"));
@@ -2375,25 +2375,23 @@ fn t4_compose_session_is_the_single_shared_definition() {
     assert_eq!(
         names,
         vec![
-            "workspace.list",
-            "workspace.search",
+            "list",
+            "search",
             "read",
             "write",
             "edit",
             "bash"
         ]
     );
-    // The live `read` schema is exact-only: it advertises no mode the bounded
-    // backend cannot deliver (structural/summary are replay-legacy now).
+    // The live `read` schema has no mode argument and no legacy identity fields.
     let read = session
         .tool_definitions
         .iter()
         .find(|info| info.definition.name == "read")
         .expect("the live `read` tool");
-    assert_eq!(
-        read.definition.input_schema["properties"]["mode"]["enum"].to_string(),
-        "[\"exact\"]",
-        "only the exact mode is accepted by the live read tool"
+    assert!(
+        read.definition.input_schema["properties"].get("mode").is_none(),
+        "the live read tool must not advertise a mode"
     );
     assert_eq!(
         read.definition.input_schema["required"].to_string(),
@@ -2420,8 +2418,8 @@ fn t4_compose_session_is_the_single_shared_definition() {
     // byte-equal to a direct stdio dispatch: run the session and
     // require the deterministic tool list.
     let output = run("/tools\n/exit\n", &root, None);
-    assert!(output.contains("workspace.list"));
-    assert!(output.contains("workspace.search"));
+    assert!(output.contains("list"));
+    assert!(output.contains("search"));
     assert!(output.contains("  read - "));
     assert!(!output.contains("workspace.read"));
     assert!(output.contains("write"));

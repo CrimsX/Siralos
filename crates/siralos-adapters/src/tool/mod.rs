@@ -19,6 +19,4 @@ pub mod workspace_tools;
 pub use approval_audit::ApprovalAuditLog;
 pub use bash_tool::BashTool;
 pub use mutation_tools::{EditTool, WriteTool};
-pub use workspace_tools::{
-    ReadTool, WorkspaceListTool, WorkspaceReadTool, WorkspaceSearchTool,
-};
+pub use workspace_tools::{ReadTool, WorkspaceListTool, WorkspaceSearchTool};
