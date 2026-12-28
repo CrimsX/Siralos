@@ -163,5 +163,6 @@ Completed on `refactor` (most recent last):
 - ee7899f refactor: remove dead projection revision field
 - 9d1ad1b refactor: collapse provider wrappers onto shared client
 - 8d8b0cb refactor: add manual and auto approval modes
+- 20f205b refactor: add configured PreToolUse hooks
 
 The scope is not yet fully implemented; the decisions above remain the target.
