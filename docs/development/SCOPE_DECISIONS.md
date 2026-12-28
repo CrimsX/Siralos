@@ -156,5 +156,6 @@ Completed on `refactor` (most recent last):
 - da26520 refactor: remove disposable evidence projection cache
 - 995661d refactor: load folder skills as slash commands
 - 105eb34 refactor: remove workspace module declarations
+- 2830a7a refactor: remove unused instruction and URI helpers
 
 The scope is not yet fully implemented; the decisions above remain the target.
