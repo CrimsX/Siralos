@@ -12,8 +12,7 @@
 //!
 //! Storage lives under the trusted state root at
 //! `<state>/threads/v1/<workspace-fingerprint>/<authority-fingerprint>/`:
-//! `active.json`, `<thread-id>.json`, `<thread-id>.claim`, and a private
-//! `quarantine/` directory. The workspace fingerprint is the checkpoint
+//! `active.json`, `<thread-id>.json`, and a private `quarantine/` directory. The workspace fingerprint is the checkpoint
 //! store's canonical-workspace binding: Unix hashes exact path bytes with
 //! the existing SHA-256; Windows keeps that existing text SHA-256 for a
 //! valid-Unicode path and uses a domain-separated SHA-256 over exact
@@ -24,10 +23,9 @@
 //! id and effective endpoint. Neither raw authority values nor raw endpoints
 //! are stored. A model change does not change the provider-route binding.
 //!
-//! Snapshots are files, not OS locks. One live writer is encouraged by a
-//! claim file created atomically with `create_new`; claims are advisory and a
-//! same-user process can still race the claim and the final staged rename.
-//! Saves use the existing staged atomic compare-and-swap (`commit_if_digest`
+//! Snapshots are files, not OS locks. No claim file or in-use check is kept,
+//! so two sessions may resume the same saved conversation. Saves use the
+//! existing staged atomic compare-and-swap (`commit_if_digest`
 //! against the observed previous bytes, or `commit_if_absent` for a new
 //! thread): a conflict refuses without overwriting the previous snapshot.
 //! The staged-write residual (a same-user substitution between the final
@@ -39,8 +37,8 @@
 
 use std::collections::HashSet;
 use std::fmt;
-use std::fs::{self, File, OpenOptions};
-use std::io::{ErrorKind, Read, Write};
+use std::fs::{self, File};
+use std::io::{ErrorKind, Read};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -65,20 +63,16 @@ use crate::workspace::fs::{
     BoundedFileRead, is_link_or_reparse, read_complete_file_bounded,
 };
 
-/// Schema version written into every thread, pointer, and claim document.
+/// Schema version written into every thread and pointer document.
 pub const THREAD_SCHEMA_VERSION: u64 = 1;
 /// Thread document kind.
 pub const THREAD_KIND: &str = "siralos-conversation-thread";
 /// Active-pointer document kind.
 pub const ACTIVE_POINTER_KIND: &str = "siralos-conversation-thread-active";
-/// Claim document kind.
-pub const CLAIM_KIND: &str = "siralos-conversation-thread-claim";
 /// Maximum bytes of one thread snapshot file (the 8 MiB file cap).
 pub const MAX_THREAD_FILE_BYTES: usize = 8 * 1024 * 1024;
 /// Maximum bytes of one active-pointer document.
 pub const MAX_ACTIVE_POINTER_BYTES: usize = 4096;
-/// Maximum bytes of one claim document.
-pub const MAX_CLAIM_BYTES: usize = 1024;
 /// Maximum bytes of a thread id written to a file name or document.
 pub const MAX_THREAD_ID_BYTES: usize = 64;
 /// Maximum thread files retained per workspace and authority.
@@ -90,14 +84,9 @@ const THREADS_DIR: &str = "threads";
 const VERSION_DIR: &str = "v1";
 const ACTIVE_FILE: &str = "active.json";
 const QUARANTINE_DIR: &str = "quarantine";
-const CLAIM_SUFFIX: &str = ".claim";
 const THREAD_SUFFIX: &str = ".json";
 const MAX_SCHEMA_PROBE_BYTES: u64 = 64 * 1024 * 1024;
 
-const NOTICE_IN_USE: &str = "siralos: the saved conversation is already in use or its claim could not be verified; starting a new conversation";
-const NOTICE_CLAIM_INVALID: &str = "siralos: the saved conversation claim is unreadable and was left untouched; starting a new conversation";
-const NOTICE_CLAIM_WRITE: &str = "siralos: the conversation claim could not be created; starting a new conversation";
-const NOTICE_CLAIM_STALE_UNMOVED: &str = "siralos: the stale conversation claim could not be cleared; starting a new conversation";
 const NOTICE_THREAD_MISSING: &str = "siralos: the saved conversation thread is missing; starting a new conversation";
 const NOTICE_THREAD_INVALID: &str = "siralos: the saved conversation thread is unreadable and was left untouched; starting a new conversation";
 const NOTICE_THREAD_UNSUPPORTED: &str = "siralos: the saved conversation thread uses an unsupported format and was left untouched; starting a new conversation";
@@ -273,14 +262,6 @@ fn is_lower_hex64(value: &str) -> bool {
 fn is_valid_thread_id(value: &str) -> bool {
     !value.is_empty()
         && value != "active"
-        && value.len() <= MAX_THREAD_ID_BYTES
-        && value.bytes().all(|byte| {
-            byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-'
-        })
-}
-
-fn is_valid_nonce(value: &str) -> bool {
-    !value.is_empty()
         && value.len() <= MAX_THREAD_ID_BYTES
         && value.bytes().all(|byte| {
             byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-'
@@ -1065,169 +1046,6 @@ fn parse_active_pointer(raw: &[u8]) -> ParsedActive {
     ParsedActive::Valid(ActivePointer { thread_id: thread_id.to_owned() })
 }
 
-fn encode_claim(thread_id: &str, owner_pid: u32, nonce: &str) -> Vec<u8> {
-    let value = serde_json::json!({
-        "schema": THREAD_SCHEMA_VERSION,
-        "kind": CLAIM_KIND,
-        "thread_id": thread_id,
-        "owner_pid": owner_pid,
-        "nonce": nonce,
-    });
-    serde_json::to_vec(&value).expect("a claim is always serializable")
-}
-
-struct ClaimRecord {
-    thread_id: String,
-    owner_pid: u32,
-    nonce: String,
-}
-
-fn parse_claim(raw: &[u8]) -> Option<ClaimRecord> {
-    let text = std::str::from_utf8(raw).ok()?;
-    let value = serde_json::from_str::<Value>(text).ok()?;
-    if !has_unique_object_keys(text) {
-        return None;
-    }
-    let object = value.as_object()?;
-    if !object_has_exact_keys(
-        object,
-        &["schema", "kind", "thread_id", "owner_pid", "nonce"],
-    ) {
-        return None;
-    }
-    if object.get("schema").and_then(Value::as_u64)
-        != Some(THREAD_SCHEMA_VERSION)
-        || object.get("kind").and_then(Value::as_str) != Some(CLAIM_KIND)
-    {
-        return None;
-    }
-    let thread_id = object.get("thread_id")?.as_str()?;
-    if !is_valid_thread_id(thread_id) {
-        return None;
-    }
-    let owner_pid = u32::try_from(object.get("owner_pid")?.as_u64()?).ok()?;
-    if owner_pid == 0 {
-        return None;
-    }
-    let nonce = object.get("nonce")?.as_str()?;
-    if !is_valid_nonce(nonce) {
-        return None;
-    }
-    Some(ClaimRecord {
-        thread_id: thread_id.to_owned(),
-        owner_pid,
-        nonce: nonce.to_owned(),
-    })
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ProcessState {
-    Alive,
-    Dead,
-    Unknown,
-}
-
-/// Observes the claim owner's liveness. Tests may inject a provable liveness
-/// state because a restricted test sandbox can deny the `tasklist` child;
-/// production always uses the platform check below.
-fn observed_process_state(pid: u32) -> ProcessState {
-    #[cfg(test)]
-    if let Some(state) = TEST_PROCESS_STATE.with(std::cell::Cell::get) {
-        return state;
-    }
-    process_state(pid)
-}
-
-#[cfg(test)]
-thread_local! {
-    static TEST_PROCESS_STATE: std::cell::Cell<Option<ProcessState>> =
-        const { std::cell::Cell::new(None) };
-}
-
-#[cfg(windows)]
-fn process_state(pid: u32) -> ProcessState {
-    use std::os::windows::process::CommandExt as _;
-    use std::process::{Command, Stdio};
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    if pid == std::process::id() {
-        return ProcessState::Alive;
-    }
-    let mut program = PathBuf::from("tasklist");
-    if let Some(root) = std::env::var_os("SystemRoot") {
-        let candidate =
-            PathBuf::from(root).join("System32").join("tasklist.exe");
-        if candidate.is_file() {
-            program = candidate;
-        }
-    }
-    let Ok(output) = Command::new(program)
-        .args(["/FI", &format!("PID eq {pid}"), "/FO", "CSV", "/NH"])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()
-    else {
-        return ProcessState::Unknown;
-    };
-    if !output.status.success() {
-        return ProcessState::Unknown;
-    }
-    let wanted = format!("\"{pid}\"");
-    let found = String::from_utf8_lossy(&output.stdout).lines().any(|line| {
-        line.split(',').nth(1).is_some_and(|field| field.trim() == wanted)
-    });
-    if found { ProcessState::Alive } else { ProcessState::Dead }
-}
-
-#[cfg(unix)]
-fn process_state(pid: u32) -> ProcessState {
-    use std::process::{Command, Stdio};
-    if pid == std::process::id() {
-        return ProcessState::Alive;
-    }
-    if Path::new("/proc").is_dir() {
-        return match fs::symlink_metadata(format!("/proc/{pid}")) {
-            Ok(_) => ProcessState::Alive,
-            Err(error) if error.kind() == ErrorKind::NotFound => {
-                ProcessState::Dead
-            }
-            Err(_) => ProcessState::Unknown,
-        };
-    }
-    let Ok(status) = Command::new("kill")
-        .args(["-0", &pid.to_string()])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-    else {
-        return ProcessState::Unknown;
-    };
-    if status.success() {
-        return ProcessState::Alive;
-    }
-    let Ok(output) = Command::new("ps")
-        .args(["-p", &pid.to_string(), "-o", "pid="])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .output()
-    else {
-        return ProcessState::Unknown;
-    };
-    let text = String::from_utf8_lossy(&output.stdout);
-    if output.status.success()
-        && text.split_whitespace().any(|field| field == pid.to_string())
-    {
-        ProcessState::Alive
-    } else if output.status.code() == Some(1) && text.trim().is_empty() {
-        ProcessState::Dead
-    } else {
-        ProcessState::Unknown
-    }
-}
-
 /// One open thread store bound to a workspace, authority, and provider route.
 #[derive(Clone)]
 pub struct ThreadStore {
@@ -1261,7 +1079,7 @@ impl ThreadStore {
     /// existing store component must be real directories, never links or
     /// reparse points, and the store must not resolve inside the canonical
     /// workspace. Directory creation and private modes are established lazily
-    /// on the first write, claim, or quarantine.
+    /// on the first write or quarantine.
     ///
     /// # Errors
     ///
@@ -1343,10 +1161,6 @@ impl ThreadStore {
 
     fn thread_path(&self, thread_id: &str) -> PathBuf {
         self.authority_dir.join(format!("{thread_id}{THREAD_SUFFIX}"))
-    }
-
-    fn claim_path(&self, thread_id: &str) -> PathBuf {
-        self.authority_dir.join(format!("{thread_id}{CLAIM_SUFFIX}"))
     }
 
     fn active_path(&self) -> PathBuf {
@@ -1500,93 +1314,6 @@ impl ThreadStore {
         }
     }
 
-    fn acquire_claim(
-        &self,
-        thread_id: &str,
-        notices: &mut Vec<String>,
-    ) -> Result<ThreadClaim, ()> {
-        if self.ensure_directories().is_err() {
-            notices.push(NOTICE_CLAIM_WRITE.to_owned());
-            return Err(());
-        }
-        let path = self.claim_path(thread_id);
-        let mut attempt = 0u8;
-        loop {
-            match read_file_bounded(&path, MAX_CLAIM_BYTES) {
-                BoundedFile::Missing => {
-                    match create_claim_file(&path, thread_id) {
-                        Ok(nonce) => {
-                            return Ok(ThreadClaim {
-                                thread_id: thread_id.to_owned(),
-                                nonce,
-                                path,
-                            });
-                        }
-                        Err(CreateClaimError::AlreadyExists) => {
-                            if attempt >= 1 {
-                                notices.push(NOTICE_CLAIM_INVALID.to_owned());
-                                return Err(());
-                            }
-                            attempt += 1;
-                            continue;
-                        }
-                        Err(CreateClaimError::Other) => {
-                            notices.push(NOTICE_CLAIM_WRITE.to_owned());
-                            return Err(());
-                        }
-                    }
-                }
-                BoundedFile::Bytes(bytes) => {
-                    let Some(record) = parse_claim(&bytes) else {
-                        notices.push(NOTICE_CLAIM_INVALID.to_owned());
-                        return Err(());
-                    };
-                    if record.thread_id != thread_id {
-                        notices.push(NOTICE_CLAIM_INVALID.to_owned());
-                        return Err(());
-                    }
-                    match observed_process_state(record.owner_pid) {
-                        ProcessState::Alive | ProcessState::Unknown => {
-                            notices.push(NOTICE_IN_USE.to_owned());
-                            return Err(());
-                        }
-                        ProcessState::Dead => {
-                            if attempt >= 1 {
-                                notices.push(NOTICE_IN_USE.to_owned());
-                                return Err(());
-                            }
-                            match read_file_bounded(&path, MAX_CLAIM_BYTES) {
-                                BoundedFile::Bytes(latest)
-                                    if latest == bytes =>
-                                {
-                                    if fs::remove_file(&path).is_err() {
-                                        notices.push(
-                                            NOTICE_CLAIM_STALE_UNMOVED
-                                                .to_owned(),
-                                        );
-                                        return Err(());
-                                    }
-                                }
-                                _ => {
-                                    notices.push(NOTICE_IN_USE.to_owned());
-                                    return Err(());
-                                }
-                            }
-                            attempt += 1;
-                            continue;
-                        }
-                    }
-                }
-                BoundedFile::Invalid
-                | BoundedFile::Unreadable
-                | BoundedFile::TooLarge => {
-                    notices.push(NOTICE_CLAIM_INVALID.to_owned());
-                    return Err(());
-                }
-            }
-        }
-    }
-
     fn plan_capacity(&self, current_id: &str, new_bytes: u64) -> CapacityPlan {
         let Ok(entries) = fs::read_dir(&self.authority_dir) else {
             return CapacityPlan::Refuse;
@@ -1622,9 +1349,6 @@ impl ThreadStore {
         for (name, path, size) in &slots {
             let id = name.strip_suffix(THREAD_SUFFIX).unwrap_or("");
             if id == current_id || !is_valid_thread_id(id) {
-                continue;
-            }
-            if fs::symlink_metadata(self.claim_path(id)).is_ok() {
                 continue;
             }
             let BoundedFile::Bytes(raw) =
@@ -1700,65 +1424,8 @@ enum PointerError {
     Failed,
 }
 
-struct ThreadClaim {
-    thread_id: String,
-    nonce: String,
-    path: PathBuf,
-}
-
-enum CreateClaimError {
-    AlreadyExists,
-    Other,
-}
-
-fn create_claim_file(
-    path: &Path,
-    thread_id: &str,
-) -> Result<String, CreateClaimError> {
-    let nonce = fresh_nonce();
-    let bytes = encode_claim(thread_id, std::process::id(), &nonce);
-    let mut options = OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    match options.open(path) {
-        Ok(mut file) => {
-            let written =
-                file.write_all(&bytes).and_then(|()| file.sync_all());
-            if written.is_err() {
-                drop(file);
-                let _ = fs::remove_file(path);
-                return Err(CreateClaimError::Other);
-            }
-            Ok(nonce)
-        }
-        Err(error) if error.kind() == ErrorKind::AlreadyExists => {
-            Err(CreateClaimError::AlreadyExists)
-        }
-        Err(_) => Err(CreateClaimError::Other),
-    }
-}
-
-fn release_claim(claim: &ThreadClaim) {
-    let BoundedFile::Bytes(bytes) =
-        read_file_bounded(&claim.path, MAX_CLAIM_BYTES)
-    else {
-        return;
-    };
-    let Some(record) = parse_claim(&bytes) else {
-        return;
-    };
-    if record.thread_id == claim.thread_id && record.nonce == claim.nonce {
-        let _ = fs::remove_file(&claim.path);
-    }
-}
-
 struct CurrentThread {
     id: String,
-    claim: Option<ThreadClaim>,
     saved_digest: Option<String>,
     created_at_ms: Option<u64>,
     active_points_current: bool,
@@ -1766,9 +1433,8 @@ struct CurrentThread {
 
 /// One live thread writer bound to a store.
 ///
-/// Dropping the session releases its own claim when the claim file still
-/// names the same thread and nonce. The active pointer and saved thread files
-/// remain; claims are advisory, not an OS lock.
+/// The active pointer and saved thread files remain after the session ends.
+/// No claim file or in-use lock is kept.
 pub struct ThreadSession {
     store: ThreadStore,
     current: CurrentThread,
@@ -1777,7 +1443,7 @@ pub struct ThreadSession {
 }
 
 impl ThreadSession {
-    /// Resume the active thread when it is compatible and claimable.
+    /// Resume the active thread when it is compatible and readable.
     ///
     /// Returns the session (which starts fresh when nothing can be resumed)
     /// and path-free startup notices explaining any corrupt, unsupported,
@@ -1808,24 +1474,19 @@ impl ThreadSession {
                     {
                         notices.push(NOTICE_ROUTE_MISMATCH.to_owned());
                     } else {
-                        if let Ok(claim) =
-                            store.acquire_claim(&thread_id, &mut notices)
-                        {
-                            let history = valid.items;
-                            let session = Self {
-                                store,
-                                current: CurrentThread {
-                                    id: thread_id,
-                                    claim: Some(claim),
-                                    saved_digest: Some(data.raw_digest),
-                                    created_at_ms: Some(valid.created_at_ms),
-                                    active_points_current: true,
-                                },
-                                active,
-                                resumed_history: Some(history),
-                            };
-                            return (session, notices);
-                        }
+                        let history = valid.items;
+                        let session = Self {
+                            store,
+                            current: CurrentThread {
+                                id: thread_id,
+                                saved_digest: Some(data.raw_digest),
+                                created_at_ms: Some(valid.created_at_ms),
+                                active_points_current: true,
+                            },
+                            active,
+                            resumed_history: Some(history),
+                        };
+                        return (session, notices);
                     }
                 }
                 LoadedThread::Missing => {
@@ -1851,7 +1512,6 @@ impl ThreadSession {
             store,
             current: CurrentThread {
                 id: fresh_thread_id(),
-                claim: None,
                 saved_digest: None,
                 created_at_ms: None,
                 active_points_current: false,
@@ -1962,14 +1622,6 @@ impl ThreadSession {
                 return ThreadSaveOutcome { saved: false, notices };
             }
         };
-        if self.current.claim.is_none() {
-            match self.store.acquire_claim(&self.current.id, &mut notices) {
-                Ok(claim) => self.current.claim = Some(claim),
-                Err(()) => {
-                    return ThreadSaveOutcome { saved: false, notices };
-                }
-            }
-        }
         let committed = match (&self.current.saved_digest, is_new) {
             (Some(digest), false) => staged.commit_if_digest(digest),
             _ => staged.commit_if_absent(),
@@ -2027,8 +1679,8 @@ impl ThreadSession {
 
     /// Switch to a new thread for `/new`, moving the active pointer first.
     ///
-    /// On success the old claim is released, the active pointer already names
-    /// the new thread, and an empty snapshot is attempted so quitting does not
+    /// On success the active pointer already names the new thread, and an
+    /// empty snapshot is attempted so quitting does not
     /// resurrect the old conversation. If the pointer cannot be moved (for
     /// example a compare-and-swap conflict), `started` is false and the caller
     /// must keep the existing conversation. A pointer in an unsupported or
@@ -2063,12 +1715,8 @@ impl ThreadSession {
                 }
             }
         };
-        if let Some(claim) = self.current.claim.take() {
-            release_claim(&claim);
-        }
         self.current = CurrentThread {
             id: new_id,
-            claim: None,
             saved_digest: None,
             created_at_ms: None,
             active_points_current: pointer_written,
@@ -2076,14 +1724,6 @@ impl ThreadSession {
         let save = self.save_snapshot(&[], now_ms);
         notices.extend(save.notices);
         ThreadNewOutcome { started: true, notices }
-    }
-}
-
-impl Drop for ThreadSession {
-    fn drop(&mut self) {
-        if let Some(claim) = self.current.claim.take() {
-            release_claim(&claim);
-        }
     }
 }
 
@@ -2121,6 +1761,7 @@ mod tests {
         ReadRule, ReadRuleScope,
     };
     use siralos_core::workspace::path::WorkspaceRelativePath;
+    use std::io::Write;
 
     struct Scratch {
         root: PathBuf,
@@ -2208,12 +1849,6 @@ mod tests {
         store.ensure_directories().expect("store directories");
         fs::write(store.active_path(), encode_active_pointer(id))
             .expect("active pointer write");
-    }
-
-    fn write_claim(store: &ThreadStore, id: &str, pid: u32, nonce: &str) {
-        store.ensure_directories().expect("store directories");
-        fs::write(store.claim_path(id), encode_claim(id, pid, nonce))
-            .expect("claim write");
     }
 
     fn all_result_variants() -> Vec<ToolExecutionResult> {
@@ -2624,87 +2259,37 @@ mod tests {
     }
 
     #[test]
-    fn claim_contention_live_dead_and_invalid_claims_are_handled_conservatively()
-     {
-        let scratch = Scratch::new("claims");
+    fn resumed_sessions_do_not_lock_each_other() {
+        let scratch = Scratch::new("no-claims");
         let store = scratch.store();
-        let (mut session, _) = ThreadSession::resume(store.clone());
-        assert!(session.save_snapshot(&simple_items(), 100).saved);
-        let id = session.thread_id().to_owned();
-        drop(session);
+        let (mut first, _) = ThreadSession::resume(store.clone());
+        assert!(first.save_snapshot(&simple_items(), 100).saved);
+        let id = first.thread_id().to_owned();
+        let (second, notices) = ThreadSession::resume(store.clone());
+        assert_eq!(second.resumed_history(), Some(simple_items().as_slice()));
+        assert!(notices.is_empty(), "{notices:?}");
+        let claim_files = fs::read_dir(store.authority_directory())
+            .expect("authority directory")
+            .flatten()
+            .filter(|entry| {
+                entry.file_name().to_string_lossy().ends_with(".claim")
+            })
+            .count();
+        assert_eq!(claim_files, 0, "no claim files are created");
+        drop(second);
+        let saved = first.save_snapshot(&simple_items(), 200);
         assert!(
-            !store.claim_path(&id).exists(),
-            "drop releases its own claim"
+            saved.saved,
+            "first session can still save: {:?}",
+            saved.notices
         );
-        assert!(store.active_path().exists());
-
-        // Live owner: never resume, never delete the claim.
-        write_claim(&store, &id, std::process::id(), "live-nonce");
-        let live_claim = fs::read(store.claim_path(&id)).expect("live claim");
-        let (session, notices) = ThreadSession::resume(store.clone());
-        assert!(session.resumed_history().is_none());
-        assert!(
-            notices.iter().any(|notice| notice.contains("already in use"))
-        );
-        assert_eq!(
-            fs::read(store.claim_path(&id)).expect("claim kept"),
-            live_claim
-        );
-        drop(session);
-
-        // Uploaded stale claim: provably dead owner is removed, then claimed.
-        fs::remove_file(store.claim_path(&id)).expect("remove live claim");
-        write_claim(&store, &id, u32::MAX, "dead-nonce");
-        TEST_PROCESS_STATE.with(|state| state.set(Some(ProcessState::Dead)));
-        let (session, notices) = ThreadSession::resume(store.clone());
-        TEST_PROCESS_STATE.with(|state| state.set(None));
-        assert_eq!(session.resumed_history(), Some(simple_items().as_slice()));
-        assert!(
-            !notices.iter().any(|notice| notice.contains("already in use"))
-        );
-        let record =
-            parse_claim(&fs::read(store.claim_path(&id)).expect("new claim"))
-                .expect("claim parses");
-        assert_eq!(record.owner_pid, std::process::id());
-        assert_ne!(record.nonce, "dead-nonce");
-        drop(session);
-        assert!(!store.claim_path(&id).exists());
-
-        // Unverifiable owners conservatively block resume and keep the claim.
-        write_claim(&store, &id, u32::MAX, "unknown-nonce");
-        TEST_PROCESS_STATE
-            .with(|state| state.set(Some(ProcessState::Unknown)));
-        let (session, notices) = ThreadSession::resume(store.clone());
-        TEST_PROCESS_STATE.with(|state| state.set(None));
-        assert!(session.resumed_history().is_none());
-        assert!(
-            notices.iter().any(|notice| notice.contains("already in use"))
-        );
-        assert!(store.claim_path(&id).exists());
-        drop(session);
-        fs::remove_file(store.claim_path(&id)).expect("remove unknown claim");
-
-        // Invalid/unreadable claim: never deleted, never resume.
-        fs::write(store.claim_path(&id), b"not-a-claim")
-            .expect("invalid claim");
-        let (session, notices) = ThreadSession::resume(store.clone());
-        assert!(session.resumed_history().is_none());
-        assert!(
-            notices
-                .iter()
-                .any(|notice| notice.contains("claim is unreadable"))
-        );
-        assert_eq!(
-            fs::read(store.claim_path(&id)).expect("invalid kept"),
-            b"not-a-claim"
-        );
-        drop(session);
+        assert!(store.thread_path(&id).exists());
+        drop(first);
     }
 
     #[test]
-    fn retention_evicts_oldest_unclaimed_and_refuses_when_protected_files_fill_quota()
-     {
-        // Count quota: 3 old valid unclaimed threads, new thread evicts oldest.
+    fn retention_evicts_oldest_and_refuses_when_protected_files_fill_quota() {
+        // Count quota: 3 old valid threads, new thread evicts oldest.
         let scratch = Scratch::new("retention-count");
         let mut store = scratch.store();
         store.max_thread_files = 3;
@@ -2721,11 +2306,11 @@ mod tests {
         assert!(store.thread_path(&current).exists());
         drop(session);
 
-        // Protected files: unsupported, invalid, and claimed threads are never
-        // evicted; with only protected files the new save is refused.
+        // Protected files: unsupported and invalid threads are never evicted;
+        // with only unremovable files the new save is refused.
         let scratch = Scratch::new("retention-protected");
         let mut store = scratch.store();
-        store.max_thread_files = 3;
+        store.max_thread_files = 2;
         store.max_thread_bytes = 1_000_000;
         write_thread(&store, "future2", 100, &simple_items());
         let mut future: Value = serde_json::from_slice(&thread_bytes(
@@ -2743,9 +2328,7 @@ mod tests {
         .expect("future write");
         store.ensure_directories().expect("dirs");
         fs::write(store.thread_path("bad2"), b"{broken").expect("bad write");
-        write_thread(&store, "claimed2", 300, &simple_items());
-        write_claim(&store, "claimed2", std::process::id(), "claim-nonce");
-        let before: Vec<Vec<u8>> = ["future2", "bad2", "claimed2"]
+        let before: Vec<Vec<u8>> = ["future2", "bad2"]
             .iter()
             .map(|id| fs::read(store.thread_path(id)).expect("before"))
             .collect();
@@ -2759,7 +2342,7 @@ mod tests {
                 .any(|notice| notice.contains("storage is full"))
         );
         assert!(!store.thread_path(session.thread_id()).exists());
-        for (index, id) in ["future2", "bad2", "claimed2"].iter().enumerate() {
+        for (index, id) in ["future2", "bad2"].iter().enumerate() {
             assert_eq!(
                 fs::read(store.thread_path(id)).expect("protected kept"),
                 before[index]
@@ -2891,11 +2474,7 @@ mod tests {
                 & 0o777;
             assert_eq!(mode, 0o700, "{directory:?}");
         }
-        for file in [
-            store.active_path(),
-            store.thread_path(&id),
-            store.claim_path(&id),
-        ] {
+        for file in [store.active_path(), store.thread_path(&id)] {
             let mode = fs::metadata(&file)
                 .expect("file metadata")
                 .permissions()
@@ -2990,11 +2569,7 @@ mod tests {
         let secret = "key:super-secret-value";
         let workspace_text = scratch.workspace.to_string_lossy().into_owned();
         let state_text = scratch.state.to_string_lossy().into_owned();
-        for path in [
-            store.thread_path(&id),
-            store.active_path(),
-            store.claim_path(&id),
-        ] {
+        for path in [store.thread_path(&id), store.active_path()] {
             let text = fs::read_to_string(&path).expect("utf8 metadata");
             assert!(
                 !text.contains(&workspace_text),

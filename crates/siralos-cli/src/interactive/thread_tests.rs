@@ -255,11 +255,10 @@ fn auto_resume_sends_prior_typed_history_with_fresh_system_tools_and_policy() {
 }
 
 #[test]
-fn self_rebuild_flush_saves_the_thread_and_the_dropped_session_releases_its_claim()
- {
+fn self_rebuild_flush_saves_the_thread_without_creating_a_claim() {
     let scratch = Scratch::new("self-rebuild-thread");
     let (provider, _) = text_provider("first answer");
-    let (thread_id, thread_file, claim_file) =
+    let (thread_id, thread_file) =
         compose_unscoped(&scratch, provider, |mut session| {
             WorkerSession::send_prompt(&mut session, "first prompt")
                 .expect("prompt");
@@ -274,20 +273,19 @@ fn self_rebuild_flush_saves_the_thread_and_the_dropped_session_releases_its_clai
             let directory = authority_dir(&scratch);
             let claim = directory.join(format!("{id}.claim"));
             assert!(
-                claim.exists(),
-                "the active thread is claimed while the session lives"
+                !claim.exists(),
+                "no claim file is kept for a live session"
             );
             assert!(
                 WorkerSession::flush_thread_snapshot(&mut session).is_empty(),
                 "the flush before a restart saves with no notices"
             );
             let thread_file = directory.join(format!("{id}.json"));
-            (id, thread_file, claim)
+            (id, thread_file)
         });
-    assert!(
-        !claim_file.exists(),
-        "dropping the session released its own claim"
-    );
+    let claim_file =
+        authority_dir(&scratch).join(format!("{thread_id}.claim"));
+    assert!(!claim_file.exists(), "no claim file is created");
     let saved = fs::read_to_string(&thread_file).expect("saved thread");
     assert!(
         saved.contains("first prompt") && saved.contains("first answer"),
