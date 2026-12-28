@@ -36,8 +36,8 @@ npm run check:secrets
   provider events, workspace path contract.
 - `crates/siralos-adapters` — filesystem tools, undo store, command runner,
   providers, config/hooks, threads, audit log, plugin module host.
-- `crates/siralos-plugin-sdk` — standalone plugin-facing JSON-RPC protocol,
-  serve loop, and reference echo executable.
+- `crates/siralos-plugin-sdk` — standalone plugin-facing JSON-RPC protocol
+  for tools and prompt guidance, serve loop, and reference echo executable.
 - `crates/siralos-cli` — TUI, headless mode, worker bridge, commands, session
   composition, and tests.
 

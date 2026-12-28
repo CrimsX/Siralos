@@ -24,7 +24,7 @@ pub(crate) enum TransportError {
     /// The bounded request timeout expired.
     Timeout,
     /// The plugin returned a JSON-RPC error response.
-    Rpc { message: String },
+    Rpc { code: i64, message: String },
     /// The request or reply exceeded the protocol line bound.
     TooLarge,
     /// The peer broke the protocol.
@@ -220,11 +220,16 @@ impl ModuleTransport for ModuleProcess {
                         return Err(TransportError::Protocol);
                     }
                     if let Some(error) = object.get("error") {
+                        let code = error
+                            .get("code")
+                            .and_then(Value::as_i64)
+                            .unwrap_or(-32000);
                         let message = error
                             .get("message")
                             .and_then(Value::as_str)
                             .unwrap_or("plugin call failed");
                         return Err(TransportError::Rpc {
+                            code,
                             message: truncate_text(
                                 message,
                                 siralos_plugin_sdk::MAX_TOOL_ERROR_BYTES,

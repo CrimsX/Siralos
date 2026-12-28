@@ -1233,6 +1233,7 @@ fn compose_session_inner<R>(
         options.enabled_local_modules,
     )
     .map_err(|error| InteractiveError::Modules(error.to_string()))?;
+    let plugin_guidance = loaded_plugins.guidance;
     tools.extend(loaded_plugins.tools);
     let modules_report = loaded_plugins.report;
     let registry = ToolRegistry::new(tools)?;
@@ -1258,6 +1259,7 @@ fn compose_session_inner<R>(
             content: content.clone(),
         });
     }
+    segments.extend(plugin_guidance_segments(plugin_guidance));
     let base_segments = segments.clone();
     let projection_config = ApplicationProjectionConfig {
         capacity: Some(ContextCapacity::default()),
@@ -1405,6 +1407,21 @@ fn validated_skills(
         }
         SkillsLoad::Invalid(reason) => Err(reason),
     }
+}
+
+/// Map loaded plugin guidance into stable prompt segments.
+pub(super) fn plugin_guidance_segments(
+    guidance: impl IntoIterator<Item = siralos_adapters::plugin::PluginGuidance>,
+) -> Vec<SegmentInput> {
+    guidance
+        .into_iter()
+        .map(|guidance| SegmentInput {
+            id: guidance.id,
+            stability: Stability::Stable,
+            title: guidance.title,
+            content: guidance.content,
+        })
+        .collect()
 }
 
 fn format_whitelist_entries(entries: &[WhitelistEntry]) -> String {

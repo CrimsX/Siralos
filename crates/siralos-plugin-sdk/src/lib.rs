@@ -8,6 +8,7 @@
 //! - `initialize` with `{"protocol":1}` -> `{"protocol":1}`
 //! - `tools/list` -> `{"tools":[{"name","description","inputSchema"}]}`
 //! - `tools/call` with `{"name","input"}` -> `{"output","summary"}`
+//! - `guidance/list` -> `{"segments":[{"id","title","content"}]}`
 //!
 //! A plugin implements [`Plugin`] and hands it to [`run_plugin`]. The host
 //! launches the module executable, owns approval and permissions, and never
@@ -33,6 +34,16 @@ pub const MAX_TOOL_DESCRIPTION_BYTES: usize = 4096;
 pub const MAX_TOOL_SUMMARY_BYTES: usize = 4096;
 /// Maximum bytes in a plugin error message forwarded by the host.
 pub const MAX_TOOL_ERROR_BYTES: usize = 2048;
+/// Maximum stable guidance segments one plugin may publish.
+pub const MAX_GUIDANCE_SEGMENTS: usize = 16;
+/// Maximum bytes in one guidance segment id.
+pub const MAX_GUIDANCE_ID_BYTES: usize = 64;
+/// Maximum bytes in one guidance segment title.
+pub const MAX_GUIDANCE_TITLE_BYTES: usize = 128;
+/// Maximum bytes in one guidance segment body.
+pub const MAX_GUIDANCE_CONTENT_BYTES: usize = 16 * 1024;
+/// Maximum aggregate guidance body bytes one plugin may publish.
+pub const MAX_GUIDANCE_TOTAL_BYTES: usize = 64 * 1024;
 
 /// One tool advertised by a plugin.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -45,6 +56,18 @@ pub struct ToolSpec {
     /// JSON Schema for the tool input object.
     #[serde(rename = "inputSchema")]
     pub input_schema: Value,
+}
+
+/// One stable prompt-guidance segment contributed by a plugin.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GuidanceSegment {
+    /// Segment id, unique within the plugin and using the lowercase identifier grammar.
+    pub id: String,
+    /// Single-line human-readable segment title.
+    pub title: String,
+    /// Bounded UTF-8 guidance body. Guidance carries no authority.
+    pub content: String,
 }
 
 /// One successful tool result.
@@ -89,6 +112,12 @@ pub trait Plugin {
         name: &str,
         input: &Value,
     ) -> Result<ToolResult, PluginError>;
+    /// Return optional stable prompt-guidance segments.
+    ///
+    /// The default is no guidance, so tool-only plugins need not implement it.
+    fn guidance(&self) -> Vec<GuidanceSegment> {
+        Vec::new()
+    }
 }
 
 /// Why the serve loop stopped.
@@ -110,9 +139,9 @@ impl fmt::Display for ServeError {
 
 impl std::error::Error for ServeError {}
 
-/// Whether a tool name uses the bounded lowercase identifier grammar.
+/// Whether a value uses the bounded lowercase identifier grammar.
 #[must_use]
-pub fn valid_tool_name(value: &str) -> bool {
+pub fn valid_identifier(value: &str) -> bool {
     if value.is_empty() || value.len() > MAX_TOOL_NAME_BYTES {
         return false;
     }
@@ -129,6 +158,12 @@ pub fn valid_tool_name(value: &str) -> bool {
     !separator
 }
 
+/// Whether a tool name uses the bounded lowercase identifier grammar.
+#[must_use]
+pub fn valid_tool_name(value: &str) -> bool {
+    valid_identifier(value)
+}
+
 fn valid_catalog(tools: &[ToolSpec]) -> bool {
     if tools.len() > MAX_TOOLS {
         return false;
@@ -139,6 +174,29 @@ fn valid_catalog(tools: &[ToolSpec]) -> bool {
             && tool.description.len() <= MAX_TOOL_DESCRIPTION_BYTES
             && tool.input_schema.is_object()
             && names.insert(tool.name.as_str())
+    })
+}
+
+fn valid_guidance(segments: &[GuidanceSegment]) -> bool {
+    if segments.len() > MAX_GUIDANCE_SEGMENTS {
+        return false;
+    }
+    let mut ids = std::collections::BTreeSet::new();
+    let mut total = 0usize;
+    segments.iter().all(|segment| {
+        let title_ok = !segment.title.trim().is_empty()
+            && segment.title.len() <= MAX_GUIDANCE_TITLE_BYTES
+            && !segment.title.chars().any(char::is_control);
+        let content_ok = !segment.content.trim().is_empty()
+            && segment.content.len() <= MAX_GUIDANCE_CONTENT_BYTES
+            && !segment.content.contains('\0');
+        total = total.saturating_add(segment.content.len());
+        valid_identifier(&segment.id)
+            && segment.id.len() <= MAX_GUIDANCE_ID_BYTES
+            && title_ok
+            && content_ok
+            && total <= MAX_GUIDANCE_TOTAL_BYTES
+            && ids.insert(segment.id.as_str())
     })
 }
 
@@ -280,6 +338,13 @@ fn handle_request<P: Plugin>(plugin: &mut P, text: &[u8]) -> Value {
                     rpc_error(id, -32000, message)
                 }
             }
+        }
+        "guidance/list" => {
+            let segments = plugin.guidance();
+            if !valid_guidance(&segments) {
+                return rpc_error(id, -32603, "plugin guidance is invalid");
+            }
+            rpc_result(id, json!({"segments": segments}))
         }
         _ => rpc_error(id, -32601, "method not found"),
     }
@@ -466,5 +531,81 @@ mod tests {
         for name in ["", "Echo", ".x", "x.", "a..b", "a b", "a/b"] {
             assert!(!valid_tool_name(name), "{name}");
         }
+    }
+
+    #[test]
+    fn serves_optional_guidance_and_rejects_invalid_segments() {
+        struct Guided;
+        impl Plugin for Guided {
+            fn tools(&self) -> Vec<ToolSpec> {
+                Vec::new()
+            }
+            fn call_tool(
+                &mut self,
+                _name: &str,
+                _input: &Value,
+            ) -> Result<ToolResult, PluginError> {
+                Err(PluginError::new("unused"))
+            }
+            fn guidance(&self) -> Vec<GuidanceSegment> {
+                vec![GuidanceSegment {
+                    id: "workflow".to_owned(),
+                    title: "Workflow".to_owned(),
+                    content: "Use the echo tool carefully.".to_owned(),
+                }]
+            }
+        }
+        let mut plugin = Guided;
+        let mut reader = Cursor::new(
+            b"{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"guidance/list\"}\n"
+                .to_vec(),
+        );
+        let mut writer = Vec::new();
+        serve(&mut plugin, &mut reader, &mut writer).unwrap();
+        let response: Value = serde_json::from_slice(&writer).unwrap();
+        assert_eq!(response["result"]["segments"][0]["id"], "workflow");
+        assert_eq!(
+            response["result"]["segments"][0]["content"],
+            "Use the echo tool carefully."
+        );
+
+        struct BadGuidance;
+        impl Plugin for BadGuidance {
+            fn tools(&self) -> Vec<ToolSpec> {
+                Vec::new()
+            }
+            fn call_tool(
+                &mut self,
+                _name: &str,
+                _input: &Value,
+            ) -> Result<ToolResult, PluginError> {
+                Err(PluginError::new("unused"))
+            }
+            fn guidance(&self) -> Vec<GuidanceSegment> {
+                vec![GuidanceSegment {
+                    id: "bad".to_owned(),
+                    title: "two\nlines".to_owned(),
+                    content: "body".to_owned(),
+                }]
+            }
+        }
+        let mut plugin = BadGuidance;
+        let mut reader = Cursor::new(
+            b"{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"guidance/list\"}\n"
+                .to_vec(),
+        );
+        let mut writer = Vec::new();
+        serve(&mut plugin, &mut reader, &mut writer).unwrap();
+        let response: Value = serde_json::from_slice(&writer).unwrap();
+        assert_eq!(response["error"]["code"], -32603);
+        let mut reader = Cursor::new(
+            b"{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"guidance/list\"}\n"
+                .to_vec(),
+        );
+        let mut writer = Vec::new();
+        let mut plugin = Echo;
+        serve(&mut plugin, &mut reader, &mut writer).unwrap();
+        let response: Value = serde_json::from_slice(&writer).unwrap();
+        assert_eq!(response["result"]["segments"], json!([]));
     }
 }

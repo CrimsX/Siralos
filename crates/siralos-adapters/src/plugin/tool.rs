@@ -138,7 +138,7 @@ impl Tool for PluginTool {
                         .to_owned(),
                 }
             }
-            Err(TransportError::Rpc { message }) => {
+            Err(TransportError::Rpc { message, .. }) => {
                 ToolExecutionResult::Failed {
                     message: format!(
                         "{}: {}",

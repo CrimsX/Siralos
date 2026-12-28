@@ -78,6 +78,13 @@ tool calls are reviewable actions and require approval like other mutating
 tools. Tool stdout is untrusted data subject to the same terminal sanitizer and
 evidence projection as other tool output.
 
+Optional module prompt guidance is bounded: at most 16 segments and 64 KiB of
+total body text per module, at most 128 bytes per single-line title, and at
+most 32 segments and 64 KiB in aggregate across loaded modules. Guidance is
+namespaced and appended to stable system instructions; it is advisory only and
+grants no authority. Modules without a `guidance/list` method are accepted
+with no guidance, while malformed or oversized guidance refuses startup.
+
 ## PreToolUse hooks
 
 Hooks come only from trusted user configuration. Each command is an executable
@@ -113,5 +120,6 @@ and oversize streams fail closed as deny. Hooks cannot rewrite tool input.
   act as the user.
 - Full-access mode has no containment or protected-path boundary; grant it only
   when host-wide model file access is intended.
-- The plugin host implements the tool phase only. Guidance/context, hooks,
-  services, providers, UI, and app extension phases remain unimplemented.
+- The plugin host implements tools and stable prompt guidance only. Context
+  contributions, hooks, services, providers, UI, and app extension phases
+  remain unimplemented.

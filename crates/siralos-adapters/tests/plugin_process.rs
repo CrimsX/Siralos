@@ -71,8 +71,12 @@ fn real_module_process_initializes_lists_calls_fails_and_dies() {
         loaded.tools.iter().map(|tool| tool.definition().name).collect();
     assert_eq!(names, vec!["echo.die", "echo.echo", "echo.fail"]);
     assert!(loaded.report.contains(
-        "echo 0.1.0 [global] tools: echo.die, echo.echo, echo.fail"
+        "echo 0.1.0 [global] tools: echo.die, echo.echo, echo.fail; guidance: 1"
     ));
+    assert_eq!(loaded.guidance.len(), 1);
+    assert_eq!(loaded.guidance[0].id, "siralos-project-plugin/echo/fixture");
+    assert_eq!(loaded.guidance[0].title, "Plugin echo: Fixture guidance");
+    assert_eq!(loaded.guidance[0].content, "Fixture module guidance.");
     assert!(loaded.report.contains(
         "localmod [local, disabled; enable with --enable-module localmod]"
     ));
@@ -108,7 +112,11 @@ fn real_module_process_initializes_lists_calls_fails_and_dies() {
         load_plugins(&global_market, &local_market, &["localmod".to_owned()])
             .expect("local load");
     assert_eq!(enabled.tools.len(), 6);
-    assert!(enabled.report.contains("localmod 0.1.0 [local, enabled] tools: localmod.die, localmod.echo, localmod.fail"));
+    assert_eq!(enabled.guidance.len(), 2);
+    assert!(enabled.guidance.iter().any(|segment| {
+        segment.id == "siralos-project-plugin/localmod/fixture"
+    }));
+    assert!(enabled.report.contains("localmod 0.1.0 [local, enabled] tools: localmod.die, localmod.echo, localmod.fail; guidance: 1"));
     let local_echo = tool_by_name(&enabled.tools, "localmod.echo");
     let ToolExecutionResult::Success { output, .. } =
         local_echo.execute(&json!({"local": true}), token.signal())

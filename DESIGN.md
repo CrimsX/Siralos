@@ -64,7 +64,8 @@ Permissions and approvals are separate gates:
 
 ## Plugin modules
 
-The plugin host implements the tool phase of the approved extension model.
+The plugin host implements the tool and stable prompt-guidance phases of the
+approved extension model.
 Standalone module folders contain a strict `module.toml` (`format = 1`,
 bounded `version`, and a `command` executable inside that folder) and a
 Rust-SDK-built executable. Global folders under `~/.siralos/modules` auto-load;
@@ -73,16 +74,19 @@ per-run `--enable-module <name>` selection.
 
 The host starts each module executable in its folder with an allowlisted child
 environment and speaks bounded newline-delimited JSON-RPC 2.0 over standard
-I/O: `initialize`, `tools/list`, and `tools/call`. The catalog is strict and
-bounded; valid tools register as `<module>.<tool>` and opt into reviewable
-manual approval. Startup failures refuse the session, process calls have a
-bounded timeout, and cancellation or protocol failure terminates the module
-process. The standalone `siralos-plugin-sdk` crate owns the wire types, serve
-loop, and reference echo executable.
+I/O: `initialize`, `tools/list`, `tools/call`, and `guidance/list`. The
+catalog is strict and bounded; valid tools register as `<module>.<tool>` and
+opt into reviewable manual approval. Optional stable guidance segments are
+bounded per module and in aggregate, namespaced by module, and appended after
+built-in, personal, and project instructions. Startup failures refuse the
+session, process calls have a bounded timeout, and cancellation or protocol
+failure terminates the module process. The standalone `siralos-plugin-sdk`
+crate owns the wire types, serve loop, and reference echo executable.
 
-Only tools are exposed in this phase. Guidance/context, hooks, services,
-providers, UI, and app extension points remain future phases, and modules are
-trusted local code rather than sandboxed plugins.
+Only tools and stable prompt guidance are exposed in these phases. Context
+contributions, hooks, services, providers, UI, and app extension points remain
+future phases, and modules are trusted local code rather than sandboxed
+plugins.
 
 ## Guidance and skills
 
@@ -117,6 +121,6 @@ persist provider-visible history only and restore no authority.
 ## Planned extensions
 
 The retired Wasm module platform is replaced by trusted out-of-process JSON-RPC
-plugin folders and the Rust SDK. The tool phase is implemented; the remaining
-approved plugin phases are guidance/context, hooks, services, providers, UI,
-and app/thing kinds.
+plugin folders and the Rust SDK. The tool and prompt-guidance phases are
+implemented; the remaining approved plugin phases are context contributions,
+hooks, services, providers, UI, and app/thing kinds.

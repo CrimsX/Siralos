@@ -7197,3 +7197,20 @@ fn modules_report_lists_local_modules_and_enabled_unknown_fails() {
     let _ = remove_dir_all(root);
     let _ = remove_dir_all(state);
 }
+
+#[test]
+fn plugin_guidance_becomes_stable_prompt_segments() {
+    use siralos_adapters::plugin::PluginGuidance;
+    use siralos_core::projection::segments::Stability;
+    let segments =
+        super::session::plugin_guidance_segments(vec![PluginGuidance {
+            id: "siralos-project-plugin/echo/workflow".to_owned(),
+            title: "Plugin echo: Workflow".to_owned(),
+            content: "Guidance body.".to_owned(),
+        }]);
+    assert_eq!(segments.len(), 1);
+    assert_eq!(segments[0].id, "siralos-project-plugin/echo/workflow");
+    assert_eq!(segments[0].stability, Stability::Stable);
+    assert_eq!(segments[0].title, "Plugin echo: Workflow");
+    assert_eq!(segments[0].content, "Guidance body.");
+}

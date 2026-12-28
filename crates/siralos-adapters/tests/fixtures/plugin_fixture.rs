@@ -2,7 +2,7 @@
 
 use serde_json::{Value, json};
 use siralos_plugin_sdk::{
-    Plugin, PluginError, ToolResult, ToolSpec, run_plugin,
+    GuidanceSegment, Plugin, PluginError, ToolResult, ToolSpec, run_plugin,
 };
 
 struct Fixture;
@@ -42,6 +42,14 @@ impl Plugin for Fixture {
             "die" => std::process::exit(1),
             _ => Err(PluginError::new("unknown fixture tool")),
         }
+    }
+
+    fn guidance(&self) -> Vec<GuidanceSegment> {
+        vec![GuidanceSegment {
+            id: "fixture".to_owned(),
+            title: "Fixture guidance".to_owned(),
+            content: "Fixture module guidance.".to_owned(),
+        }]
     }
 }
 

@@ -1,4 +1,4 @@
-//! Trusted out-of-process plugin modules (tool phase).
+//! Trusted out-of-process plugin modules (tool and prompt-guidance phases).
 //!
 //! Global module folders live beside the trusted user configuration under
 //! `modules/`; each valid folder is auto-loaded. Workspace-local folders under
@@ -20,11 +20,13 @@ use serde_json::{Value, json};
 use siralos_core::provider::CancellationToken;
 use siralos_core::tool::Tool;
 use siralos_plugin_sdk::{
-    MAX_TOOLS, PROTOCOL_VERSION, ToolSpec, valid_tool_name,
+    GuidanceSegment, MAX_GUIDANCE_CONTENT_BYTES, MAX_GUIDANCE_ID_BYTES,
+    MAX_GUIDANCE_SEGMENTS, MAX_GUIDANCE_TITLE_BYTES, MAX_GUIDANCE_TOTAL_BYTES,
+    MAX_TOOLS, PROTOCOL_VERSION, ToolSpec, valid_identifier, valid_tool_name,
 };
 
 use manifest::{ModuleManifest, module_directories, read_manifest};
-use process::{ModuleProcess, ModuleTransport};
+use process::{ModuleProcess, ModuleTransport, TransportError};
 use tool::PluginTool;
 
 /// Maximum module folders discovered under one root.
@@ -35,6 +37,10 @@ const MAX_MODULE_DIRECTORY_ENTRIES: usize = MAX_MODULES * 2 + 32;
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(5);
 /// How long the host waits for one plugin tool call.
 const CALL_TIMEOUT: Duration = Duration::from_secs(30);
+/// Maximum aggregate guidance segments across all loaded modules.
+const MAX_TOTAL_GUIDANCE_SEGMENTS: usize = 32;
+/// Maximum aggregate guidance body bytes across all loaded modules.
+const MAX_TOTAL_GUIDANCE_BYTES: usize = MAX_GUIDANCE_TOTAL_BYTES;
 
 /// One refused module catalog, manifest, or process operation.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -65,12 +71,25 @@ impl std::fmt::Display for PluginHostError {
 
 impl std::error::Error for PluginHostError {}
 
+/// One validated stable prompt-guidance segment from a plugin module.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PluginGuidance {
+    /// Host-namespaced stable segment id.
+    pub id: String,
+    /// Single-line display title.
+    pub title: String,
+    /// Bounded guidance body. Guidance carries no authority.
+    pub content: String,
+}
+
 /// Loaded module tools plus the deterministic `/modules` report.
 pub struct LoadedPlugins {
     /// Tool adapters ready for the session Tool registry.
     pub tools: Vec<Box<dyn Tool>>,
     /// Display-ready module report; ends with a newline.
     pub report: String,
+    /// Stable prompt-guidance segments contributed by loaded modules.
+    pub guidance: Vec<PluginGuidance>,
 }
 
 /// Discover and load the global modules and the explicitly enabled local modules.
@@ -143,18 +162,36 @@ fn load_plugins_with(
     }
     let mut tools: Vec<Box<dyn Tool>> = Vec::new();
     let mut full_names = BTreeSet::new();
+    let mut guidance: Vec<PluginGuidance> = Vec::new();
+    let mut guidance_bytes = 0usize;
     let mut report_lines: Vec<(String, String)> = Vec::new();
     for (name, folder) in &global_dirs {
         let manifest = read_manifest(name, folder)?;
         let started =
             start_module(name, folder, &manifest, factory, &mut full_names)?;
+        let guidance_count = started.guidance.len();
+        let module_guidance_bytes: usize =
+            started.guidance.iter().map(|segment| segment.content.len()).sum();
+        if guidance.len() + guidance_count > MAX_TOTAL_GUIDANCE_SEGMENTS
+            || guidance_bytes.saturating_add(module_guidance_bytes)
+                > MAX_TOTAL_GUIDANCE_BYTES
+        {
+            return Err(module_error(
+                name,
+                "guidance exceeds the aggregate bound",
+            ));
+        }
+        guidance_bytes += module_guidance_bytes;
+        guidance.extend(started.guidance);
         tools.extend(started.tools);
+        let guidance_suffix = guidance_suffix(guidance_count);
         report_lines.push((
             name.clone(),
             format!(
-                "{name} {} [global] tools: {}",
+                "{name} {} [global] tools: {}{}",
                 manifest.version,
-                joined_tools(&started.names)
+                joined_tools(&started.names),
+                guidance_suffix
             ),
         ));
     }
@@ -163,13 +200,29 @@ fn load_plugins_with(
         let manifest = read_manifest(name, folder)?;
         let started =
             start_module(name, folder, &manifest, factory, &mut full_names)?;
+        let guidance_count = started.guidance.len();
+        let module_guidance_bytes: usize =
+            started.guidance.iter().map(|segment| segment.content.len()).sum();
+        if guidance.len() + guidance_count > MAX_TOTAL_GUIDANCE_SEGMENTS
+            || guidance_bytes.saturating_add(module_guidance_bytes)
+                > MAX_TOTAL_GUIDANCE_BYTES
+        {
+            return Err(module_error(
+                name,
+                "guidance exceeds the aggregate bound",
+            ));
+        }
+        guidance_bytes += module_guidance_bytes;
+        guidance.extend(started.guidance);
         tools.extend(started.tools);
+        let guidance_suffix = guidance_suffix(guidance_count);
         report_lines.push((
             (*name).to_owned(),
             format!(
-                "{name} {} [local, enabled] tools: {}",
+                "{name} {} [local, enabled] tools: {}{}",
                 manifest.version,
-                joined_tools(&started.names)
+                joined_tools(&started.names),
+                guidance_suffix
             ),
         ));
     }
@@ -195,11 +248,15 @@ fn load_plugins_with(
         }
         text
     };
-    Ok(LoadedPlugins { tools, report })
+    Ok(LoadedPlugins { tools, report, guidance })
 }
 
 fn joined_tools(names: &[String]) -> String {
     if names.is_empty() { "(none)".to_owned() } else { names.join(", ") }
+}
+
+fn guidance_suffix(count: usize) -> String {
+    if count == 0 { String::new() } else { format!("; guidance: {count}") }
 }
 
 fn module_error(name: &str, message: &str) -> PluginHostError {
@@ -209,6 +266,7 @@ fn module_error(name: &str, message: &str) -> PluginHostError {
 struct StartedModule {
     tools: Vec<Box<dyn Tool>>,
     names: Vec<String>,
+    guidance: Vec<PluginGuidance>,
 }
 
 fn start_module(
@@ -278,7 +336,59 @@ fn start_module(
         module_tools.push(Box::new(tool));
         names.push(full_name);
     }
-    Ok(StartedModule { tools: module_tools, names })
+    let guidance = match transport.request(
+        "guidance/list",
+        json!({}),
+        token.signal(),
+        STARTUP_TIMEOUT,
+    ) {
+        Ok(value) => parse_guidance(name, &value)?,
+        Err(TransportError::Rpc { code: -32601, .. }) => Vec::new(),
+        Err(_) => return Err(module_error(name, "guidance listing failed")),
+    };
+    Ok(StartedModule { tools: module_tools, names, guidance })
+}
+
+fn parse_guidance(
+    name: &str,
+    value: &Value,
+) -> Result<Vec<PluginGuidance>, PluginHostError> {
+    let items = value
+        .get("segments")
+        .and_then(Value::as_array)
+        .ok_or_else(|| module_error(name, "guidance listing is invalid"))?;
+    if items.len() > MAX_GUIDANCE_SEGMENTS {
+        return Err(module_error(name, "guidance listing exceeds the bound"));
+    }
+    let mut ids = BTreeSet::new();
+    let mut total = 0usize;
+    let mut segments = Vec::with_capacity(items.len());
+    for item in items {
+        let segment: GuidanceSegment = serde_json::from_value(item.clone())
+            .map_err(|_| module_error(name, "guidance listing is invalid"))?;
+        let title_ok = !segment.title.trim().is_empty()
+            && segment.title.len() <= MAX_GUIDANCE_TITLE_BYTES
+            && !segment.title.chars().any(char::is_control);
+        let content_ok = !segment.content.trim().is_empty()
+            && segment.content.len() <= MAX_GUIDANCE_CONTENT_BYTES
+            && !segment.content.contains('\0');
+        total = total.saturating_add(segment.content.len());
+        if !valid_identifier(&segment.id)
+            || segment.id.len() > MAX_GUIDANCE_ID_BYTES
+            || !title_ok
+            || !content_ok
+            || total > MAX_GUIDANCE_TOTAL_BYTES
+            || !ids.insert(segment.id.clone())
+        {
+            return Err(module_error(name, "guidance listing is invalid"));
+        }
+        segments.push(PluginGuidance {
+            id: format!("siralos-project-plugin/{name}/{}", segment.id),
+            title: format!("Plugin {name}: {}", segment.title),
+            content: segment.content,
+        });
+    }
+    Ok(segments)
 }
 
 #[cfg(test)]
@@ -289,7 +399,7 @@ mod tests {
     use serde_json::{Value, json};
     use siralos_core::provider::{CancellationToken, ToolExecutionResult};
     use siralos_core::tool::Tool;
-    use siralos_plugin_sdk::ToolSpec;
+    use siralos_plugin_sdk::{GuidanceSegment, ToolSpec};
 
     use super::process::{ModuleTransport, TransportError};
     use super::{PluginHostError, load_plugins_with};
@@ -308,6 +418,8 @@ mod tests {
     struct MockTransport {
         module: String,
         behavior: Behavior,
+        guidance: Vec<GuidanceSegment>,
+        guidance_supported: bool,
         calls: Arc<Mutex<Vec<String>>>,
     }
 
@@ -330,12 +442,23 @@ mod tests {
                     "description": "echo the input",
                     "inputSchema": {"type": "object"}
                 }]})),
+                "guidance/list" => {
+                    if self.guidance_supported {
+                        Ok(json!({"segments": self.guidance}))
+                    } else {
+                        Err(TransportError::Rpc {
+                            code: -32601,
+                            message: "method not found".to_owned(),
+                        })
+                    }
+                }
                 "tools/call" => match self.behavior {
                     Behavior::Echo => Ok(json!({
                         "output": params.get("input").cloned().unwrap_or(Value::Null),
                         "summary": "echoed"
                     })),
                     Behavior::RpcError => Err(TransportError::Rpc {
+                        code: -32000,
                         message: "mock failure".to_owned(),
                     }),
                     Behavior::Timeout => Err(TransportError::Timeout),
@@ -378,10 +501,26 @@ mod tests {
         &Path,
         &super::ModuleManifest,
     ) -> Result<Arc<dyn ModuleTransport>, PluginHostError> {
+        factory_with_guidance(behavior, calls, Vec::new(), true)
+    }
+
+    fn factory_with_guidance(
+        behavior: Behavior,
+        calls: Arc<Mutex<Vec<String>>>,
+        guidance: Vec<GuidanceSegment>,
+        guidance_supported: bool,
+    ) -> impl Fn(
+        &str,
+        &Path,
+        &super::ModuleManifest,
+    ) -> Result<Arc<dyn ModuleTransport>, PluginHostError> {
+        let guidance = Arc::new(guidance);
         move |name, _folder, _manifest| {
             Ok(Arc::new(MockTransport {
                 module: name.to_owned(),
                 behavior: behavior.clone(),
+                guidance: (*guidance).clone(),
+                guidance_supported,
                 calls: Arc::clone(&calls),
             }) as Arc<dyn ModuleTransport>)
         }
@@ -410,7 +549,11 @@ mod tests {
         assert!(disabled.report.starts_with("Modules:\n"));
         assert_eq!(
             *calls.lock().unwrap(),
-            vec!["alpha.initialize", "alpha.tools/list"]
+            vec![
+                "alpha.initialize",
+                "alpha.tools/list",
+                "alpha.guidance/list"
+            ]
         );
         let tool = &disabled.tools[0];
         assert!(tool.requires_approval());
@@ -425,7 +568,7 @@ mod tests {
         };
         assert_eq!(output, json!({"message": "hi"}));
         assert_eq!(summary, "echoed");
-        assert_eq!(calls.lock().unwrap().len(), 3);
+        assert_eq!(calls.lock().unwrap().len(), 4);
 
         let enabled =
             load_plugins_with(&global, &local, &["beta".to_owned()], &f)
@@ -494,6 +637,69 @@ mod tests {
     }
 
     #[test]
+    fn guidance_is_namespaced_bounded_and_optional() {
+        let scratch = scratch("guidance");
+        let global = scratch.join("global");
+        let local = scratch.join("local");
+        std::fs::create_dir_all(&global).unwrap();
+        std::fs::create_dir_all(&local).unwrap();
+        add_module(&global, "guided");
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let segment = GuidanceSegment {
+            id: "workflow".to_owned(),
+            title: "Workflow".to_owned(),
+            content: "Use the echo tool carefully.".to_owned(),
+        };
+        let f = factory_with_guidance(
+            Behavior::Echo,
+            Arc::clone(&calls),
+            vec![segment],
+            true,
+        );
+        let loaded = load_plugins_with(&global, &local, &[], &f).unwrap();
+        assert_eq!(loaded.guidance.len(), 1);
+        assert_eq!(
+            loaded.guidance[0].id,
+            "siralos-project-plugin/guided/workflow"
+        );
+        assert_eq!(loaded.guidance[0].title, "Plugin guided: Workflow");
+        assert_eq!(loaded.guidance[0].content, "Use the echo tool carefully.");
+        assert!(loaded.report.contains(
+            "guided 0.1.0 [global] tools: guided.echo; guidance: 1"
+        ));
+
+        let unsupported = factory_with_guidance(
+            Behavior::Echo,
+            Arc::clone(&calls),
+            Vec::new(),
+            false,
+        );
+        let loaded =
+            load_plugins_with(&global, &local, &[], &unsupported).unwrap();
+        assert!(loaded.guidance.is_empty());
+        assert!(!loaded.report.contains("guidance:"));
+
+        let invalid = factory_with_guidance(
+            Behavior::Echo,
+            calls,
+            vec![GuidanceSegment {
+                id: "Bad Id".to_owned(),
+                title: "Workflow".to_owned(),
+                content: "body".to_owned(),
+            }],
+            true,
+        );
+        let error = load_plugins_with(&global, &local, &[], &invalid)
+            .err()
+            .expect("invalid guidance");
+        assert!(
+            error.message().contains("guidance listing is invalid"),
+            "{error}"
+        );
+        let _ = std::fs::remove_dir_all(scratch);
+    }
+
+    #[test]
     fn tool_call_failures_map_to_typed_results() {
         let calls = Arc::new(Mutex::new(Vec::new()));
         let spec = ToolSpec {
@@ -511,6 +717,8 @@ mod tests {
                 Arc::new(MockTransport {
                     module: "alpha".to_owned(),
                     behavior,
+                    guidance: Vec::new(),
+                    guidance_supported: true,
                     calls: Arc::clone(&calls),
                 });
             let tool = PluginTool::new(
