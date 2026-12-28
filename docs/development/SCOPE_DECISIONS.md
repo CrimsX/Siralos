@@ -161,5 +161,6 @@ Completed on `refactor` (most recent last):
 - 589e1a7 docs: remove stale user config schema
 - 2e73b00 refactor: remove unused per-path read policy
 - ee7899f refactor: remove dead projection revision field
+- 9d1ad1b refactor: collapse provider wrappers onto shared client
 
 The scope is not yet fully implemented; the decisions above remain the target.
