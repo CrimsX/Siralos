@@ -1,4 +1,5 @@
-//! Trusted out-of-process plugin modules (tools, guidance/context, and hooks).
+//! Trusted out-of-process plugin modules (tools, guidance/context, hooks,
+//! services).
 //!
 //! Global module folders live beside the trusted user configuration under
 //! `modules/`; each valid folder is auto-loaded. Workspace-local folders under
@@ -26,8 +27,9 @@ use siralos_plugin_sdk::{
     MAX_CONTEXT_TITLE_BYTES, MAX_CONTEXT_TOTAL_BYTES,
     MAX_GUIDANCE_CONTENT_BYTES, MAX_GUIDANCE_ID_BYTES, MAX_GUIDANCE_SEGMENTS,
     MAX_GUIDANCE_TITLE_BYTES, MAX_GUIDANCE_TOTAL_BYTES, MAX_HOOK_ID_BYTES,
-    MAX_HOOKS, MAX_TOOLS, PROTOCOL_VERSION, ToolSpec, valid_identifier,
-    valid_tool_name,
+    MAX_HOOKS, MAX_SERVICE_DESCRIPTION_BYTES, MAX_SERVICE_ID_BYTES,
+    MAX_SERVICES, MAX_TOOLS, PROTOCOL_VERSION, ServiceSpec, ToolSpec,
+    valid_identifier, valid_tool_name,
 };
 
 use manifest::{ModuleManifest, module_directories, read_manifest};
@@ -52,6 +54,8 @@ const MAX_TOTAL_CONTEXT_SEGMENTS: usize = 32;
 const MAX_TOTAL_CONTEXT_BYTES: usize = MAX_CONTEXT_TOTAL_BYTES;
 /// Maximum plugin PreToolUse hooks registered across all loaded modules.
 const MAX_TOTAL_HOOKS: usize = 32;
+/// Maximum module services started across all loaded modules.
+const MAX_TOTAL_SERVICES: usize = 32;
 /// How long the host waits for one plugin PreToolUse hook decision.
 const HOOK_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -106,6 +110,17 @@ pub struct PluginContext {
     pub content: String,
     /// Contextual or volatile stability class.
     pub stability: Stability,
+}
+
+/// One validated background service advertised by a plugin module.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PluginService {
+    /// Module that owns the service.
+    pub module: String,
+    /// Validated service id.
+    pub id: String,
+    /// Bounded service description.
+    pub description: String,
 }
 
 #[derive(Clone)]
@@ -174,8 +189,8 @@ fn parse_hook_decision(value: &Value) -> Option<PreToolUseDecision> {
     }
 }
 
-/// Loaded module tools, prompt guidance/context, hooks, and the deterministic
-/// `/modules` report.
+/// Loaded module tools, prompt guidance/context, hooks, started services, and
+/// the deterministic `/modules` report.
 pub struct LoadedPlugins {
     /// Tool adapters ready for the session Tool registry.
     pub tools: Vec<Box<dyn Tool>>,
@@ -187,6 +202,8 @@ pub struct LoadedPlugins {
     pub context: Vec<PluginContext>,
     /// Fail-closed PreToolUse hook chain contributed by loaded modules.
     pub hooks: PluginHookChain,
+    /// Background services started during module startup.
+    pub services: Vec<PluginService>,
 }
 
 /// Discover and load the global modules and the explicitly enabled local modules.
@@ -281,6 +298,7 @@ fn load_plugins_with(
     let mut context: Vec<PluginContext> = Vec::new();
     let mut context_bytes = 0usize;
     let mut plugin_hooks: Vec<PluginHook> = Vec::new();
+    let mut services: Vec<PluginService> = Vec::new();
     let mut report_lines: Vec<(String, String)> = Vec::new();
     for (name, folder) in &global_dirs {
         let manifest = read_manifest(name, folder)?;
@@ -293,6 +311,14 @@ fn load_plugins_with(
             ));
         }
         plugin_hooks.extend(started.hooks);
+        if services.len() + started.services.len() > MAX_TOTAL_SERVICES {
+            return Err(module_error(
+                name,
+                "services exceed the aggregate bound",
+            ));
+        }
+        let service_count = started.services.len();
+        services.extend(started.services);
         let guidance_count = started.guidance.len();
         let module_guidance_bytes: usize =
             started.guidance.iter().map(|segment| segment.content.len()).sum();
@@ -325,15 +351,17 @@ fn load_plugins_with(
         let guidance_suffix = guidance_suffix(guidance_count);
         let context_suffix = context_suffix(context_count);
         let hook_suffix = hook_suffix(started.hook_count);
+        let services_suffix = services_suffix(service_count);
         report_lines.push((
             name.clone(),
             format!(
-                "{name} {} [global] tools: {}{}{}{}",
+                "{name} {} [global] tools: {}{}{}{}{}",
                 manifest.version,
                 joined_tools(&started.names),
                 guidance_suffix,
                 context_suffix,
-                hook_suffix
+                hook_suffix,
+                services_suffix
             ),
         ));
     }
@@ -349,6 +377,14 @@ fn load_plugins_with(
             ));
         }
         plugin_hooks.extend(started.hooks);
+        if services.len() + started.services.len() > MAX_TOTAL_SERVICES {
+            return Err(module_error(
+                name,
+                "services exceed the aggregate bound",
+            ));
+        }
+        let service_count = started.services.len();
+        services.extend(started.services);
         let guidance_count = started.guidance.len();
         let module_guidance_bytes: usize =
             started.guidance.iter().map(|segment| segment.content.len()).sum();
@@ -381,15 +417,17 @@ fn load_plugins_with(
         let guidance_suffix = guidance_suffix(guidance_count);
         let context_suffix = context_suffix(context_count);
         let hook_suffix = hook_suffix(started.hook_count);
+        let services_suffix = services_suffix(service_count);
         report_lines.push((
             (*name).to_owned(),
             format!(
-                "{name} {} [local, enabled] tools: {}{}{}{}",
+                "{name} {} [local, enabled] tools: {}{}{}{}{}",
                 manifest.version,
                 joined_tools(&started.names),
                 guidance_suffix,
                 context_suffix,
-                hook_suffix
+                hook_suffix,
+                services_suffix
             ),
         ));
     }
@@ -421,6 +459,7 @@ fn load_plugins_with(
         guidance,
         context,
         hooks: PluginHookChain { hooks: plugin_hooks },
+        services,
     })
 }
 
@@ -440,6 +479,10 @@ fn hook_suffix(count: usize) -> String {
     if count == 0 { String::new() } else { format!("; hooks: {count}") }
 }
 
+fn services_suffix(count: usize) -> String {
+    if count == 0 { String::new() } else { format!("; services: {count}") }
+}
+
 fn module_error(name: &str, message: &str) -> PluginHostError {
     PluginHostError::new(format!("module '{name}': {message}"))
 }
@@ -451,6 +494,7 @@ struct StartedModule {
     context: Vec<PluginContext>,
     hooks: Vec<PluginHook>,
     hook_count: usize,
+    services: Vec<PluginService>,
 }
 
 fn start_module(
@@ -551,6 +595,32 @@ fn start_module(
         Err(TransportError::Rpc { code: -32601, .. }) => Vec::new(),
         Err(_) => return Err(module_error(name, "context listing failed")),
     };
+    let service_specs = match transport.request(
+        "services/list",
+        json!({}),
+        token.signal(),
+        STARTUP_TIMEOUT,
+    ) {
+        Ok(value) => parse_service_specs(name, &value)?,
+        Err(TransportError::Rpc { code: -32601, .. }) => Vec::new(),
+        Err(_) => return Err(module_error(name, "service listing failed")),
+    };
+    let mut services = Vec::with_capacity(service_specs.len());
+    for spec in service_specs {
+        transport
+            .request(
+                "services/start",
+                json!({"id": spec.id}),
+                token.signal(),
+                STARTUP_TIMEOUT,
+            )
+            .map_err(|_| module_error(name, "service start failed"))?;
+        services.push(PluginService {
+            module: name.to_owned(),
+            id: spec.id,
+            description: spec.description,
+        });
+    }
     Ok(StartedModule {
         tools: module_tools,
         names,
@@ -558,6 +628,7 @@ fn start_module(
         context,
         hooks,
         hook_count,
+        services,
     })
 }
 
@@ -681,6 +752,36 @@ fn parse_hooks(
     Ok(hooks)
 }
 
+fn parse_service_specs(
+    name: &str,
+    value: &Value,
+) -> Result<Vec<ServiceSpec>, PluginHostError> {
+    let items = value
+        .get("services")
+        .and_then(Value::as_array)
+        .ok_or_else(|| module_error(name, "service listing is invalid"))?;
+    if items.len() > MAX_SERVICES {
+        return Err(module_error(name, "service listing exceeds the bound"));
+    }
+    let mut ids = BTreeSet::new();
+    let mut specs = Vec::with_capacity(items.len());
+    for item in items {
+        let spec: ServiceSpec = serde_json::from_value(item.clone())
+            .map_err(|_| module_error(name, "service listing is invalid"))?;
+        if !valid_identifier(&spec.id)
+            || spec.id.len() > MAX_SERVICE_ID_BYTES
+            || spec.description.trim().is_empty()
+            || spec.description.len() > MAX_SERVICE_DESCRIPTION_BYTES
+            || spec.description.chars().any(char::is_control)
+            || !ids.insert(spec.id.clone())
+        {
+            return Err(module_error(name, "service listing is invalid"));
+        }
+        specs.push(spec);
+    }
+    Ok(specs)
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
@@ -748,6 +849,7 @@ mod tests {
                 }
                 "hooks/list" => Ok(json!({"hooks": []})),
                 "context/list" => Ok(json!({"segments": []})),
+                "services/list" => Ok(json!({"services": []})),
                 "tools/call" => match self.behavior {
                     Behavior::Echo => Ok(json!({
                         "output": params.get("input").cloned().unwrap_or(Value::Null),
@@ -850,7 +952,8 @@ mod tests {
                 "alpha.tools/list",
                 "alpha.guidance/list",
                 "alpha.hooks/list",
-                "alpha.context/list"
+                "alpha.context/list",
+                "alpha.services/list"
             ]
         );
         let tool = &disabled.tools[0];
@@ -866,7 +969,7 @@ mod tests {
         };
         assert_eq!(output, json!({"message": "hi"}));
         assert_eq!(summary, "echoed");
-        assert_eq!(calls.lock().unwrap().len(), 6);
+        assert_eq!(calls.lock().unwrap().len(), 7);
 
         let enabled =
             load_plugins_with(&global, &local, &["beta".to_owned()], &f)
@@ -1016,6 +1119,7 @@ mod tests {
                     "tools/list" => Ok(json!({"tools": []})),
                     "guidance/list" => Ok(json!({"segments": []})),
                     "hooks/list" => Ok(json!({"hooks": []})),
+                    "services/list" => Ok(json!({"services": []})),
                     "context/list" => {
                         if self.supported {
                             Ok(json!({"segments": self.segments}))
@@ -1123,6 +1227,113 @@ mod tests {
     }
 
     #[test]
+    fn services_are_started_bounded_and_reported() {
+        struct ServiceMock {
+            supported: bool,
+            invalid: bool,
+            fail_start: bool,
+        }
+        impl ModuleTransport for ServiceMock {
+            fn request(
+                &self,
+                method: &str,
+                _params: Value,
+                _cancellation: siralos_core::provider::CancellationSignal<'_>,
+                _timeout: std::time::Duration,
+            ) -> Result<Value, TransportError> {
+                match method {
+                    "initialize" => Ok(json!({"protocol": 1})),
+                    "tools/list" => Ok(json!({"tools": []})),
+                    "guidance/list" => Ok(json!({"segments": []})),
+                    "context/list" => Ok(json!({"segments": []})),
+                    "hooks/list" => Ok(json!({"hooks": []})),
+                    "services/list" => {
+                        if !self.supported {
+                            Err(TransportError::Rpc {
+                                code: -32601,
+                                message: "method not found".to_owned(),
+                            })
+                        } else if self.invalid {
+                            Ok(json!({"services": [{
+                                "id": "Bad Service",
+                                "description": "bad"
+                            }]}))
+                        } else {
+                            Ok(json!({"services": [{
+                                "id": "ticker",
+                                "description": "Count service starts."
+                            }]}))
+                        }
+                    }
+                    "services/start" => {
+                        if self.fail_start {
+                            Err(TransportError::Rpc {
+                                code: -32000,
+                                message: "service failed".to_owned(),
+                            })
+                        } else {
+                            Ok(json!({}))
+                        }
+                    }
+                    _ => Err(TransportError::Protocol),
+                }
+            }
+        }
+        fn factory_for(
+            supported: bool,
+            invalid: bool,
+            fail_start: bool,
+        ) -> impl Fn(
+            &str,
+            &Path,
+            &super::ModuleManifest,
+        )
+            -> Result<Arc<dyn ModuleTransport>, PluginHostError> {
+            move |_, _, _| {
+                Ok(Arc::new(ServiceMock { supported, invalid, fail_start })
+                    as Arc<dyn ModuleTransport>)
+            }
+        }
+        let scratch = scratch("services");
+        let global = scratch.join("global");
+        let local = scratch.join("local");
+        std::fs::create_dir_all(&global).unwrap();
+        std::fs::create_dir_all(&local).unwrap();
+        add_module(&global, "alpha");
+        let f = factory_for(true, false, false);
+        let loaded = load_plugins_with(&global, &local, &[], &f).unwrap();
+        assert_eq!(loaded.services.len(), 1);
+        assert_eq!(loaded.services[0].module, "alpha");
+        assert_eq!(loaded.services[0].id, "ticker");
+        assert_eq!(loaded.services[0].description, "Count service starts.");
+        assert!(
+            loaded
+                .report
+                .contains("alpha 0.1.0 [global] tools: (none); services: 1")
+        );
+
+        let failing = factory_for(true, false, true);
+        let error = load_plugins_with(&global, &local, &[], &failing)
+            .err()
+            .expect("failed service start");
+        assert!(error.message().contains("service start failed"), "{error}");
+        let invalid = factory_for(true, true, false);
+        let error = load_plugins_with(&global, &local, &[], &invalid)
+            .err()
+            .expect("invalid service listing");
+        assert!(
+            error.message().contains("service listing is invalid"),
+            "{error}"
+        );
+        let unsupported = factory_for(false, false, false);
+        let loaded =
+            load_plugins_with(&global, &local, &[], &unsupported).unwrap();
+        assert!(loaded.services.is_empty());
+        assert!(!loaded.report.contains("services:"));
+        let _ = std::fs::remove_dir_all(scratch);
+    }
+
+    #[test]
     fn plugin_hooks_combine_fail_closed_and_are_reported() {
         struct HookMock {
             module: String,
@@ -1147,6 +1358,7 @@ mod tests {
                     "guidance/list" => Ok(json!({"segments": []})),
                     "context/list" => Ok(json!({"segments": []})),
                     "hooks/list" => Ok(json!({"hooks": [{"id": "guard"}]})),
+                    "services/list" => Ok(json!({"services": []})),
                     "hooks/pre_tool_use" => match self.decision {
                         Ok(decision) => Ok(json!({
                             "decision": match decision {

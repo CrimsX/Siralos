@@ -70,10 +70,17 @@ fn real_module_process_initializes_lists_calls_fails_and_dies() {
         load_plugins(&global_market, &local_market, &[]).expect("global load");
     let names: Vec<String> =
         loaded.tools.iter().map(|tool| tool.definition().name).collect();
-    assert_eq!(names, vec!["echo.die", "echo.echo", "echo.fail"]);
+    assert_eq!(
+        names,
+        vec!["echo.die", "echo.echo", "echo.fail", "echo.service_count"]
+    );
     assert!(loaded.report.contains(
-        "echo 0.1.0 [global] tools: echo.die, echo.echo, echo.fail; guidance: 1; context: 1; hooks: 1"
+        "echo 0.1.0 [global] tools: echo.die, echo.echo, echo.fail, echo.service_count; guidance: 1; context: 1; hooks: 1; services: 1"
     ));
+    assert_eq!(loaded.services.len(), 1);
+    assert_eq!(loaded.services[0].module, "echo");
+    assert_eq!(loaded.services[0].id, "ticker");
+    assert_eq!(loaded.services[0].description, "Count service starts.");
     assert_eq!(loaded.guidance.len(), 1);
     assert_eq!(loaded.guidance[0].id, "siralos-project-plugin/echo/fixture");
     assert_eq!(loaded.guidance[0].title, "Plugin echo: Fixture guidance");
@@ -103,6 +110,13 @@ fn real_module_process_initializes_lists_calls_fails_and_dies() {
     };
     assert_eq!(output["message"], "hello");
     assert_eq!(summary, "echoed");
+    let service_count = tool_by_name(&loaded.tools, "echo.service_count");
+    let ToolExecutionResult::Success { output, .. } =
+        service_count.execute(&json!({}), token.signal())
+    else {
+        panic!("service count failed");
+    };
+    assert_eq!(output["started"], 1);
     let fail = tool_by_name(&loaded.tools, "echo.fail");
     match fail.execute(&json!({}), token.signal()) {
         ToolExecutionResult::Failed { message } => {
@@ -125,7 +139,11 @@ fn real_module_process_initializes_lists_calls_fails_and_dies() {
     let enabled =
         load_plugins(&global_market, &local_market, &["localmod".to_owned()])
             .expect("local load");
-    assert_eq!(enabled.tools.len(), 6);
+    assert_eq!(enabled.tools.len(), 8);
+    assert_eq!(enabled.services.len(), 2);
+    assert!(enabled.services.iter().any(|service| {
+        service.module == "localmod" && service.id == "ticker"
+    }));
     assert_eq!(enabled.guidance.len(), 2);
     assert_eq!(enabled.context.len(), 2);
     assert!(enabled.context.iter().any(|segment| {
@@ -138,7 +156,7 @@ fn real_module_process_initializes_lists_calls_fails_and_dies() {
     assert!(enabled.guidance.iter().any(|segment| {
         segment.id == "siralos-project-plugin/localmod/fixture"
     }));
-    assert!(enabled.report.contains("localmod 0.1.0 [local, enabled] tools: localmod.die, localmod.echo, localmod.fail; guidance: 1; context: 1; hooks: 1"));
+    assert!(enabled.report.contains("localmod 0.1.0 [local, enabled] tools: localmod.die, localmod.echo, localmod.fail, localmod.service_count; guidance: 1; context: 1; hooks: 1; services: 1"));
     let local_echo = tool_by_name(&enabled.tools, "localmod.echo");
     let ToolExecutionResult::Success { output, .. } =
         local_echo.execute(&json!({"local": true}), token.signal())

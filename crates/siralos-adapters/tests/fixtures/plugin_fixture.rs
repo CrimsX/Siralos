@@ -1,12 +1,18 @@
 //! Test-only module executable used by the plugin process integration test.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 use serde_json::{Value, json};
 use siralos_plugin_sdk::{
     ContextSegment, ContextStability, GuidanceSegment, HookDecision, HookSpec,
-    Plugin, PluginError, ToolResult, ToolSpec, run_plugin,
+    Plugin, PluginError, ServiceSpec, ToolResult, ToolSpec, run_plugin,
 };
 
-struct Fixture;
+#[derive(Default)]
+struct Fixture {
+    service_starts: Arc<AtomicUsize>,
+}
 
 impl Plugin for Fixture {
     fn tools(&self) -> Vec<ToolSpec> {
@@ -26,6 +32,12 @@ impl Plugin for Fixture {
                 description: "Exit the module process.".to_owned(),
                 input_schema: json!({"type": "object"}),
             },
+            ToolSpec {
+                name: "service_count".to_owned(),
+                description: "Report how many services have started."
+                    .to_owned(),
+                input_schema: json!({"type": "object"}),
+            },
         ]
     }
 
@@ -41,6 +53,12 @@ impl Plugin for Fixture {
             }),
             "fail" => Err(PluginError::new("fixture tool failed")),
             "die" => std::process::exit(1),
+            "service_count" => Ok(ToolResult {
+                output: json!({
+                    "started": self.service_starts.load(Ordering::Relaxed)
+                }),
+                summary: "service status".to_owned(),
+            }),
             _ => Err(PluginError::new("unknown fixture tool")),
         }
     }
@@ -81,10 +99,26 @@ impl Plugin for Fixture {
             HookDecision::Allow
         })
     }
+
+    fn services(&self) -> Vec<ServiceSpec> {
+        vec![ServiceSpec {
+            id: "ticker".to_owned(),
+            description: "Count service starts.".to_owned(),
+        }]
+    }
+
+    fn start_service(&mut self, service_id: &str) -> Result<(), PluginError> {
+        if service_id == "ticker" {
+            self.service_starts.fetch_add(1, Ordering::Relaxed);
+            Ok(())
+        } else {
+            Err(PluginError::new("unknown service"))
+        }
+    }
 }
 
 fn main() {
-    if let Err(error) = run_plugin(&mut Fixture) {
+    if let Err(error) = run_plugin(&mut Fixture::default()) {
         eprintln!("{error}");
         std::process::exit(1);
     }

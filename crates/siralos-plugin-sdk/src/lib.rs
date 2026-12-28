@@ -12,6 +12,8 @@
 //! - `context/list` -> `{"segments":[{"id","title","content","stability"}]}`
 //! - `hooks/list` -> `{"hooks":[{"id"}]}`
 //! - `hooks/pre_tool_use` with `{"hook","tool","input"}` -> `{"decision"}`
+//! - `services/list` -> `{"services":[{"id","description"}]}`
+//! - `services/start` with `{"id"}` -> `{}`
 //!
 //! A plugin implements [`Plugin`] and hands it to [`run_plugin`]. The host
 //! launches the module executable, owns approval and permissions, and never
@@ -63,6 +65,12 @@ pub const MAX_HOOKS: usize = 8;
 pub const MAX_HOOK_ID_BYTES: usize = 64;
 /// Maximum bytes in one hook tool name.
 pub const MAX_HOOK_TOOL_NAME_BYTES: usize = 256;
+/// Maximum services one plugin may advertise.
+pub const MAX_SERVICES: usize = 8;
+/// Maximum bytes in one service id.
+pub const MAX_SERVICE_ID_BYTES: usize = 64;
+/// Maximum bytes in one service description.
+pub const MAX_SERVICE_DESCRIPTION_BYTES: usize = 256;
 
 /// One tool advertised by a plugin.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -133,6 +141,16 @@ pub enum HookDecision {
     Deny,
 }
 
+/// One background service advertised by a plugin.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ServiceSpec {
+    /// Service id, unique within the plugin and using the lowercase identifier grammar.
+    pub id: String,
+    /// Short single-line description of the service.
+    pub description: String,
+}
+
 /// One successful tool result.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ToolResult {
@@ -200,6 +218,18 @@ pub trait Plugin {
         _input: &Value,
     ) -> Result<HookDecision, PluginError> {
         Err(PluginError::new("unknown hook"))
+    }
+    /// Return optional background services advertised by this plugin.
+    fn services(&self) -> Vec<ServiceSpec> {
+        Vec::new()
+    }
+    /// Start one advertised service during module startup.
+    ///
+    /// Startup must return promptly; long-running work belongs on a
+    /// plugin-owned thread. The host terminates the module process to stop all
+    /// services. The default rejects unknown service ids.
+    fn start_service(&mut self, _service_id: &str) -> Result<(), PluginError> {
+        Err(PluginError::new("unknown service"))
     }
 }
 
@@ -315,6 +345,21 @@ fn valid_hooks(hooks: &[HookSpec]) -> bool {
         valid_identifier(&hook.id)
             && hook.id.len() <= MAX_HOOK_ID_BYTES
             && ids.insert(hook.id.as_str())
+    })
+}
+
+fn valid_services(services: &[ServiceSpec]) -> bool {
+    if services.len() > MAX_SERVICES {
+        return false;
+    }
+    let mut ids = std::collections::BTreeSet::new();
+    services.iter().all(|service| {
+        valid_identifier(&service.id)
+            && service.id.len() <= MAX_SERVICE_ID_BYTES
+            && !service.description.trim().is_empty()
+            && service.description.len() <= MAX_SERVICE_DESCRIPTION_BYTES
+            && !service.description.chars().any(char::is_control)
+            && ids.insert(service.id.as_str())
     })
 }
 
@@ -499,6 +544,36 @@ fn handle_request<P: Plugin>(plugin: &mut P, text: &[u8]) -> Value {
             }
             match plugin.pre_tool_use(hook, tool, input) {
                 Ok(decision) => rpc_result(id, json!({"decision": decision})),
+                Err(error) => {
+                    let message =
+                        truncate_utf8(&error.message, MAX_TOOL_ERROR_BYTES);
+                    rpc_error(id, -32000, message)
+                }
+            }
+        }
+        "services/list" => {
+            let services = plugin.services();
+            if !valid_services(&services) {
+                return rpc_error(
+                    id,
+                    -32603,
+                    "plugin service catalog is invalid",
+                );
+            }
+            rpc_result(id, json!({"services": services}))
+        }
+        "services/start" => {
+            let service = params.get("id").and_then(Value::as_str);
+            let Some(service) = service else {
+                return rpc_error(id, -32602, "invalid service parameters");
+            };
+            if !valid_identifier(service)
+                || service.len() > MAX_SERVICE_ID_BYTES
+            {
+                return rpc_error(id, -32602, "invalid service parameters");
+            }
+            match plugin.start_service(service) {
+                Ok(()) => rpc_result(id, json!({})),
                 Err(error) => {
                     let message =
                         truncate_utf8(&error.message, MAX_TOOL_ERROR_BYTES);
@@ -946,5 +1021,98 @@ mod tests {
         serve(&mut plugin, &mut reader, &mut writer).unwrap();
         let response: Value = serde_json::from_slice(&writer).unwrap();
         assert_eq!(response["result"]["segments"], json!([]));
+    }
+
+    #[test]
+    fn serves_services_and_rejects_unknown_or_invalid_services() {
+        struct Serviced {
+            started: usize,
+        }
+        impl Plugin for Serviced {
+            fn tools(&self) -> Vec<ToolSpec> {
+                Vec::new()
+            }
+            fn call_tool(
+                &mut self,
+                _name: &str,
+                _input: &Value,
+            ) -> Result<ToolResult, PluginError> {
+                Err(PluginError::new("unused"))
+            }
+            fn services(&self) -> Vec<ServiceSpec> {
+                vec![ServiceSpec {
+                    id: "ticker".to_owned(),
+                    description: "Count service starts.".to_owned(),
+                }]
+            }
+            fn start_service(
+                &mut self,
+                service_id: &str,
+            ) -> Result<(), PluginError> {
+                if service_id == "ticker" {
+                    self.started += 1;
+                    Ok(())
+                } else {
+                    Err(PluginError::new("unknown service"))
+                }
+            }
+        }
+        let mut plugin = Serviced { started: 0 };
+        let input = concat!(
+            "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"services/list\"}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"services/start\",\"params\":{\"id\":\"ticker\"}}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"services/start\",\"params\":{\"id\":\"missing\"}}\n"
+        );
+        let mut reader = Cursor::new(input.as_bytes().to_vec());
+        let mut writer = Vec::new();
+        serve(&mut plugin, &mut reader, &mut writer).unwrap();
+        assert_eq!(plugin.started, 1);
+        let lines: Vec<Value> = String::from_utf8(writer)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(lines[0]["result"]["services"][0]["id"], "ticker");
+        assert_eq!(lines[1]["result"], json!({}));
+        assert_eq!(lines[2]["error"]["code"], -32000);
+
+        struct BadServices;
+        impl Plugin for BadServices {
+            fn tools(&self) -> Vec<ToolSpec> {
+                Vec::new()
+            }
+            fn call_tool(
+                &mut self,
+                _name: &str,
+                _input: &Value,
+            ) -> Result<ToolResult, PluginError> {
+                Err(PluginError::new("unused"))
+            }
+            fn services(&self) -> Vec<ServiceSpec> {
+                vec![ServiceSpec {
+                    id: "Bad Service".to_owned(),
+                    description: "bad".to_owned(),
+                }]
+            }
+        }
+        let mut plugin = BadServices;
+        let mut reader = Cursor::new(
+            b"{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"services/list\"}\n"
+                .to_vec(),
+        );
+        let mut writer = Vec::new();
+        serve(&mut plugin, &mut reader, &mut writer).unwrap();
+        let response: Value = serde_json::from_slice(&writer).unwrap();
+        assert_eq!(response["error"]["code"], -32603);
+
+        let mut plugin = Echo;
+        let mut reader = Cursor::new(
+            b"{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"services/list\"}\n"
+                .to_vec(),
+        );
+        let mut writer = Vec::new();
+        serve(&mut plugin, &mut reader, &mut writer).unwrap();
+        let response: Value = serde_json::from_slice(&writer).unwrap();
+        assert_eq!(response["result"]["services"], json!([]));
     }
 }

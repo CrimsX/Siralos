@@ -65,7 +65,8 @@ Permissions and approvals are separate gates:
 ## Plugin modules
 
 The plugin host implements the tool, stable prompt-guidance, context-
-contribution, and PreToolUse hook phases of the approved extension model.
+contribution, PreToolUse hook, and service phases of the approved extension
+model.
 Standalone module folders contain a strict `module.toml` (`format = 1`,
 bounded `version`, and a `command` executable inside that folder) and a
 Rust-SDK-built executable. Global folders under `~/.siralos/modules` auto-load;
@@ -75,25 +76,29 @@ per-run `--enable-module <name>` selection.
 The host starts each module executable in its folder with an allowlisted child
 environment and speaks bounded newline-delimited JSON-RPC 2.0 over standard
 I/O: `initialize`, `tools/list`, `tools/call`, `guidance/list`,
-`context/list`, `hooks/list`, and `hooks/pre_tool_use`. The catalog is strict
-and bounded; valid tools register as `<module>.<tool>` and opt into reviewable
-manual approval. Optional stable guidance segments are bounded per module and
-in aggregate, namespaced by module, and appended after built-in, personal, and
-project instructions. Optional context segments are likewise bounded and map to
-the contextual or volatile stability layers. Advertised PreToolUse hooks join
-the session chain after workspace and configured hooks; they can only ask or
-deny, and every failure denies. Startup failures refuse the session, process
-calls have a bounded timeout, and cancellation or protocol failure terminates
-the module process. The standalone `siralos-plugin-sdk` crate owns the wire
-types, serve loop, and reference echo executable.
+`context/list`, `hooks/list`, `hooks/pre_tool_use`, `services/list`, and
+`services/start`. The catalog is strict and bounded; valid tools register as
+`<module>.<tool>` and opt into reviewable manual approval. Optional stable
+guidance segments are bounded per module and in aggregate, namespaced by
+module, and appended after built-in, personal, and project instructions.
+Optional context segments are likewise bounded and map to the contextual or
+volatile stability layers. Advertised PreToolUse hooks join the session chain
+after workspace and configured hooks; they can only ask or deny, and every
+failure denies. Advertised services start during module startup (at most 8 per
+module and 32 in aggregate); a failed start refuses the session, and services
+stop when the module process terminates. Startup failures refuse the session,
+process calls have a bounded timeout, and cancellation or protocol failure
+terminates the module process. The standalone `siralos-plugin-sdk` crate owns
+the wire types, serve loop, and reference echo executable.
 
 Session composition loads module folders once. `/rebuild` revalidates the same
 global/local catalog, manifests, and startup handshakes all-or-nothing alongside
-the workspace document and skills, but it does not swap the live session's
-module tools or prompts; a restarted session picks up module changes.
+the workspace document and skills (including service starts in temporary
+processes that are dropped), but it does not swap the live session's module
+tools or prompts; a restarted session picks up module changes.
 
 Only tools, stable prompt guidance, contextual/volatile context contributions,
-and PreToolUse hooks are exposed in these phases. Services, providers, UI, and
+PreToolUse hooks, and services are exposed in these phases. Providers, UI, and
 app extension points remain future phases, and modules are trusted local code
 rather than sandboxed plugins.
 
@@ -131,5 +136,5 @@ persist provider-visible history only and restore no authority.
 
 The retired Wasm module platform is replaced by trusted out-of-process JSON-RPC
 plugin folders and the Rust SDK. The tool, prompt-guidance, context-contribution,
-and PreToolUse hook phases are implemented; the remaining approved plugin
-phases are services, providers, UI, and app/thing kinds.
+PreToolUse hook, and service phases are implemented; the remaining approved
+plugin phases are providers, UI, and app/thing kinds.

@@ -100,6 +100,14 @@ grant authority. Any transport failure, timeout, cancellation, malformed
 reply, invalid decision, or hook error denies the call; hook invocation is
 bounded to 5 seconds and cancellation terminates the module process.
 
+Modules may advertise at most 8 background services each and 32 across all
+loaded modules. The host starts every advertised service during module startup;
+a service-start error refuses the session. Services run as trusted local code
+inside the module process with the launching account's access and the
+allowlisted child environment, and they stop when that process terminates.
+Rebuild validation performs the same startup handshakes, including service
+starts, in temporary processes that are dropped immediately afterward.
+
 ## PreToolUse hooks
 
 Hooks come only from trusted user configuration. Each command is an executable
@@ -136,5 +144,5 @@ and oversize streams fail closed as deny. Hooks cannot rewrite tool input.
 - Full-access mode has no containment or protected-path boundary; grant it only
   when host-wide model file access is intended.
 - The plugin host implements tools, stable prompt guidance,
-  contextual/volatile context contributions, and PreToolUse hooks only.
-  Services, providers, UI, and app extension phases remain unimplemented.
+  contextual/volatile context contributions, PreToolUse hooks, and services
+  only. Providers, UI, and app extension phases remain unimplemented.
