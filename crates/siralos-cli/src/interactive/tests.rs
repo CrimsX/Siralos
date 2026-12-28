@@ -1817,11 +1817,12 @@ fn project_guidance_reaches_context_and_invalid_is_reported() {
 #[test]
 fn pre_prompt_context_digest_stays_fresh_and_a_loaded_prompt_is_visible() {
     // The no-prompt inspector claim is pinned to the digest observed after
-    // the full-access tool descriptions were updated. The inspector claim
-    // binds the tool-projection fingerprint. The guidance section remains
-    // an addition for a loaded prompt, so a saved binding must stay fresh.
+    // the capability-policy plumbing was removed and the built-in prompt
+    // facts were corrected. The inspector claim binds the tool-projection
+    // fingerprint. The guidance section remains an addition for a loaded
+    // prompt, so a saved binding must stay fresh.
     const PRE_PROMPT_CLAIM: &str =
-        "f4e18ca814f3c9f5d3b7dbd1a7ff1fc281309047a1b154ba3a2bb1f236e5cd5b";
+        "edf28325bec5ad171ff878c2f470a20f92c8d95a6c78d8ff99ce2e6252980192";
     let root = temporary_directory("personal-prompt-claim-compat");
     write(
         root.join("siralos.toml"),
@@ -2044,8 +2045,8 @@ fn t4_key_routing_calls_the_shared_handle_key() {
 #[test]
 fn t4_compose_session_is_the_single_shared_definition() {
     // T4 B3 proof: both loops call the same `compose_session` — compose
-    // once here and require the full bundle (tools snapshot, policy,
-    // context wiring) to be present and byte-transparent OFF.
+    // once here and require the full bundle (tools snapshot, approval and
+    // permission state, context wiring) to be present and byte-transparent OFF.
     let root = temporary_directory("compose-shared");
     compose_session_without_audit(
         InteractiveOptions {
@@ -2614,7 +2615,7 @@ fn a_workspace_cannot_express_authority_and_reload_cannot_widen_it() {
     // workspace that still tries to declare capability authority is refused
     // whole: it can neither widen nor narrow what the Host grants. A reload
     // recomposes the PROVIDER snapshot only; authority never moves.
-    use super::{apply_reloaded_config, reload_report, session_host_rules};
+    use super::{apply_reloaded_config, reload_report};
     use siralos_adapters::workspace_config::{
         UNKNOWN_TOP_LEVEL_KEY_MESSAGE, WorkspaceDocumentLoad,
         load_workspace_document,
@@ -2634,22 +2635,7 @@ fn a_workspace_cannot_express_authority_and_reload_cannot_widen_it() {
         },
         "a workspace that declares authority is refused whole"
     );
-    // The composed authority is the compiled-in Host posture, unchanged by
-    // anything the workspace says.
-    let host_rules = session_host_rules();
-    let host: std::collections::BTreeSet<(String, &'static str)> = host_rules
-        .iter()
-        .map(|rule| (rule.capability.as_str().to_owned(), rule.rule.as_str()))
-        .collect();
-    let expected: std::collections::BTreeSet<(String, &'static str)> = [
-        ("workspace.read", "allow"),
-        ("workspace.write", "allow"),
-        ("process.execute", "allow"),
-    ]
-    .into_iter()
-    .map(|(capability, rule)| (capability.to_owned(), rule))
-    .collect();
-    assert_eq!(host, expected, "the Host posture is the compiled-in table");
+    // The workspace document is refused before any authority can move.
     // Run the entire reload path against the same document: it is refused
     // before the apply step, so no live cell moves.
     let (mut report, recomposed) = reload_report(
@@ -4179,15 +4165,6 @@ fn approval_completed() -> siralos_core::provider::ProviderEvent {
     ProviderEvent::Event(ModelEvent::Completed)
 }
 
-fn write_ask_policy() -> siralos_core::tool::PermissionPolicy {
-    use siralos_core::tool::{PermissionPolicy, PermissionRule, PolicyRule};
-    PermissionPolicy::from_rules([PolicyRule {
-        capability: siralos_core::tool::CapabilityId::parse("workspace.write")
-            .expect("workspace.write is a valid capability id"),
-        rule: PermissionRule::Ask,
-    }])
-}
-
 fn dispatch_prompt(
     root: &Path,
     application: &mut siralos_core::tool::SiralosApplication<
@@ -4214,7 +4191,6 @@ fn dispatch_prompt(
         // The Prompt arm never renders tool definitions; an empty
         // slice keeps the test honest about what it exercises.
         &[],
-        &write_ask_policy(),
         application,
         writer,
         reader,
@@ -4309,11 +4285,7 @@ fn stdio_prompt_approves_write_end_to_end() {
         next: std::cell::Cell::new(0),
     };
     let mut application = siralos_core::tool::SiralosApplication::new(
-        &provider,
-        &registry,
-        write_ask_policy(),
-        None,
-        None,
+        &provider, &registry, None, None,
     );
     let reader: Rc<RefCell<Cursor<Vec<u8>>>> =
         Rc::new(RefCell::new(Cursor::new(b"y\n".to_vec())));
@@ -4377,11 +4349,7 @@ fn stdio_prompt_deny_leaves_the_workspace_untouched() {
         next: std::cell::Cell::new(0),
     };
     let mut application = siralos_core::tool::SiralosApplication::new(
-        &provider,
-        &registry,
-        write_ask_policy(),
-        None,
-        None,
+        &provider, &registry, None, None,
     );
     let reader: Rc<RefCell<Cursor<Vec<u8>>>> =
         Rc::new(RefCell::new(Cursor::new(b"n\n".to_vec())));
@@ -4488,15 +4456,6 @@ fn bash_prepared_digest(
     )
 }
 
-fn bash_ask_policy() -> siralos_core::tool::PermissionPolicy {
-    use siralos_core::tool::{PermissionPolicy, PermissionRule, PolicyRule};
-    PermissionPolicy::from_rules([PolicyRule {
-        capability: siralos_core::tool::CapabilityId::parse("process.execute")
-            .expect("process.execute is a valid capability id"),
-        rule: PermissionRule::Ask,
-    }])
-}
-
 #[test]
 fn bash_approval_for_one_command_never_authorizes_another() {
     // Digest mismatch end to end: the host approved `echo approved`
@@ -4533,11 +4492,7 @@ fn bash_approval_for_one_command_never_authorizes_another() {
         next: std::cell::Cell::new(0),
     };
     let mut application = siralos_core::tool::SiralosApplication::new(
-        &provider,
-        &registry,
-        bash_ask_policy(),
-        None,
-        None,
+        &provider, &registry, None, None,
     )
     .with_action_approvals(approvals);
     let reader: Rc<RefCell<Cursor<Vec<u8>>>> =
@@ -4612,7 +4567,6 @@ fn bash_task_revision_bump_after_grant_denies() {
     let mut application = siralos_core::tool::SiralosApplication::new(
         &provider,
         &registry,
-        bash_ask_policy(),
         None,
         None,
     )
@@ -4688,11 +4642,7 @@ fn bash_shell_swap_after_approval_denies_before_launch() {
         next: std::cell::Cell::new(0),
     };
     let mut application = siralos_core::tool::SiralosApplication::new(
-        &provider,
-        &registry,
-        bash_ask_policy(),
-        None,
-        None,
+        &provider, &registry, None, None,
     );
     let swapped = Rc::clone(&shell);
     application
@@ -4767,11 +4717,7 @@ fn bash_without_approval_never_reaches_the_backend() {
         next: std::cell::Cell::new(0),
     };
     let mut application = siralos_core::tool::SiralosApplication::new(
-        &provider,
-        &registry,
-        bash_ask_policy(),
-        None,
-        None,
+        &provider, &registry, None, None,
     );
     let reader: Rc<RefCell<Cursor<Vec<u8>>>> =
         Rc::new(RefCell::new(Cursor::new(Vec::new())));
@@ -4929,21 +4875,16 @@ fn approval_audit_records_one_approved_execution() {
     };
     let audit: Rc<dyn siralos_core::tool::ApprovalAudit> =
         Rc::new(siralos_adapters::tool::ApprovalAuditLog::at(&state));
-    let mut application = SiralosApplication::new(
-        &provider,
-        &registry,
-        bash_ask_policy(),
-        None,
-        None,
-    )
-    .with_approval_audit(audit)
-    .with_projection(
-        siralos_core::projection::ProjectionService::new(),
-        siralos_core::tool::session::ApplicationProjectionConfig {
-            task_revision: Some(9),
-            ..Default::default()
-        },
-    );
+    let mut application =
+        SiralosApplication::new(&provider, &registry, None, None)
+            .with_approval_audit(audit)
+            .with_projection(
+                siralos_core::projection::ProjectionService::new(),
+                siralos_core::tool::session::ApplicationProjectionConfig {
+                    task_revision: Some(9),
+                    ..Default::default()
+                },
+            );
     application
         .set_approval_resolver(SharedApprovalResolver::new(|_| {
             ApprovalVerdict::Approve
@@ -5000,14 +4941,9 @@ fn approval_audit_records_one_denied_decision() {
     };
     let audit: Rc<dyn siralos_core::tool::ApprovalAudit> =
         Rc::new(siralos_adapters::tool::ApprovalAuditLog::at(&state));
-    let mut application = SiralosApplication::new(
-        &provider,
-        &registry,
-        bash_ask_policy(),
-        None,
-        None,
-    )
-    .with_approval_audit(audit);
+    let mut application =
+        SiralosApplication::new(&provider, &registry, None, None)
+            .with_approval_audit(audit);
     application
         .set_approval_resolver(SharedApprovalResolver::new(|_| {
             ApprovalVerdict::Deny
@@ -5066,14 +5002,9 @@ fn approval_audit_records_one_recheck_denial() {
     };
     let audit: Rc<dyn siralos_core::tool::ApprovalAudit> =
         Rc::new(siralos_adapters::tool::ApprovalAuditLog::at(&state));
-    let mut application = SiralosApplication::new(
-        &provider,
-        &registry,
-        bash_ask_policy(),
-        None,
-        None,
-    )
-    .with_approval_audit(audit);
+    let mut application =
+        SiralosApplication::new(&provider, &registry, None, None)
+            .with_approval_audit(audit);
     let swapped_for_resolver = Rc::clone(&shell);
     application
         .set_approval_resolver(SharedApprovalResolver::new(move |_| {
@@ -5131,14 +5062,9 @@ fn approval_audit_records_one_cancellation() {
     };
     let audit: Rc<dyn siralos_core::tool::ApprovalAudit> =
         Rc::new(siralos_adapters::tool::ApprovalAuditLog::at(&state));
-    let mut application = SiralosApplication::new(
-        &provider,
-        &registry,
-        bash_ask_policy(),
-        None,
-        None,
-    )
-    .with_approval_audit(audit);
+    let mut application =
+        SiralosApplication::new(&provider, &registry, None, None)
+            .with_approval_audit(audit);
     let flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     application.set_external_cancel_flag(std::sync::Arc::clone(&flag));
     let flag_for_resolver = std::sync::Arc::clone(&flag);
@@ -5205,14 +5131,9 @@ fn approval_audit_write_failure_is_reported_not_dropped() {
         Box::new(tool) as Box<dyn siralos_core::tool::Tool>
     ])
     .unwrap();
-    let mut application = SiralosApplication::new(
-        &provider,
-        &registry,
-        bash_ask_policy(),
-        None,
-        None,
-    )
-    .with_approval_audit(Rc::new(FailingTestAudit));
+    let mut application =
+        SiralosApplication::new(&provider, &registry, None, None)
+            .with_approval_audit(Rc::new(FailingTestAudit));
     application
         .set_approval_resolver(SharedApprovalResolver::new(|_| {
             ApprovalVerdict::Approve
@@ -5273,14 +5194,8 @@ fn approval_audit_write_failure_is_reported_not_dropped() {
         Box::new(tool) as Box<dyn siralos_core::tool::Tool>
     ])
     .unwrap();
-    let mut denied = SiralosApplication::new(
-        &provider,
-        &registry,
-        bash_ask_policy(),
-        None,
-        None,
-    )
-    .with_approval_audit(Rc::new(FailingTestAudit));
+    let mut denied = SiralosApplication::new(&provider, &registry, None, None)
+        .with_approval_audit(Rc::new(FailingTestAudit));
     denied
         .set_approval_resolver(SharedApprovalResolver::new(|_| {
             ApprovalVerdict::Deny
@@ -5341,14 +5256,9 @@ fn cancelled_approval_audit_write_failure_is_reported_not_dropped() {
         Box::new(tool) as Box<dyn siralos_core::tool::Tool>
     ])
     .unwrap();
-    let mut application = SiralosApplication::new(
-        &provider,
-        &registry,
-        bash_ask_policy(),
-        None,
-        None,
-    )
-    .with_approval_audit(Rc::new(FailingTestAudit));
+    let mut application =
+        SiralosApplication::new(&provider, &registry, None, None)
+            .with_approval_audit(Rc::new(FailingTestAudit));
     let flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     application.set_external_cancel_flag(std::sync::Arc::clone(&flag));
     let flag_for_resolver = std::sync::Arc::clone(&flag);
@@ -5510,14 +5420,9 @@ fn cancelled_execution_audit_write_failure_is_reported_not_dropped() {
         ToolRegistry::new(vec![Box::new(CancelledExecutionTool::new())
             as Box<dyn siralos_core::tool::Tool>])
         .unwrap();
-    let mut application = SiralosApplication::new(
-        &provider,
-        &registry,
-        bash_ask_policy(),
-        None,
-        None,
-    )
-    .with_approval_audit(Rc::new(FailingTestAudit));
+    let mut application =
+        SiralosApplication::new(&provider, &registry, None, None)
+            .with_approval_audit(Rc::new(FailingTestAudit));
     application
         .set_approval_resolver(SharedApprovalResolver::new(|_| {
             ApprovalVerdict::Approve
@@ -5601,11 +5506,7 @@ fn bash_environment_swap_after_approval_denies_before_launch() {
         next: std::cell::Cell::new(0),
     };
     let mut application = siralos_core::tool::SiralosApplication::new(
-        &provider,
-        &registry,
-        bash_ask_policy(),
-        None,
-        None,
+        &provider, &registry, None, None,
     );
     let source_for_resolver = Rc::clone(&source);
     application
@@ -5713,17 +5614,6 @@ fn paired_tool_result<P: siralos_core::provider::ModelProvider>(
         .expect("the call is paired")
 }
 
-fn bash_deny_policy() -> siralos_core::tool::PermissionPolicy {
-    use siralos_core::tool::{
-        CapabilityId, PermissionPolicy, PermissionRule, PolicyRule,
-    };
-    PermissionPolicy::from_rules([PolicyRule {
-        capability: CapabilityId::parse("process.execute")
-            .expect("process.execute is a valid capability id"),
-        rule: PermissionRule::Deny,
-    }])
-}
-
 #[test]
 fn bash_permission_only_approved_execution_runs_and_audits_one_record() {
     use siralos_core::tool::{
@@ -5753,14 +5643,9 @@ fn bash_permission_only_approved_execution_runs_and_audits_one_record() {
     };
     let audit: Rc<dyn siralos_core::tool::ApprovalAudit> =
         Rc::new(siralos_adapters::tool::ApprovalAuditLog::at(&state));
-    let mut application = SiralosApplication::new(
-        &provider,
-        &registry,
-        bash_ask_policy(),
-        None,
-        None,
-    )
-    .with_approval_audit(audit);
+    let mut application =
+        SiralosApplication::new(&provider, &registry, None, None)
+            .with_approval_audit(audit);
     application
         .set_approval_resolver(SharedApprovalResolver::new(|_| {
             ApprovalVerdict::Approve
@@ -5821,13 +5706,8 @@ fn bash_permission_only_nonzero_exit_is_the_typed_failure() {
         ],
         next: std::cell::Cell::new(0),
     };
-    let mut application = SiralosApplication::new(
-        &provider,
-        &registry,
-        bash_ask_policy(),
-        None,
-        None,
-    );
+    let mut application =
+        SiralosApplication::new(&provider, &registry, None, None);
     application
         .set_approval_resolver(SharedApprovalResolver::new(|_| {
             ApprovalVerdict::Approve
@@ -5865,13 +5745,8 @@ fn bash_permission_only_without_approval_never_spawns() {
         ],
         next: std::cell::Cell::new(0),
     };
-    let mut application = SiralosApplication::new(
-        &provider,
-        &registry,
-        bash_ask_policy(),
-        None,
-        None,
-    );
+    let mut application =
+        SiralosApplication::new(&provider, &registry, None, None);
     application
         .send_prompt("run without approval".to_owned())
         .expect("prompt");
@@ -5890,46 +5765,6 @@ fn bash_permission_only_without_approval_never_spawns() {
         !root.join(marker).exists(),
         "no approval means no spawn on this platform"
     );
-    let _ = remove_dir_all(&root);
-}
-
-#[test]
-fn bash_permission_only_policy_denial_never_spawns() {
-    use siralos_core::tool::{SiralosApplication, ToolRegistry};
-    let root = temporary_directory("bash-permission-policy-denied");
-    let marker = "policy-spawn.txt";
-    let input = serde_json::json!({"command": marker_command(marker)});
-    let tool = permission_only_tool(&root, host_environment());
-    let registry = ToolRegistry::new(vec![
-        Box::new(tool) as Box<dyn siralos_core::tool::Tool>
-    ])
-    .unwrap();
-    let provider = ApprovalScriptProvider {
-        turns: vec![
-            vec![approval_call("c1", "bash", input), approval_completed()],
-            vec![approval_completed()],
-        ],
-        next: std::cell::Cell::new(0),
-    };
-    let mut application = SiralosApplication::new(
-        &provider,
-        &registry,
-        bash_deny_policy(),
-        None,
-        None,
-    );
-    application
-        .send_prompt("run the denied command".to_owned())
-        .expect("prompt");
-    while application.poll_event().is_some() {}
-    let result = paired_tool_result(&application);
-    let siralos_core::provider::ToolExecutionResult::Denied { message } =
-        result
-    else {
-        panic!("a policy-denied call is denied: {result:?}");
-    };
-    assert!(message.contains("denied by policy"), "{message:?}");
-    assert!(!root.join(marker).exists(), "a policy-denied call never spawns");
     let _ = remove_dir_all(&root);
 }
 
@@ -5953,13 +5788,8 @@ fn bash_permission_only_child_receives_only_the_approved_environment() {
         ],
         next: std::cell::Cell::new(0),
     };
-    let mut application = SiralosApplication::new(
-        &provider,
-        &registry,
-        bash_ask_policy(),
-        None,
-        None,
-    );
+    let mut application =
+        SiralosApplication::new(&provider, &registry, None, None);
     application
         .set_approval_resolver(SharedApprovalResolver::new(|_| {
             ApprovalVerdict::Approve
@@ -6010,13 +5840,8 @@ fn bash_permission_only_environment_swap_after_approval_never_spawns() {
         ],
         next: std::cell::Cell::new(0),
     };
-    let mut application = SiralosApplication::new(
-        &provider,
-        &registry,
-        bash_ask_policy(),
-        None,
-        None,
-    );
+    let mut application =
+        SiralosApplication::new(&provider, &registry, None, None);
     let source_for_resolver = Rc::clone(&source);
     application
         .set_approval_resolver(SharedApprovalResolver::new(move |_| {
@@ -6050,19 +5875,8 @@ fn bash_permission_only_environment_swap_after_approval_never_spawns() {
 }
 
 #[test]
-fn session_host_rules_permit_the_default_surface_and_manual_approval_gates() {
-    use siralos_core::tool::{ApprovalMode, PermissionRule};
-    let rules = super::session_host_rules();
-    for capability in ["workspace.read", "workspace.write", "process.execute"]
-    {
-        assert!(
-            rules.iter().any(|rule| {
-                rule.capability.as_str() == capability
-                    && rule.rule == PermissionRule::Allow
-            }),
-            "{capability} must be allowed by default: {rules:?}"
-        );
-    }
+fn manual_approval_is_default_and_toggles_to_auto() {
+    use siralos_core::tool::ApprovalMode;
     let root = temporary_directory("approval-mode-default");
     compose_session_without_audit(
         InteractiveOptions {
@@ -6632,11 +6446,7 @@ fn shown_preview_and_executed_bytes_stay_bound() {
         next: std::cell::Cell::new(0),
     };
     let mut application = siralos_core::tool::SiralosApplication::new(
-        &provider,
-        &registry,
-        write_ask_policy(),
-        None,
-        None,
+        &provider, &registry, None, None,
     )
     .with_action_approvals(ledger.into_shared());
     // The resolver denies and records what it was shown: the prompt

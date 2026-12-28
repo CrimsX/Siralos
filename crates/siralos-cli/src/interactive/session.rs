@@ -5,18 +5,17 @@
 use super::{
     ApplicationProjectionConfig, ApprovalMode, BashTool, ContextCapacity,
     ContextClaimDecision, ContextPolicy, EditTool, HostCredential,
-    HostProvider, InteractiveError, InteractiveOptions, PermissionPolicy,
-    ProjectionService, Rc, ReadTool, SIRALOS_SYSTEM_INSTRUCTIONS,
-    SegmentInput, SessionProvider, SiralosApplication, Stability,
-    ToolLoopEvent, ToolRegistry, WorkspaceDocumentLoad, WorkspaceListTool,
-    WorkspaceSearchTool, WriteTool, apply_reloaded_config,
-    effective_profile_protocol, evaluate_context_claim,
+    HostProvider, InteractiveError, InteractiveOptions, ProjectionService, Rc,
+    ReadTool, SIRALOS_SYSTEM_INSTRUCTIONS, SegmentInput, SessionProvider,
+    SiralosApplication, Stability, ToolLoopEvent, ToolRegistry,
+    WorkspaceDocumentLoad, WorkspaceListTool, WorkspaceSearchTool, WriteTool,
+    apply_reloaded_config, effective_profile_protocol, evaluate_context_claim,
     load_user_configuration, load_workspace_document,
     load_workspace_document_snapshot, non_live_state_digest,
     redacted_credential_display, reload_config_is_revalidated,
     reload_report_from, render_context_segment, render_tools_segment,
     resolve_workspace_root, safe_alias_for_display, safe_profile_diagnostic,
-    safe_report_text, session_host_rules,
+    safe_report_text,
 };
 
 #[cfg(test)]
@@ -39,7 +38,7 @@ use siralos_core::workspace::path::WorkspaceRelativePath;
 /// frontends diverge — the stdio loop owns `reader`/`writer` generics and
 /// the TUI loop owns the `TerminalGuard`/`Terminal`/`TuiState`/`TuiSink`
 /// terminal state. Nothing else is per-frontend: the provider, registry,
-/// policy, application, profile/context wiring, and the
+/// application, profile/context wiring, and the
 /// replay-store flush inputs are all composed once here.
 ///
 /// Ownership note: `ToolRegistry` holds `Box<dyn Tool>`, is not `Clone`, and
@@ -70,9 +69,6 @@ pub(crate) struct SessionComposition<'a> {
     /// `registry.definitions()` — immutable, so byte-equal forever).
     pub(super) tool_definitions:
         Vec<siralos_core::tool::registry::RegisteredToolInfo>,
-    /// Effective permission policy (observed by the test-only stdio loop).
-    #[cfg(test)]
-    pub(super) policy: PermissionPolicy,
     /// Host application over the session provider.
     pub(super) application: SiralosApplication<'a, SessionProvider>,
     /// The live session provider behind the application borrow. A `/model`
@@ -1126,13 +1122,6 @@ fn compose_session_inner<R>(
     // Bash runs through the one permission-only command runner and is
     // available beside the workspace tools on every platform.
     tools.push(Box::new(BashTool::new(&workspace_root)?));
-    // The compiled-in fail-closed posture (ADR 0045) is the only rule
-    // table: no document can add, remove, or narrow one. Read-only
-    // workspace inspection is allowed and its decision is still checked
-    // per call; workspace mutation defaults to ask (per-action approval
-    // through the host ledger, ADR 0038). A refused workspace document is
-    // reported truthfully below and contributes no context control.
-    let host_rules = session_host_rules();
     // S3.1: the route is the trusted user configuration's business, so a
     // workspace can no longer declare one.
     // S3.2: the context control is a document-level key, read from this same
@@ -1149,7 +1138,6 @@ fn compose_session_inner<R>(
             safe_profile_diagnostic(diagnostic),
         ));
     }
-    let policy_rules = host_rules.clone();
     let route = &composed.config.provider;
     let (provider_name_owned, model_opt, credential_opt, endpoint_opt) = {
         let cred = match route.credential.as_deref() {
@@ -1249,7 +1237,6 @@ fn compose_session_inner<R>(
         });
     }
     let base_segments = segments.clone();
-    let policy = PermissionPolicy::from_rules(policy_rules);
     let projection_config = ApplicationProjectionConfig {
         capacity: Some(ContextCapacity::default()),
         segments,
@@ -1272,7 +1259,6 @@ fn compose_session_inner<R>(
     let mut application = SiralosApplication::new(
         &session_provider,
         &registry,
-        policy.clone(),
         None,
         // Owner bug 2026-09-12: the frozen reference default is 8 rounds,
         // which a real multi-step task exhausts (read, search, read again).
@@ -1355,8 +1341,6 @@ fn compose_session_inner<R>(
         permission_mode: options.permission_mode,
         workspace_access,
         tool_definitions,
-        #[cfg(test)]
-        policy,
         application,
         live_provider: &session_provider,
         context_control,

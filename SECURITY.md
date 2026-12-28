@@ -26,6 +26,11 @@ PreToolUse chain denies a forbidden path before any approval prompt or effect.
 Encoded path spelling, traversal, and symlink escape are rejected by the shared
 workspace resolver.
 
+There is no per-capability allow/ask/deny policy table. Tools are visible unless
+an exact-name projection filter excludes them, and approval is requested only
+for tools that opt in with a reviewable action; hook `ask` can also force
+review.
+
 Manual approval mode requires one host approval per reviewable action. The
 approval binds the exact input/action digest, is single-use, and is rechecked
 before execution. Auto mode runs the prepared action only after its exact

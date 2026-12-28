@@ -1,8 +1,8 @@
 //! Generic Application Tool Loop (Stage 3R R7.2).
 //!
 //! This module owns the closed generic R7.2 slice: a domain-neutral
-//! capability identifier, Host permission evaluation, the immutable
-//! ordered Tool Registry, the one generic callable Tool seam, the Tool
+//! capability identifier, the immutable ordered Tool Registry, the one
+//! generic callable Tool seam, the Tool
 //! Round with the one-call/one-result pairing invariant, the
 //! approved-visible-surface execution guard, the one-time
 //! per-action approval ledger, the round budget, the
@@ -60,9 +60,7 @@ pub use failure::{
 };
 pub use hook::{PreToolUseDecision, PreToolUseHooks, SharedPreToolUseHooks};
 pub use permission::{
-    ApprovalMode, PermissionDecision, PermissionMode, PermissionPolicy,
-    PermissionRule, PolicyRule, WhitelistEntry, WorkspaceWhitelist,
-    evaluate_permission,
+    ApprovalMode, PermissionMode, WhitelistEntry, WorkspaceWhitelist,
 };
 pub use registry::{
     ApprovedToolSurface, RegisteredToolInfo, Tool, ToolRegistry,

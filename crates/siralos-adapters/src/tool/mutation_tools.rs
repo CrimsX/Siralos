@@ -1651,9 +1651,8 @@ mod tests {
         ModelRequest, ProviderEvent, ToolCallInput,
     };
     use siralos_core::tool::{
-        ActionApproval, PermissionPolicy, PermissionRule, PolicyRule,
-        SiralosApplication, ToolLoopEvent, ToolRegistry, action_digest,
-        canonical_input_json,
+        ActionApproval, SiralosApplication, ToolLoopEvent, ToolRegistry,
+        action_digest, canonical_input_json,
     };
 
     struct ScriptProvider {
@@ -1703,18 +1702,6 @@ mod tests {
             tool_name: tool_name.to_owned(),
             input: ToolCallInput::from_value(input),
         })
-    }
-
-    fn write_capability() -> siralos_core::tool::CapabilityId {
-        siralos_core::tool::CapabilityId::parse("workspace.write")
-            .expect("workspace.write is a valid capability id")
-    }
-
-    fn write_policy(rule: PermissionRule) -> PermissionPolicy {
-        PermissionPolicy::from_rules([PolicyRule {
-            capability: write_capability(),
-            rule,
-        }])
     }
 
     fn drive<P: ModelProvider>(
@@ -1769,13 +1756,8 @@ mod tests {
             vec![proposed_call("c1", "write", input), completed()],
             vec![completed()],
         ]);
-        let mut app = SiralosApplication::new(
-            &provider,
-            &registry,
-            write_policy(PermissionRule::Ask),
-            None,
-            None,
-        );
+        let mut app =
+            SiralosApplication::new(&provider, &registry, None, None);
         app.send_prompt("create it".to_owned()).unwrap();
         drive(&mut app);
         assert!(
@@ -1808,13 +1790,8 @@ mod tests {
             vec![proposed_call("c1", "edit", input), completed()],
             vec![completed()],
         ]);
-        let mut app = SiralosApplication::new(
-            &provider,
-            &registry,
-            write_policy(PermissionRule::Ask),
-            None,
-            None,
-        );
+        let mut app =
+            SiralosApplication::new(&provider, &registry, None, None);
         app.send_prompt("edit it".to_owned()).unwrap();
         drive(&mut app);
         assert!(
@@ -1845,13 +1822,8 @@ mod tests {
             vec![proposed_call("c1", "write", input), completed()],
             vec![completed()],
         ]);
-        let mut app = SiralosApplication::new(
-            &provider,
-            &registry,
-            write_policy(PermissionRule::Allow),
-            None,
-            None,
-        );
+        let mut app =
+            SiralosApplication::new(&provider, &registry, None, None);
         app.send_prompt("create it".to_owned()).unwrap();
         drive(&mut app);
         assert!(
@@ -1882,14 +1854,9 @@ mod tests {
             vec![proposed_call("c1", "write", input), completed()],
             vec![completed()],
         ]);
-        let mut app = SiralosApplication::new(
-            &provider,
-            &registry,
-            write_policy(PermissionRule::Ask),
-            None,
-            None,
-        )
-        .with_action_approvals(approvals);
+        let mut app =
+            SiralosApplication::new(&provider, &registry, None, None)
+                .with_action_approvals(approvals);
         app.send_prompt("create it".to_owned()).unwrap();
         drive(&mut app);
         match tool_result(app.history(), "c1") {
@@ -1925,14 +1892,9 @@ mod tests {
             vec![proposed_call("c1", "edit", input), completed()],
             vec![completed()],
         ]);
-        let mut app = SiralosApplication::new(
-            &provider,
-            &registry,
-            write_policy(PermissionRule::Ask),
-            None,
-            None,
-        )
-        .with_action_approvals(approvals);
+        let mut app =
+            SiralosApplication::new(&provider, &registry, None, None)
+                .with_action_approvals(approvals);
         app.send_prompt("edit it".to_owned()).unwrap();
         drive(&mut app);
         assert!(
@@ -1967,14 +1929,9 @@ mod tests {
             vec![proposed_call("c1", "write", dispatched), completed()],
             vec![completed()],
         ]);
-        let mut app = SiralosApplication::new(
-            &provider,
-            &registry,
-            write_policy(PermissionRule::Ask),
-            None,
-            None,
-        )
-        .with_action_approvals(approvals);
+        let mut app =
+            SiralosApplication::new(&provider, &registry, None, None)
+                .with_action_approvals(approvals);
         app.send_prompt("create it".to_owned()).unwrap();
         drive(&mut app);
         assert!(
@@ -2015,14 +1972,9 @@ mod tests {
             vec![proposed_call("c1", "edit", dispatched), completed()],
             vec![completed()],
         ]);
-        let mut app = SiralosApplication::new(
-            &provider,
-            &registry,
-            write_policy(PermissionRule::Ask),
-            None,
-            None,
-        )
-        .with_action_approvals(approvals);
+        let mut app =
+            SiralosApplication::new(&provider, &registry, None, None)
+                .with_action_approvals(approvals);
         app.send_prompt("edit it".to_owned()).unwrap();
         drive(&mut app);
         assert!(

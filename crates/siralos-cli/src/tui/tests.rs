@@ -674,7 +674,6 @@ mod context_pane_tests {
         visibility::ProjectionMode,
     };
     use siralos_core::provider::{ConversationItem, ToolExecutionResult};
-    use siralos_core::tool::PermissionPolicy;
 
     fn render_pane(
         state: &TuiState,
@@ -737,7 +736,6 @@ mod context_pane_tests {
             segments: Vec::new(),
             evidence_options: EvidenceProjectorOptions::default(),
             allowed_tool_names: None,
-            policy: &PermissionPolicy::default(),
         });
         service.last_projection().expect("projection").clone()
     }

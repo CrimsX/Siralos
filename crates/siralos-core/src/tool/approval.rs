@@ -1,8 +1,7 @@
 //! One-time digest-bound per-action approvals (ADR 0038 D4).
 //!
-//! The permission gate ([`PermissionRule::Ask`]) declares that a
-//! capability needs approval; this module is the reviewable
-//! preparation protocol the application gate consumes. An
+//! A Tool opts into approval with `requires_approval`; this module is the
+//! reviewable preparation protocol the application gate consumes. An
 //! [`ActionApproval`] binds one exact tool call: the tool name, the
 //! canonical input bytes, and the task revision, hashed into
 //! [`action_digest`]. The host-owned [`ActionApprovals`] ledger holds
@@ -21,8 +20,6 @@
 //! ledger only through explicit host [`ActionApprovals::approve`]
 //! calls. An empty ledger denies everything, exactly like the
 //! previous ask path.
-//!
-//! [`PermissionRule::Ask`]: crate::tool::permission::PermissionRule
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;

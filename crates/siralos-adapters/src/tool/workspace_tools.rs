@@ -673,37 +673,6 @@ mod tests {
     }
 
     #[test]
-    fn core_capability_ids_are_opaque_future_optional_module_data() {
-        // A future optional-module identifier must enter the generic
-        // CapabilityId + policy path without teaching Core any module
-        // semantics. The adapter test intentionally uses the real
-        // optional-module vocabulary: Core only validates and compares
-        // the identifier.
-        use siralos_core::tool::{
-            CapabilityId, PermissionDecision, PermissionPolicy,
-            PermissionRule, PolicyRule, evaluate_permission,
-        };
-        let id = CapabilityId::parse("godot.inspect").expect("opaque id");
-        assert_eq!(id.as_str(), "godot.inspect");
-        let policy = PermissionPolicy::from_rules([PolicyRule {
-            capability: id.clone(),
-            rule: PermissionRule::Allow,
-        }]);
-        assert_eq!(
-            evaluate_permission(&id, &policy),
-            PermissionDecision::Allow
-        );
-        let deny = PermissionPolicy::from_rules([PolicyRule {
-            capability: id.clone(),
-            rule: PermissionRule::Deny,
-        }]);
-        assert!(matches!(
-            evaluate_permission(&id, &deny),
-            PermissionDecision::Deny { .. }
-        ));
-    }
-
-    #[test]
     fn a_cancelled_signal_after_enumeration_reports_cancelled() {
         // The success arm checks the signal after enumeration and before the
         // result is projected, so a listing that completed is not reported as

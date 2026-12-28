@@ -5,10 +5,10 @@
 #[cfg(test)]
 use super::load_workspace_document_snapshot;
 use super::{
-    ComposedUserConfig, HostCredential, Path, PermissionRule, PolicyRule,
-    SessionProvider, WorkspaceDocumentLoad, display_endpoint_redacted,
-    display_field_redacted, load_user_configuration,
-    redacted_credential_token, safe_profile_diagnostic,
+    ComposedUserConfig, HostCredential, Path, SessionProvider,
+    WorkspaceDocumentLoad, display_endpoint_redacted, display_field_redacted,
+    load_user_configuration, redacted_credential_token,
+    safe_profile_diagnostic,
 };
 use siralos_adapters::config::UserConfig;
 
@@ -459,42 +459,6 @@ pub(super) fn apply_reloaded_config(
         }
     }
     true
-}
-
-/// The session's permission rules: workspace inspection, workspace mutation,
-/// and command execution are all permitted by default. Manual approval mode
-/// still gates every reviewable mutation and command; Auto mode runs them
-/// unless a PreToolUse hook asks or denies. Full-access narrowing and path
-/// whitelists compose on top of this baseline.
-///
-/// This is the ONE rule table the binary carries (ADR 0045). Nothing
-/// composes against it any more: no workspace document can add, remove, or
-/// narrow a rule, and `/reload` never recomposes authority, so the table is
-/// never rebuilt from a file.
-pub(super) fn session_host_rules() -> Vec<PolicyRule> {
-    vec![
-        PolicyRule {
-            capability: siralos_core::tool::CapabilityId::parse(
-                "workspace.read",
-            )
-            .expect("workspace.read is a valid capability id"),
-            rule: PermissionRule::Allow,
-        },
-        PolicyRule {
-            capability: siralos_core::tool::CapabilityId::parse(
-                "workspace.write",
-            )
-            .expect("workspace.write is a valid capability id"),
-            rule: PermissionRule::Allow,
-        },
-        PolicyRule {
-            capability: siralos_core::tool::CapabilityId::parse(
-                "process.execute",
-            )
-            .expect("process.execute is a valid capability id"),
-            rule: PermissionRule::Allow,
-        },
-    ]
 }
 
 /// Revalidate the trusted user configuration before a live reload applies.

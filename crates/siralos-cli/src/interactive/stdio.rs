@@ -2,7 +2,7 @@
 
 use super::{
     BufRead, ContextPolicy, HostCredential, InteractiveError,
-    InteractiveOptions, Path, PermissionPolicy, Rc, RefCell, SessionProvider,
+    InteractiveOptions, Path, Rc, RefCell, SessionProvider,
     SiralosApplication, SlashCommand, StdioApprovalPrompter, Write,
     compose_session_with_threads, drain_events, io,
     is_unknown_slash_command_for, parse_input_command,
@@ -154,7 +154,7 @@ where
             // terminal I/O below is per-frontend.
             // Keep the loop in a fallible closure so a reader/writer/dispatch error
             // cannot bypass the single replay-store flush below.
-            let loop_result = (|| -> Result<(), InteractiveError> {
+            (|| -> Result<(), InteractiveError> {
                 loop {
                     writer
                         .borrow_mut()
@@ -359,7 +359,6 @@ where
                         &session.workspace_root,
                         &session.config_path,
                         &session.tool_definitions,
-                        &session.policy,
                         &mut session.application,
                         &writer,
                         &reader,
@@ -384,8 +383,7 @@ where
                     }
                 }
                 Ok(())
-            })();
-            loop_result
+            })()
         },
     )?
 }
@@ -468,7 +466,6 @@ pub(super) fn dispatch_stdio_command<P, W, R>(
     workspace_root: &Path,
     _config_path: &Path,
     tool_definitions: &[siralos_core::tool::registry::RegisteredToolInfo],
-    _policy: &PermissionPolicy,
     application: &mut SiralosApplication<'_, P>,
     writer: &Rc<RefCell<W>>,
     reader: &Rc<RefCell<R>>,

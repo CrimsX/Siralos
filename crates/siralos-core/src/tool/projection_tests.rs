@@ -26,22 +26,13 @@ mod tests {
     use crate::tool::session::{
         ApplicationProjectionConfig, SiralosApplication,
     };
-    use crate::tool::{
-        CapabilityId, PermissionPolicy, PermissionRule, PolicyRule, Tool,
-        ToolLoopEvent, ToolRegistry,
-    };
+    use crate::tool::{CapabilityId, Tool, ToolLoopEvent, ToolRegistry};
 
     fn cap(s: &str) -> CapabilityId {
         CapabilityId::parse(s).unwrap()
     }
     fn ws_read() -> CapabilityId {
         cap("workspace.read")
-    }
-    fn policy_allow(capability: CapabilityId) -> PermissionPolicy {
-        PermissionPolicy::from_rules([PolicyRule {
-            capability,
-            rule: PermissionRule::Allow,
-        }])
     }
     #[derive(Clone)]
     struct FixedTool {
@@ -259,30 +250,26 @@ mod tests {
         );
         let registry =
             ToolRegistry::new(vec![Box::new(tool) as Box<dyn Tool>]).unwrap();
-        let policy = policy_allow(ws_read());
         let service = ProjectionService::new();
-        let mut app = SiralosApplication::new(
-            &provider,
-            &registry,
-            policy.clone(),
-            None,
-            None,
-        )
-        .with_projection(
-            service,
-            ApplicationProjectionConfig {
-                mode: Some(ProjectionMode::Generic),
-                provider_tool_calling: Some(true),
-                capacity: Some(ContextCapacity::with_working_maximum(32768)),
-                segments: vec![SegmentInput {
-                    id: "s1".to_owned(),
-                    stability: Stability::Stable,
-                    title: "Instructions".to_owned(),
-                    content: "You are Siralos.".to_owned(),
-                }],
-                ..Default::default()
-            },
-        );
+        let mut app =
+            SiralosApplication::new(&provider, &registry, None, None)
+                .with_projection(
+                    service,
+                    ApplicationProjectionConfig {
+                        mode: Some(ProjectionMode::Generic),
+                        provider_tool_calling: Some(true),
+                        capacity: Some(ContextCapacity::with_working_maximum(
+                            32768,
+                        )),
+                        segments: vec![SegmentInput {
+                            id: "s1".to_owned(),
+                            stability: Stability::Stable,
+                            title: "Instructions".to_owned(),
+                            content: "You are Siralos.".to_owned(),
+                        }],
+                        ..Default::default()
+                    },
+                );
         app.send_prompt("hello".to_owned()).unwrap();
         let events = drain(&mut app);
         assert!(
@@ -311,7 +298,7 @@ mod tests {
                 summary: "ok".to_owned(),
             },
         );
-        let t_gated = FixedTool::new(
+        let t_write = FixedTool::new(
             "workspace.write",
             cap("workspace.write"),
             ToolExecutionResult::Success {
@@ -329,29 +316,22 @@ mod tests {
         );
         let registry = ToolRegistry::new(vec![
             Box::new(t_allow) as Box<dyn Tool>,
-            Box::new(t_gated) as Box<dyn Tool>,
+            Box::new(t_write) as Box<dyn Tool>,
             Box::new(t_hidden) as Box<dyn Tool>,
         ])
         .unwrap();
-        let policy = PermissionPolicy::from_rules([
-            PolicyRule { capability: ws_read(), rule: PermissionRule::Allow },
-            PolicyRule {
-                capability: cap("workspace.write"),
-                rule: PermissionRule::Ask,
-            },
-            PolicyRule {
-                capability: cap("secret.tool"),
-                rule: PermissionRule::Deny,
-            },
-        ]);
         let service = ProjectionService::new();
         let mut app =
-            SiralosApplication::new(&provider, &registry, policy, None, None)
+            SiralosApplication::new(&provider, &registry, None, None)
                 .with_projection(
                     service,
                     ApplicationProjectionConfig {
                         mode: Some(ProjectionMode::Generic),
                         provider_tool_calling: Some(true),
+                        allowed_tool_names: Some(vec![
+                            "workspace.read".to_owned(),
+                            "workspace.write".to_owned(),
+                        ]),
                         ..Default::default()
                     },
                 );
@@ -392,23 +372,18 @@ mod tests {
             )) as Box<dyn Tool>,
         ])
         .unwrap();
-        let policy2 = PermissionPolicy::from_rules([
-            PolicyRule { capability: ws_read(), rule: PermissionRule::Allow },
-            PolicyRule {
-                capability: cap("secret.tool"),
-                rule: PermissionRule::Deny,
-            },
-        ]);
-        let mut app2 = SiralosApplication::new(
-            &provider2, &registry2, policy2, None, None,
-        )
-        .with_projection(
-            ProjectionService::new(),
-            ApplicationProjectionConfig {
-                mode: Some(ProjectionMode::Generic),
-                ..Default::default()
-            },
-        );
+        let mut app2 =
+            SiralosApplication::new(&provider2, &registry2, None, None)
+                .with_projection(
+                    ProjectionService::new(),
+                    ApplicationProjectionConfig {
+                        mode: Some(ProjectionMode::Generic),
+                        allowed_tool_names: Some(vec![
+                            "workspace.read".to_owned(),
+                        ]),
+                        ..Default::default()
+                    },
+                );
         app2.send_prompt("hi".to_owned()).unwrap();
         let events = drain(&mut app2);
         assert!(events.iter().any(|e| matches!(e, ToolLoopEvent::ToolFailed { message, .. } if message.contains("not in the projected tool schema"))));
@@ -431,21 +406,16 @@ mod tests {
         let calls = tool.calls.clone();
         let registry =
             ToolRegistry::new(vec![Box::new(tool) as Box<dyn Tool>]).unwrap();
-        let mut app = SiralosApplication::new(
-            &provider,
-            &registry,
-            policy_allow(ws_read()),
-            None,
-            None,
-        )
-        .with_projection(
-            ProjectionService::new(),
-            ApplicationProjectionConfig {
-                mode: Some(ProjectionMode::Generic),
-                allowed_tool_names: Some(Vec::new()),
-                ..Default::default()
-            },
-        );
+        let mut app =
+            SiralosApplication::new(&provider, &registry, None, None)
+                .with_projection(
+                    ProjectionService::new(),
+                    ApplicationProjectionConfig {
+                        mode: Some(ProjectionMode::Generic),
+                        allowed_tool_names: Some(Vec::new()),
+                        ..Default::default()
+                    },
+                );
 
         app.send_prompt("hi".to_owned()).unwrap();
         let events = drain_scripted(&mut app);
@@ -470,10 +440,9 @@ mod tests {
             completed(),
         ]);
         let registry = ToolRegistry::new(Vec::<Box<dyn Tool>>::new()).unwrap();
-        let policy = PermissionPolicy::default();
         let _service = ProjectionService::new();
         let mut app =
-            SiralosApplication::new(&provider, &registry, policy, None, None)
+            SiralosApplication::new(&provider, &registry, None, None)
                 .with_projection(
                     ProjectionService::new(),
                     ApplicationProjectionConfig {
@@ -517,18 +486,16 @@ mod tests {
                 CaptureProvider::new(vec![text_delta("hi"), completed()]);
             let registry =
                 ToolRegistry::new(Vec::<Box<dyn Tool>>::new()).unwrap();
-            let policy = PermissionPolicy::default();
-            let mut app = SiralosApplication::new(
-                &provider, &registry, policy, None, None,
-            )
-            .with_projection(
-                ProjectionService::new(),
-                ApplicationProjectionConfig {
-                    mode: Some(mode),
-                    provider_tool_calling: Some(false),
-                    ..Default::default()
-                },
-            );
+            let mut app =
+                SiralosApplication::new(&provider, &registry, None, None)
+                    .with_projection(
+                        ProjectionService::new(),
+                        ApplicationProjectionConfig {
+                            mode: Some(mode),
+                            provider_tool_calling: Some(false),
+                            ..Default::default()
+                        },
+                    );
             app.send_prompt("hello".to_owned()).unwrap();
             let events = drain(&mut app);
             assert_eq!(
@@ -543,21 +510,16 @@ mod tests {
         let provider =
             CaptureProvider::new(vec![text_delta("hi"), completed()]);
         let registry = ToolRegistry::new(Vec::<Box<dyn Tool>>::new()).unwrap();
-        let mut app = SiralosApplication::new(
-            &provider,
-            &registry,
-            PermissionPolicy::default(),
-            None,
-            None,
-        )
-        .with_projection(
-            ProjectionService::new(),
-            ApplicationProjectionConfig {
-                mode: Some(ProjectionMode::Generic),
-                provider_tool_calling: Some(false),
-                ..Default::default()
-            },
-        );
+        let mut app =
+            SiralosApplication::new(&provider, &registry, None, None)
+                .with_projection(
+                    ProjectionService::new(),
+                    ApplicationProjectionConfig {
+                        mode: Some(ProjectionMode::Generic),
+                        provider_tool_calling: Some(false),
+                        ..Default::default()
+                    },
+                );
         app.send_prompt("hello".to_owned()).unwrap();
         let events = drain(&mut app);
         assert_eq!(
@@ -577,9 +539,8 @@ mod tests {
         let provider =
             CaptureProvider::new(vec![text_delta("ok"), completed()]);
         let registry = ToolRegistry::new(Vec::<Box<dyn Tool>>::new()).unwrap();
-        let policy = PermissionPolicy::default();
         let mut app =
-            SiralosApplication::new(&provider, &registry, policy, None, None)
+            SiralosApplication::new(&provider, &registry, None, None)
                 .with_projection(
                     ProjectionService::new(),
                     ApplicationProjectionConfig {
@@ -627,25 +588,20 @@ mod tests {
         // We don't invoke tool execution through projection directly here; instead verify that
         // the provider receives sanitized summary while history retains original after a round
         // This is indirectly proven by the differential evidence tests, but we prove lastProjection holds projected
-        let mut app = SiralosApplication::new(
-            &provider,
-            &registry,
-            policy_allow(ws_read()),
-            None,
-            None,
-        )
-        .with_projection(
-            ProjectionService::new(),
-            ApplicationProjectionConfig {
-                mode: Some(ProjectionMode::Generic),
-                evidence_options: Some(EvidenceProjectorOptions {
-                    secrets: vec!["secret-token".to_owned()],
-                    max_total_bytes: 32768,
-                    max_line_bytes: 1024,
-                }),
-                ..Default::default()
-            },
-        );
+        let mut app =
+            SiralosApplication::new(&provider, &registry, None, None)
+                .with_projection(
+                    ProjectionService::new(),
+                    ApplicationProjectionConfig {
+                        mode: Some(ProjectionMode::Generic),
+                        evidence_options: Some(EvidenceProjectorOptions {
+                            secrets: vec!["secret-token".to_owned()],
+                            max_total_bytes: 32768,
+                            max_line_bytes: 1024,
+                        }),
+                        ..Default::default()
+                    },
+                );
         app.send_prompt("hello".to_owned()).unwrap();
         drain(&mut app);
         // After one prompt without tools, lastProjection should be present and contain projected system
@@ -673,20 +629,15 @@ mod tests {
         let provider =
             CaptureProvider::new(vec![text_delta("a"), completed()]);
         let registry = ToolRegistry::new(Vec::<Box<dyn Tool>>::new()).unwrap();
-        let mut app = SiralosApplication::new(
-            &provider,
-            &registry,
-            PermissionPolicy::default(),
-            None,
-            None,
-        )
-        .with_projection(
-            ProjectionService::new(),
-            ApplicationProjectionConfig {
-                mode: Some(ProjectionMode::Generic),
-                ..Default::default()
-            },
-        );
+        let mut app =
+            SiralosApplication::new(&provider, &registry, None, None)
+                .with_projection(
+                    ProjectionService::new(),
+                    ApplicationProjectionConfig {
+                        mode: Some(ProjectionMode::Generic),
+                        ..Default::default()
+                    },
+                );
         assert!(app.last_projection().is_none());
         app.send_prompt("hello".to_owned()).unwrap();
         drain(&mut app);
@@ -712,21 +663,18 @@ mod tests {
         let provider =
             CaptureProvider::new(vec![text_delta("hi"), completed()]);
         let registry = ToolRegistry::new(Vec::<Box<dyn Tool>>::new()).unwrap();
-        let mut app = SiralosApplication::new(
-            &provider,
-            &registry,
-            PermissionPolicy::default(),
-            None,
-            None,
-        )
-        .with_projection(
-            ProjectionService::new(),
-            ApplicationProjectionConfig {
-                mode: Some(ProjectionMode::Generic),
-                capacity: Some(ContextCapacity::with_working_maximum(5)),
-                ..Default::default()
-            },
-        );
+        let mut app =
+            SiralosApplication::new(&provider, &registry, None, None)
+                .with_projection(
+                    ProjectionService::new(),
+                    ApplicationProjectionConfig {
+                        mode: Some(ProjectionMode::Generic),
+                        capacity: Some(ContextCapacity::with_working_maximum(
+                            5,
+                        )),
+                        ..Default::default()
+                    },
+                );
         app.send_prompt("x".repeat(100)).unwrap();
         drain(&mut app);
         assert!(app.last_projection().is_some());
@@ -751,25 +699,20 @@ mod tests {
         );
         let registry =
             ToolRegistry::new(vec![Box::new(tool) as Box<dyn Tool>]).unwrap();
-        let mut app = SiralosApplication::new(
-            &provider,
-            &registry,
-            policy_allow(ws_read()),
-            None,
-            None,
-        )
-        .with_projection(
-            ProjectionService::new(),
-            ApplicationProjectionConfig {
-                mode: Some(ProjectionMode::Generic),
-                evidence_options: Some(EvidenceProjectorOptions {
-                    secrets: vec!["raw-secret".to_owned()],
-                    max_total_bytes: 64,
-                    max_line_bytes: 32,
-                }),
-                ..Default::default()
-            },
-        );
+        let mut app =
+            SiralosApplication::new(&provider, &registry, None, None)
+                .with_projection(
+                    ProjectionService::new(),
+                    ApplicationProjectionConfig {
+                        mode: Some(ProjectionMode::Generic),
+                        evidence_options: Some(EvidenceProjectorOptions {
+                            secrets: vec!["raw-secret".to_owned()],
+                            max_total_bytes: 64,
+                            max_line_bytes: 32,
+                        }),
+                        ..Default::default()
+                    },
+                );
 
         app.send_prompt("hello".to_owned()).unwrap();
         let events = drain_scripted(&mut app);
@@ -844,21 +787,18 @@ mod tests {
         );
         let registry =
             ToolRegistry::new(vec![Box::new(tool) as Box<dyn Tool>]).unwrap();
-        let mut app = SiralosApplication::new(
-            &provider,
-            &registry,
-            policy_allow(ws_read()),
-            None,
-            None,
-        )
-        .with_projection(
-            ProjectionService::new(),
-            ApplicationProjectionConfig {
-                mode: Some(ProjectionMode::Generic),
-                capacity: Some(ContextCapacity::with_working_maximum(40)),
-                ..Default::default()
-            },
-        );
+        let mut app =
+            SiralosApplication::new(&provider, &registry, None, None)
+                .with_projection(
+                    ProjectionService::new(),
+                    ApplicationProjectionConfig {
+                        mode: Some(ProjectionMode::Generic),
+                        capacity: Some(ContextCapacity::with_working_maximum(
+                            40,
+                        )),
+                        ..Default::default()
+                    },
+                );
 
         app.send_prompt("hello".to_owned()).unwrap();
         let events = drain_scripted(&mut app);
@@ -916,21 +856,18 @@ mod tests {
         let calls = tool.calls.clone();
         let registry =
             ToolRegistry::new(vec![Box::new(tool) as Box<dyn Tool>]).unwrap();
-        let mut app = SiralosApplication::new(
-            &provider,
-            &registry,
-            policy_allow(ws_read()),
-            None,
-            None,
-        )
-        .with_projection(
-            ProjectionService::new(),
-            ApplicationProjectionConfig {
-                mode: Some(ProjectionMode::Generic),
-                capacity: Some(ContextCapacity::with_working_maximum(128)),
-                ..Default::default()
-            },
-        );
+        let mut app =
+            SiralosApplication::new(&provider, &registry, None, None)
+                .with_projection(
+                    ProjectionService::new(),
+                    ApplicationProjectionConfig {
+                        mode: Some(ProjectionMode::Generic),
+                        capacity: Some(ContextCapacity::with_working_maximum(
+                            128,
+                        )),
+                        ..Default::default()
+                    },
+                );
 
         app.send_prompt("hello".to_owned()).unwrap();
         let events = drain_scripted(&mut app);
@@ -1009,18 +946,8 @@ mod tests {
             Box::new(tool_b) as Box<dyn Tool>,
         ])
         .unwrap();
-        let policy = PermissionPolicy::from_rules([
-            PolicyRule {
-                capability: cap("tool.a"),
-                rule: PermissionRule::Allow,
-            },
-            PolicyRule {
-                capability: cap("tool.b"),
-                rule: PermissionRule::Allow,
-            },
-        ]);
         let mut app =
-            SiralosApplication::new(&provider, &registry, policy, None, None)
+            SiralosApplication::new(&provider, &registry, None, None)
                 .with_projection(
                     ProjectionService::new(),
                     ApplicationProjectionConfig {

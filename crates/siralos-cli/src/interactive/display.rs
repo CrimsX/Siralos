@@ -475,7 +475,6 @@ mod tests {
         evidence::EvidenceProjectorOptions, visibility::ProjectionMode,
     };
     use siralos_core::provider::{ConversationItem, ToolExecutionResult};
-    use siralos_core::tool::PermissionPolicy;
 
     /// The closed-key-set refusal names no key or value, so the credential
     /// filter passes it through verbatim.
@@ -520,7 +519,6 @@ mod tests {
             segments: Vec::new(),
             evidence_options: EvidenceProjectorOptions::default(),
             allowed_tool_names: None,
-            policy: &PermissionPolicy::default(),
         });
         service.last_projection().expect("projection").clone()
     }

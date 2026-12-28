@@ -40,9 +40,7 @@ use crate::tool::capability::CapabilityId;
 use crate::tool::events::ToolLoopEvent;
 use crate::tool::failure::{FailureLedger, FailureObservation, FailureRecord};
 use crate::tool::hook::{PreToolUseDecision, SharedPreToolUseHooks};
-use crate::tool::permission::{
-    ApprovalMode, PermissionDecision, PermissionPolicy, evaluate_permission,
-};
+use crate::tool::permission::ApprovalMode;
 use crate::tool::registry::{ApprovedToolSurface, Tool, ToolRegistry};
 use crate::tool::round::{
     ExecutableToolCall, ToolCallExecution, ToolCallExecutor, ToolRoundKind,
@@ -308,7 +306,6 @@ enum ApprovalGate {
 #[derive(Clone)]
 struct HostToolExecutor<'a> {
     registry: &'a ToolRegistry,
-    policy: PermissionPolicy,
     approval_mode: ApprovalMode,
     pre_tool_use: Option<SharedPreToolUseHooks>,
     surface: Option<ApprovedToolSurface>,
@@ -333,18 +330,11 @@ struct HostToolExecutor<'a> {
 }
 
 impl HostToolExecutor<'_> {
-    /// Policy-filtered provider-visible definitions (denied tools are
-    /// never shown to the provider; ask remains visible).
+    /// Provider-visible definitions in registry order.
     fn provider_tool_definitions(&self) -> Vec<ToolDefinition> {
         self.registry
             .definitions()
             .into_iter()
-            .filter(|info| {
-                !matches!(
-                    evaluate_permission(&info.capability, &self.policy),
-                    PermissionDecision::Deny { .. }
-                )
-            })
             .map(|info| info.definition)
             .collect()
     }
@@ -803,17 +793,6 @@ impl ToolCallExecutor for HostToolExecutor<'_> {
             }
         }
         let capability = tool.capability();
-        let policy_decision = evaluate_permission(capability, &self.policy);
-        if let PermissionDecision::Deny { reason } = &policy_decision {
-            let message = format!(
-                "Capability {capability} is denied by policy: {reason}"
-            );
-            events.push(failure_event(call.call_id, call.tool_name, &message));
-            return ToolCallExecution {
-                events,
-                result: ToolExecutionResult::Denied { message },
-            };
-        }
         let hook_decision = match &self.pre_tool_use {
             Some(hooks) => catch_unwind(AssertUnwindSafe(|| {
                 hooks.decide(call.tool_name, call.input, cancellation)
@@ -829,61 +808,29 @@ impl ToolCallExecutor for HostToolExecutor<'_> {
                 result: ToolExecutionResult::Denied { message },
             };
         }
-        let gate = match policy_decision {
-            PermissionDecision::Ask { .. } => {
+        let gate = match hook_decision {
+            PreToolUseDecision::Deny => unreachable!(),
+            PreToolUseDecision::Ask => {
                 if tool.requires_approval() {
                     self.approval_gate(tool, capability, call, cancellation)
                 } else {
-                    // A plain tool can never present its action, so the
-                    // ledger is never consulted for it: denial is by
-                    // kind, not by lookup.
-                    let message = unreviewable_denial(capability);
-                    events.push(failure_event(
-                        call.call_id,
-                        call.tool_name,
-                        &message,
-                    ));
-                    return ToolCallExecution {
-                        events,
-                        result: ToolExecutionResult::Denied { message },
-                    };
+                    self.approval_gate_with_fallback(
+                        tool,
+                        capability,
+                        call,
+                        cancellation,
+                        true,
+                    )
                 }
             }
-            PermissionDecision::Allow => match hook_decision {
-                PreToolUseDecision::Ask => {
-                    if tool.requires_approval() {
-                        self.approval_gate(
-                            tool,
-                            capability,
-                            call,
-                            cancellation,
-                        )
-                    } else {
-                        self.approval_gate_with_fallback(
-                            tool,
-                            capability,
-                            call,
-                            cancellation,
-                            true,
-                        )
-                    }
+            PreToolUseDecision::Allow if tool.requires_approval() => {
+                if self.approval_mode == ApprovalMode::Auto {
+                    self.auto_approval_gate(capability, call, cancellation)
+                } else {
+                    self.approval_gate(tool, capability, call, cancellation)
                 }
-                PreToolUseDecision::Allow if tool.requires_approval() => {
-                    if self.approval_mode == ApprovalMode::Auto {
-                        self.auto_approval_gate(capability, call, cancellation)
-                    } else {
-                        self.approval_gate(
-                            tool,
-                            capability,
-                            call,
-                            cancellation,
-                        )
-                    }
-                }
-                PreToolUseDecision::Allow => ApprovalGate::Execute,
-                PreToolUseDecision::Deny => unreachable!(),
-            },
-            PermissionDecision::Deny { .. } => unreachable!(),
+            }
+            PreToolUseDecision::Allow => ApprovalGate::Execute,
         };
         let result = match gate {
             ApprovalGate::Execute => {
@@ -1461,7 +1408,6 @@ impl<'a, P: ModelProvider> ResponseMachine<'a, P> {
                 .clone()
                 .unwrap_or_default(),
             allowed_tool_names: config.allowed_tool_names.clone(),
-            policy: &self.host.policy,
         });
         self.host.surface = Some(ApprovedToolSurface::new(
             projected.tool_projection.approved_names.clone(),
@@ -1602,7 +1548,6 @@ pub struct ApplicationProjectionConfig {
 pub struct SiralosApplication<'a, P: ModelProvider> {
     provider: &'a P,
     registry: &'a ToolRegistry,
-    policy: PermissionPolicy,
     approval_mode: ApprovalMode,
     pre_tool_use: Option<SharedPreToolUseHooks>,
     surface: Option<ApprovedToolSurface>,
@@ -1653,14 +1598,12 @@ impl<'a, P: ModelProvider> SiralosApplication<'a, P> {
     pub fn new(
         provider: &'a P,
         registry: &'a ToolRegistry,
-        policy: PermissionPolicy,
         surface: Option<ApprovedToolSurface>,
         max_tool_rounds: Option<f64>,
     ) -> Self {
         Self {
             provider,
             registry,
-            policy,
             approval_mode: ApprovalMode::Manual,
             pre_tool_use: None,
             surface,
@@ -1840,7 +1783,6 @@ impl<'a, P: ModelProvider> SiralosApplication<'a, P> {
         history.push(prompt_item);
         let host = HostToolExecutor {
             registry: self.registry,
-            policy: self.policy.clone(),
             approval_mode: self.approval_mode,
             pre_tool_use: self.pre_tool_use.clone(),
             // R7.3 refreshes the surface from the current projection before
@@ -1988,11 +1930,10 @@ impl<'a, P: ModelProvider> SiralosApplication<'a, P> {
     /// Clear the Host-owned conversation state while idle.
     ///
     /// The authoritative history, every unconsumed one-time approval, and
-    /// the bounded failure ledger are cleared. Capability policy, tool
-    /// registrations, and provider configuration belong to the composition
-    /// and are not changed. The approval ledger starts empty again, so a
-    /// later approval-gated call is denied until a fresh approval is
-    /// recorded.
+    /// the bounded failure ledger are cleared. Tool registrations and
+    /// provider configuration belong to the composition and are not changed.
+    /// The approval ledger starts empty again, so a later approval-gated call
+    /// is denied until a fresh approval is recorded.
     ///
     /// # Errors
     ///

@@ -70,7 +70,7 @@ fn valid_identifier(value: &str) -> bool {
 
 /// A small validated opaque Tool-loop capability identifier.
 ///
-/// Core may compare, order, hash, and evaluate policy over identifiers.
+/// Core may compare, order, and hash identifiers.
 /// Core never interprets what an identifier means: `future.domain` is
 /// exactly as generic as `workspace.read`.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]

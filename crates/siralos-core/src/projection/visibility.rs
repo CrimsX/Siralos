@@ -1,28 +1,22 @@
 //! Generic Tool visibility and `ApprovedToolSurface` coupling.
 //!
 //! For each registered tool, the Host-supplied allowed `Tool` names (when
-//! supplied) and the R7.2 permission decision map to `available / gated /
-//! hidden`. Provider-visible tools are `available + gated` in registry order.
-//! The same visible list derives both the provider request definitions and the
-//! `ApprovedToolSurface` names; they are never independently computed.
+//! supplied) map to `available / hidden`. Provider-visible tools are
+//! `available` in registry order. The same visible list derives both the
+//! provider request definitions and the `ApprovedToolSurface` names; they are
+//! never independently computed.
 //!
 //! Domain-neutral: no domain-specific Tool names or capabilities are hard-coded.
 
 use crate::identity::{canonical_json_value, sha256_hex};
 use crate::provider::ToolDefinition;
-use crate::tool::capability::CapabilityId;
-use crate::tool::permission::{
-    PermissionDecision, PermissionPolicy, evaluate_permission,
-};
 use crate::tool::registry::RegisteredToolInfo;
 
 /// One visibility state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Visibility {
-    /// Visible and invocable (allow).
+    /// Visible and invocable.
     Available,
-    /// Visible but gated (ask).
-    Gated,
     /// Absent from provider schema.
     Hidden,
 }
@@ -32,7 +26,6 @@ impl Visibility {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Available => "available",
-            Self::Gated => "gated",
             Self::Hidden => "hidden",
         }
     }
@@ -60,7 +53,7 @@ pub struct ToolProjection {
     pub tools: Vec<ProjectedTool>,
     /// Counts by visibility.
     pub counts: ToolCounts,
-    /// Provider-visible definitions (`available + gated`, registry order).
+    /// Provider-visible definitions (registry order).
     pub request_tools: Vec<ToolDefinition>,
     /// ApprovedToolSurface names (same visible names, sorted for determinism).
     pub approved_names: Vec<String>,
@@ -71,8 +64,6 @@ pub struct ToolProjection {
 pub struct ToolCounts {
     /// Available.
     pub available: usize,
-    /// Gated.
-    pub gated: usize,
     /// Hidden.
     pub hidden: usize,
 }
@@ -133,12 +124,10 @@ impl ProjectionMode {
 pub struct ToolProjectionInput<'a> {
     /// Host-registered tools in registry order.
     pub registered_tools: &'a [RegisteredToolInfo],
-    /// Host permission policy (R7.2 owner).
-    pub policy: &'a PermissionPolicy,
     /// Host-allowed exact Tool names for this mode, when the mode filters by name.
-    /// `None` means: allow via R7.2 permission only (no name filtering).
+    /// `None` means no name filtering.
     /// `Some(list)` means: only tools whose name is in the list are visible;
-    /// others are `hidden` regardless of permission.
+    /// others are `hidden`.
     pub allowed_tool_names: Option<&'a [String]>,
     /// Whether the Host surface requires native/mixed for native prepare tools.
     /// This is intentionally opaque: Core does not interpret domain semantics.
@@ -151,22 +140,19 @@ pub struct ToolProjectionInput<'a> {
 /// Project tools to their visibility states.
 ///
 /// `allowed_tool_names`: when `Some`, tools whose `definition.name` is not in
-/// the allow-list are `hidden` regardless of permission. This is how the CLI
-/// composition supplies the frozen exact-name tables without Core hard-coding
-/// Domain-specific tool names. When `None`, only the R7.2 permission decision applies
-/// (the `generic` mode behavior in the reference).
+/// the allow-list are `hidden`. This is how the CLI composition supplies the
+/// frozen exact-name tables without Core hard-coding Domain-specific tool
+/// names. When `None`, all registered tools are visible.
 pub fn project_tools(input: ToolProjectionInput<'_>) -> ToolProjection {
     let mut projected: Vec<ProjectedTool> =
         Vec::with_capacity(input.registered_tools.len());
     for info in input.registered_tools {
-        let visibility = if let Some(allowed) = input.allowed_tool_names {
-            if !allowed.iter().any(|name| name == &info.definition.name) {
-                Visibility::Hidden
-            } else {
-                permission_visibility(&info.capability, input.policy)
-            }
+        let visibility = if input.allowed_tool_names.is_some_and(|allowed| {
+            !allowed.iter().any(|name| name == &info.definition.name)
+        }) {
+            Visibility::Hidden
         } else {
-            permission_visibility(&info.capability, input.policy)
+            Visibility::Available
         };
         projected.push(ProjectedTool {
             name: info.definition.name.clone(),
@@ -201,10 +187,6 @@ pub fn project_tools(input: ToolProjectionInput<'_>) -> ToolProjection {
             .iter()
             .filter(|t| t.visibility == Visibility::Available)
             .count(),
-        gated: projected
-            .iter()
-            .filter(|t| t.visibility == Visibility::Gated)
-            .count(),
         hidden: projected
             .iter()
             .filter(|t| t.visibility == Visibility::Hidden)
@@ -230,17 +212,6 @@ pub fn project_tools(input: ToolProjectionInput<'_>) -> ToolProjection {
     }
 }
 
-fn permission_visibility(
-    capability: &CapabilityId,
-    policy: &PermissionPolicy,
-) -> Visibility {
-    match evaluate_permission(capability, policy) {
-        PermissionDecision::Allow => Visibility::Available,
-        PermissionDecision::Ask { .. } => Visibility::Gated,
-        PermissionDecision::Deny { .. } => Visibility::Hidden,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::{
@@ -248,9 +219,6 @@ mod tests {
     };
     use crate::provider::ToolDefinition;
     use crate::tool::capability::CapabilityId;
-    use crate::tool::permission::{
-        PermissionPolicy, PermissionRule, PolicyRule,
-    };
     use crate::tool::registry::RegisteredToolInfo;
     use serde_json::json;
 
@@ -265,39 +233,21 @@ mod tests {
         }
     }
 
-    fn policy_allow(cap: &str) -> PermissionPolicy {
-        PermissionPolicy::from_rules([PolicyRule {
-            capability: CapabilityId::parse(cap).unwrap(),
-            rule: PermissionRule::Allow,
-        }])
-    }
-
     #[test]
-    fn allow_ask_deny_map_to_available_gated_hidden() {
+    fn tools_are_available_without_a_name_allowlist() {
         let tools = vec![
             tool("workspace.read", "workspace.read"),
             tool("workspace.write", "workspace.write"),
         ];
-        let mixed = PermissionPolicy::from_rules([
-            PolicyRule {
-                capability: CapabilityId::parse("workspace.read").unwrap(),
-                rule: PermissionRule::Allow,
-            },
-            PolicyRule {
-                capability: CapabilityId::parse("workspace.write").unwrap(),
-                rule: PermissionRule::Deny,
-            },
-        ]);
         let proj = project_tools(ToolProjectionInput {
             registered_tools: &tools,
-            policy: &mixed,
             allowed_tool_names: None,
             mode: ProjectionMode::Generic,
         });
         assert_eq!(proj.tools[0].visibility, Visibility::Available);
-        assert_eq!(proj.tools[1].visibility, Visibility::Hidden);
-        assert_eq!(proj.counts.available, 1);
-        assert_eq!(proj.counts.hidden, 1);
+        assert_eq!(proj.tools[1].visibility, Visibility::Available);
+        assert_eq!(proj.counts.available, 2);
+        assert_eq!(proj.counts.hidden, 0);
     }
 
     #[test]
@@ -306,19 +256,8 @@ mod tests {
             tool("workspace.read", "workspace.read"),
             tool("workspace.write", "workspace.write"),
         ];
-        let policy = PermissionPolicy::from_rules([
-            PolicyRule {
-                capability: CapabilityId::parse("workspace.read").unwrap(),
-                rule: PermissionRule::Allow,
-            },
-            PolicyRule {
-                capability: CapabilityId::parse("workspace.write").unwrap(),
-                rule: PermissionRule::Allow,
-            },
-        ]);
         let proj = project_tools(ToolProjectionInput {
             registered_tools: &tools,
-            policy: &policy,
             allowed_tool_names: Some(&["workspace.read".to_owned()]),
             mode: ProjectionMode::Generic,
         });
@@ -329,16 +268,13 @@ mod tests {
     #[test]
     fn fingerprint_is_deterministic() {
         let tools = vec![tool("workspace.read", "workspace.read")];
-        let policy = policy_allow("workspace.read");
         let a = project_tools(ToolProjectionInput {
             registered_tools: &tools,
-            policy: &policy,
             allowed_tool_names: None,
             mode: ProjectionMode::Generic,
         });
         let b = project_tools(ToolProjectionInput {
             registered_tools: &tools,
-            policy: &policy,
             allowed_tool_names: None,
             mode: ProjectionMode::Generic,
         });
@@ -348,19 +284,8 @@ mod tests {
     #[test]
     fn approved_names_sorted() {
         let tools = vec![tool("b.tool", "b.tool"), tool("a.tool", "a.tool")];
-        let policy = PermissionPolicy::from_rules([
-            PolicyRule {
-                capability: CapabilityId::parse("b.tool").unwrap(),
-                rule: PermissionRule::Allow,
-            },
-            PolicyRule {
-                capability: CapabilityId::parse("a.tool").unwrap(),
-                rule: PermissionRule::Allow,
-            },
-        ]);
         let proj = project_tools(ToolProjectionInput {
             registered_tools: &tools,
-            policy: &policy,
             allowed_tool_names: None,
             mode: ProjectionMode::Generic,
         });
@@ -383,10 +308,8 @@ mod tests {
             },
             capability: CapabilityId::parse(name).unwrap(),
         }];
-        let policy = policy_allow(name);
         project_tools(ToolProjectionInput {
             registered_tools: &tools,
-            policy: &policy,
             allowed_tool_names: None,
             mode: ProjectionMode::Generic,
         })

@@ -99,7 +99,7 @@ pub fn format_context_status(last: Option<&LastProjection>) -> String {
     let tool = &last.request.tool_projection;
     let pressure_percent = (pressure.ratio * 100.0).round() as i64;
     format!(
-        "Context projection (mode {})\n  Stable: {} B (fingerprint {})\n{}  Contextual: {} B\n  Volatile: {} B\n  Estimated: {} tokens / {} working\n  Pressure: {} ({}%)\n  Tool ABI: {} ({} available, {} gated, {} hidden)\n\n",
+        "Context projection (mode {})\n  Stable: {} B (fingerprint {})\n{}  Contextual: {} B\n  Volatile: {} B\n  Estimated: {} tokens / {} working\n  Pressure: {} ({}%)\n  Tool ABI: {} ({} available, {} hidden)\n\n",
         last.request.mode.as_str(),
         stable_bytes,
         fingerprint_prefix(&context.stable_fingerprint),
@@ -112,7 +112,6 @@ pub fn format_context_status(last: Option<&LastProjection>) -> String {
         pressure_percent,
         fingerprint_prefix(&tool.fingerprint),
         tool.counts.available,
-        tool.counts.gated,
         tool.counts.hidden,
     )
 }
@@ -321,9 +320,7 @@ mod tests {
         segments::{SegmentInput, Stability},
     };
     use siralos_core::provider::{ConversationItem, ToolExecutionResult};
-    use siralos_core::tool::{
-        PermissionPolicy, PermissionRule, PolicyRule, ToolRegistry,
-    };
+    use siralos_core::tool::ToolRegistry;
 
     fn registry() -> ToolRegistry {
         let root = std::env::temp_dir();
@@ -335,21 +332,10 @@ mod tests {
         ToolRegistry::new(tools).expect("unique tool names")
     }
 
-    fn allow_policy() -> PermissionPolicy {
-        PermissionPolicy::from_rules([PolicyRule {
-            capability: siralos_core::tool::CapabilityId::parse(
-                "workspace.read",
-            )
-            .expect("capability"),
-            rule: PermissionRule::Allow,
-        }])
-    }
-
     fn last_projection(
         segments: Vec<SegmentInput>,
         capacity: ContextCapacity,
         registered_tools: &[siralos_core::tool::RegisteredToolInfo],
-        policy: &PermissionPolicy,
         allowed_tool_names: Option<Vec<String>>,
     ) -> siralos_core::projection::LastProjection {
         let mut service = ProjectionService::new();
@@ -364,7 +350,6 @@ mod tests {
             segments,
             evidence_options: EvidenceProjectorOptions::default(),
             allowed_tool_names,
-            policy,
         });
         service.last_projection().expect("projection").clone()
     }
@@ -384,7 +369,6 @@ mod tests {
             segments: Vec::new(),
             evidence_options: EvidenceProjectorOptions::default(),
             allowed_tool_names: None,
-            policy: &PermissionPolicy::default(),
         });
         service.last_projection().expect("projection").clone()
     }
@@ -620,7 +604,6 @@ mod tests {
     #[test]
     fn context_guidance_shows_effective_source_and_prompt_preview() {
         let tools = registry();
-        let policy = allow_policy();
         let registered = tools.definitions();
         let last = last_projection(
             vec![
@@ -639,7 +622,6 @@ mod tests {
             ],
             ContextCapacity::default(),
             &registered,
-            &policy,
             None,
         );
         let context = format_context_status(Some(&last));
@@ -659,7 +641,6 @@ mod tests {
     #[test]
     fn context_rendering_uses_projected_values_and_pressure() {
         let tools = registry();
-        let policy = allow_policy();
         let registered = tools.definitions();
         let last = last_projection(
             vec![
@@ -684,7 +665,6 @@ mod tests {
             ],
             ContextCapacity::with_working_maximum(1),
             &registered,
-            &policy,
             Some(vec!["list".to_owned()]),
         );
         let context = format_context_status(Some(&last));
@@ -694,7 +674,7 @@ mod tests {
         assert!(context.contains("  Estimated: "));
         assert!(context.contains("  Pressure: hard ("));
         assert!(context.contains("  Tool ABI: "));
-        assert!(context.contains("(1 available, 0 gated, 2 hidden)\n\n"));
+        assert!(context.contains("(1 available, 2 hidden)\n\n"));
     }
 
     #[test]

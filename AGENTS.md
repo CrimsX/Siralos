@@ -27,7 +27,7 @@ Siralos is a Rust workspace (`crates/siralos-core`, `crates/siralos-adapters`,
 
 ## Current refactor notes
 
-The Wasm module platform is removed, and host-wide full-access permissions are
-implemented for the file tools. The out-of-process JSON-RPC plugin host and Rust
-SDK remain an approved target not yet implemented; `/modules` reports no
-installed modules.
+The Wasm module platform and capability-policy engine are removed. Host-wide
+full-access permissions are implemented for the file tools. The out-of-process
+JSON-RPC plugin host and Rust SDK remain an approved target not yet implemented;
+`/modules` reports no installed modules.

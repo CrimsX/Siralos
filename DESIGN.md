@@ -44,6 +44,9 @@ unchanged file.
 
 Permissions and approvals are separate gates:
 
+- There is no per-capability allow/ask/deny policy engine. Registered tools are
+  visible unless an optional exact-name projection filter excludes them. A tool
+  opts into reviewable approval with `requires_approval`.
 - The default permission mode is workspace-scoped with a positive read/write
   whitelist. It starts as the whole workspace; explicit entries narrow it, write
   entries imply read entries, and reset restores the whole workspace.

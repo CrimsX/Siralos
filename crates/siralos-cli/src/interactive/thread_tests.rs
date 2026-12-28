@@ -12,7 +12,6 @@ use siralos_core::provider::{
     ProviderEvent, ToolCallInput, ToolExecutionResult,
 };
 use siralos_core::tool::ToolLoopEvent;
-use siralos_core::tool::permission::PermissionRule;
 
 use super::model::ScriptedProvider;
 use super::session::SessionComposition;
@@ -187,7 +186,7 @@ fn clear_command_removes_saved_thread_and_clears_history() {
 }
 
 #[test]
-fn auto_resume_sends_prior_typed_history_with_fresh_system_tools_and_policy() {
+fn auto_resume_sends_prior_typed_history_with_fresh_system_and_tools() {
     let scratch = Scratch::new("auto-resume");
     let (first_provider, first_requests) = text_provider("first answer");
     let first_id =
@@ -246,17 +245,6 @@ fn auto_resume_sends_prior_typed_history_with_fresh_system_tools_and_policy() {
             "unexpected notices: {:?}",
             session.startup_notices
         );
-        let entries = session.policy.entries();
-        let read = entries
-            .iter()
-            .find(|(capability, _)| capability.as_str() == "workspace.read")
-            .map(|(_, rule)| *rule);
-        let write = entries
-            .iter()
-            .find(|(capability, _)| capability.as_str() == "workspace.write")
-            .map(|(_, rule)| *rule);
-        assert_eq!(read, Some(PermissionRule::Allow));
-        assert_eq!(write, Some(PermissionRule::Allow));
         assert!(session.application.failures().is_empty());
         WorkerSession::send_prompt(&mut session, "second prompt").unwrap();
         let events = drain(&mut session);

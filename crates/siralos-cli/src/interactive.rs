@@ -32,8 +32,8 @@ use siralos_core::projection::{
 };
 use siralos_core::tool::session::ApplicationProjectionConfig;
 use siralos_core::tool::{
-    ApprovalMode, PermissionPolicy, PermissionRule, PolicyRule,
-    SiralosApplication, ToolLoopEvent, ToolRegistry, ToolRegistryError,
+    ApprovalMode, SiralosApplication, ToolLoopEvent, ToolRegistry,
+    ToolRegistryError,
 };
 use std::rc::Rc;
 
@@ -96,7 +96,6 @@ use config::reload_config_is_revalidated;
 #[cfg(test)]
 use config::reload_report;
 use config::reload_report_from;
-use config::session_host_rules;
 use display::display_endpoint_redacted;
 use display::display_field_redacted;
 use display::redacted_credential_display;

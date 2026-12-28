@@ -21,7 +21,6 @@ pub mod visibility;
 mod adversarial;
 
 use crate::provider::{ConversationItem, ToolDefinition, ToolExecutionResult};
-use crate::tool::permission::PermissionPolicy;
 use crate::tool::registry::RegisteredToolInfo;
 use capacity::ContextCapacity;
 use estimator::{estimate_conversation_tokens, estimate_tokens};
@@ -69,7 +68,7 @@ pub struct ProjectedRequest {
     pub mode: ProjectionMode,
     /// Detached provider-visible messages (tool results projected).
     pub messages: Vec<ConversationItem>,
-    /// Provider-visible tool definitions (available+gated, registry order).
+    /// Provider-visible tool definitions (registry order).
     pub tools: Vec<ToolDefinition>,
     /// Provider system prefix (stable+contextual), or None when unsupported-block empty.
     pub system: Option<String>,
@@ -119,8 +118,6 @@ pub struct ProjectionInput<'a> {
     pub evidence_options: EvidenceProjectorOptions,
     /// Optional Host-allowed exact Tool names for this mode (None = generic).
     pub allowed_tool_names: Option<Vec<String>>,
-    /// Host permission policy (R7.2 owner) for `available/gated/hidden`.
-    pub policy: &'a PermissionPolicy,
 }
 
 /// Stateful projection service holding only the detached last projection
@@ -189,7 +186,6 @@ impl ProjectionService {
         // 3. Tool visibility → same visible list for request tools and ApprovedToolSurface.
         let tool_projection = project_tools(ToolProjectionInput {
             registered_tools: input.registered_tools,
-            policy: input.policy,
             allowed_tool_names: input.allowed_tool_names.as_deref(),
             mode: input.mode,
         });
@@ -372,7 +368,7 @@ fn empty_tool_projection() -> ToolProjection {
     ToolProjection {
         fingerprint: "unsupported".to_owned(),
         tools: Vec::new(),
-        counts: visibility::ToolCounts { available: 0, gated: 0, hidden: 0 },
+        counts: visibility::ToolCounts { available: 0, hidden: 0 },
         request_tools: Vec::new(),
         approved_names: Vec::new(),
     }
@@ -385,7 +381,6 @@ mod tests {
         ProjectionInput, ProjectionMode, ProjectionService,
     };
     use crate::provider::{ConversationItem, ToolExecutionResult};
-    use crate::tool::permission::PermissionPolicy;
     use serde_json::json;
 
     fn project_summary(
@@ -398,7 +393,6 @@ mod tests {
             tool_name: "workspace.read".to_owned(),
             result: result.clone(),
         }];
-        let policy = PermissionPolicy::default();
         let projected = service.project(ProjectionInput {
             mode: ProjectionMode::Generic,
             messages: &messages,
@@ -409,7 +403,6 @@ mod tests {
             segments: Vec::new(),
             evidence_options: options,
             allowed_tool_names: None,
-            policy: &policy,
         });
         match projected.messages.first().expect("projected message") {
             ConversationItem::ToolResult {

@@ -141,9 +141,6 @@ mod tests {
         };
         use crate::provider::ToolDefinition;
         use crate::tool::capability::CapabilityId;
-        use crate::tool::permission::{
-            PermissionPolicy, PermissionRule, PolicyRule,
-        };
         use crate::tool::registry::RegisteredToolInfo;
         let tools = vec![
             RegisteredToolInfo {
@@ -163,20 +160,9 @@ mod tests {
                 capability: CapabilityId::parse("secret.tool").unwrap(),
             },
         ];
-        let policy = PermissionPolicy::from_rules([
-            PolicyRule {
-                capability: CapabilityId::parse("workspace.read").unwrap(),
-                rule: PermissionRule::Allow,
-            },
-            PolicyRule {
-                capability: CapabilityId::parse("secret.tool").unwrap(),
-                rule: PermissionRule::Deny,
-            },
-        ]);
         let proj = project_tools(ToolProjectionInput {
             registered_tools: &tools,
-            policy: &policy,
-            allowed_tool_names: None,
+            allowed_tool_names: Some(&["workspace.read".to_owned()]),
             mode: ProjectionMode::Generic,
         });
         assert!(proj.request_tools.iter().all(|t| t.name != "secret.tool"));
@@ -198,9 +184,6 @@ mod tests {
         };
         use crate::provider::ToolDefinition;
         use crate::tool::capability::CapabilityId;
-        use crate::tool::permission::{
-            PermissionPolicy, PermissionRule, PolicyRule,
-        };
         use crate::tool::registry::RegisteredToolInfo;
         let tools = vec![
             RegisteredToolInfo {
@@ -220,19 +203,8 @@ mod tests {
                 capability: CapabilityId::parse("a.tool").unwrap(),
             },
         ];
-        let policy = PermissionPolicy::from_rules([
-            PolicyRule {
-                capability: CapabilityId::parse("b.tool").unwrap(),
-                rule: PermissionRule::Allow,
-            },
-            PolicyRule {
-                capability: CapabilityId::parse("a.tool").unwrap(),
-                rule: PermissionRule::Allow,
-            },
-        ]);
         let proj = project_tools(ToolProjectionInput {
             registered_tools: &tools,
-            policy: &policy,
             allowed_tool_names: Some(&[
                 "b.tool".to_owned(),
                 "a.tool".to_owned(),

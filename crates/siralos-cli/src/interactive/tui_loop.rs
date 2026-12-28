@@ -73,7 +73,7 @@ pub(super) fn cancel_queued_submissions(
 /// The session is NOT here any more (decision 167). An arm that needs it sends
 /// a [`WorkerCommand`] and relays the answer; an arm that only renders reads
 /// the cached `Ready` snapshot. The capability state the old signature carried
-/// — tool definitions, permission policy, module state, and context control
+/// — tool definitions, approval state, module state, and context control
 /// — went with it
 /// (decision 168 R4: capability is authority, and the frontend may not hold
 /// authority it cannot enforce). Returns `true` when the loop must exit.
@@ -996,16 +996,14 @@ fn run_interactive_tui_inner(
                                         if !key.modifiers.intersects(
                                             crossterm::event::KeyModifiers::CONTROL
                                                 | crossterm::event::KeyModifiers::ALT,
-                                        ) =>
+                                        ) && !ch.is_control() =>
                                     {
-                                        if !ch.is_control() {
-                                            let mut state =
-                                                tui_state.borrow_mut();
-                                            if state.input.len() + ch.len_utf8()
-                                                <= crate::tui::MAX_INPUT_BYTES
-                                            {
-                                                state.input.push(ch);
-                                            }
+                                        let mut state =
+                                            tui_state.borrow_mut();
+                                        if state.input.len() + ch.len_utf8()
+                                            <= crate::tui::MAX_INPUT_BYTES
+                                        {
+                                            state.input.push(ch);
                                         }
                                     }
                                     _ => {}

@@ -61,8 +61,8 @@ pub trait Tool {
     /// needs to bind exact prepared state (for example a scoped Edit
     /// with a held file identity and before/after digests) returns
     /// [`ApprovalPreparation::Prepared`] instead. Preparation runs once
-    /// after capability permission and before any approval lookup; the
-    /// prepared binding is included in the one-time action digest.
+    /// before any approval lookup; the prepared binding is included in the
+    /// one-time action digest.
     /// [`ApprovalPreparation::Refused`] denies the call without falling
     /// back to the legacy preview or executing the Tool.
     fn prepare_approval(
@@ -197,7 +197,7 @@ impl std::fmt::Debug for ToolRegistry {
 /// Host-approved visible Tool surface produced by R7.3 projection.
 ///
 /// When present, a proposed registered Tool whose name is absent is denied
-/// before execution; when absent, the policy-filtered registry remains the
+/// before execution; when absent, the full projected registry remains the
 /// request surface and no additional guard applies. R7.5 only renders this
 /// detached surface and never changes it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
