@@ -7,9 +7,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 use siralos_adapters::config::{
-    ConfigError, ConfigurationDiagnostics, UserConfig,
-    default_user_config_path, load_user_config,
-    read_configuration_diagnostics,
+    ConfigError, UserConfig, default_user_config_path, load_user_config,
 };
 use siralos_adapters::workspace::fs::{
     BoundedFileRead, read_complete_file_bounded,
@@ -167,17 +165,6 @@ pub fn load_user_configuration(
     };
     let config = load_user_config(&path)?;
     Ok(ComposedUserConfig { path, config })
-}
-
-/// Collect fixed-order diagnostics for the selected configuration path.
-pub fn diagnose_user_configuration(
-    path_override: Option<&Path>,
-) -> Result<ConfigurationDiagnostics, ConfigurationError> {
-    let path = match path_override {
-        Some(path) => path.to_path_buf(),
-        None => default_user_config_path()?,
-    };
-    Ok(read_configuration_diagnostics(&path))
 }
 
 #[cfg(test)]

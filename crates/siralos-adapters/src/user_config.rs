@@ -4,7 +4,7 @@
 //! that used to edit a workspace [profile] table (add/edit, model switch,
 //! removal) edit this file instead. Every write observes the current bytes and
 //! filesystem identity first, carries only a secret-free
-//! [`ObservedWriteToken`](crate::atomic::ObservedWriteToken) across the form or
+//! [`ObservedWriteToken`](crate::atomic::ObservedWriteToken) across the setup or
 //! confirmation boundary, consumes that authority once, verifies the exact
 //! staged bytes by re-parsing them with the one validator
 //! ([`parse_user_config`]), and commits through the shared
@@ -75,12 +75,12 @@ fn stale() -> UserConfigWriteError {
     )
 }
 
-/// The route fields an add/edit form writes.
+/// The route fields a provider setup writes.
 #[derive(Debug, Clone)]
 pub struct ProviderRouteWrite<'a> {
-    /// Provider id (required by the form).
+    /// Provider id (required by setup).
     pub provider: &'a str,
-    /// Model id (required by the form).
+    /// Model id (required by setup).
     pub model: &'a str,
     /// Credential reference (env:NAME, key:VALUE, or bare env name).
     pub credential: Option<&'a str>,
@@ -197,49 +197,6 @@ pub fn write_provider_route_at(
                 table.remove("protocol");
             }
         }
-        document.insert("provider".to_owned(), Value::Object(table));
-        Ok(())
-    })
-}
-
-/// Persist a live /model switch: only provider.model changes and any previous
-/// display name is cleared.
-///
-/// # Errors
-///
-/// Same classes as [`write_provider_route_at`], plus a refusal when no provider
-/// route is configured at all.
-pub fn switch_provider_model_at(
-    path: &Path,
-    observed: &ObservedWriteToken,
-    applied_provider: Option<&str>,
-    model: &str,
-) -> Result<(), UserConfigWriteError> {
-    commit(path, observed, |document| {
-        let mut table = existing_provider(document);
-        let configured = table
-            .get("provider")
-            .and_then(Value::as_str)
-            .filter(|value| !value.is_empty());
-        let Some(configured) = configured else {
-            return Err(failure(
-                UserConfigWriteErrorKind::InvalidValue,
-                "no provider configured in the trusted user configuration; cannot switch model",
-            ));
-        };
-        if Some(configured) != applied_provider {
-            return Err(failure(
-                UserConfigWriteErrorKind::StaleConcurrent,
-                "model switch refused: the configured provider changed; reload before switching",
-            ));
-        }
-        let mut candidate = ProviderRoute::absent();
-        candidate.model = Some(model.to_owned());
-        candidate.validate().map_err(|error| {
-            failure(UserConfigWriteErrorKind::InvalidValue, error.message)
-        })?;
-        table.insert("model".to_owned(), Value::String(model.to_owned()));
-        table.remove("modelDisplayName");
         document.insert("provider".to_owned(), Value::Object(table));
         Ok(())
     })
@@ -508,8 +465,7 @@ fn map_atomic_failure(error: AtomicWriteFailure) -> UserConfigWriteError {
 mod tests {
     use super::{
         ProviderRouteWrite, UserConfigWriteErrorKind, observe_user_config,
-        remove_provider_route_at, switch_provider_model_at,
-        write_provider_route_at,
+        remove_provider_route_at, write_provider_route_at,
     };
     use crate::config::{MAX_CONFIG_FILE_BYTES, parse_user_config};
     use siralos_core::composition::Protocol;
@@ -592,7 +548,7 @@ mod tests {
     /// The extracted token's A-to-B-to-A and one-shot rules hold at this
     /// boundary too.
     #[test]
-    fn writer_refuses_aba_and_one_shot_replay() {
+    fn writer_refuses_aba_and_one_shot_reuse() {
         let root = scratch("aba");
         let path = root.join("config.json");
         std::fs::write(&path, br#"{}"#).expect("seed");
@@ -621,22 +577,15 @@ mod tests {
         let _ = std::fs::remove_dir_all(root);
     }
 
-    /// A model switch changes only the model and clears the display name; a
-    /// removal deletes the section; unrelated sections survive.
+    /// Removing the route deletes the section; removing again under a fresh
+    /// observation is a truthful no-op.
     #[test]
-    fn writer_switches_the_model_and_removes_the_route() {
-        let root = scratch("switch");
+    fn writer_removes_the_route() {
+        let root = scratch("remove");
         let path = root.join("config.json");
         std::fs::write(&path, br#"{}"#).expect("seed");
         let observed = observe_user_config(&path).expect("observation");
         write_provider_route_at(&path, &observed, &route()).expect("write");
-        let observed = observe_user_config(&path).expect("observation");
-        switch_provider_model_at(&path, &observed, Some("openai"), "gpt-4.1")
-            .expect("switch");
-        let config = parsed(&path);
-        assert_eq!(config.provider.model.as_deref(), Some("gpt-4.1"));
-        assert!(config.provider.model_display_name.is_none());
-        assert_eq!(config.provider.provider.as_deref(), Some("openai"));
         let observed = observe_user_config(&path).expect("observation");
         remove_provider_route_at(&path, &observed).expect("remove");
         let config = parsed(&path);
@@ -669,8 +618,8 @@ mod tests {
             "{}",
             error.message
         );
-        // A contradictory document is refused by the same mutual exclusion
-        // rather than being preserved silently.
+        // Unknown provider fields are refused by the same validator rather
+        // than being preserved silently.
         std::fs::write(
             &path,
             br#"{"provider":{"provider":"openai","recordReplay":true,"replay":true}}"#,

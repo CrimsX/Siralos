@@ -25,8 +25,8 @@ pub const MAX_CONFIG_FILE_BYTES: usize = 1024 * 1024;
 #[derive(Clone, PartialEq, Eq)]
 pub struct UserConfig {
     /// The trusted provider route (S3.1): provider, model, credential,
-    /// endpoint, protocol, display name, and the replay flags. A workspace can
-    /// no longer express any of these.
+    /// endpoint, protocol, and display name. A workspace cannot express any
+    /// of these.
     pub provider: ProviderRoute,
 }
 
@@ -45,7 +45,7 @@ impl Default for UserConfig {
     }
 }
 
-/// Stable error categories for diagnostics and differential canonicalization.
+/// Stable error categories for configuration diagnostics.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConfigErrorCategory {
     /// The process home directory could not be resolved.
@@ -226,109 +226,6 @@ pub fn load_user_config(path: &Path) -> Result<UserConfig, ConfigError> {
         )
     })?;
     parse_user_config(&value)
-}
-
-/// Stable state of the selected configuration path for diagnostics.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ConfigurationFileState {
-    /// The path exists and is a regular file.
-    Readable,
-    /// The path does not exist.
-    Missing,
-    /// The path exists but is not a readable regular config file.
-    Unreadable,
-}
-
-impl ConfigurationFileState {
-    /// Return the stable diagnostic spelling.
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Readable => "readable",
-            Self::Missing => "missing",
-            Self::Unreadable => "unreadable",
-        }
-    }
-}
-
-/// One fixed-order configuration section presence entry.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ConfigurationSectionPresence {
-    /// The section name.
-    pub name: &'static str,
-    /// Whether the raw JSON object declared the section.
-    pub present: bool,
-}
-
-/// Read-only configuration diagnostics. It reuses [`load_user_config`] as
-/// the single validator and never exposes credential values or environment
-/// variables.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ConfigurationDiagnostics {
-    /// Whether loading and validation succeeded, including a missing file.
-    pub loaded: bool,
-    /// Fixed-order section presence entries.
-    pub sections: Vec<ConfigurationSectionPresence>,
-    /// Unknown fields are rejected by the validator, so this remains empty.
-    pub unknown_fields: Vec<String>,
-    /// Validation errors, when loading failed.
-    pub validation_errors: Vec<String>,
-    /// Credential references; R7.4 has no credential-bearing config.
-    pub credential_refs: Vec<String>,
-    /// Whether an explicit override is in use; the CLI supplies this context.
-    pub override_in_use: bool,
-    /// Readability state of the selected path.
-    pub file_state: ConfigurationFileState,
-}
-
-/// Read configuration diagnostics without creating or mutating anything.
-pub fn read_configuration_diagnostics(
-    path: &Path,
-) -> ConfigurationDiagnostics {
-    let file_state = match std::fs::symlink_metadata(path) {
-        Ok(metadata)
-            if metadata.is_file() && !metadata.file_type().is_symlink() =>
-        {
-            ConfigurationFileState::Readable
-        }
-        Ok(_) => ConfigurationFileState::Unreadable,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            ConfigurationFileState::Missing
-        }
-        Err(_) => ConfigurationFileState::Unreadable,
-    };
-    // The diagnostics projection is a digest-bound differential contract: any
-    // move in this list is a reviewed corpus amendment, not a code change. The
-    // `sandbox` section left with ADR 0045, and S3.1 added `provider`; both
-    // moves are pinned by `user-config-matrix.fixed-posture` and the v99
-    // supersessions, so the list always names exactly the sections the parser
-    // accepts.
-    let mut sections =
-        [ConfigurationSectionPresence { name: "provider", present: false }];
-    if let BoundedFileRead::Complete(bytes) =
-        read_complete_file_bounded(path, MAX_CONFIG_FILE_BYTES)
-    {
-        if let Some(value) = decode_utf8(&bytes)
-            .and_then(|text| serde_json::from_str::<Value>(&text).ok())
-            .and_then(|value| value.as_object().cloned())
-        {
-            for section in &mut sections {
-                section.present = value.contains_key(section.name);
-            }
-        }
-    }
-    let validation_errors = match load_user_config(path) {
-        Ok(_) => Vec::new(),
-        Err(error) => vec![error.to_string()],
-    };
-    ConfigurationDiagnostics {
-        loaded: validation_errors.is_empty(),
-        sections: sections.to_vec(),
-        unknown_fields: Vec::new(),
-        validation_errors,
-        credential_refs: Vec::new(),
-        override_in_use: false,
-        file_state,
-    }
 }
 
 /// Parse the JSON representation without accessing the filesystem.
