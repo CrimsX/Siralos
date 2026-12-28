@@ -37,8 +37,8 @@ pub trait Tool {
     /// Whether the call is a reviewable action gated by manual approval.
     ///
     /// Plain tools return `false`. Mutation and execution tools opt in:
-    /// Manual mode requires the exact one-time ledger approval; Auto mode
-    /// prepares and rechecks the same action before running it.
+    /// Manual mode asks the Host resolver about the exact action; Auto
+    /// mode prepares and rechecks the same action before running it.
     fn requires_approval(&self) -> bool {
         false
     }
@@ -57,14 +57,13 @@ pub trait Tool {
     /// Prepare one immutable action for exact approval.
     ///
     /// The default is [`ApprovalPreparation::Unprepared`]: the call
-    /// keeps the legacy preview and action digest. A trusted Tool that
-    /// needs to bind exact prepared state (for example a scoped Edit
+    /// uses the plain preview and no prepared-action digest. A trusted Tool
+    /// that needs to bind exact prepared state (for example a scoped Edit
     /// with a held file identity and before/after digests) returns
     /// [`ApprovalPreparation::Prepared`] instead. Preparation runs once
-    /// before any approval lookup; the prepared binding is included in the
-    /// one-time action digest.
-    /// [`ApprovalPreparation::Refused`] denies the call without falling
-    /// back to the legacy preview or executing the Tool.
+    /// before approval; the prepared binding is included in the exact action
+    /// digest. [`ApprovalPreparation::Refused`] denies the call without
+    /// falling back to the plain preview or executing the Tool.
     fn prepare_approval(
         &self,
         _input: &Value,

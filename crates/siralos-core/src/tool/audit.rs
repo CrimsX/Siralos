@@ -59,7 +59,7 @@ pub enum ApprovalAuditVerdict {
     Approved,
     /// A Host gate denied the call before execution.
     Denied,
-    /// The post-grant recheck refused the preparation.
+    /// The post-approval recheck refused the preparation.
     RecheckDenied,
     /// The call was cancelled before or after the decision.
     Cancelled,

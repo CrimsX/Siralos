@@ -59,8 +59,9 @@ Permissions and approvals are separate gates:
 - Trusted PreToolUse hook commands receive tool metadata on stdin and return
   only `allow`, `ask`, or `deny`. Deny wins; ask forces manual review even in
   Auto, and noninteractive ask denies. Hooks never rewrite the payload.
-- Approval grants are one-use and bound to the exact action digest. Path-free
-  audit records are append-only under the user state directory.
+- Each dispatch is approved anew through the Host resolver; no approval is
+  retained between calls. Prepared actions are bound to the exact action digest,
+  and path-free audit records are append-only under the user state directory.
 
 ## Plugin modules
 

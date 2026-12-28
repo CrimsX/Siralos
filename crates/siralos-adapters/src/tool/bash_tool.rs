@@ -5,7 +5,7 @@
 //! canonical working directory, the environment policy identifier, and the
 //! execution limits. The Host owns that prepared value across the approval
 //! gate, and it is the value that executes without re-deriving argv between
-//! grant and launch. The gate's post-grant recheck re-runs the same shell and
+//! approval and launch. The gate's post-approval recheck re-runs the same shell and
 //! environment resolution the plan used, so a swap denies instead of running
 //! something the user did not approve.
 //!

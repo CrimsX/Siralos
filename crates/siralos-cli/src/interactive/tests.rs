@@ -4439,191 +4439,11 @@ impl siralos_adapters::process::shell::ShellResolver for SwappableTestShell {
     }
 }
 
-/// The exact digest the Host would mint for one bash input: drive the
-/// tool's own preparation and hash its binding exactly like the gate.
-fn bash_prepared_digest(
-    tool: &siralos_adapters::tool::BashTool,
-    input: &serde_json::Value,
-    task_revision: Option<u64>,
-) -> siralos_core::tool::ActionDigest {
-    use siralos_core::tool::{
-        ApprovalPreparation, Tool, canonical_input_json,
-        prepared_action_digest,
-    };
-    let prepared = match tool.prepare_approval(
-        input,
-        siralos_core::provider::CancellationToken::new().signal(),
-    ) {
-        ApprovalPreparation::Prepared(prepared) => prepared,
-        ApprovalPreparation::Unprepared => panic!("bash is a prepared tool"),
-        ApprovalPreparation::Refused(reason) => {
-            panic!("bash refused to prepare: {reason}")
-        }
-    };
-    prepared_action_digest(
-        "bash",
-        &canonical_input_json(input),
-        task_revision,
-        &prepared.binding(),
-    )
-}
-
-#[test]
-fn bash_approval_for_one_command_never_authorizes_another() {
-    // Digest mismatch end to end: the host approved `echo approved`
-    // but the provider proposes `echo mutated`. The gate must deny
-    // before the tool runs, and the recorded approval stays
-    // unconsumed for its own exact call.
-    use siralos_core::tool::{ActionApproval, SharedApprovals};
-    let root = temporary_directory("bash-digest-mismatch");
-    let tool =
-        siralos_adapters::tool::BashTool::new(&root).expect("bash tool");
-    let approved_input = serde_json::json!({"command": "echo approved"});
-    let proposed_input = serde_json::json!({"command": "echo mutated"});
-    // The host records the exact PREPARED digest of the approved
-    // command: the plan binding is part of the identity, so the
-    // mismatched call can never consume the record.
-    let digest = bash_prepared_digest(&tool, &approved_input, None);
-    let registry = siralos_core::tool::ToolRegistry::new(vec![
-        Box::new(tool) as Box<dyn siralos_core::tool::Tool>
-    ])
-    .unwrap();
-    let approvals = SharedApprovals::new();
-    approvals.approve(
-        ActionApproval::new("bash", digest, None).expect("approval mints"),
-    );
-    let held = approvals.clone();
-    let provider = ApprovalScriptProvider {
-        turns: vec![
-            vec![
-                approval_call("c1", "bash", proposed_input),
-                approval_completed(),
-            ],
-            vec![approval_completed()],
-        ],
-        next: std::cell::Cell::new(0),
-    };
-    let mut application = siralos_core::tool::SiralosApplication::new(
-        &provider, &registry, None, None,
-    )
-    .with_action_approvals(approvals);
-    let reader: Rc<RefCell<Cursor<Vec<u8>>>> =
-        Rc::new(RefCell::new(Cursor::new(Vec::new())));
-    let writer: Rc<RefCell<SharedOutput>> =
-        Rc::new(RefCell::new(SharedOutput::default()));
-    let live_provider = super::SessionProvider::Host(
-        siralos_adapters::provider::HostProvider::from_provider_str_with_protocol(
-            "deterministic-fake",
-            None,
-            None,
-            None,
-            siralos_core::composition::Protocol::default(),
-        )
-        .expect("deterministic fake host"),
-    );
-    let exit = dispatch_prompt(
-        &root,
-        &mut application,
-        &writer,
-        &reader,
-        &live_provider,
-        "run the command",
-    );
-    assert!(!exit);
-    let text = String::from_utf8(writer.borrow().bytes()).expect("utf8");
-    assert!(text.contains("requires a one-time host approval"), "{text:?}");
-    assert_eq!(held.len(), 1, "the mismatched call consumes nothing");
-    let _ = remove_dir_all(&root);
-}
-
-#[test]
-fn bash_task_revision_bump_after_grant_denies() {
-    // The grant was recorded for revision 7; the dispatch carries
-    // revision 8. The prepared digest is revision-bound, so the
-    // record neither matches nor is consumed.
-    use siralos_core::tool::{ActionApproval, SharedApprovals};
-    let root = temporary_directory("bash-revision-bump");
-    let tool =
-        siralos_adapters::tool::BashTool::new(&root).expect("bash tool");
-    let input = serde_json::json!({"command": "echo approved"});
-    let digest = bash_prepared_digest(&tool, &input, Some(7));
-    // The digest itself binds the revision, independently of the
-    // ledger's revision comparison: the same prepared binding under
-    // two revisions, or with none, is a different identity.
-    assert_ne!(
-        digest,
-        bash_prepared_digest(&tool, &input, Some(8)),
-        "the prepared digest binds the task revision"
-    );
-    assert_ne!(
-        digest,
-        bash_prepared_digest(&tool, &input, None),
-        "a revisioned grant never matches a revisionless dispatch"
-    );
-    let approvals = SharedApprovals::new();
-    approvals.approve(
-        ActionApproval::new("bash", digest, Some(7)).expect("approval mints"),
-    );
-    let held = approvals.clone();
-    let registry = siralos_core::tool::ToolRegistry::new(vec![
-        Box::new(tool) as Box<dyn siralos_core::tool::Tool>
-    ])
-    .unwrap();
-    let provider = ApprovalScriptProvider {
-        turns: vec![
-            vec![approval_call("c1", "bash", input), approval_completed()],
-            vec![approval_completed()],
-        ],
-        next: std::cell::Cell::new(0),
-    };
-    let mut application = siralos_core::tool::SiralosApplication::new(
-        &provider,
-        &registry,
-        None,
-        None,
-    )
-    .with_action_approvals(approvals)
-    .with_projection(
-        siralos_core::projection::ProjectionService::new(),
-        siralos_core::tool::session::ApplicationProjectionConfig {
-            task_revision: Some(8),
-            ..siralos_core::tool::session::ApplicationProjectionConfig::default()
-        },
-    );
-    let reader: Rc<RefCell<Cursor<Vec<u8>>>> =
-        Rc::new(RefCell::new(Cursor::new(Vec::new())));
-    let writer: Rc<RefCell<SharedOutput>> =
-        Rc::new(RefCell::new(SharedOutput::default()));
-    let live_provider = super::SessionProvider::Host(
-        siralos_adapters::provider::HostProvider::from_provider_str_with_protocol(
-            "deterministic-fake",
-            None,
-            None,
-            None,
-            siralos_core::composition::Protocol::default(),
-        )
-        .expect("deterministic fake host"),
-    );
-    let exit = dispatch_prompt(
-        &root,
-        &mut application,
-        &writer,
-        &reader,
-        &live_provider,
-        "run the command",
-    );
-    assert!(!exit);
-    let text = String::from_utf8(writer.borrow().bytes()).expect("utf8");
-    assert!(text.contains("requires a one-time host approval"), "{text:?}");
-    assert_eq!(held.len(), 1, "the stale-revision grant was not consumed");
-    let _ = remove_dir_all(&root);
-}
-
 #[test]
 fn bash_shell_swap_after_approval_denies_before_launch() {
     // Preparation resolves shell A and the reviewer approves. A PATH
     // swap between approval and launch makes the same resolution
-    // answer B; the post-grant recheck denies, and the backend never
+    // answer B; the post-approval recheck denies, and the backend never
     // sees an execution.
     use siralos_core::tool::{ApprovalVerdict, SharedApprovalResolver};
     let root = temporary_directory("bash-shell-swap");
@@ -4660,7 +4480,7 @@ fn bash_shell_swap_after_approval_denies_before_launch() {
     application
         .set_approval_resolver(SharedApprovalResolver::new(move |_| {
             // The swap happens inside the approval step: after
-            // preparation, before the post-grant recheck.
+            // preparation, before the post-approval recheck.
             *swapped.borrow_mut() =
                 Some(bash_test_shell("siralos-swapped-shell"));
             ApprovalVerdict::Approve
@@ -4690,7 +4510,7 @@ fn bash_shell_swap_after_approval_denies_before_launch() {
     );
     assert!(!exit);
     let text = String::from_utf8(writer.borrow().bytes()).expect("utf8");
-    assert!(text.contains("failed its post-grant recheck"), "{text:?}");
+    assert!(text.contains("failed its post-approval recheck"), "{text:?}");
     assert!(text.contains("changed after preparation"), "{text:?}");
     assert!(
         !root.join(marker).exists(),
@@ -4701,8 +4521,8 @@ fn bash_shell_swap_after_approval_denies_before_launch() {
 
 #[test]
 fn bash_without_approval_never_reaches_the_backend() {
-    // No ledger record and no resolver: the call is denied by the
-    // gate, so the backend's execute is never reached.
+    // No resolver: the call is denied by the gate, so the backend's
+    // execute is never reached.
     let root = temporary_directory("bash-no-approval");
     let marker = "no-approval.txt";
     let tool = siralos_adapters::tool::BashTool::with_shell(
@@ -5327,7 +5147,7 @@ fn cancelled_approval_audit_write_failure_is_reported_not_dropped() {
 }
 
 /// A prepared action whose execution reports cancellation, so the
-/// post-grant audit path observes a cancelled terminal status.
+/// post-approval audit path observes a cancelled terminal status.
 struct CancelledExecutionAction;
 
 impl siralos_core::tool::PreparedAction for CancelledExecutionAction {
@@ -5352,7 +5172,7 @@ impl siralos_core::tool::PreparedAction for CancelledExecutionAction {
     }
 }
 
-/// A prepared tool whose execution is cancelled after the approval grant.
+/// A prepared tool whose execution is cancelled after approval.
 struct CancelledExecutionTool {
     capability: siralos_core::tool::CapabilityId,
 }
@@ -5487,7 +5307,7 @@ fn cancelled_execution_audit_write_failure_is_reported_not_dropped() {
 #[test]
 fn bash_environment_swap_after_approval_denies_before_launch() {
     // The environment is part of the prepared plan identity. A source
-    // change between preparation and the post-grant recheck denies
+    // change between preparation and the post-approval recheck denies
     // instead of launching an environment the approval never covered.
     use siralos_core::tool::{ApprovalVerdict, SharedApprovalResolver};
     let root = temporary_directory("bash-env-swap");
@@ -6409,13 +6229,10 @@ fn deliver_and_resume_complete_a_suspended_turn() {
 #[test]
 fn shown_preview_and_executed_bytes_stay_bound() {
     // Show-then-mutate through the prompter seam: the user is shown
-    // the preview for input A (asserted below), an approval for A is
-    // recorded, then input B is dispatched. The gate must consult
-    // the resolver again for B — never silently reuse A's approval —
-    // and a denying verdict must refuse without effect.
-    use siralos_core::tool::{
-        ActionApproval, ActionApprovals, action_digest, canonical_input_json,
-    };
+    // the preview for input A (asserted below), then input B is
+    // dispatched. The gate must ask the resolver about B — never
+    // reuse A's preview — and a denying verdict must refuse without
+    // effect.
     let root = temporary_directory("stdio-shown-mutated");
     let store_root = temporary_directory("stdio-shown-store");
     let store =
@@ -6439,14 +6256,7 @@ fn shown_preview_and_executed_bytes_stay_bound() {
     let shown_text = shown.join("\n");
     assert!(shown_text.contains("approved"), "{shown_text:?}");
     assert!(!shown_text.contains("mutated"), "{shown_text:?}");
-    // The recorded approval binds A only.
-    let digest_a =
-        action_digest("write", &canonical_input_json(&input_a), None);
-    let mut ledger = ActionApprovals::new();
-    ledger.approve(
-        ActionApproval::new("write", digest_a, None)
-            .expect("computed digest is valid"),
-    );
+    // The later dispatch differs from the action shown above.
     let registry = siralos_core::tool::ToolRegistry::new(vec![
         Box::new(tool) as Box<dyn siralos_core::tool::Tool>
     ])
@@ -6460,10 +6270,9 @@ fn shown_preview_and_executed_bytes_stay_bound() {
     };
     let mut application = siralos_core::tool::SiralosApplication::new(
         &provider, &registry, None, None,
-    )
-    .with_action_approvals(ledger.into_shared());
+    );
     // The resolver denies and records what it was shown: the prompt
-    // must describe B (the dispatched bytes), never the approved A.
+    // must describe B (the dispatched bytes), never the earlier A preview.
     let seen: Rc<RefCell<Vec<String>>> = Rc::new(RefCell::new(Vec::new()));
     let seen_moved = Rc::clone(&seen);
     let prompts = Rc::new(std::cell::Cell::new(0));
@@ -6502,7 +6311,11 @@ fn shown_preview_and_executed_bytes_stay_bound() {
         "create the file",
     );
     assert!(!exit);
-    assert_eq!(prompts.get(), 1, "B must prompt anew, never reuse A's grant");
+    assert_eq!(
+        prompts.get(),
+        1,
+        "B must prompt anew, never reuse A's preview"
+    );
     let prompted = seen.borrow().join("\n");
     assert!(prompted.contains("mutated"), "{prompted:?}");
     assert!(!prompted.contains("approved"), "{prompted:?}");

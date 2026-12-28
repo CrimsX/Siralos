@@ -1642,17 +1642,19 @@ mod tests {
     // the application gate by construction (adapters never decide
     // Host authorization). The tests below drive the same tools
     // through `SiralosApplication`, proving the gate refuses without
-    // a recorded approval and executes only on an exact digest match.
+    // Host approval and executes only after the resolver approves the
+    // exact prepared action.
 
-    use std::cell::Cell;
+    use std::cell::{Cell, RefCell};
+    use std::rc::Rc;
 
     use siralos_core::provider::{
         CancellationSignal, ConversationItem, ModelEvent, ModelProvider,
         ModelRequest, ProviderEvent, ToolCallInput,
     };
     use siralos_core::tool::{
-        ActionApproval, SiralosApplication, ToolLoopEvent, ToolRegistry,
-        action_digest, canonical_input_json,
+        ApprovalVerdict, SharedApprovalResolver, SiralosApplication,
+        ToolLoopEvent, ToolRegistry,
     };
 
     struct ScriptProvider {
@@ -1729,16 +1731,6 @@ mod tests {
                 _ => None,
             })
             .expect("tool result must be paired in history")
-    }
-
-    fn approval_for(
-        tool_name: &str,
-        input: &serde_json::Value,
-    ) -> ActionApproval {
-        let digest =
-            action_digest(tool_name, &canonical_input_json(input), None);
-        ActionApproval::new(tool_name, digest, None)
-            .expect("computed digest is valid")
     }
 
     const NO_APPROVAL_MESSAGE: &str = "Capability workspace.write requires a one-time host approval for this exact action; no matching approval was recorded, so the call was denied without execution.";
@@ -1839,7 +1831,7 @@ mod tests {
     }
 
     #[test]
-    fn executor_runs_write_with_matching_approval() {
+    fn executor_runs_write_after_host_approval() {
         let fixture = Fixture::new();
         let tool = fixture.write_tool();
         let registry = ToolRegistry::new(vec![
@@ -1847,16 +1839,16 @@ mod tests {
         ])
         .unwrap();
         let input = json!({"path": "made.txt", "content": "exact"});
-        let approvals =
-            siralos_core::tool::ActionApprovals::new().into_shared();
-        approvals.approve(approval_for("write", &input));
         let provider = ScriptProvider::new(vec![
             vec![proposed_call("c1", "write", input), completed()],
             vec![completed()],
         ]);
         let mut app =
-            SiralosApplication::new(&provider, &registry, None, None)
-                .with_action_approvals(approvals);
+            SiralosApplication::new(&provider, &registry, None, None);
+        app.set_approval_resolver(SharedApprovalResolver::new(|_| {
+            ApprovalVerdict::Approve
+        }))
+        .unwrap();
         app.send_prompt("create it".to_owned()).unwrap();
         drive(&mut app);
         match tool_result(app.history(), "c1") {
@@ -1872,7 +1864,7 @@ mod tests {
     }
 
     #[test]
-    fn executor_runs_edit_with_matching_approval() {
+    fn executor_runs_edit_after_host_approval() {
         let fixture = Fixture::new();
         fs::write(fixture.root.join("b.txt"), b"hello world").unwrap();
         let tool = fixture.edit_tool();
@@ -1885,16 +1877,16 @@ mod tests {
             "oldString": "world",
             "newString": "there"
         });
-        let approvals =
-            siralos_core::tool::ActionApprovals::new().into_shared();
-        approvals.approve(approval_for("edit", &input));
         let provider = ScriptProvider::new(vec![
             vec![proposed_call("c1", "edit", input), completed()],
             vec![completed()],
         ]);
         let mut app =
-            SiralosApplication::new(&provider, &registry, None, None)
-                .with_action_approvals(approvals);
+            SiralosApplication::new(&provider, &registry, None, None);
+        app.set_approval_resolver(SharedApprovalResolver::new(|_| {
+            ApprovalVerdict::Approve
+        }))
+        .unwrap();
         app.send_prompt("edit it".to_owned()).unwrap();
         drive(&mut app);
         assert!(
@@ -1911,43 +1903,50 @@ mod tests {
     }
 
     #[test]
-    fn executor_refuses_write_on_digest_mismatch() {
-        // Approval binds the exact bytes (D4): approving one content
-        // and dispatching another must refuse before any effect.
+    fn executor_reviews_dispatched_write_bytes_and_honors_denial() {
+        // The resolver reviews the bytes actually proposed by the model.
+        // Denying that preview refuses before any file or undo effect.
         let fixture = Fixture::new();
         let tool = fixture.write_tool();
         let registry = ToolRegistry::new(vec![
             Box::new(tool) as Box<dyn siralos_core::tool::Tool>
         ])
         .unwrap();
-        let approved = json!({"path": "swapped.txt", "content": "approved"});
         let dispatched = json!({"path": "swapped.txt", "content": "mutated"});
-        let approvals =
-            siralos_core::tool::ActionApprovals::new().into_shared();
-        approvals.approve(approval_for("write", &approved));
         let provider = ScriptProvider::new(vec![
             vec![proposed_call("c1", "write", dispatched), completed()],
             vec![completed()],
         ]);
         let mut app =
-            SiralosApplication::new(&provider, &registry, None, None)
-                .with_action_approvals(approvals);
+            SiralosApplication::new(&provider, &registry, None, None);
+        let seen: Rc<RefCell<Vec<String>>> = Rc::new(RefCell::new(Vec::new()));
+        let seen_moved = Rc::clone(&seen);
+        app.set_approval_resolver(SharedApprovalResolver::new(
+            move |request| {
+                seen_moved.borrow_mut().push(request.preview.lines.join("\n"));
+                ApprovalVerdict::Deny
+            },
+        ))
+        .unwrap();
         app.send_prompt("create it".to_owned()).unwrap();
         drive(&mut app);
+        let seen = seen.borrow();
+        assert_eq!(seen.len(), 1);
+        assert!(seen[0].contains("mutated"), "{:?}", seen[0]);
         assert!(
             matches!(
                 tool_result(app.history(), "c1"),
                 ToolExecutionResult::Denied { message }
-                    if message == NO_APPROVAL_MESSAGE
+                    if message.contains("host denied the request")
             ),
-            "mutated bytes must not match the recorded approval"
+            "a denied write preview must not execute"
         );
         assert!(!fixture.root.join("swapped.txt").exists());
         assert_eq!(fixture.undo_count(), 0);
     }
 
     #[test]
-    fn executor_refuses_edit_on_string_mismatch() {
+    fn executor_reviews_dispatched_edit_strings_and_honors_denial() {
         let fixture = Fixture::new();
         fs::write(fixture.root.join("c.txt"), b"alpha omega").unwrap();
         let tool = fixture.edit_tool();
@@ -1955,35 +1954,38 @@ mod tests {
             Box::new(tool) as Box<dyn siralos_core::tool::Tool>
         ])
         .unwrap();
-        let approved = json!({
-            "path": "c.txt",
-            "oldString": "omega",
-            "newString": "alpha"
-        });
         let dispatched = json!({
             "path": "c.txt",
             "oldString": "omega",
             "newString": "beta"
         });
-        let approvals =
-            siralos_core::tool::ActionApprovals::new().into_shared();
-        approvals.approve(approval_for("edit", &approved));
         let provider = ScriptProvider::new(vec![
             vec![proposed_call("c1", "edit", dispatched), completed()],
             vec![completed()],
         ]);
         let mut app =
-            SiralosApplication::new(&provider, &registry, None, None)
-                .with_action_approvals(approvals);
+            SiralosApplication::new(&provider, &registry, None, None);
+        let seen: Rc<RefCell<Vec<String>>> = Rc::new(RefCell::new(Vec::new()));
+        let seen_moved = Rc::clone(&seen);
+        app.set_approval_resolver(SharedApprovalResolver::new(
+            move |request| {
+                seen_moved.borrow_mut().push(request.preview.lines.join("\n"));
+                ApprovalVerdict::Deny
+            },
+        ))
+        .unwrap();
         app.send_prompt("edit it".to_owned()).unwrap();
         drive(&mut app);
+        let seen = seen.borrow();
+        assert_eq!(seen.len(), 1);
+        assert!(seen[0].contains("beta"), "{:?}", seen[0]);
         assert!(
             matches!(
                 tool_result(app.history(), "c1"),
                 ToolExecutionResult::Denied { message }
-                    if message == NO_APPROVAL_MESSAGE
+                    if message.contains("host denied the request")
             ),
-            "mutated strings must not match the recorded approval"
+            "a denied edit preview must not execute"
         );
         assert_eq!(
             fs::read(fixture.root.join("c.txt")).unwrap(),

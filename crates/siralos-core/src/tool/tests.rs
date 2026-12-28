@@ -17,9 +17,8 @@ use crate::provider::{
     ToolExecutionResult,
 };
 use crate::tool::approval::{
-    ActionApproval, ActionApprovals, ApprovalPreparation, ApprovalPreview,
-    ApprovalRequest, ApprovalVerdict, PreparedAction, SharedApprovalResolver,
-    action_digest, canonical_input_json, prepared_action_digest,
+    ApprovalPreparation, ApprovalPreview, ApprovalRequest, ApprovalVerdict,
+    PreparedAction, SharedApprovalResolver,
 };
 use crate::tool::capability::CapabilityId;
 use crate::tool::events::ToolLoopEvent;
@@ -839,33 +838,36 @@ fn panicking_tool_becomes_a_recoverable_failed_result() {
 }
 
 #[test]
-fn approval_with_matching_grant_executes_once_then_replay_is_denied() {
-    // The approval path requires a reviewable tool: a plain tool
-    // without a preview can never present its action, so the ledger
-    // only authorizes tools that opt into per-action approval.
+fn approval_resolver_is_asked_for_each_dispatch() {
     let tool = ApprovalStubTool::new(Some(stub_preview()));
-    let calls = tool.calls.clone();
     let input = json!({"path": "a.txt"});
-    let digest =
-        action_digest("gated.tool", &canonical_input_json(&input), None);
-    let approvals = ActionApprovals::new().into_shared();
-    assert!(
-        approvals.take("gated.tool", &digest, None).is_none(),
-        "empty ledger matches nothing"
+    let (mut app, calls) = gated_app(
+        tool,
+        vec![
+            vec![tool_call("c1", "gated.tool", input.clone()), completed()],
+            vec![tool_call("c2", "gated.tool", input), completed()],
+            vec![text("done"), completed()],
+        ],
     );
-    approvals
-        .approve(ActionApproval::new("gated.tool", digest, None).unwrap());
-    let registry = registry(vec![boxed(tool)]);
-    let provider = TurnScriptProvider::new(vec![
-        vec![tool_call("c1", "gated.tool", input.clone()), completed()],
-        vec![tool_call("c2", "gated.tool", input.clone()), completed()],
-        vec![text("done"), completed()],
-    ]);
-    let mut app = SiralosApplication::new(&provider, &registry, None, None)
-        .with_action_approvals(approvals);
+    let decisions = Rc::new(RefCell::new(VecDeque::from([
+        ApprovalVerdict::Approve,
+        ApprovalVerdict::Deny,
+    ])));
+    let decisions_moved = decisions.clone();
+    let prompts = Rc::new(Cell::new(0));
+    let prompts_moved = prompts.clone();
+    app.set_approval_resolver(SharedApprovalResolver::new(move |_| {
+        prompts_moved.set(prompts_moved.get() + 1);
+        decisions_moved
+            .borrow_mut()
+            .pop_front()
+            .expect("one verdict per dispatch")
+    }))
+    .unwrap();
     app.send_prompt("hello".to_owned()).unwrap();
     let events = run_to_end(&mut app);
-    assert_eq!(calls.get(), 1, "approval authorizes exactly one call");
+    assert_eq!(calls.get(), 1, "only the approved dispatch executes");
+    assert_eq!(prompts.get(), 2, "each dispatch is resolved separately");
     assert!(matches!(
         result_in_history(app.history(), "c1"),
         Some(ToolExecutionResult::Success { .. })
@@ -873,7 +875,7 @@ fn approval_with_matching_grant_executes_once_then_replay_is_denied() {
     assert!(matches!(
         result_in_history(app.history(), "c2"),
         Some(ToolExecutionResult::Denied { message })
-            if message == "Capability workspace.read requires a one-time host approval for this exact action; no matching approval was recorded, so the call was denied without execution."
+            if message == "Capability workspace.read requires a one-time host approval for this exact action; the host denied the request, so the call was denied without execution."
     ));
     assert!(events.iter().any(|event| matches!(
         event,
@@ -883,22 +885,16 @@ fn approval_with_matching_grant_executes_once_then_replay_is_denied() {
 }
 
 #[test]
-fn approval_with_stale_revision_is_denied_without_execution() {
+fn approval_request_reports_the_current_task_revision() {
     let tool = ApprovalStubTool::new(Some(stub_preview()));
     let calls = tool.calls.clone();
     let input = json!({"path": "a.txt"});
-    let digest =
-        action_digest("gated.tool", &canonical_input_json(&input), Some(7));
-    let approvals = ActionApprovals::new().into_shared();
-    approvals
-        .approve(ActionApproval::new("gated.tool", digest, Some(7)).unwrap());
     let registry = registry(vec![boxed(tool)]);
     let provider = TurnScriptProvider::new(vec![
         vec![tool_call("c1", "gated.tool", input), completed()],
         vec![text("done"), completed()],
     ]);
     let mut app = SiralosApplication::new(&provider, &registry, None, None)
-        .with_action_approvals(approvals)
         .with_projection(
             crate::projection::ProjectionService::new(),
             ApplicationProjectionConfig {
@@ -906,18 +902,26 @@ fn approval_with_stale_revision_is_denied_without_execution() {
                 ..ApplicationProjectionConfig::default()
             },
         );
+    let seen: Rc<RefCell<Option<ApprovalRequest>>> =
+        Rc::new(RefCell::new(None));
+    let seen_moved = seen.clone();
+    app.set_approval_resolver(SharedApprovalResolver::new(move |request| {
+        *seen_moved.borrow_mut() = Some(request.clone());
+        ApprovalVerdict::Deny
+    }))
+    .unwrap();
     app.send_prompt("hello".to_owned()).unwrap();
-    let events = run_to_end(&mut app);
-    assert_eq!(calls.get(), 0, "stale revision must not execute");
+    run_to_end(&mut app);
+    assert_eq!(calls.get(), 0, "a denied dispatch never executes");
+    let seen = seen.borrow();
+    let request = seen.as_ref().expect("resolver was asked");
+    assert_eq!(request.tool_name, "gated.tool");
+    assert_eq!(request.task_revision, Some(9));
+    assert_eq!(request.preview, stub_preview());
     assert!(matches!(
         result_in_history(app.history(), "c1"),
         Some(ToolExecutionResult::Denied { .. })
     ));
-    assert!(events.iter().any(|event| matches!(
-        event,
-        ToolLoopEvent::ToolFailed { call_id, .. } if call_id == "c1"
-    )));
-    assert_eq!(events.last(), Some(&ToolLoopEvent::ResponseCompleted));
 }
 
 #[derive(Clone)]
@@ -1097,7 +1101,7 @@ fn hook_approval_is_one_time_per_dispatch() {
     assert_eq!(prompts.get(), 2, "each dispatch prompts exactly once");
 }
 
-/// What the fixture's post-grant recheck answers.
+/// What the fixture's post-approval recheck answers.
 #[derive(Clone, Default)]
 enum RecheckOutcome {
     #[default]
@@ -1221,8 +1225,8 @@ impl Tool for PreparedStubTool {
 
     fn approval_preview(&self, _input: &Value) -> Option<ApprovalPreview> {
         Some(ApprovalPreview {
-            title: "legacy preview must not be used".to_owned(),
-            lines: vec!["legacy preview line".to_owned()],
+            title: "plain preview must not be used".to_owned(),
+            lines: vec!["plain preview line".to_owned()],
         })
     }
 
@@ -1277,112 +1281,107 @@ fn prepared_turns(input: Value, call_ids: &[&str]) -> Vec<Vec<ProviderEvent>> {
 }
 
 #[test]
-fn prepared_same_input_with_different_bindings_never_cross_authorizes() {
-    // B runs first while A's pregrant is still live: B must refuse and
-    // leave the ledger untouched. A then accepts that exact pregrant.
+fn prepared_same_input_asks_the_reviewer_for_each_binding() {
+    // Two preparations of the same tool input have different exact
+    // bindings. Each dispatch is reviewed on its own prepared preview;
+    // no earlier verdict is reused for the next binding.
     let state = PreparedStubState::with_bindings(["binding-b", "binding-a"]);
     let input = json!({"path": "a.txt"});
-    let canonical = canonical_input_json(&input);
-    let digest_a =
-        prepared_action_digest("prepared.tool", &canonical, None, "binding-a");
-    let digest_b =
-        prepared_action_digest("prepared.tool", &canonical, None, "binding-b");
-    assert_ne!(digest_a, digest_b);
-    let approvals = ActionApprovals::new().into_shared();
-    approvals.approve(
-        ActionApproval::new("prepared.tool", digest_a, None).unwrap(),
-    );
     let tool = PreparedStubTool::new(state.clone());
     let registry = registry(vec![boxed(tool)]);
     let provider =
         TurnScriptProvider::new(prepared_turns(input, &["c1", "c2"]));
-    let mut app = SiralosApplication::new(&provider, &registry, None, None)
-        .with_action_approvals(approvals.clone());
+    let mut app = SiralosApplication::new(&provider, &registry, None, None);
+    let prompts = Rc::new(Cell::new(0));
+    let prompts_moved = prompts.clone();
+    let seen: Rc<RefCell<Vec<ApprovalRequest>>> =
+        Rc::new(RefCell::new(Vec::new()));
+    let seen_moved = seen.clone();
+    app.set_approval_resolver(SharedApprovalResolver::new(move |request| {
+        prompts_moved.set(prompts_moved.get() + 1);
+        seen_moved.borrow_mut().push(request.clone());
+        ApprovalVerdict::Approve
+    }))
+    .unwrap();
     app.send_prompt("hello".to_owned()).unwrap();
     run_to_end(&mut app);
 
     assert_eq!(state.prepares.get(), 2);
-    assert_eq!(state.executions.get(), 1);
+    assert_eq!(state.executions.get(), 2);
     assert_eq!(state.releases.get(), 2);
     assert_eq!(state.unprepared_executions.get(), 0);
+    assert_eq!(prompts.get(), 2, "each binding is reviewed");
+    let seen = seen.borrow();
+    assert_eq!(seen.len(), 2);
+    assert_eq!(seen[0].preview.lines, vec!["binding: binding-b".to_owned()]);
+    assert_eq!(seen[1].preview.lines, vec!["binding: binding-a".to_owned()]);
     assert!(matches!(
         result_in_history(app.history(), "c1"),
-        Some(ToolExecutionResult::Denied { message })
-            if message.contains("no matching approval was recorded")
+        Some(ToolExecutionResult::Success { .. })
     ));
     assert!(matches!(
         result_in_history(app.history(), "c2"),
         Some(ToolExecutionResult::Success { .. })
     ));
-    assert!(approvals.is_empty(), "A's grant was consumed by A");
 }
 
 #[test]
-fn prepared_post_grant_recheck_refusal_denies_without_executing() {
-    // The exact prepared action was approved, then its post-grant
+fn prepared_post_approval_recheck_refusal_denies_without_executing() {
+    // The exact prepared action was approved, then its post-approval
     // resolution recheck found the environment had changed. The call
-    // is denied without executing and the one-time grant is spent:
-    // an approval never survives a failed recheck.
+    // is denied without executing: approval never bypasses the recheck.
     let state = PreparedStubState::with_bindings(["binding-a"]);
     *state.recheck.borrow_mut() = RecheckOutcome::Refuse(
         "the resolved shell program changed after preparation".to_owned(),
     );
     let input = json!({"path": "a.txt"});
-    let digest = prepared_action_digest(
-        "prepared.tool",
-        &canonical_input_json(&input),
-        None,
-        "binding-a",
-    );
-    let approvals = ActionApprovals::new().into_shared();
-    approvals
-        .approve(ActionApproval::new("prepared.tool", digest, None).unwrap());
     let tool = PreparedStubTool::new(state.clone());
     let registry = registry(vec![boxed(tool)]);
     let provider = TurnScriptProvider::new(prepared_turns(input, &["c1"]));
-    let mut app = SiralosApplication::new(&provider, &registry, None, None)
-        .with_action_approvals(approvals.clone());
+    let mut app = SiralosApplication::new(&provider, &registry, None, None);
+    let prompts = Rc::new(Cell::new(0));
+    let prompts_moved = prompts.clone();
+    app.set_approval_resolver(SharedApprovalResolver::new(move |_| {
+        prompts_moved.set(prompts_moved.get() + 1);
+        ApprovalVerdict::Approve
+    }))
+    .unwrap();
     app.send_prompt("hello".to_owned()).unwrap();
     run_to_end(&mut app);
 
-    assert_eq!(state.rechecks.get(), 1, "the recheck runs once, post-grant");
+    assert_eq!(prompts.get(), 1, "the reviewer approved the exact action");
+    assert_eq!(
+        state.rechecks.get(),
+        1,
+        "the recheck runs once, post-approval"
+    );
     assert_eq!(state.executions.get(), 0, "a refused recheck never executes");
     assert_eq!(state.unprepared_executions.get(), 0);
     assert_eq!(state.releases.get(), 1);
     assert!(matches!(
         result_in_history(app.history(), "c1"),
         Some(ToolExecutionResult::Denied { message })
-            if message.contains("failed its post-grant recheck")
+            if message.contains("failed its post-approval recheck")
                 && message.contains("changed after preparation")
     ));
-    assert!(
-        approvals.is_empty(),
-        "the matched grant was consumed by the denied call"
-    );
 }
 
 #[test]
-fn prepared_post_grant_recheck_panic_is_contained() {
+fn prepared_post_approval_recheck_panic_is_contained() {
     // The recheck runs inside the same panic guard as the other review
     // reads: a panicking implementation produces the existing generic
     // failed outcome and never executes.
     let state = PreparedStubState::with_bindings(["binding-a"]);
     *state.recheck.borrow_mut() = RecheckOutcome::Panic;
     let input = json!({"path": "a.txt"});
-    let digest = prepared_action_digest(
-        "prepared.tool",
-        &canonical_input_json(&input),
-        None,
-        "binding-a",
-    );
-    let approvals = ActionApprovals::new().into_shared();
-    approvals
-        .approve(ActionApproval::new("prepared.tool", digest, None).unwrap());
     let tool = PreparedStubTool::new(state.clone());
     let registry = registry(vec![boxed(tool)]);
     let provider = TurnScriptProvider::new(prepared_turns(input, &["c1"]));
-    let mut app = SiralosApplication::new(&provider, &registry, None, None)
-        .with_action_approvals(approvals);
+    let mut app = SiralosApplication::new(&provider, &registry, None, None);
+    app.set_approval_resolver(SharedApprovalResolver::new(|_| {
+        ApprovalVerdict::Approve
+    }))
+    .unwrap();
     app.send_prompt("hello".to_owned()).unwrap();
     let events = run_to_end(&mut app);
 
@@ -1401,35 +1400,6 @@ fn prepared_post_grant_recheck_panic_is_contained() {
 }
 
 #[test]
-fn prepared_legacy_approval_does_not_authorize_prepared_state() {
-    let state = PreparedStubState::with_bindings(["binding-a"]);
-    let input = json!({"path": "a.txt"});
-    let legacy =
-        action_digest("prepared.tool", &canonical_input_json(&input), None);
-    let approvals = ActionApprovals::new().into_shared();
-    approvals
-        .approve(ActionApproval::new("prepared.tool", legacy, None).unwrap());
-    let tool = PreparedStubTool::new(state.clone());
-    let registry = registry(vec![boxed(tool)]);
-    let provider = TurnScriptProvider::new(prepared_turns(input, &["c1"]));
-    let mut app = SiralosApplication::new(&provider, &registry, None, None)
-        .with_action_approvals(approvals.clone());
-    app.send_prompt("hello".to_owned()).unwrap();
-    run_to_end(&mut app);
-
-    assert_eq!(state.prepares.get(), 1);
-    assert_eq!(state.executions.get(), 0);
-    assert_eq!(state.releases.get(), 1);
-    assert_eq!(state.unprepared_executions.get(), 0);
-    assert!(matches!(
-        result_in_history(app.history(), "c1"),
-        Some(ToolExecutionResult::Denied { message })
-            if message.contains("no matching approval was recorded")
-    ));
-    assert_eq!(approvals.len(), 1, "the legacy record was not consumed");
-}
-
-#[test]
 fn prepared_reviewer_denial_releases_without_effect() {
     let state = PreparedStubState::with_bindings(["binding-a"]);
     let tool = PreparedStubTool::new(state.clone());
@@ -1438,9 +1408,7 @@ fn prepared_reviewer_denial_releases_without_effect() {
         json!({"path": "a.txt"}),
         &["c1"],
     ));
-    let approvals = ActionApprovals::new().into_shared();
-    let mut app = SiralosApplication::new(&provider, &registry, None, None)
-        .with_action_approvals(approvals.clone());
+    let mut app = SiralosApplication::new(&provider, &registry, None, None);
     let prompts = Rc::new(Cell::new(0));
     let prompts_moved = prompts.clone();
     app.set_approval_resolver(SharedApprovalResolver::new(move |_| {
@@ -1461,7 +1429,6 @@ fn prepared_reviewer_denial_releases_without_effect() {
         Some(ToolExecutionResult::Denied { message })
             if message.contains("the host denied the request")
     ));
-    assert!(approvals.is_empty());
 }
 
 #[test]
@@ -1474,9 +1441,7 @@ fn prepared_failure_denies_without_prompt_or_effect() {
         json!({"path": "a.txt"}),
         &["c1"],
     ));
-    let approvals = ActionApprovals::new().into_shared();
-    let mut app = SiralosApplication::new(&provider, &registry, None, None)
-        .with_action_approvals(approvals.clone());
+    let mut app = SiralosApplication::new(&provider, &registry, None, None);
     let prompts = Rc::new(Cell::new(0));
     let prompts_moved = prompts.clone();
     app.set_approval_resolver(SharedApprovalResolver::new(move |_| {
@@ -1497,7 +1462,6 @@ fn prepared_failure_denies_without_prompt_or_effect() {
         Some(ToolExecutionResult::Denied { message })
             if message.contains("could not prepare an exact action")
     ));
-    assert!(approvals.is_empty());
 }
 
 #[test]
@@ -1509,9 +1473,7 @@ fn prepared_changed_during_review_denies_and_releases() {
         json!({"path": "a.txt"}),
         &["c1"],
     ));
-    let approvals = ActionApprovals::new().into_shared();
-    let mut app = SiralosApplication::new(&provider, &registry, None, None)
-        .with_action_approvals(approvals.clone());
+    let mut app = SiralosApplication::new(&provider, &registry, None, None);
     let prompts = Rc::new(Cell::new(0));
     let prompts_moved = prompts.clone();
     let resolver_state = state.clone();
@@ -1534,7 +1496,6 @@ fn prepared_changed_during_review_denies_and_releases() {
         Some(ToolExecutionResult::Denied { message })
             if message.contains("prepared action changed before execution")
     ));
-    assert!(approvals.is_empty());
 }
 
 #[test]
@@ -1546,9 +1507,7 @@ fn prepared_resolver_approval_executes_exactly_once() {
         json!({"path": "a.txt"}),
         &["c1"],
     ));
-    let approvals = ActionApprovals::new().into_shared();
-    let mut app = SiralosApplication::new(&provider, &registry, None, None)
-        .with_action_approvals(approvals.clone());
+    let mut app = SiralosApplication::new(&provider, &registry, None, None);
     let prompts = Rc::new(Cell::new(0));
     let prompts_moved = prompts.clone();
     let seen: Rc<RefCell<Vec<ApprovalRequest>>> =
@@ -1577,13 +1536,12 @@ fn prepared_resolver_approval_executes_exactly_once() {
             title: "prepared.tool preview".to_owned(),
             lines: vec!["binding: binding-a".to_owned()],
         },
-        "the reviewer sees the prepared preview, not the legacy one"
+        "the reviewer sees the prepared preview, not the plain one"
     );
     assert!(matches!(
         result_in_history(app.history(), "c1"),
         Some(ToolExecutionResult::Success { .. })
     ));
-    assert!(approvals.is_empty(), "the grant was consumed");
 }
 
 #[test]
@@ -1595,9 +1553,7 @@ fn prepared_missing_binding_denies_without_prompt_or_effect() {
         json!({"path": "a.txt"}),
         &["c1"],
     ));
-    let approvals = ActionApprovals::new().into_shared();
-    let mut app = SiralosApplication::new(&provider, &registry, None, None)
-        .with_action_approvals(approvals.clone());
+    let mut app = SiralosApplication::new(&provider, &registry, None, None);
     let prompts = Rc::new(Cell::new(0));
     let prompts_moved = prompts.clone();
     app.set_approval_resolver(SharedApprovalResolver::new(move |_| {
@@ -1618,7 +1574,6 @@ fn prepared_missing_binding_denies_without_prompt_or_effect() {
         Some(ToolExecutionResult::Denied { message })
             if message.contains("did not provide an exact binding")
     ));
-    assert!(approvals.is_empty());
 }
 
 #[test]
@@ -1630,9 +1585,7 @@ fn prepared_cancellation_during_review_releases_without_effect() {
         json!({"path": "a.txt"}),
         &["c1"],
     ));
-    let approvals = ActionApprovals::new().into_shared();
-    let mut app = SiralosApplication::new(&provider, &registry, None, None)
-        .with_action_approvals(approvals.clone());
+    let mut app = SiralosApplication::new(&provider, &registry, None, None);
     let cancel_flag =
         std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     app.set_external_cancel_flag(cancel_flag.clone());
@@ -1659,7 +1612,6 @@ fn prepared_cancellation_during_review_releases_without_effect() {
         Some(ToolExecutionResult::Cancelled { message })
             if message == "The prepared action was cancelled before execution."
     ));
-    assert!(approvals.is_empty());
 }
 
 #[test]
@@ -1970,7 +1922,7 @@ fn a_single_turn_seed_at_the_exact_byte_limit_clears_to_admit_the_prompt() {
 }
 
 #[test]
-fn clear_conversation_clears_history_failures_and_approvals_while_idle() {
+fn clear_conversation_clears_history_and_failures_while_idle() {
     let tool = FixedTool::new(
         "read",
         ToolExecutionResult::Denied {
@@ -1984,12 +1936,7 @@ fn clear_conversation_clears_history_failures_and_approvals_while_idle() {
         vec![tool_call("c2", "read", json!({})), completed()],
         vec![text("again"), completed()],
     ]);
-    let approvals = crate::tool::SharedApprovals::new();
-    let digest = action_digest("read", "{}", None);
-    approvals
-        .approve(ActionApproval::new("read", digest, None).expect("approval"));
-    let mut app = SiralosApplication::new(&provider, &registry, None, None)
-        .with_action_approvals(approvals.clone());
+    let mut app = SiralosApplication::new(&provider, &registry, None, None);
     app.seed_history(vec![
         ConversationItem::UserMessage { content: "old".to_owned() },
         ConversationItem::AssistantMessage { content: "turn".to_owned() },
@@ -1998,11 +1945,9 @@ fn clear_conversation_clears_history_failures_and_approvals_while_idle() {
     app.send_prompt("first".to_owned()).unwrap();
     run_to_end(&mut app);
     assert_eq!(app.failures().len(), 1);
-    assert!(!approvals.is_empty());
     app.clear_conversation().expect("clear while idle");
     assert!(app.history().is_empty());
     assert!(app.failures().is_empty());
-    assert!(approvals.is_empty(), "pending approvals are cleared");
     let first_sequence = 1;
     app.send_prompt("second".to_owned()).unwrap();
     run_to_end(&mut app);

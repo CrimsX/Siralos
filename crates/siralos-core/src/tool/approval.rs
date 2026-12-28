@@ -1,28 +1,22 @@
-//! One-time digest-bound per-action approvals (ADR 0038 D4).
+//! Exact-action digests and synchronous approval resolution (ADR 0038 D4).
 //!
 //! A Tool opts into approval with `requires_approval`; this module is the
-//! reviewable preparation protocol the application gate consumes. An
-//! [`ActionApproval`] binds one exact tool call: the tool name, the
-//! canonical input bytes, and the task revision, hashed into
-//! [`action_digest`]. The host-owned [`ActionApprovals`] ledger holds
-//! unconsumed approvals; the executor removes the matching record
-//! before execution, so every approval authorizes at most one call.
-//! A mutated input, a stale task revision, or a replayed call finds
-//! no record and is denied without execution.
+//! reviewable preparation protocol the application gate consumes. A Tool
+//! either returns a read-only preview or prepares an immutable
+//! [`PreparedAction`], whose exact binding is hashed into
+//! [`prepared_action_digest`] for review and audit identity.
 //!
-//! The ledger is host-owned state shared with the per-round executor
-//! through [`SharedApprovals`]. The round runner owns its executor by
-//! value across pull steps, so a borrow cannot span the round; the
-//! single-threaded pull machine shares the ledger instead. No thread,
-//! lock, or cross-thread synchronization is introduced.
+//! In manual review, the Host resolves each approval-gated dispatch
+//! through a [`SharedApprovalResolver`], which sees the preview and returns
+//! one verdict for that dispatch. No approval record is retained between
+//! calls: a replay, a mutated input, or a later task revision is resolved
+//! again. Without a resolver, approval-gated calls are denied.
 //!
-//! Core never decides what deserves approval: records enter the
-//! ledger only through explicit host [`ActionApprovals::approve`]
-//! calls. An empty ledger denies everything, exactly like the
-//! previous ask path.
+//! The shared resolver handle lets the round runner's executor ask the
+//! application's frontend mid-round without borrowing across pull steps.
+//! No thread, lock, or cross-thread synchronization is introduced.
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use serde_json::Value;
@@ -59,55 +53,9 @@ impl ActionDigest {
     }
 }
 
-/// One host-issued per-action approval.
-///
-/// The record binds the exact tool name, the exact action digest
-/// ([`action_digest`] over the canonical input and task revision),
-/// and the task revision it was issued for. Records are opaque to
-/// the model: the provider never sees them and cannot forge one,
-/// because matching requires the host-owned ledger entry.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ActionApproval {
-    /// Exact tool name this approval authorizes.
-    tool_name: String,
-    /// Expected [`action_digest`] for the approved call.
-    action_digest: ActionDigest,
-    /// Task revision the approval was issued for.
-    task_revision: Option<u64>,
-}
-
-impl ActionApproval {
-    /// Build one validated approval record.
-    ///
-    /// The tool name must be non-empty; anything else is a host
-    /// programming defect and fails here, never at execution time.
-    /// The digest arrives already validated as an [`ActionDigest`].
-    pub fn new(
-        tool_name: &str,
-        action_digest: ActionDigest,
-        task_revision: Option<u64>,
-    ) -> Result<Self, ApprovalError> {
-        if tool_name.is_empty() {
-            return Err(ApprovalError::EmptyTool);
-        }
-        Ok(Self {
-            tool_name: tool_name.to_owned(),
-            action_digest,
-            task_revision,
-        })
-    }
-
-    /// The expected action digest for the approved call.
-    pub fn action_digest(&self) -> &ActionDigest {
-        &self.action_digest
-    }
-}
-
-/// Why a host-issued approval record was rejected.
+/// Why an action digest was rejected.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ApprovalError {
-    /// The approval tool name is empty.
-    EmptyTool,
     /// The approval digest is not 64 hexadecimal characters.
     InvalidDigest,
 }
@@ -116,7 +64,6 @@ impl ApprovalError {
     /// The exact externally observable rejection message.
     pub fn message(self) -> &'static str {
         match self {
-            Self::EmptyTool => "approval tool name is empty",
             Self::InvalidDigest => {
                 "approval digest is not a 64-character hexadecimal \
                  SHA-256"
@@ -136,15 +83,14 @@ impl std::fmt::Display for ApprovalError {
 
 impl std::error::Error for ApprovalError {}
 
-/// Compute the digest one approval binds.
+/// Compute the stable digest for one plain tool action.
 ///
 /// The preimage is the exact tool name, the task revision
 /// (`none` when the machine carries none), and the canonical
 /// input JSON ([`canonical_input_json`]), newline-joined. Any
 /// byte difference in the model input or any revision change
-/// produces a different digest, so the approval cannot authorize
-/// changed content (RUST_STYLE anti-absolutism: approval cannot
-/// authorize changed content).
+/// produces a different digest. Prepared actions use the
+/// domain-separated [`prepared_action_digest`] instead.
 pub fn action_digest(
     tool_name: &str,
     canonical_input: &str,
@@ -164,10 +110,10 @@ pub fn action_digest(
 /// Compute the digest a prepared action approval binds.
 ///
 /// The preimage is domain-separated from [`action_digest`] and adds
-/// the exact [`PreparedAction::binding`] text. A legacy approval for
-/// the same tool name, input, and revision therefore never matches a
-/// prepared action, and two different preparations of the same input
-/// produce different digests.
+/// the exact [`PreparedAction::binding`] text. A plain
+/// [`action_digest`] for the same tool name, input, and revision
+/// therefore never equals a prepared action digest, and two different
+/// preparations of the same input produce different digests.
 pub fn prepared_action_digest(
     tool_name: &str,
     canonical_input: &str,
@@ -197,125 +143,6 @@ pub fn prepared_action_digest(
 pub fn canonical_input_json(input: &Value) -> String {
     serde_json::to_string(input)
         .expect("serde_json::Value is always serializable")
-}
-
-/// Host-owned ledger of unconsumed per-action approvals.
-///
-/// Keyed by action digest; a later approval for the same digest
-/// replaces the earlier one. Consumption removes the record, so
-/// replaying an approved call finds nothing and is denied.
-#[derive(Debug, Clone, Default)]
-pub struct ActionApprovals {
-    approvals: BTreeMap<ActionDigest, ActionApproval>,
-}
-
-impl ActionApprovals {
-    /// An empty ledger (denies every approval-gated call).
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// Share this ledger with per-round executors.
-    ///
-    /// Clones of the shared handle observe the same records: a
-    /// consumption through any clone is visible to all holders.
-    pub fn into_shared(self) -> SharedApprovals {
-        SharedApprovals(Rc::new(RefCell::new(self)))
-    }
-
-    /// Record one validated approval.
-    pub fn approve(&mut self, approval: ActionApproval) {
-        self.approvals.insert(approval.action_digest.clone(), approval);
-    }
-
-    /// Remove and return the approval matching one exact call.
-    ///
-    /// Returns `None` (leaving the ledger untouched) when no
-    /// record carries the digest, the tool name differs, or the
-    /// task revision differs. A returned record is already
-    /// removed: the same approval can never authorize twice.
-    pub fn take(
-        &mut self,
-        tool_name: &str,
-        action_digest: &ActionDigest,
-        task_revision: Option<u64>,
-    ) -> Option<ActionApproval> {
-        let approval = self.approvals.get(action_digest)?;
-        if approval.tool_name != tool_name
-            || approval.task_revision != task_revision
-        {
-            return None;
-        }
-        self.approvals.remove(action_digest)
-    }
-
-    /// The number of unconsumed approvals.
-    pub fn len(&self) -> usize {
-        self.approvals.len()
-    }
-
-    /// Whether no unconsumed approval remains.
-    pub fn is_empty(&self) -> bool {
-        self.approvals.is_empty()
-    }
-
-    /// Remove every unconsumed approval.
-    ///
-    /// After this call the ledger denies every approval-gated call until
-    /// the Host records a fresh approval.
-    pub fn clear(&mut self) {
-        self.approvals.clear();
-    }
-}
-
-/// Ledger handle shared between the application and its
-/// per-round executors (see the module documentation for why
-/// the handle is shared rather than borrowed).
-#[derive(Debug, Clone)]
-pub struct SharedApprovals(Rc<RefCell<ActionApprovals>>);
-
-impl SharedApprovals {
-    /// An empty shared ledger.
-    pub fn new() -> Self {
-        ActionApprovals::new().into_shared()
-    }
-
-    /// Record one validated approval through the shared handle.
-    pub fn approve(&self, approval: ActionApproval) {
-        self.0.borrow_mut().approve(approval);
-    }
-
-    /// Remove and return the approval matching one exact call
-    /// (see [`ActionApprovals::take`]).
-    pub fn take(
-        &self,
-        tool_name: &str,
-        action_digest: &ActionDigest,
-        task_revision: Option<u64>,
-    ) -> Option<ActionApproval> {
-        self.0.borrow_mut().take(tool_name, action_digest, task_revision)
-    }
-
-    /// The number of unconsumed approvals.
-    pub fn len(&self) -> usize {
-        self.0.borrow().len()
-    }
-
-    /// Whether no unconsumed approval remains.
-    pub fn is_empty(&self) -> bool {
-        self.0.borrow().is_empty()
-    }
-
-    /// Remove every unconsumed approval through the shared handle.
-    pub fn clear(&self) {
-        self.0.borrow_mut().clear();
-    }
-}
-
-impl Default for SharedApprovals {
-    fn default() -> Self {
-        Self::new()
-    }
 }
 
 /// Reviewable preview of one proposed action, built read-only by
@@ -349,11 +176,10 @@ pub const MAX_APPROVAL_PREVIEW_LINE_CHARS: usize = 160;
 
 /// One synchronous approval request for a proposed action.
 ///
-/// The executor computes the action digest itself and never hands
-/// it out: the frontend sees the human-readable preview and returns
-/// a verdict, and only an approve verdict mints the ledger approval
-/// for the exact computed digest. The frontend can therefore neither
-/// forge nor broaden an approval.
+/// The executor computes the exact-action identity itself and never
+/// hands it out: the frontend sees the human-readable preview and
+/// returns a verdict for this dispatch. It receives no reusable token,
+/// so it can neither forge nor broaden an approval.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ApprovalRequest {
     /// Exact tool name of the proposed call.
@@ -367,8 +193,7 @@ pub struct ApprovalRequest {
 /// Verdict on one approval request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ApprovalVerdict {
-    /// Record a one-time approval for the exact requested action
-    /// and proceed with this dispatch.
+    /// Approve the exact requested action for this dispatch.
     Approve,
     /// Deny without execution.
     Deny,
@@ -409,7 +234,7 @@ pub trait PreparedAction {
 
     /// Re-verify the host resolution this preparation depended on.
     ///
-    /// The Host calls this exactly once, after the grant and before
+    /// The Host calls this exactly once, after approval and before
     /// execution. A preparation that binds an external resolution
     /// (for example a resolved executable path) re-runs that same
     /// resolution here and refuses when it now names something else,
@@ -438,16 +263,16 @@ pub trait PreparedAction {
 /// What a Tool's opt-in preparation hook returned.
 #[derive(Default)]
 pub enum ApprovalPreparation {
-    /// This call uses the Tool's legacy
+    /// This call uses the Tool's
     /// [`approval_preview`](crate::tool::registry::Tool::approval_preview)
-    /// path and legacy action digest.
+    /// path.
     #[default]
     Unprepared,
     /// This call prepared an immutable action that must be bound into
-    /// its one-time approval digest before any approval lookup.
+    /// its exact action digest before approval.
     Prepared(Box<dyn PreparedAction>),
     /// Preparation was attempted and refused. The Host denies the call
-    /// without falling back to the legacy preview and without execution.
+    /// without falling back to the plain preview and without execution.
     Refused(String),
 }
 
@@ -458,12 +283,11 @@ type ResolverFn = dyn FnMut(&ApprovalRequest) -> ApprovalVerdict;
 /// Host-owned synchronous approval resolver shared with per-round
 /// executors.
 ///
-/// The resolver runs inside the dispatch it authorizes, so the same
-/// call proceeds under a freshly recorded approval with no second
-/// prompt and no re-proposal. Sharing follows the ledger's
-/// justification: the round runner owns its executor by value
-/// across pull steps, so a borrow cannot span the round; the handle
-/// is single-threaded and never crosses threads.
+/// The resolver runs inside the dispatch it authorizes, so an approved
+/// call proceeds under that verdict with no second prompt. The round
+/// runner owns its executor by value across pull steps, so the
+/// application shares this handle instead of borrowing it across the
+/// round; the handle is single-threaded and never crosses threads.
 #[derive(Clone)]
 pub struct SharedApprovalResolver(Rc<RefCell<ResolverFn>>);
 
@@ -495,8 +319,8 @@ impl std::fmt::Debug for SharedApprovalResolver {
 #[cfg(test)]
 mod tests {
     use super::{
-        ActionApproval, ActionApprovals, ActionDigest, action_digest,
-        canonical_input_json, prepared_action_digest,
+        ActionDigest, action_digest, canonical_input_json,
+        prepared_action_digest,
     };
     use serde_json::json;
 
@@ -519,18 +343,8 @@ mod tests {
                 "{digest}"
             );
         }
-        // Acceptance is unchanged by the newtype: uppercase hex
-        // validates (it simply never matches a computed digest).
+        // Uppercase hex still validates as a digest value.
         ActionDigest::parse(&"A".repeat(64)).expect("uppercase hex valid");
-    }
-
-    #[test]
-    fn rejects_empty_tool_names() {
-        assert_eq!(
-            ActionApproval::new("", parsed(&"a".repeat(64)), None)
-                .unwrap_err(),
-            super::ApprovalError::EmptyTool
-        );
     }
 
     #[test]
@@ -561,15 +375,15 @@ mod tests {
         assert_eq!(
             digest.as_str(),
             "fc28d8c9e1394c8e5f894a14acf1e010dd3f44890094c0f16da0203a91618033",
-            "the legacy digest preimage and value stay unchanged"
+            "the plain action digest preimage and value stay unchanged"
         );
     }
 
     #[test]
-    fn prepared_digest_binds_the_exact_preparation_and_not_the_legacy_input() {
+    fn prepared_digest_binds_the_exact_preparation_and_not_the_plain_input() {
         let input = json!({"path": "a.txt", "content": "x"});
         let canonical = canonical_input_json(&input);
-        let legacy = action_digest("edit", &canonical, Some(7));
+        let plain = action_digest("edit", &canonical, Some(7));
         let first = prepared_action_digest(
             "edit",
             &canonical,
@@ -582,7 +396,7 @@ mod tests {
             Some(7),
             "identity=file-1\nbefore=aa\nafter=cc",
         );
-        assert_ne!(first, legacy);
+        assert_ne!(first, plain);
         assert_ne!(first, second);
         assert_eq!(
             first,
@@ -597,49 +411,5 @@ mod tests {
             first,
             prepared_action_digest("edit", &canonical, Some(8), "")
         );
-    }
-
-    #[test]
-    fn take_consumes_exactly_once_and_checks_tool_and_revision() {
-        let input = json!({"path": "a.txt"});
-        let digest = digest_for("write", &input);
-        let mut ledger = ActionApprovals::new();
-        ledger.approve(
-            ActionApproval::new("write", digest.clone(), Some(7)).unwrap(),
-        );
-        assert_eq!(ledger.len(), 1);
-        assert!(ledger.take("edit", &digest, Some(7)).is_none());
-        assert!(ledger.take("write", &digest, Some(8)).is_none());
-        assert!(ledger.take("write", &digest, None).is_none());
-        assert_eq!(ledger.len(), 1);
-        let approval = ledger.take("write", &digest, Some(7)).expect("match");
-        assert_eq!(approval.action_digest(), &digest);
-        assert!(ledger.is_empty());
-        assert!(ledger.take("write", &digest, Some(7)).is_none());
-    }
-
-    #[test]
-    fn unknown_digests_leave_the_ledger_untouched() {
-        let mut ledger = ActionApprovals::new();
-        let digest = digest_for("write", &json!({}));
-        ledger.approve(ActionApproval::new("write", digest, Some(7)).unwrap());
-        assert!(
-            ledger.take("write", &parsed(&"b".repeat(64)), Some(7)).is_none()
-        );
-        assert_eq!(ledger.len(), 1);
-    }
-
-    #[test]
-    fn shared_handles_observe_consumption_across_clones() {
-        let input = json!({"path": "a.txt"});
-        let digest = digest_for("write", &input);
-        let shared = ActionApprovals::new().into_shared();
-        shared.approve(
-            ActionApproval::new("write", digest.clone(), Some(7)).unwrap(),
-        );
-        let clone = shared.clone();
-        assert!(clone.take("write", &digest, Some(7)).is_some());
-        assert!(shared.is_empty());
-        assert!(shared.take("write", &digest, Some(7)).is_none());
     }
 }

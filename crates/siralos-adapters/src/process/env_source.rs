@@ -3,7 +3,7 @@
 //!
 //! The bash tool reads one snapshot while it prepares a command plan and
 //! binds the allowlist-resolved name/value list into that plan. The same
-//! source answers the post-grant recheck, so a change between preparation
+//! source answers the post-approval recheck, so a change between preparation
 //! and launch denies instead of launching an environment the approval did
 //! not cover.
 //!

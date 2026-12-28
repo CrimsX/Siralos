@@ -4,8 +4,8 @@
 //! capability identifier, the immutable ordered Tool Registry, the one
 //! generic callable Tool seam, the Tool
 //! Round with the one-call/one-result pairing invariant, the
-//! approved-visible-surface execution guard, the one-time
-//! per-action approval ledger, the round budget, the
+//! approved-visible-surface execution guard, synchronous per-dispatch
+//! approval resolution, the round budget, the
 //! closed Tool-loop event set, and the synchronous pull-based
 //! Application loop around the R7.1 bounded provider turn.
 //!
@@ -35,11 +35,10 @@ mod projection_tests;
 mod tests;
 
 pub use approval::{
-    ActionApproval, ActionApprovals, ActionDigest, ApprovalError,
-    ApprovalPreparation, ApprovalPreview, ApprovalRequest, ApprovalVerdict,
-    MAX_APPROVAL_PREVIEW_LINE_CHARS, MAX_APPROVAL_PREVIEW_LINES,
-    PreparedAction, SharedApprovalResolver, SharedApprovals, action_digest,
-    canonical_input_json, prepared_action_digest,
+    ActionDigest, ApprovalError, ApprovalPreparation, ApprovalPreview,
+    ApprovalRequest, ApprovalVerdict, MAX_APPROVAL_PREVIEW_LINE_CHARS,
+    MAX_APPROVAL_PREVIEW_LINES, PreparedAction, SharedApprovalResolver,
+    action_digest, canonical_input_json, prepared_action_digest,
 };
 pub use audit::{
     ApprovalAudit, ApprovalAuditError, ApprovalAuditRecord,

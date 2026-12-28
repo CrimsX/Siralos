@@ -27,9 +27,8 @@ use crate::provider::{
     TurnStep, open_provider_turn, validate_conversation_items,
 };
 use crate::tool::approval::{
-    ActionApproval, ActionDigest, ApprovalPreparation, ApprovalPreview,
-    ApprovalRequest, ApprovalVerdict, PreparedAction, SharedApprovalResolver,
-    SharedApprovals, action_digest, canonical_input_json,
+    ApprovalPreparation, ApprovalPreview, ApprovalRequest, ApprovalVerdict,
+    PreparedAction, SharedApprovalResolver, canonical_input_json,
     prepared_action_digest,
 };
 use crate::tool::audit::{
@@ -150,8 +149,7 @@ fn unreviewable_denial(capability: &CapabilityId) -> String {
     )
 }
 
-/// Denial text for an approval-gated call whose exact action has no
-/// matching one-time grant.
+/// Denial text for an approval-gated call when no resolver is configured.
 fn missing_approval_denial(capability: &CapabilityId) -> String {
     format!(
         "Capability {capability} requires a one-time host approval for this exact action; no matching approval was recorded, so the call was denied without execution."
@@ -181,17 +179,17 @@ fn preparation_refused_denial(
     )
 }
 
-/// Denial text for a prepared action whose post-grant recheck
+/// Denial text for a prepared action whose post-approval recheck
 /// refused the resolution it depended on.
 fn prepared_recheck_denial(capability: &CapabilityId, reason: &str) -> String {
     let reason = reason.trim();
     if reason.is_empty() {
         return format!(
-            "Capability {capability} prepared action failed its post-grant recheck; the call was denied without execution."
+            "Capability {capability} prepared action failed its post-approval recheck; the call was denied without execution."
         );
     }
     format!(
-        "Capability {capability} prepared action failed its post-grant recheck: {reason} The call was denied without execution."
+        "Capability {capability} prepared action failed its post-approval recheck: {reason} The call was denied without execution."
     )
 }
 
@@ -283,7 +281,7 @@ struct PreparedAudit {
 
 /// Outcome of the per-action approval gate for one dispatch.
 enum ApprovalGate {
-    /// Legacy path: invoke the Tool's normal `execute`.
+    /// Plain path: invoke the Tool's normal `execute`.
     Execute,
     /// Reviewable prepared action running under Auto approval: execute the
     /// reviewed preparation without a user decision or approval audit record.
@@ -309,14 +307,9 @@ struct HostToolExecutor<'a> {
     approval_mode: ApprovalMode,
     pre_tool_use: Option<SharedPreToolUseHooks>,
     surface: Option<ApprovedToolSurface>,
-    /// Host-owned one-time per-action approvals shared with the
-    /// application (see [`SharedApprovals`]: the round runner owns
-    /// this executor by value across pull steps, so the ledger is
-    /// shared rather than borrowed).
-    approvals: SharedApprovals,
     /// Task revision the current machine carries (the projection
     /// configuration revision; `None` on the direct R7.2 path).
-    /// Approval records must carry the same revision.
+    /// Prepared approval digests and requests carry this revision.
     task_revision: Option<u64>,
     /// Synchronous approval resolver for the interactive frontends
     /// (see [`SharedApprovalResolver`]). `None` everywhere else:
@@ -342,12 +335,12 @@ impl HostToolExecutor<'_> {
     /// The per-action approval gate for one `requires_approval` call.
     ///
     /// The Tool's opt-in preparation hook decides which path runs. The
-    /// default `Unprepared` path keeps the legacy order: recorded
-    /// approval first, then the synchronous resolver, then denial.
-    /// A `Prepared` path prepares once before any approval lookup, binds
-    /// the exact preparation into the digest, and fails closed without
-    /// executing when preparation is refused, the reviewer declines, a
-    /// recheck changes, the post-grant resolution recheck refuses, or
+    /// default `Unprepared` path asks the synchronous resolver using the
+    /// Tool's preview and denies when no resolver is configured.
+    /// A `Prepared` path prepares once before approval, binds the exact
+    /// preparation into the digest, and fails closed without executing
+    /// when preparation is refused, the reviewer declines, a recheck
+    /// changes, the post-approval resolution recheck refuses, or
     /// cancellation arrives. Dropping the prepared value on every refusal
     /// releases whatever it holds.
     fn approval_gate(
@@ -381,7 +374,7 @@ impl HostToolExecutor<'_> {
             Err(_) => return ApprovalGate::Failed,
         };
         match preparation {
-            ApprovalPreparation::Unprepared => self.legacy_approval_gate(
+            ApprovalPreparation::Unprepared => self.plain_approval_gate(
                 tool,
                 capability,
                 call,
@@ -478,27 +471,14 @@ impl HostToolExecutor<'_> {
         ApprovalGate::AutoPrepared(prepared)
     }
 
-    /// The unchanged legacy approval path for tools without prepared
-    /// state.
-    fn legacy_approval_gate(
+    /// The approval path for tools without prepared state.
+    fn plain_approval_gate(
         &mut self,
         tool: &dyn Tool,
         capability: &CapabilityId,
         call: ExecutableToolCall<'_>,
         allow_generic_preview: bool,
     ) -> ApprovalGate {
-        let digest = action_digest(
-            call.tool_name,
-            &canonical_input_json(call.input),
-            self.task_revision,
-        );
-        if self
-            .approvals
-            .take(call.tool_name, &digest, self.task_revision)
-            .is_some()
-        {
-            return ApprovalGate::Execute;
-        }
         let preview = tool.approval_preview(call.input).or_else(|| {
             allow_generic_preview
                 .then(|| generic_approval_preview(call.tool_name, call.input))
@@ -509,12 +489,7 @@ impl HostToolExecutor<'_> {
                 audit_failure: None,
             };
         };
-        match self.resolve_and_mint_approval(
-            capability,
-            call.tool_name,
-            &digest,
-            preview,
-        ) {
+        match self.resolve_approval(capability, call.tool_name, preview) {
             Ok(_) => ApprovalGate::Execute,
             Err(message) => {
                 ApprovalGate::Denied { message, audit_failure: None }
@@ -522,15 +497,14 @@ impl HostToolExecutor<'_> {
         }
     }
 
-    /// Resolve one request and mint/consume its exact one-time grant.
+    /// Ask the Host resolver about one exact action.
     ///
-    /// The preview is moved into the request and returned on success, so
-    /// prepared callers can run their post-grant recheck without cloning.
-    fn resolve_and_mint_approval(
+    /// The preview is moved into the request and returned on approval, so
+    /// prepared callers can run their post-approval recheck without cloning.
+    fn resolve_approval(
         &mut self,
         capability: &CapabilityId,
         tool_name: &str,
-        digest: &ActionDigest,
         preview: ApprovalPreview,
     ) -> Result<ApprovalPreview, String> {
         let Some(resolver) = &self.resolver else {
@@ -543,24 +517,7 @@ impl HostToolExecutor<'_> {
         };
         match resolver.resolve(&request) {
             ApprovalVerdict::Deny => Err(host_denied_denial(capability)),
-            ApprovalVerdict::Approve => {
-                let Ok(approval) = ActionApproval::new(
-                    tool_name,
-                    digest.clone(),
-                    self.task_revision,
-                ) else {
-                    return Err(unreviewable_denial(capability));
-                };
-                self.approvals.approve(approval);
-                if self
-                    .approvals
-                    .take(tool_name, digest, self.task_revision)
-                    .is_none()
-                {
-                    return Err(missing_approval_denial(capability));
-                }
-                Ok(request.preview)
-            }
+            ApprovalVerdict::Approve => Ok(request.preview),
         }
     }
 
@@ -622,9 +579,9 @@ impl HostToolExecutor<'_> {
     ///
     /// Preparation already succeeded and the value is owned by this
     /// gate. The preview, binding, and plan digest are captured, the
-    /// prepared digest is computed, and only then is the ledger
-    /// consulted. After the grant, the review state is read again and
-    /// the preparation rechecks every external resolution it bound.
+    /// prepared digest is computed, and the Host resolver is asked about
+    /// the exact preview. After approval, the review state is read again
+    /// and the preparation rechecks every external resolution it bound.
     /// Every exit other than Prepared drops the value, which is the
     /// cleanup seam. New preparation, review-state reads, and the
     /// recheck are panic-contained and produce the existing generic
@@ -679,20 +636,8 @@ impl HostToolExecutor<'_> {
                 audit_failure,
             };
         }
-        let grant = if self
-            .approvals
-            .take(call.tool_name, &digest, self.task_revision)
-            .is_some()
-        {
-            Ok(preview)
-        } else {
-            self.resolve_and_mint_approval(
-                capability,
-                call.tool_name,
-                &digest,
-                preview,
-            )
-        };
+        let approval =
+            self.resolve_approval(capability, call.tool_name, preview);
         if cancellation.is_cancelled() {
             let audit_failure = self.record_audit(
                 &subject,
@@ -704,7 +649,7 @@ impl HostToolExecutor<'_> {
                 audit_failure,
             };
         }
-        let preview = match grant {
+        let preview = match approval {
             Ok(preview) => preview,
             Err(message) => {
                 let audit_failure = self.record_audit(
@@ -731,7 +676,7 @@ impl HostToolExecutor<'_> {
                 audit_failure,
             };
         }
-        // Post-grant resolution recheck: a preparation that binds an
+        // Post-approval resolution recheck: a preparation that binds an
         // external resolution (a resolved executable path or the
         // resolved environment) re-runs that resolution through the
         // same seam the preparation used, so a swap between approval
@@ -1564,11 +1509,6 @@ pub struct SiralosApplication<'a, P: ModelProvider> {
     /// Session configuration (set by the CLI for a frontend that can
     /// repaint), so `send_prompt` can hand it to every machine it builds.
     progress_ticks: bool,
-    /// Host-owned one-time per-action approvals for `ask` capabilities.
-    /// Empty by default: approval-gated calls are denied until the
-    /// host records an approval. Shared with every response machine,
-    /// so consumption is visible across prompts and rounds.
-    approvals: SharedApprovals,
     /// Synchronous approval resolver for the interactive frontends.
     /// `None` everywhere else: without it, approval-gated calls are
     /// denied without asking (headless, harness, evaluation).
@@ -1615,7 +1555,6 @@ impl<'a, P: ModelProvider> SiralosApplication<'a, P> {
             projection_service: None,
             projection_config: ApplicationProjectionConfig::default(),
             progress_ticks: false,
-            approvals: SharedApprovals::new(),
             approval_resolver: None,
             external_cancel: None,
             failures: FailureLedger::new(),
@@ -1633,22 +1572,6 @@ impl<'a, P: ModelProvider> SiralosApplication<'a, P> {
         flag: std::sync::Arc<std::sync::atomic::AtomicBool>,
     ) {
         self.external_cancel = Some(flag);
-    }
-
-    /// Seed the host-owned one-time per-action approval ledger.
-    ///
-    /// The ledger starts empty (every approval-gated call denied);
-    /// the host records one [`ActionApproval`] per approved action
-    /// through the shared handle. Consumption is one-time and
-    /// visible to every later prompt and round.
-    ///
-    /// [`ActionApproval`]: crate::tool::approval::ActionApproval
-    pub fn with_action_approvals(
-        mut self,
-        approvals: SharedApprovals,
-    ) -> Self {
-        self.approvals = approvals;
-        self
     }
 
     /// Set the session approval behavior (manual by default).
@@ -1793,7 +1716,6 @@ impl<'a, P: ModelProvider> SiralosApplication<'a, P> {
             } else {
                 self.surface.clone()
             },
-            approvals: self.approvals.clone(),
             task_revision: self.projection_config.task_revision,
             resolver: self.approval_resolver.clone(),
             audit: self.audit.clone(),
@@ -1929,11 +1851,9 @@ impl<'a, P: ModelProvider> SiralosApplication<'a, P> {
 
     /// Clear the Host-owned conversation state while idle.
     ///
-    /// The authoritative history, every unconsumed one-time approval, and
-    /// the bounded failure ledger are cleared. Tool registrations and
-    /// provider configuration belong to the composition and are not changed.
-    /// The approval ledger starts empty again, so a later approval-gated call
-    /// is denied until a fresh approval is recorded.
+    /// The authoritative history and bounded failure ledger are cleared.
+    /// Tool registrations, the approval resolver, and provider configuration
+    /// belong to the composition and are not changed.
     ///
     /// # Errors
     ///
@@ -1944,7 +1864,6 @@ impl<'a, P: ModelProvider> SiralosApplication<'a, P> {
             return Err(PromptStartError::AlreadyResponding);
         }
         self.history.clear();
-        self.approvals.clear();
         self.failures.clear();
         self.completed_tool_rounds = 0;
         self.provider_turn_count = 0;

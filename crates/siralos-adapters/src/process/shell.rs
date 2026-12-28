@@ -1,7 +1,7 @@
 //! Host-side shell program resolution (decision 183, slice a1).
 //!
 //! One resolution seam names the fixed shell program the `bash` tool
-//! runs, so preparation, the post-grant recheck, and any later launch
+//! runs, so preparation, the post-approval recheck, and any later launch
 //! ask the same question. Resolution searches the host `PATH` (plus
 //! `PATHEXT` on Windows), skips empty entries instead of treating
 //! them as the current directory, requires an executable file, and
@@ -63,7 +63,7 @@ impl std::error::Error for ShellResolutionError {}
 
 /// One host-side shell resolution seam.
 ///
-/// The same implementation answers preparation and the post-grant
+/// The same implementation answers preparation and the post-approval
 /// recheck, so a change in what the host resolves is observable as a
 /// change in the answer rather than as a silently different launch
 /// target.
