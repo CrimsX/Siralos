@@ -10,7 +10,7 @@ use siralos_adapters::config::{
     ConfigError, UserConfig, default_user_config_path, load_user_config,
 };
 use siralos_adapters::workspace::fs::{
-    BoundedFileRead, read_complete_file_bounded,
+    BoundedFileRead, is_link_or_reparse, read_complete_file_bounded,
 };
 
 /// Maximum accepted personal prompt size in bytes.
@@ -85,6 +85,73 @@ pub fn load_user_prompt(config_path: &Path) -> UserPromptLoad {
         BoundedFileRead::IoError(_) => {
             UserPromptLoad::Invalid("prompt.md could not be read".to_owned())
         }
+    }
+}
+
+/// Maximum accepted workspace-root project guidance size in bytes.
+pub const MAX_PROJECT_GUIDANCE_BYTES: usize = 64 * 1024;
+
+/// Outcome of loading the optional workspace-root `AGENTS.md`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProjectGuidanceLoad {
+    /// No `AGENTS.md` exists, or it is blank.
+    Absent,
+    /// A complete, valid UTF-8 project guidance file.
+    Loaded(String),
+    /// The file exists but is not a regular readable bounded UTF-8 file.
+    Invalid(String),
+}
+
+/// Load optional project guidance from the workspace root only.
+///
+/// Only `<workspace>/AGENTS.md` is read. Nested files, links, and reparse
+/// points are refused. A missing or blank file is the no-guidance fallback;
+/// an invalid file returns a bounded diagnostic for the startup-notice path.
+#[must_use]
+pub fn load_project_guidance(workspace_root: &Path) -> ProjectGuidanceLoad {
+    let path = workspace_root.join("AGENTS.md");
+    match std::fs::symlink_metadata(&path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return ProjectGuidanceLoad::Absent;
+        }
+        Err(_) => {
+            return ProjectGuidanceLoad::Invalid(
+                "AGENTS.md could not be read".to_owned(),
+            );
+        }
+        Ok(metadata)
+            if is_link_or_reparse(&metadata) || !metadata.is_file() =>
+        {
+            return ProjectGuidanceLoad::Invalid(
+                "AGENTS.md must be a regular file".to_owned(),
+            );
+        }
+        Ok(_) => {}
+    }
+    match read_complete_file_bounded(&path, MAX_PROJECT_GUIDANCE_BYTES) {
+        BoundedFileRead::Complete(bytes) => match String::from_utf8(bytes) {
+            Ok(content) if content.trim().is_empty() => {
+                ProjectGuidanceLoad::Absent
+            }
+            Ok(content) => ProjectGuidanceLoad::Loaded(content),
+            Err(_) => ProjectGuidanceLoad::Invalid(
+                "AGENTS.md is not valid UTF-8".to_owned(),
+            ),
+        },
+        BoundedFileRead::TooLarge => ProjectGuidanceLoad::Invalid(format!(
+            "AGENTS.md exceeds the {MAX_PROJECT_GUIDANCE_BYTES}-byte bound"
+        )),
+        BoundedFileRead::NotReadable => ProjectGuidanceLoad::Invalid(
+            "AGENTS.md could not be read".to_owned(),
+        ),
+        BoundedFileRead::IoError(error)
+            if error.kind() == std::io::ErrorKind::NotFound =>
+        {
+            ProjectGuidanceLoad::Absent
+        }
+        BoundedFileRead::IoError(_) => ProjectGuidanceLoad::Invalid(
+            "AGENTS.md could not be read".to_owned(),
+        ),
     }
 }
 

@@ -1775,6 +1775,47 @@ fn personal_prompt_reaches_context_guidance_and_invalid_is_reported() {
 }
 
 #[test]
+fn project_guidance_reaches_context_and_invalid_is_reported() {
+    let root = temporary_directory("project-guidance");
+    let config_root = temporary_directory("project-guidance-config");
+    let config = config_root.join("config.json");
+    write(&config, "{}").expect("config");
+    write(config_root.join("prompt.md"), "PERSONAL").expect("personal");
+    write(root.join("AGENTS.md"), "PROJECT-A").expect("project");
+    let output = run("hello\n/context\n/exit\n", &root, Some(&config));
+    assert!(
+        output.contains("AGENTS.md [Project instructions] (9 B): PROJECT-A"),
+        "{output}"
+    );
+    let built_in = output
+        .find("built-in [Siralos instructions]")
+        .expect("built-in guidance line");
+    let personal = output
+        .find("prompt.md [Personal prompt]")
+        .expect("personal guidance line");
+    let project = output
+        .find("AGENTS.md [Project instructions]")
+        .expect("project guidance line");
+    assert!(
+        built_in < personal && personal < project,
+        "guidance order must be built-in, personal, project: {output}"
+    );
+
+    write(root.join("AGENTS.md"), [0xff_u8, 0xfe]).expect("invalid project");
+    let output = run("/exit\n", &root, Some(&config));
+    assert!(output.contains("siralos: AGENTS.md not applied:"), "{output}");
+    assert!(output.contains("UTF-8"), "{output}");
+
+    write(root.join("AGENTS.md"), "x".repeat(64 * 1024 + 1))
+        .expect("oversized project");
+    let output = run("/exit\n", &root, Some(&config));
+    assert!(output.contains("siralos: AGENTS.md not applied:"), "{output}");
+    assert!(output.contains("exceeds"), "{output}");
+    let _ = remove_dir_all(root);
+    let _ = remove_dir_all(config_root);
+}
+
+#[test]
 fn pre_prompt_context_digest_stays_fresh_and_a_loaded_prompt_is_visible() {
     // The no-prompt inspector claim is pinned to the digest observed
     // after ADR 0043 slice (b) re-baselined it: the `bash` tool
@@ -2363,6 +2404,7 @@ fn the_tui_cost_report_renders_the_same_numbers_as_the_footer() {
 fn slash_command_catalog_lists_provider_model_evolve() {
     let catalog = slash_command_catalog();
     let names: Vec<&str> = catalog.iter().map(|(n, _)| *n).collect();
+    assert!(names.contains(&"/help"));
     assert!(names.contains(&"/provider"));
     assert!(names.contains(&"/provider setup"));
     assert!(names.contains(&"/provider clear"));
@@ -2373,11 +2415,18 @@ fn slash_command_catalog_lists_provider_model_evolve() {
     assert!(names.contains(&"/new"));
     assert!(names.contains(&"/undo"));
     assert!(names.contains(&"/cost"));
-    assert_eq!(names.len(), 14);
+    assert_eq!(names.len(), 15);
 }
 
 #[test]
 fn parse_slash_recognizes_provider_model_evolve() {
+    assert!(matches!(parse_slash_command("/help"), SlashCommand::Help));
+    assert!(!is_unknown_slash_command("/help"));
+    assert!(matches!(
+        parse_slash_command("/help extra"),
+        SlashCommand::Prompt("/help extra")
+    ));
+    assert!(is_unknown_slash_command("/help extra"));
     assert!(matches!(
         parse_slash_command("/provider"),
         SlashCommand::Provider
@@ -2437,6 +2486,21 @@ fn provider_model_evolve_dispatch_stdio_and_tui() {
     assert!(output.contains("provider:"));
     assert!(output.contains("credential:"));
     assert!(output.contains("model:"));
+    let _ = remove_dir_all(root);
+}
+
+#[test]
+fn help_lists_the_shared_command_catalog() {
+    let root = temporary_directory("help");
+    let output = run("/help\n/exit\n", &root, None);
+    assert!(output.contains("Commands:\n"), "{output}");
+    assert!(output.contains("/help - Show available commands"), "{output}");
+    assert!(output.contains("/model <id> - Switch applied model"), "{output}");
+    assert!(
+        output.contains("/undo - Undo the most recent change"),
+        "{output}"
+    );
+    assert!(!output.contains("/undo --last"), "{output}");
     let _ = remove_dir_all(root);
 }
 

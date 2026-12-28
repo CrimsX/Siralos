@@ -12,7 +12,8 @@ use super::{
     render_cost_segment, render_model_line, render_modules,
     render_provider_line_display, resolve_workspace_root,
     safe_alias_for_display, sanitize_for_display, slash_command_catalog,
-    spawn_tui_worker, transient_status, write_provider_config_at,
+    slash_command_help, spawn_tui_worker, transient_status,
+    write_provider_config_at,
 };
 
 /// Whether the running turn is suspended on approval.
@@ -138,6 +139,10 @@ pub(super) fn dispatch_tui_command(
         // render belongs where the control is applied (decision 168 R4): the
         // worker holds the projection, the context control and the audit, and
         // answers with the very bytes the frontend used to build.
+        SlashCommand::Help => {
+            let rendered = sanitize_for_display(&slash_command_help());
+            let _ = sink.write_all(rendered.as_bytes());
+        }
         SlashCommand::Context => {
             let answer = ask_worker(
                 worker,

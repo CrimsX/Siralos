@@ -25,7 +25,10 @@ use super::model::ScriptedProvider;
 #[cfg(test)]
 use std::path::PathBuf;
 
-use crate::configuration::{UserPromptLoad, load_user_prompt};
+use crate::configuration::{
+    ProjectGuidanceLoad, UserPromptLoad, load_project_guidance,
+    load_user_prompt,
+};
 
 /// One composed session: every host-owned handle both frontends need.
 ///
@@ -864,6 +867,11 @@ fn compose_session_inner<R>(
         startup_notices
             .push(format!("siralos: personal prompt not applied: {reason}"));
     }
+    let project_guidance = load_project_guidance(&workspace_root);
+    if let ProjectGuidanceLoad::Invalid(reason) = &project_guidance {
+        startup_notices
+            .push(format!("siralos: AGENTS.md not applied: {reason}"));
+    }
     let mut tools: Vec<Box<dyn siralos_core::tool::Tool>> = vec![
         Box::new(WorkspaceListTool::new(&workspace_root)?),
         Box::new(WorkspaceSearchTool::new(&workspace_root)?),
@@ -1019,6 +1027,14 @@ fn compose_session_inner<R>(
             id: "siralos-personal-prompt".to_owned(),
             stability: Stability::Stable,
             title: "Personal prompt".to_owned(),
+            content: content.clone(),
+        });
+    }
+    if let ProjectGuidanceLoad::Loaded(content) = &project_guidance {
+        segments.push(SegmentInput {
+            id: "siralos-project-instructions".to_owned(),
+            stability: Stability::Stable,
+            title: "Project instructions".to_owned(),
             content: content.clone(),
         });
     }

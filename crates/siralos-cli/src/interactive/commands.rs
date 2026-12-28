@@ -8,6 +8,8 @@
 /// the `TuiSink`. The parse is identical; only the sink differs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum SlashCommand<'a> {
+    /// `/help` — list the shared command catalog.
+    Help,
     /// `/context` — no arguments.
     Context,
     /// `/tools` — no arguments.
@@ -48,6 +50,7 @@ pub(super) enum SlashCommand<'a> {
 #[must_use]
 pub fn slash_command_catalog() -> Vec<(&'static str, &'static str)> {
     vec![
+        ("/help", "Show available commands"),
         ("/context", "Show context projection"),
         ("/tools", "List available tools"),
         ("/cost", "Show this session's provider-reported token usage"),
@@ -65,6 +68,16 @@ pub fn slash_command_catalog() -> Vec<(&'static str, &'static str)> {
     ]
 }
 
+/// Render the shared command list for `/help`. Raw text; dispatch sanitizes.
+#[must_use]
+pub fn slash_command_help() -> String {
+    let mut out = String::from("Commands:\n");
+    for (name, description) in slash_command_catalog() {
+        out.push_str(&format!("  {name} - {description}\n"));
+    }
+    out
+}
+
 /// Parse one trimmed input line into the shared [`SlashCommand`]
 /// vocabulary — the SINGLE parser both loops call (T4 consolidation).
 ///
@@ -72,6 +85,7 @@ pub fn slash_command_catalog() -> Vec<(&'static str, &'static str)> {
 /// this function maps every other line to exactly one variant.
 pub(super) fn parse_slash_command(input: &str) -> SlashCommand<'_> {
     match input {
+        "/help" => SlashCommand::Help,
         "/context" => SlashCommand::Context,
         "/tools" => SlashCommand::Tools,
         "/cost" => SlashCommand::Cost,

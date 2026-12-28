@@ -11,6 +11,7 @@ use super::{
     render_cost_segment, render_model_line, render_modules,
     render_provider_line, render_startup_notices, render_tools_segment,
     safe_alias_for_display, sanitize_for_display, slash_command_catalog,
+    slash_command_help,
 };
 /// Maximum bytes accepted for one stdio input line.
 const MAX_STDIO_INPUT_BYTES: usize = 64 * 1024;
@@ -377,6 +378,13 @@ where
     R: BufRead,
 {
     match command {
+        SlashCommand::Help => {
+            let rendered = sanitize_for_display(&slash_command_help());
+            writer
+                .borrow_mut()
+                .write_all(rendered.as_bytes())
+                .map_err(InteractiveError::Io)?;
+        }
         SlashCommand::Context => {
             let sanitized =
                 render_context_segment(application, context_control);

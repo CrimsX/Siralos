@@ -93,7 +93,7 @@ pub(crate) use approval::{ApprovalExchange, exchange_resolver};
 use commands::SlashCommand;
 pub use commands::is_unknown_slash_command;
 use commands::parse_slash_command;
-pub use commands::slash_command_catalog;
+pub use commands::{slash_command_catalog, slash_command_help};
 #[cfg(test)]
 use config::ReloadedConfig;
 use config::apply_reloaded_config;

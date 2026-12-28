@@ -19,6 +19,7 @@ fn guidance_source(id: &str) -> &'static str {
     match id {
         "siralos-core-instructions" => "built-in",
         "siralos-personal-prompt" => "prompt.md",
+        "siralos-project-instructions" => "AGENTS.md",
         "self-build-failure" => "self build failure",
         _ => "stable",
     }
@@ -41,8 +42,8 @@ fn guidance_preview(content: &str) -> String {
 
 /// Render the stable system-guidance sources carried by the projection.
 ///
-/// The section is an addition for a loaded personal prompt or an injected
-/// self-build failure segment. Without either the inspector claim stays
+/// The section is an addition for loaded personal or project guidance or an
+/// injected self-build failure segment. Without any the inspector claim stays
 /// byte-identical to its pre-prompt form, so a saved `Pinned`/`Frozen` digest
 /// over the same session remains fresh.
 fn format_context_guidance(
@@ -51,7 +52,9 @@ fn format_context_guidance(
     let has_guidance_section = context.stable_segments.iter().any(|segment| {
         matches!(
             segment.id.as_str(),
-            "siralos-personal-prompt" | "self-build-failure"
+            "siralos-personal-prompt"
+                | "siralos-project-instructions"
+                | "self-build-failure"
         )
     });
     if !has_guidance_section {
