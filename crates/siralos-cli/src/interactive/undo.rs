@@ -1,6 +1,6 @@
-//! User-facing checkpoint undo (ADR 0038): list restorable
-//! checkpoints recorded by the default `write`/`edit` tools and
-//! restore their preimages byte-exactly behind an explicit
+//! User-facing checkpoint undo (ADR 0038): restore the most recent
+//! restorable checkpoint recorded by the default `write`/`edit` tools and
+//! restore its preimage byte-exactly behind an explicit
 //! confirmation.
 //!
 //! Undo is a USER operation over the user's own approved writes:
@@ -26,8 +26,7 @@ use siralos_adapters::workspace::checkpoint_lifecycle::{
 use siralos_core::workspace::checkpoint::{CheckpointState, FileCheckpoint};
 
 /// Tools whose checkpoints undo covers: the default mutation
-/// tools only. Records from any other tool are never listed and
-/// refuse by id.
+/// tools only. Records from any other tool are never restored.
 const UNDO_TOOL_NAMES: [&str; 2] = ["write", "edit"];
 
 // Re-export the store types undo callers name so dispatch sites
@@ -246,32 +245,6 @@ pub fn resolve_last_restorable(
     ))
 }
 
-/// Render the restorable-checkpoint list (id, target, operation,
-/// bytes, timestamp). Raw text; dispatch sanitizes.
-#[must_use]
-pub fn render_undo_list(store: &CheckpointStore) -> String {
-    let restorable: Vec<FileCheckpoint> = store
-        .list(None, None)
-        .into_iter()
-        .filter(|record| refuse_unrestorable(record).is_ok())
-        .collect();
-    if restorable.is_empty() {
-        return "No restorable checkpoints.\n".to_owned();
-    }
-    let mut out = String::from("Restorable checkpoints:\n");
-    for record in &restorable {
-        out.push_str(&format!(
-            "  {} - {} ({}, {} bytes, {})\n",
-            record.id,
-            record.relative_path,
-            record.operation.as_str(),
-            record.before.byte_length.unwrap_or(0),
-            record.created_at
-        ));
-    }
-    out
-}
-
 /// Execute one restore behind a recorded confirmation. Every
 /// outcome maps to display text; [`UndoConfirmation::Unconfirmed`]
 /// refuses before touching the store, so no restore happens
@@ -326,7 +299,7 @@ pub fn execute_undo_restore(
 mod tests {
     use super::{
         UndoConfirmation, UndoErrorKind, execute_undo_restore,
-        plan_undo_restore, render_undo_list, resolve_last_restorable,
+        plan_undo_restore, resolve_last_restorable,
     };
     use siralos_adapters::workspace::checkpoint::open_checkpoint_store;
     use siralos_adapters::workspace::checkpoint_lifecycle::{
@@ -547,9 +520,9 @@ mod tests {
     }
 
     #[test]
-    fn undo_lists_only_restorable_and_last_resolves_newest() {
+    fn undo_last_resolves_newest_restorable() {
         let fixture = fixture("list");
-        let old = seed_applied(
+        let _old = seed_applied(
             &fixture,
             "old.txt",
             b"old before\n",
@@ -566,7 +539,7 @@ mod tests {
         // Prepared (never applied) records do not list.
         std::fs::write(fixture.root.join("pending.txt"), b"pending\n")
             .expect("seed file");
-        let pending = create_checkpoint(
+        let _pending = create_checkpoint(
             &fixture.store,
             &CheckpointCreation {
                 relative_path: "pending.txt".to_owned(),
@@ -583,8 +556,8 @@ mod tests {
             },
         )
         .expect("seed pending");
-        // Foreign tools never list.
-        let foreign = create_checkpoint(
+        // Foreign tools never restore.
+        let _foreign = create_checkpoint(
             &fixture.store,
             &CheckpointCreation {
                 relative_path: "old.txt".to_owned(),
@@ -603,13 +576,8 @@ mod tests {
         .expect("seed foreign");
         fixture
             .store
-            .mark_state(&foreign.id, CheckpointTerminalState::Applied)
+            .mark_state(&_foreign.id, CheckpointTerminalState::Applied)
             .expect("mark foreign");
-        let listed = render_undo_list(&fixture.store);
-        assert!(listed.contains(&old), "{listed:?}");
-        assert!(listed.contains(&new), "{listed:?}");
-        assert!(!listed.contains(&pending.id), "{listed:?}");
-        assert!(!listed.contains(&foreign.id), "{listed:?}");
         assert_eq!(
             resolve_last_restorable(&fixture.store).expect("last"),
             new,
@@ -644,11 +612,6 @@ mod tests {
             .store
             .mark_state(&record.id, CheckpointTerminalState::Applied)
             .expect("mark applied");
-        // Not listed: undo would delete the created file (D5).
-        assert!(
-            !render_undo_list(&fixture.store).contains(&record.id),
-            "create-records never list"
-        );
         let text = execute_undo_restore(
             &fixture.store,
             &record.id,
@@ -700,10 +663,6 @@ mod tests {
         assert!(
             matches!(error.kind, UndoErrorKind::ProtectedTarget),
             "got: {error:?}"
-        );
-        assert!(
-            !render_undo_list(&fixture.store).contains(&record.id),
-            "protected records never list"
         );
         assert_eq!(
             std::fs::read(fixture.root.join(".siralos").join("evil.toml"))

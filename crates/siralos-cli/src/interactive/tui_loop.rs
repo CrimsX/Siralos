@@ -218,24 +218,7 @@ pub(super) fn dispatch_tui_command(
             )?;
             render_answer(answer, sink)?;
         }
-        SlashCommand::Undo(argument) => match argument {
-            None => {
-                let text = match crate::interactive::undo::open_undo_store(
-                    workspace_root,
-                ) {
-                    Ok(store) => {
-                        crate::interactive::undo::render_undo_list(&store)
-                    }
-                    Err(error) => format!("{}\n", error.message),
-                };
-                let rendered = sanitize_for_display(&text);
-                let _ = sink.write_all(rendered.as_bytes());
-            }
-            Some(id) => {
-                arm_undo_modal(state, sink, workspace_root, id);
-            }
-        },
-        SlashCommand::UndoLast => {
+        SlashCommand::Undo => {
             let store = match crate::interactive::undo::open_undo_store(
                 workspace_root,
             ) {

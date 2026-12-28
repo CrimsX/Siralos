@@ -35,11 +35,8 @@ pub(super) enum SlashCommand<'a> {
     Model(Option<&'a str>),
     /// `/models` — list provider models (I6, blocking GET).
     Models,
-    /// `/undo` with optional checkpoint id (`None` = bare command:
-    /// list restorable checkpoints).
-    Undo(Option<&'a str>),
-    /// `/undo --last` — restore the most recent restorable checkpoint.
-    UndoLast,
+    /// `/undo` — restore the most recent restorable change.
+    Undo,
     /// Anything else: a prompt for the application.
     Prompt(&'a str),
 }
@@ -63,9 +60,7 @@ pub fn slash_command_catalog() -> Vec<(&'static str, &'static str)> {
         ("/model", "Show applied model"),
         ("/model <id>", "Switch applied model"),
         ("/models", "List available models"),
-        ("/undo", "List restorable checkpoints"),
-        ("/undo <id>", "Restore a checkpoint preimage"),
-        ("/undo --last", "Restore the most recent restorable checkpoint"),
+        ("/undo", "Undo the most recent change"),
         ("/exit", "Exit the session"),
     ]
 }
@@ -86,8 +81,7 @@ pub(super) fn parse_slash_command(input: &str) -> SlashCommand<'_> {
         "/provider" => SlashCommand::Provider,
         "/provider setup" => SlashCommand::ProviderSetup,
         "/provider clear" => SlashCommand::ProviderClear,
-        "/undo" => SlashCommand::Undo(None),
-        "/undo --last" => SlashCommand::UndoLast,
+        "/undo" => SlashCommand::Undo,
         "/model" => SlashCommand::Model(None),
         "/models" => SlashCommand::Models,
         "/exit" => SlashCommand::Exit,
@@ -96,12 +90,6 @@ pub(super) fn parse_slash_command(input: &str) -> SlashCommand<'_> {
                 // `/rebuild` takes no arguments: anything beyond the exact form
                 // stays an unknown command (honesty gate).
                 SlashCommand::Prompt(input)
-            } else if input.starts_with("/undo --last ") {
-                // `--last` takes no arguments: anything beyond the exact form
-                // stays an unknown command (honesty gate).
-                SlashCommand::Prompt(input)
-            } else if let Some(id) = input.strip_prefix("/undo ") {
-                SlashCommand::Undo(Some(id))
             } else if input.starts_with("/models") {
                 SlashCommand::Prompt(input)
             } else if let Some(id) = input.strip_prefix("/model ") {

@@ -414,27 +414,7 @@ where
                 .map_err(InteractiveError::Io)?;
         }
         SlashCommand::Exit => return Ok(true),
-        SlashCommand::Undo(argument) => match argument {
-            None => {
-                let text = match crate::interactive::undo::open_undo_store(
-                    workspace_root,
-                ) {
-                    Ok(store) => {
-                        crate::interactive::undo::render_undo_list(&store)
-                    }
-                    Err(error) => format!("{}\n", error.message),
-                };
-                let rendered = sanitize_for_display(&text);
-                writer
-                    .borrow_mut()
-                    .write_all(rendered.as_bytes())
-                    .map_err(InteractiveError::Io)?;
-            }
-            Some(id) => {
-                run_stdio_undo_for_id(writer, reader, workspace_root, id)?;
-            }
-        },
-        SlashCommand::UndoLast => {
+        SlashCommand::Undo => {
             let store = match crate::interactive::undo::open_undo_store(
                 workspace_root,
             ) {

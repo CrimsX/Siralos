@@ -2372,10 +2372,8 @@ fn slash_command_catalog_lists_provider_model_evolve() {
     assert!(names.contains(&"/context"));
     assert!(names.contains(&"/new"));
     assert!(names.contains(&"/undo"));
-    assert!(names.contains(&"/undo <id>"));
-    assert!(names.contains(&"/undo --last"));
     assert!(names.contains(&"/cost"));
-    assert_eq!(names.len(), 16);
+    assert_eq!(names.len(), 14);
 }
 
 #[test]
@@ -2413,22 +2411,18 @@ fn parse_slash_recognizes_provider_model_evolve() {
         SlashCommand::Prompt("/permissions extra")
     ));
     assert!(is_unknown_slash_command("/permissions extra"));
-    assert!(matches!(parse_slash_command("/undo"), SlashCommand::Undo(None)));
+    assert!(matches!(parse_slash_command("/undo"), SlashCommand::Undo));
+    assert!(!is_unknown_slash_command("/undo"));
     assert!(matches!(
         parse_slash_command("/undo cp_abc123def4"),
-        SlashCommand::Undo(Some("cp_abc123def4"))
+        SlashCommand::Prompt("/undo cp_abc123def4")
     ));
+    assert!(is_unknown_slash_command("/undo cp_abc123def4"));
     assert!(matches!(
         parse_slash_command("/undo --last"),
-        SlashCommand::UndoLast
+        SlashCommand::Prompt("/undo --last")
     ));
-    assert!(!is_unknown_slash_command("/undo"));
-    assert!(!is_unknown_slash_command("/undo --last"));
-    assert!(matches!(
-        parse_slash_command("/undo --last extra"),
-        SlashCommand::Prompt("/undo --last extra")
-    ));
-    assert!(is_unknown_slash_command("/undo --last extra"));
+    assert!(is_unknown_slash_command("/undo --last"));
     // Unknown still goes to prompt
     assert!(matches!(
         parse_slash_command("/unknown"),
