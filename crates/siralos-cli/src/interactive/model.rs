@@ -211,13 +211,15 @@ impl SessionProvider {
         }
     }
 
-    pub(super) fn effective_protocol(
-        &self,
-    ) -> siralos_core::composition::Protocol {
+    /// Display label for the protocol row.
+    #[must_use]
+    pub(super) fn protocol_label(&self) -> &'static str {
         match self {
-            Self::Host(provider) => provider.effective_protocol(),
+            Self::Host(provider) => provider.protocol_label(),
             #[cfg(test)]
-            Self::Test(_) => siralos_core::composition::Protocol::default(),
+            Self::Test(_) => {
+                siralos_core::composition::Protocol::default().as_str()
+            }
         }
     }
 

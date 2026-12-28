@@ -1665,6 +1665,13 @@ mod tests {
         assert_eq!(wire["system"], "sys");
         assert_eq!(wire["messages"][0]["type"], "user");
         assert_eq!(wire["messages"][0]["content"], "hi");
+        let host = crate::provider::HostProvider::plugin(provider.clone());
+        assert_eq!(host.id(), "echo-provider");
+        assert_eq!(host.protocol_label(), "module");
+        assert_eq!(host.live_model().as_deref(), Some("echo-2"));
+        assert_eq!(host.fetch_models().unwrap(), vec!["echo-1", "echo-2"]);
+        assert!(host.set_live_model("echo-1"));
+        assert_eq!(host.live_model().as_deref(), Some("echo-1"));
 
         let invalid_capture = Arc::new(Mutex::new(None));
         let invalid = move |_: &str,

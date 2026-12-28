@@ -108,6 +108,16 @@ allowlisted child environment, and they stop when that process terminates.
 Rebuild validation performs the same startup handshakes, including service
 starts, in temporary processes that are dropped immediately afterward.
 
+Modules may advertise bounded model provider routes (at most 4 per module, 32
+models each). A trusted user configuration can explicitly select a module
+provider id as the session route; reserved builtin provider ids are refused.
+Requests to `providers/complete` carry provider-visible conversation items,
+tool definitions, and system context to the trusted local module process; no
+provider credentials are injected, and credential or endpoint settings on a
+module provider route are rejected. Model selection is limited to advertised
+model ids. Replies, tool calls, and text are bounded before becoming native
+provider events.
+
 ## PreToolUse hooks
 
 Hooks come only from trusted user configuration. Each command is an executable
@@ -144,5 +154,5 @@ and oversize streams fail closed as deny. Hooks cannot rewrite tool input.
 - Full-access mode has no containment or protected-path boundary; grant it only
   when host-wide model file access is intended.
 - The plugin host implements tools, stable prompt guidance,
-  contextual/volatile context contributions, PreToolUse hooks, and services
-  only. Providers, UI, and app extension phases remain unimplemented.
+  contextual/volatile context contributions, PreToolUse hooks, services, and
+  module providers only. UI and app extension phases remain unimplemented.

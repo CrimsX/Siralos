@@ -30,9 +30,17 @@ pub enum HostProvider {
         /// Whether endpoint/protocol/credential are fixed by a named route.
         fixed_route: bool,
     },
+    /// Module-backed provider route loaded from a plugin module.
+    Plugin(crate::plugin::PluginProvider),
 }
 
 impl HostProvider {
+    /// Wrap one loaded module provider as a Host provider route.
+    #[must_use]
+    pub fn plugin(provider: crate::plugin::PluginProvider) -> Self {
+        Self::Plugin(provider)
+    }
+
     /// Construct from a provider id with an explicit API protocol.
     ///
     /// `deterministic-fake` is the model-less echo. `openai` and `anthropic`
@@ -159,6 +167,7 @@ impl HostProvider {
                 provider.set_model(model.to_owned());
                 true
             }
+            Self::Plugin(provider) => provider.set_model(model),
         }
     }
 
@@ -168,13 +177,14 @@ impl HostProvider {
         match self {
             Self::Fake(_) => None,
             Self::Client { provider, .. } => Some(provider.live_model()),
+            Self::Plugin(provider) => provider.current_model(),
         }
     }
 
     /// Whether this provider accepts a live model swap.
     #[must_use]
     pub fn supports_live_model(&self) -> bool {
-        matches!(self, Self::Client { .. })
+        matches!(self, Self::Client { .. } | Self::Plugin(_))
     }
 
     /// Whether this provider accepts a live endpoint swap.
@@ -217,6 +227,7 @@ impl HostProvider {
         match self {
             Self::Fake(_) => None,
             Self::Client { provider, .. } => provider.live_endpoint(),
+            Self::Plugin(_) => None,
         }
     }
 
@@ -248,6 +259,18 @@ impl HostProvider {
         match self {
             Self::Fake(_) => Protocol::default(),
             Self::Client { provider, .. } => provider.live_protocol(),
+            Self::Plugin(_) => Protocol::default(),
+        }
+    }
+
+    /// Display label for the provider protocol row.
+    #[must_use]
+    pub fn protocol_label(&self) -> &'static str {
+        match self {
+            Self::Plugin(_) => "module",
+            Self::Fake(_) | Self::Client { .. } => {
+                self.effective_protocol().as_str()
+            }
         }
     }
 
@@ -284,6 +307,7 @@ impl HostProvider {
                     .to_owned())
             }
             Self::Client { provider, .. } => provider.fetch_models(),
+            Self::Plugin(provider) => Ok(provider.models()),
         }
     }
 
@@ -299,6 +323,13 @@ impl HostProvider {
             }
             Self::Client { provider, .. } => {
                 provider.fetch_models_cancellable(cancelled)
+            }
+            Self::Plugin(provider) => {
+                if cancelled.load(std::sync::atomic::Ordering::Relaxed) {
+                    Err("cancelled".to_owned())
+                } else {
+                    Ok(provider.models())
+                }
             }
         }
     }
@@ -328,6 +359,7 @@ impl HostProvider {
         match self {
             Self::Fake(_) => None,
             Self::Client { provider, .. } => provider.take_usage_observation(),
+            Self::Plugin(_) => None,
         }
     }
 
@@ -337,6 +369,7 @@ impl HostProvider {
         match self {
             Self::Fake(_) => None,
             Self::Client { provider, .. } => provider.take_round_millis(),
+            Self::Plugin(provider) => provider.take_round_millis(),
         }
     }
 }
@@ -351,6 +384,7 @@ impl ModelProvider for HostProvider {
         match self {
             Self::Fake(provider) => provider.id(),
             Self::Client { provider, .. } => provider.id(),
+            Self::Plugin(provider) => provider.id(),
         }
     }
 
@@ -366,6 +400,9 @@ impl ModelProvider for HostProvider {
             Self::Client { provider, .. } => {
                 Box::new(provider.stream(request, cancellation))
             }
+            Self::Plugin(provider) => {
+                Box::new(provider.stream(request, cancellation))
+            }
         }
     }
 
@@ -376,6 +413,7 @@ impl ModelProvider for HostProvider {
         match self {
             Self::Fake(provider) => provider.open_stream(request),
             Self::Client { provider, .. } => provider.open_stream(request),
+            Self::Plugin(provider) => provider.open_stream(request),
         }
     }
 
@@ -389,6 +427,9 @@ impl ModelProvider for HostProvider {
                 provider.open_stream_with_cancel_flag(request, cancel_flag)
             }
             Self::Client { provider, .. } => {
+                provider.open_stream_with_cancel_flag(request, cancel_flag)
+            }
+            Self::Plugin(provider) => {
                 provider.open_stream_with_cancel_flag(request, cancel_flag)
             }
         }

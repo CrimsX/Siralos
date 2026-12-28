@@ -36,5 +36,5 @@ The Wasm module platform, capability-policy engine, dead protected-config
 re-export, and unused artifact/identity helpers are removed. Host-wide
 full-access permissions are implemented for the file tools. The out-of-process
 JSON-RPC plugin host and `siralos-plugin-sdk` implement the tool, stable
-prompt-guidance, context-contribution, PreToolUse hook, and service extension
-phases; providers, UI, and apps remain future phases.
+prompt-guidance, context-contribution, PreToolUse hook, service, and provider
+extension phases; UI and apps remain future phases.

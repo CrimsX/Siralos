@@ -681,8 +681,7 @@ impl crate::session_worker::WorkerSession for SessionComposition<'_> {
                 }
             },
         );
-        let protocol =
-            self.live_provider.effective_protocol().as_str().to_owned();
+        let protocol = self.live_provider.protocol_label().to_owned();
         // Host-observed usage metrics for the bottom row: token counts and
         // provider round time accumulate as the session observes rounds,
         // and context use comes from the same `LastProjection` the
@@ -1161,6 +1160,21 @@ fn compose_session_inner<R>(
             safe_profile_diagnostic(diagnostic),
         ));
     }
+    let global_modules_root = composed
+        .path
+        .parent()
+        .map(|parent| parent.join("modules"))
+        .ok_or_else(|| {
+            InteractiveError::Modules(
+                "trusted module directory could not be resolved".to_owned(),
+            )
+        })?;
+    let loaded_plugins = siralos_adapters::plugin::load_plugins(
+        &global_modules_root,
+        &workspace_root.join("modules"),
+        options.enabled_local_modules,
+    )
+    .map_err(|error| InteractiveError::Modules(error.to_string()))?;
     let route = &composed.config.provider;
     let (provider_name_owned, model_opt, credential_opt, endpoint_opt) = {
         let cred = match route.credential.as_deref() {
@@ -1212,7 +1226,30 @@ fn compose_session_inner<R>(
             route.credential.clone(),
         )
     };
-    let live_host_provider =
+    let plugin_route = route.provider.as_deref().and_then(|provider_id| {
+        loaded_plugins
+            .providers
+            .iter()
+            .find(|provider| provider.provider_id() == provider_id)
+            .cloned()
+    });
+    let live_host_provider = if let Some(provider) = plugin_route {
+        if route.credential.is_some() || route.endpoint.is_some() {
+            return Err(InteractiveError::Provider(
+                "module provider routes do not accept credential or endpoint settings"
+                    .to_owned(),
+            ));
+        }
+        if let Some(model) = route.model.as_deref()
+            && !provider.set_model(model)
+        {
+            return Err(InteractiveError::Provider(
+                "module provider does not advertise the selected model"
+                    .to_owned(),
+            ));
+        }
+        HostProvider::plugin(provider)
+    } else {
         match HostProvider::from_provider_str_with_protocol(
             &provider_name_owned,
             model_opt,
@@ -1226,7 +1263,8 @@ fn compose_session_inner<R>(
                     "provider composition refused: {err}"
                 )));
             }
-        };
+        }
+    };
     // Stage 5.8 (decision 54), S3.2/S3.3 (ADR 0045): the context control is
     // a top-level document key. It applies whenever the document validates;
     // an invalid document contributes none. Without a control the session is
@@ -1236,21 +1274,6 @@ fn compose_session_inner<R>(
         WorkspaceDocumentLoad::Absent
         | WorkspaceDocumentLoad::Invalid { .. } => None,
     };
-    let global_modules_root = composed
-        .path
-        .parent()
-        .map(|parent| parent.join("modules"))
-        .ok_or_else(|| {
-            InteractiveError::Modules(
-                "trusted module directory could not be resolved".to_owned(),
-            )
-        })?;
-    let loaded_plugins = siralos_adapters::plugin::load_plugins(
-        &global_modules_root,
-        &workspace_root.join("modules"),
-        options.enabled_local_modules,
-    )
-    .map_err(|error| InteractiveError::Modules(error.to_string()))?;
     let plugin_guidance = loaded_plugins.guidance;
     let plugin_context = loaded_plugins.context;
     let plugin_hooks = loaded_plugins.hooks;

@@ -46,8 +46,8 @@ Startup session flags work for interactive and headless runs:
 - Trusted user configuration at `~/.siralos/config.json` with `provider` and
   `hooks` sections; workspace `siralos.toml` accepts only `[context]`.
 - Out-of-process JSON-RPC plugin modules for the tool, stable prompt-guidance,
-  context-contribution, PreToolUse hook, and service extension phases, with
-  the `siralos-plugin-sdk` crate and a reference echo executable.
+  context-contribution, PreToolUse hook, service, and provider extension
+  phases, with the `siralos-plugin-sdk` crate and a reference echo executable.
 
 ## Plugin modules
 
@@ -93,6 +93,14 @@ advertised service during module startup; services are bounded to 8 per module
 and 32 across all loaded modules, and a failed service start refuses startup.
 Services run inside the module process and stop when that process terminates.
 
+A module may advertise model provider routes from `providers/list` and
+implement `Plugin::providers()` and `Plugin::complete()`. Select a route by
+setting the trusted user configuration `provider` field to the advertised
+provider id; the configured model must be one of the route's advertised models
+(otherwise the provider's first model is used). Module provider routes reject
+credential and endpoint settings, report the protocol label `module`, and
+participate in `/models` and `/model` for their advertised models.
+
 ## Current limits
 
 - Full-access mode is explicit and host-wide: `list`, `read`, `search`,
@@ -102,8 +110,8 @@ Services run inside the module process and stop when that process terminates.
   and PreToolUse hook gates still apply. Workspace-contained defaults remain
   active without this mode.
 - The plugin host currently implements tools, stable prompt guidance,
-  contextual/volatile context contributions, PreToolUse hooks, and services.
-  Providers, UI, and app extension phases are not implemented. Modules are
+  contextual/volatile context contributions, PreToolUse hooks, services, and
+  module-backed providers. UI and app extension phases are not implemented. Modules are
   trusted local executables, not sandboxed code, and there is no remote
   installation. Module folders are loaded at session startup, so module changes
   take effect on the next session; `/rebuild` revalidates the active module
