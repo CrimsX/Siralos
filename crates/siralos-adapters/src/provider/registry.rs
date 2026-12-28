@@ -10,6 +10,7 @@
 //! `provider_kind_from_str`.
 
 use crate::provider::credential::HostCredential;
+use siralos_core::composition::Protocol;
 use siralos_core::provider::{
     ModelProvider, ProviderEvent, ProviderUsageObservation,
 };
@@ -97,12 +98,12 @@ pub fn provider_kind_from_str(
 pub enum HostProvider {
     /// Deterministic fake provider (no credential, echo).
     Fake(crate::provider::deterministic_fake::DeterministicFakeProvider),
-    /// OpenAI provider (credential redacted, Host-observed bounded HTTP
-    /// adapter).
-    OpenAi(crate::provider::openai::OpenAiProvider),
-    /// Anthropic provider (credential redacted, Host-observed bounded HTTP
-    /// adapter).
-    Anthropic(crate::provider::anthropic::AnthropicProvider),
+    /// OpenAI fixed-route provider (credential redacted, Host-observed
+    /// bounded HTTP adapter over the shared generic implementation).
+    OpenAi(crate::provider::generic::GenericProvider),
+    /// Anthropic fixed-route provider (credential redacted, Host-observed
+    /// bounded HTTP adapter over the shared generic implementation).
+    Anthropic(crate::provider::generic::GenericProvider),
     /// Generic provider — accepts any bounded `provider` string with an
     /// optional `endpoint` and `credential`, Host-observed and bounded.
     Generic(crate::provider::generic::GenericProvider),
@@ -247,9 +248,15 @@ impl HostProvider {
                 let credential = credential
                     .ok_or_else(|| "openai provider requires a credential".to_owned())?;
                 let model = model.unwrap_or_else(|| "gpt-4o".to_owned());
-                Ok(Self::OpenAi(crate::provider::openai::OpenAiProvider::new(
-                    credential, model,
-                )))
+                Ok(Self::OpenAi(
+                    crate::provider::generic::GenericProvider::new(
+                        "openai".to_owned(),
+                        model,
+                        Some("https://api.openai.com/v1".to_owned()),
+                        Some(credential),
+                    )
+                    .with_protocol(Protocol::OpenAiCompletions),
+                ))
             }
             ProviderKind::Anthropic => {
                 let credential = credential
@@ -257,7 +264,13 @@ impl HostProvider {
                 let model =
                     model.unwrap_or_else(|| "claude-3-5-sonnet".to_owned());
                 Ok(Self::Anthropic(
-                    crate::provider::anthropic::AnthropicProvider::new(credential, model),
+                    crate::provider::generic::GenericProvider::new(
+                        "anthropic".to_owned(),
+                        model,
+                        Some("https://api.anthropic.com/v1".to_owned()),
+                        Some(credential),
+                    )
+                    .with_protocol(Protocol::AnthropicMessages),
                 ))
             }
         }

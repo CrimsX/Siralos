@@ -7,12 +7,10 @@
 //! provider-neutral contracts and the shared bounded accounting core in
 //! 'siralos-core::provider'.
 
-pub mod anthropic;
 pub mod completion;
 pub mod credential;
 pub mod deterministic_fake;
 pub mod generic;
-pub mod openai;
 pub mod registry;
 pub mod sse;
 pub mod tool_names;
