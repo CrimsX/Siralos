@@ -1,0 +1,89 @@
+# Design
+
+Siralos is one local coding session with an inspectable execution boundary. The
+approved direction is a small host, a short tool loop, declarative guidance, and
+out-of-process extensions.
+
+## Ownership
+
+- **`siralos-core`** — domain-neutral host semantics: tool loop and approval
+  gates, permissions and whitelist types, projection, provider-neutral events,
+  workspace path validation, and thread/identity primitives.
+- **`siralos-adapters`** — concrete infrastructure: workspace filesystem
+  access, atomic writes and undo storage, permission-only command execution,
+  providers, trusted config parsing, hooks, conversation threads, and approval
+  audit persistence.
+- **`siralos-cli`** — composition root and frontends: startup parsing, TUI,
+  worker-thread boundary, headless mode, commands, and terminal presentation.
+
+Dependencies point one way: `cli -> adapters -> core`.
+
+## Turn loop
+
+A turn is bounded: send the current conversation to the provider, collect its
+assistant output or tool calls, run tool calls sequentially, append paired
+results, and repeat until completion, cancellation, or the hard round cap.
+Every prompt and tool call carries one cancellation path, and terminal output
+passes through the shared sanitizer.
+
+One session composition is shared by the TUI and headless runs. The TUI runs it
+on a worker thread and exchanges plain display commands/events with the frontend
+so the UI clock stays responsive.
+
+## Tools and effects
+
+The default registry contains `list`, `read`, `search`, `write`, `edit`,
+and `bash`. Workspace tools resolve paths against one canonical root and use
+bounded I/O. Mutations stage same-directory atomic replacements and record undo
+entries; created-file undo removes only an unchanged file.
+
+Permissions and approvals are separate gates:
+
+- The default permission mode is workspace-scoped with a positive read/write
+  whitelist. It starts as the whole workspace; explicit entries narrow it, write
+  entries imply read entries, and reset restores the whole workspace.
+- Manual approval mode asks for each reviewable action. Auto runs the prepared
+  action after its exact binding and recheck without creating a fake human
+  approval record.
+- Trusted PreToolUse hook commands receive tool metadata on stdin and return
+  only `allow`, `ask`, or `deny`. Deny wins; ask forces manual review even in
+  Auto, and noninteractive ask denies. Hooks never rewrite the payload.
+- Approval grants are one-use and bound to the exact action digest. Path-free
+  audit records are append-only under the user state directory.
+
+## Guidance and skills
+
+System guidance is built-in text followed by optional `~/.siralos/prompt.md`,
+workspace-root `AGENTS.md`, and any one-turn skill body appended last. Guidance
+is bounded and has no authority over tools.
+
+Folder skills are loaded at startup and rebuild validation. A local folder
+overrides a global skill with the same name. A loaded skill becomes
+`/<name> <task>`, which appends that skill's body to the projection for that
+turn only.
+
+## Context and providers
+
+The context engine bounds segment sizes, estimates tokens, classifies pressure,
+trims while preserving message/tool pairs, and sanitizes tool evidence before
+sending it to a provider. Projection produces a provider-neutral request and a
+detached last-projection snapshot for `/context`, `/tools`, and the footer.
+
+Providers are the deterministic fake and one shared HTTP client used for the
+OpenAI-compatible and Anthropic Messages protocols. Named routes have fixed
+endpoints; generic routes support live model/endpoint/protocol/credential
+updates. Secrets are redacted from diagnostics and displays.
+
+## Persistence
+
+User state is private under the platform state directory
+(`~/.siralos`): trusted configuration, prompt, skills, approval audit, undo
+entries, and conversation threads. Threads persist provider-visible history only
+and restore no authority.
+
+## Planned extensions
+
+The approved target replaces the retired Wasm module platform with standalone
+out-of-process JSON-RPC plugin folders and a Rust SDK executable. Full-access
+host-wide file permissions are also planned; both are explicitly not available
+yet.

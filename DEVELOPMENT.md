@@ -1,0 +1,50 @@
+# Development
+
+Requirements: a current Rust toolchain (see `rust-toolchain.toml`) and Node.js
+only for the optional repository hygiene scripts.
+
+## Build and check
+
+```powershell
+cargo fmt --all --check
+cargo check --workspace --all-targets
+cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+cargo test --workspace --all-targets --all-features --locked
+```
+
+Useful CLI commands:
+
+```powershell
+cargo run --bin siralos -- --help
+cargo run --bin siralos -- --print "hello"
+cargo run --bin siralos -- --auto --read src --write src/lib.rs --print "hello"
+```
+
+Optional Node checks:
+
+```powershell
+npm run check:docs
+npm run check:secrets
+```
+
+## Layout
+
+- `crates/siralos-core` — host loop, approvals, permissions, projection,
+  provider events, workspace path contract.
+- `crates/siralos-adapters` — filesystem tools, undo store, command runner,
+  providers, config/hooks, threads, audit log.
+- `crates/siralos-cli` — TUI, headless mode, worker bridge, commands, session
+  composition, and tests.
+
+Keep core free of adapters and infrastructure. Keep authority in the host and
+present only detached display data across the worker boundary. Add tests for
+new gates, state changes, and failure paths.
+
+## State and configuration used by tests
+
+Tests use temporary workspace/config/state directories; do not read the
+developer's real `~/.siralos` configuration. The CLI test helper binary is built
+by Cargo for integration tests.
+
+See [README.md](README.md), [DESIGN.md](DESIGN.md), and
+[SECURITY.md](SECURITY.md).

@@ -1,608 +1,67 @@
-# Siralos security
-
-This document describes the Siralos security model: how provider-driven capabilities are gated, what an approved process is (and is not) confined by, and what is deliberately not implemented yet.
-
-## Reporting a vulnerability
-
-Do not disclose vulnerability details, credentials, private paths, or exploit
-material in a public issue. Use GitHub's private vulnerability-reporting form:
-
-<https://github.com/CrimsX/Siralos/security/advisories/new>
-
-If GitHub does not offer the private form, do not publish the report. A public
-issue may state only that the private reporting mechanism is unavailable and
-request that it be enabled; it must contain no vulnerability details. Siralos
-does not publish or invent a personal security email address.
-
-## Threat model
-
-Siralos runs approved development commands, tests, formatters, and package managers on the user's machine today; a future surface may add Git and Godot processes. Those operations may execute untrusted repository code. The threat model assumes:
-
-- The **repository being developed is untrusted** — its scripts and build steps may attempt to read, write, or exfiltrate anything the harness can reach.
-- The **model provider is untrusted** — it may request arbitrary capabilities; every request is gated and enforced.
-- The **user is trusted** but may misconfigure Siralos; defaults are conservative.
-- The **host machine outside the configured workspace is sensitive** — credentials, SSH keys, browser profiles, and user documents must not be reachable through the Host's own tool surface.
-
-The current implementation provides provider-accessible read-only inspection; workspace mutation through the default `write`/`edit` tools (per-action approval with auto-checkpoint; file deletion stays unavailable by D5 while the legacy `workspace.create_file`/`workspace.edit_file`/`workspace.delete_file` tools fail closed as `unavailable` before any write, approval, or checkpoint — the frozen oracle deliberately pins that legacy surface, and checkpoint undo is offered as the user `/undo` family); and the approval-gated `bash` surface, which runs the exact approved invocation on every platform under the permission-only backend (ADR 0043; the Sandbox Runtime and its enforcing backend were deleted in slice (c)). The approved command runs with the launching account's filesystem and network access, and no filesystem, network, or process-tree isolation is claimed; a backend that cannot run reports typed `sandbox_unavailable` without spawning. The `node-script`/`npm-script` runners fail closed as unavailable. Git inspection is unavailable: the adapter requires Siralos-owned private run directories, whose creation and cleanup remain closed by the same ported-parity decision until a reviewed amendment proves parent-bound creation and delete-by-handle cleanup; the frozen records pin the typed `unavailable` the Git inspection surface reports. `/godot-*` input gets unknown-command honesty because no Godot runner exists in this repository. The Host-side rules described here govern all of them.
-
-## Approval and execution posture
-
-A permission decision determines whether Siralos permits an operation to proceed. **No enforcing backend remains** (ADR 0043 slice (c) deleted the Sandbox Runtime): the only backend that executes an approved command is **permission-only**, on every platform, and it imposes no restrictions beyond the approved plan and its bounds. The approved command runs with the launching account's filesystem and network access, and Siralos claims no filesystem, network, or process-tree isolation for it — no confinement gate exists to pass. Approval is the authority, not containment: it binds one exact invocation — program, arguments, working directory, environment, and limits — and authorizes it once, and the post-grant recheck re-runs the shell resolution and the environment construction and refuses on any change. The host refusal backend still answers a direct caller that has no usable backend (`BashTool::new`) with a typed `sandbox_unavailable` and never spawns. The `node-script`/`npm-script` runners fail closed as unavailable on every platform.
-
-## Fail closed
-
-**Why these capabilities are closed (read this before citing a language limit).**
-
-The reason is a **ported-parity decision**, not a limitation of any implementation
-language. The Rust implementation was ported to byte-match a frozen TypeScript
-oracle that also lacked an identity-bound commit primitive, and the differential
-corpus **pins that outcome**:
-`tests/differential/corpus/workspace-apply.apply-unavailable.json` and
-`tests/differential/corpus/workspace-prepare.unavailable.json` are among the
-scenarios asserting a typed `unavailable`. Reopening any of these surfaces is
-therefore a deliberate, reviewed oracle amendment — never a code change alone.
-An earlier version of this document attributed the posture to the removed
-TypeScript runtime; that attribution was obsolete and has been corrected.
-
-No enforcing backend remains (ADR 0043 slice (c)), so nothing below is a confinement gate any more. What survives is the rule that a backend which cannot run reports it instead of pretending:
-
-- No silent fallback to a different backend.
-- No weakened or invented report.
-- No network or filesystem claim the backend cannot support.
-- An actionable capability error is returned instead.
-
-The executing backend reports its honest state. The permission-only backend reports the separate permission-only state, including in the approval preview, and never presents itself as enforcement. A backend that cannot run reports `unavailable` with its typed reason and spawns nothing; none of those states is treated as secure, and none authorizes execution.
-
-## Bounded recovery
-
-Recovery uses existing authority; recovery never creates authority. Any
-automatic recovery is bounded, observable, and followed by verification;
-verification failure or budget exhaustion stops recovery and reports the
-unresolved failure with retained evidence. Recovery never converts
-CapabilityDenied into a grant, modifies Permission/Capability policy, disables
-protected-path checks, bypasses approval, checkpoint, exact revision/digest,
-or execution-posture rules, turns `unavailable` into an unsafe fallback, treats model
-confidence as Host verification, promotes uncertain state to accepted state,
-or silently changes Frozen state. If recovery needs authority not already
-granted, it stops and reports the requirement for a new explicit user
-decision.
-
-## Provider network separation
-
-The model-provider adapter may contact its configured API endpoint from the Siralos host process. No child environment carries the provider credential; the host process holds it. The permission-only backend provides no network isolation: an approved command holds the launching account's network access, and both the availability report and the approval preview say so. That trade is accepted (ADR 0043 §5), not hidden: an approved command can reach the network as the account can, and no document may claim otherwise.
-
-## Credential isolation
-
-In the live Rust implementation, provider credentials may be declared as either an `env:NAME` reference or a literal `key:VALUE` in the trusted user configuration's `provider` section (`HostCredential::from_credential_str`). The resolved secret bytes are retained by the live provider for its provider/session lifetime, not released after one call; `Debug`/`Display` are redacted, the type is never serialized, and diagnostics never echo the value. The provider route — provider, model, credential, endpoint, protocol, display name, and the record/replay flags — lives only in `~/.siralos/config.json` (ADR 0045 S3.1); a workspace that declares any of those keys is refused whole, and the retired profile approval key is refused as an unknown section. `/reload` re-reads and revalidates that trusted file before accepting a changed route. The three route writers (add/edit, model switch, removal) observe the exact revision, stage with mode `0600`, re-parse the staged bytes, and commit under the shared compare-and-swap primitive. Provider HTTP adapters use TLS (`reqwest` + rustls) with bounded (1 MiB), control-character-sanitized response handling, and credentials are sent only as the endpoint's auth header.
-
-Provider credentials and Siralos internal secrets stay in the provider adapter or host process. They must never be:
-
-- added to child environments,
-- written into any child environment or execution configuration,
-- included in command arguments,
-- added to logs or application events,
-- exposed through `/permissions`, `/context`, `/provider`, or the capability doctor,
-- sent to future tools,
-- available to project scripts, Godot, or delegated agents.
-
-Child environments are constructed from an explicit allowlist; `process.env` is never forwarded verbatim. The approved `bash` path builds the plan's environment this way and the launch passes exactly that list; the `node-script`/`npm-script` runners remain typed `unavailable` (fail-closed). Variables matching `*_API_KEY`, `*_TOKEN`, `*_SECRET`, `*_PASSWORD`, `AWS_*`, `AZURE_*`, `GOOGLE_*`, `GITHUB_TOKEN`, `GH_TOKEN`, `SSH_AUTH_SOCK`, `NPM_TOKEN`, `NODE_AUTH_TOKEN`, `OPENROUTER_API_KEY`, `DEEPSEEK_API_KEY`, `OPENCODE_API_KEY`, `SIRALOS_CONFIG`, `NODE_OPTIONS`, `BASH_ENV`, `ENV`, `CDPATH`, `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`, `GIT_CONFIG*`, `NPM_CONFIG_USERCONFIG`, `NPM_CONFIG_SCRIPT_SHELL`, proxy variables (`HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY`), Godot editor-path overrides (`GODOT_EDITOR_PATH`, `GODOT4_EDITOR_PATH`), and dynamic-library/executable-loading injection variables (`LD_PRELOAD`, `LD_LIBRARY_PATH`, `DYLD_*`) are denied, case-insensitively (Windows environment names are case-insensitive). `HOME`/`USERPROFILE` and `TEMP`/`TMP`/`TMPDIR` pass through from the parent unchanged: decision 183 removed the private run directory, so no Siralos-controlled replacement exists today. Command environments additionally fix `NO_COLOR=1`, `FORCE_COLOR=0`, `TERM=dumb`, and `GIT_TERMINAL_PROMPT=0`. Because the `npm-script` runner is unavailable, no npm cache or npm-specific configuration is constructed.
-
-## Secret-hygiene publication guardrail
-
-`npm run check:secrets` (`scripts/check-secret-hygiene.mjs`) is a publication guardrail, not a vault audit. It scans tracked files and untracked-but-not-ignored files for credential-shaped values, and resolves the git-ignored subset of candidate paths with one batched `git check-ignore` call, skipping those files — a normal `git add` cannot publish them, so they are out of scope. If git cannot be launched or the workspace is not a repository, the ignored set is empty and every file is scanned exactly as before: the check fails closed, never open. See decisions [143](docs/wayfinder/decisions/143-secret-hygiene-entry-review.md) and [144](docs/wayfinder/decisions/144-secret-hygiene-gitignored-paths.md).
-
-## Fixed execution posture
-
-The execution posture is **compiled into the binary**. It is not a feature, not
-a preset, and not configurable: the trusted user configuration has no `sandbox`
-section, there is no profile id to select, and the workspace document has no
-authority vocabulary at all — its top-level key set is exactly `[modules]`,
-`[context]` and `[skills]`, and the retired `[profile]` table is refused whole
-with one typed migration message. The refusal is hard because ignoring a stale
-profile would be unsafe by silence: a document that narrowed `workspace.write`
-to `deny` would otherwise run under the Host's Ask rule while its own file
-claimed to be locked down. A trusted configuration that still names the retired
-section is refused as an unknown section
-([ADR 0045](docs/adr/0045-remove-profiles-and-fix-the-execution-posture.md)).
-
-| Capability          | Rule                |
-| ------------------- | ------------------- |
-| `workspace.read`    | Allow               |
-| `workspace.write`   | Ask                 |
-| `process.execute`   | Ask                 |
-| `outside.request`   | Allow (scoped only) |
-| `outside.read`      | Ask (scoped only)   |
-| `network.outbound`  | Deny                |
-| `research.fetch`    | Deny                |
-| `git.inspect`       | Deny                |
-| `godot.*`           | Deny                |
-| `reference.inspect` | Deny                |
-| `self.inspect`      | Deny                |
-
-`Allow` still passes every Host gate: workspace containment, protected
-behavioral configuration, stale-state checks, and the approval gate that is
-independent of the rule. `Ask` is satisfied only by a one-time approval for the
-exact action, and is never inferred from another grant. `Deny` is the default,
-including by absence: a capability with no row in the table fails closed with no
-permission rule, so the table cannot widen by omission.
-
-As compiled today the Host composes three base rules — `workspace.read` Allow,
-`workspace.write` Ask, `process.execute` Ask — and adds the scoped pair only for
-the scoped session (`siralos --permissions` on Windows): `outside.request`
-Allow, where the user selects one exact absolute path and the prepare call reads
-no bytes, and `outside.read` Ask, the separate one-time-approval-gated read of
-exactly that path. Every other row is Deny by absence. Both scoped rows are
-scoped-only in the strict sense: they cover the one path the user selected, and
-nothing else outside the workspace.
-
-Nothing became allowed-with-approval by being written down: every Ask row was
-already Ask. `network.outbound` and `research.fetch` are denied because **no
-approval protocol exists for them** — not because a preset said so. A future
-protocol is its own reviewed decision with its own evidence.
-
-## Why network is denied
-
-`network.outbound` is denied in the fixed execution posture because no approval
-protocol for it exists; a capability that cannot be reviewed cannot be approved.
-No current Siralos operation needs outbound network from a child process either.
-Provider API access happens in the host process. The permission-only backend cannot deny network access to an approved command; it reports that honestly instead of claiming isolation, and the owner accepted the trade (decision 183 §4). A future decision that reintroduces confinement — container, job object, or a new sandbox — needs its own evidence and its own reviewed change.
-
-## Why project configuration cannot broaden access
-
-There is no sandbox configuration to broaden: the execution posture is compiled in (ADR 0045), so neither an untrusted repository nor a trusted user file can enable network access, add writable roots, select full access, disable environment filtering, or disable protected paths. A configuration that still names the removed `sandbox` section is refused as an unknown section, exactly like any other section the schema does not define. Project-specific restrictions may narrow Host behavior later, never broaden it.
-
-## Why the Sandbox Runtime is gone
-
-**Retired 2026-11-28 (ADR 0043 slice (c), decision 183).** The Anthropic Sandbox Runtime was the first concrete OS-sandbox backend, isolated behind the core-owned `SandboxBackend` port: pinned distribution and version, `srt` resolved on `PATH`, a per-execution settings document, and a live canary that had to prove enforcement before any command ran. It is deleted — the adapter module, the pin and its vocabulary, the settings builder, the version reader, the `PATH` resolver, the live probe rows and the CI provisioning. The reasons are recorded, not implied: the live canary could never pass on Windows by construction, so the only shipping platform refused command execution entirely, and the owner chose permission-only execution over a confinement gate that did not work where the product ships (decision 183). No replacement isolator is claimed; the permission-only backend is the only executing path, and its honest report — the launching account's filesystem and network access, no filesystem, network, or process-tree isolation — is the statement the approval preview renders.
-
-## Platform support
-
-Command execution is **permission-only on every platform** (ADR 0043). There is no per-platform backend selection and no confinement claim to state per platform.
-
-- **Linux / WSL2**: the `bash` default tool runs the exact approved invocation with the launching account's filesystem and network access. No Bubblewrap, seatbelt, or other OS-sandbox backend is driven; nothing is installed, elevated, or enabled, and no enforcement is claimed.
-- **macOS**: identical posture. Apple Events are never enabled by Siralos and `open`/`osascript` are not special-cased — an approved command holds the account's access, and the approval says so.
-- **Windows**: identical posture. The `bash` default tool runs the exact approved invocation (closed stdin, the plan's environment and working directory, bounded streams with hard caps, wall-clock timeout, and cancellation that kill the direct shell child). The approved command holds the launching account's filesystem and network access; Siralos claims no filesystem isolation, no network isolation, and no process-tree guarantee beyond killing the shell child. The direct (unapproved) path refuses before any spawn, and approval remains the only authority.
-- **Every platform**: the structured `node-script`/`npm-script` runners and Git inspection remain refused, because they need Siralos-private run directories that this build does not create; no Godot probe runner exists in this repository, and `/godot-*` input gets unknown-command honesty. A refused call anchors to nothing but its typed reason — a skipped check is never a pass.
-
-## Execution-configuration lifecycle
-
-**Retired 2026-11-28 (ADR 0043 slice (c)).** The per-execution Sandbox Runtime settings manager is deleted with the backend that owned it. No child-process configuration is generated, reset, or reported active, and no request can inherit a broader execution policy from a previous profile because no execution policy is expressed to the OS any more. What survives is the fixed Host-side posture of this document: it decides what the Host will approve, never what the OS enforces.
-
-## Protected paths
-
-The Host denies writes to `.git/`, `.siralos/`, `.env`, `.env.*`, `*.pem`, and `*.key` inside the workspace even though `workspace.write` is Ask. Protected-path matching folds case on Windows and macOS (macOS volumes are treated conservatively as case-insensitive), so `.GIT`, `.Git`, `.ENV` and equivalent variants cannot address protected paths; the fold applies during preparation and again immediately before mutation, including for new files whose final component does not yet exist. Windows junctions and reparse points cannot alias protected directories because mutation targets must resolve canonically inside the workspace. Environment filtering remains mandatory regardless; filename protection is defense in depth, not the primary safeguard. No OS backend stands behind these checks: they are Host-side path validation, and an approved `bash` command can still write wherever the launching account can. The declarative UI document (`.siralos/ui.toml`) is protected configuration in the same sense: model tools cannot touch it, and the host reads and writes it only through the observed-byte + atomic-writer path ([ADR 0039](docs/adr/0039-modular-terminal-ui-components.md)).
-
-## Workspace read containment
-
-Provider-accessible workspace reads (the `workspace.read` capability behind the
-live `read` tool, `workspace.list`, `workspace.search`, and checkpoint
-reconciliation file-state inspection)
-are contained by validation-time resolution: every model-facing path is
-lexically validated (NUL, empty, absolute, drive, parent traversal),
-joined against the canonical workspace root, canonicalized, and re-checked
-for containment, so traversal, absolute paths, and symlink/junction/reparse
-escapes that exist at resolution time are rejected. Listing and search
-never follow symlink entries discovered during traversal (they are
-reported or skipped), and a symlinked parent is allowed only when its
-canonical target stays inside the workspace. Exact reads use a bounded
-complete read (EOF-verified): one short read is never treated as EOF, a
-partial prefix is never returned as complete content, a file over the
-bound is rejected with the typed too-large outcome, and the returned
-SHA-256 covers exactly the accepted bytes.
-
-The canonicalize-then-open mechanism validates the path before the
-operation; it does not bind the opened object against a same-user process
-that replaces the target or a parent directory between validation and
-open. That identity-bound guarantee requires directory-relative
-primitives and is provided only where this document says so (checkpoint
-preimage verification is handle-bound as described above; mutation,
-Git, and probe surfaces that need identity-bound writes or launches
-remain unavailable). Checkpoint records can never widen read scope:
-reconciliation file-state reads resolve the canonical parent inside the
-workspace and fail closed (`sha256: null`) on any escape, exactly like a
-linked target.
-
-Two audited exceptions to the workspace-wide unsafe prohibition are accepted
-for the same guarantee: [ADR 0041](docs/adr/0041-adapter-scoped-unsafe-waiver.md)
-permits exactly two Windows-only files in `siralos-adapters`.
-`workspace/handle_dir.rs` calls `GetFileInformationByHandleEx`, so a directory
-listing can be enumerated from an already-authorized handle instead of a
-reconstructed pathname. `workspace/handle_mutation.rs` calls
-`NtSetInformationFile` with ordinary `FileRenameInformation` and
-`FileLinkInformation` (replacement disabled) for the held-file
-rename-to-quarantine and no-clobber link primitives, and with ordinary
-`FileDispositionInformation` on exactly the two temporary handles the scoped
-Edit route itself created and still holds, so those names disappear when the
-handles close. No pathname is ever passed to the disposition operation, and it
-never targets a published file, a user file that merely looks temporary, or the
-only recoverable copy of a failed install. The workspace lint stays `forbid`,
-each file is at `deny`, and the architecture check enforces the crate, the
-value, the exact paths, the Windows gate, and a `SAFETY:` note per unsafe
-block. The handle-bound read, listing, and search adapters are the Windows
-production surface for the one-run scoped session started by
-`siralos --permissions` or by `/permissions` inside the interactive TUI;
-ordinary launches keep the name-based read routes and the limits described
-above. Scoped Edit shipped on Windows on 2026-12-14: an exact-file grant, a
-prepared approval binding the file identity and the before and after bytes, a
-checkpoint written before displacement, and the disposition above removing only
-its own temporary names. It is reachable only inside a scoped session whose
-grant names the exact file, and not on other platforms.
-
-## Instructions, knowledge, and security authority (ADR 0017)
-
-> **Status note (retired surface).** The structured project-knowledge module
-> and its `knowledge-revisions` replay subject were retired on 2026-11-24. No
-> live `KnowledgeCoordinator` exists in this repository; the frozen records are
-> history and never execute. The authority-class rule below remains the
-> contract for any future knowledge surface.
-
-Instructions, historical knowledge, history/evidence, and security policy are distinct authority classes and are never interchangeable:
-
-- **Security policy** is host-owned and outside every instruction or knowledge structure. Neither project instructions nor any retained knowledge record can enable a tool, grant a permission, override the execution posture, approve a mutation, or override a TaskContract.
-- **Behavioral configuration** (`AGENTS.md` at any workspace depth, `.siralos/**`) is protected by the shared classifier: ordinary `workspace.write` never covers it, and every mutation surface (the pure change-set validator and the standalone create/edit/delete write targets) rejects a behavioral-configuration change before any write, approval, or checkpoint. The dedicated protected-configuration authorization path is future work and is never offered at this stage.
-- **Project instructions** are scoped guidance bound to exact file revisions. A project `AGENTS.md` claiming unrestricted network access, protected-path disabling, or bypassed approvals is surfaced as guidance only; the host deny remains authoritative (final-boundary behavior fixtures 7, 23, 49).
-- **Project knowledge (retired)** was untrusted factual context with provenance, confidence, freshness, and expiry. Policy-shaped candidates (e.g. "Shell access is allowed.") were conservatively rejected at the single-writer `KnowledgeCoordinator`; known secrets were never stored as knowledge or exposed in projections (fixture 24). Knowledge was framed as factual context in the provider request and never appeared in the same authority class as instructions (fixture 21, 50). The coordinator and its replay records are frozen history only.
-- **History/evidence** records what happened; it is never promoted to knowledge without an explicit host-verified authority decision, and knowledge is never promoted to instruction.
-
-## Reference and research boundaries (ADR 0018)
-
-External material is governed by the same authority separation as instructions and historical knowledge, plus structural read-only enforcement:
-
-- **Read-only is enforced structurally, not just instructionally.** References have no mutation surface at all: the workspace mutation tools never cover reference roots (reference paths are rejected before any write, approval, or checkpoint), and there is no reference write tool. Nothing in reference content is ever executed — repository materialization itself is `unavailable` at this stage because it would require private run-directory execution, and the production materializer and cache store are fail-closed no-ops that perform zero filesystem operations. Nothing is created, fetched, or deleted (behavior fixtures 15, 51).
-- **Reference repositories and READMEs are never trusted.** A reference is untrusted data with a trust _class_ (`explicit-user` / `trusted-project` / `untrusted-project` / `managed`) that is metadata for policy decisions — it never changes what the tools may do. Reference content cannot enable a tool, grant a permission, override policy, or appear under instruction authority; it surfaces only under bounded evidence sections (fixtures 12, 13, 22, 53).
-- **No secret values in reference configuration.** Reference declarations are parsed strictly with unknown keys rejected, so a secret cannot hide inside a declaration; descriptions and aliases are bounded and sanitized in display. Provider-private continuation data and secrets never enter research evidence (fixture 30).
-- **Path containment.** Reference paths are root-relative with the same containment class as workspace paths: no absolute paths, no surviving `..`, symlink escapes rejected against the canonical root, null bytes rejected, backslashes treated as separators everywhere. Reference roots must resolve outside the workspace namespace (checked by the registry at resolution and refresh, re-verified at access time), and workspace tools cannot address reference content through crafted paths or traversal (fixtures 2, 2b, 3, 4). Managed cache paths are never model-facing.
-- **Network policy for research: denied by default.** The `research.fetch` capability is `Deny` in the fixed execution posture because no research approval protocol exists, and the `ResearchService` gates on it before any source port is invoked — `ask` is refused too (no approval protocol exists in this milestone), and denied research never invokes a configured source port (fixture 52). Research is bounded (download/document/section caps with truncation disclosure), cancellable (caller abort plus a service timeout that aborts the source), provenance-bearing (requested vs resolved revision, explicit version-fallback marking), and service-bound to the exact active task id plus TaskContract revision; a stale result is discarded before return or evidence retention.
-- **No auto-trust of remote content.** Research documents are normalized bounded text; the transport is https-only with bounded redirects, an exact per-source DNS-host allowlist applied to the initial request and every redirect, default HTTPS ports only, no URL credentials, and one absolute redirect-chain deadline. A research document remains evidence; it is never promoted to knowledge, instruction, or security policy (fixtures 23, 24).
-- **Fail-closed posture.** Real repository materialization is unavailable at this stage: the production repository resolver reports `unavailable` (no private run-directory execution, nothing spawned, nothing fetched), the managed cache is a no-op, and local-directory references are direct read-only roots. Nothing is created or fetched; unavailable is reported loudly, never passed.
-
-## Self-reference and capability diagnostics (ADR 0019)
-
-Siralos inspects itself through host-owned read-only surfaces with the same
-authority separation as everything else:
-
-- **Host-owned, not model memory.** The `@siralos` self-reference and the
-  capability doctor describe the exact installed runtime from installed
-  package metadata, the command catalog, capability ids, the configuration
-  surface, and the registered tool surface. Model training memory can never override
-  them: if memory claims a feature the installed build does not have, the
-  host-grounded current state wins (behavior fixture 32).
-- **The doctor is read-only.** `siralos --doctor` never installs
-  dependencies, modifies config, changes permissions, downloads tools,
-  mutates the workspace, creates checkpoints, refreshes references, or
-  starts services. Remediation is instructions only; there is no auto-fix.
-- **Default doctor is offline and non-paid.** No network requests, no live
-  provider probes, no reference fetches, no engine launches. A controlled
-  transport attached to the research service is never invoked (effect
-  test 46); a fixture workspace, its checkpoints, and its git index are
-  untouched (effect test 47).
-- **Capability states are distinct.** supported ≠ configured ≠ available
-  ≠ projected ≠ authorized. A `CapabilitySnapshot` is observation, not
-  policy — it grants nothing; `SandboxBackend` stays authoritative for
-  execution capability and ToolProjector stays authoritative for
-  model-visible tool state (the doctor queries both through its sources
-  port and never re-derives resolution; architecture-enforced).
-- **Fail-closed reporting.** If an execution backend cannot run, the
-  doctor reports `fail`, never "warn but usable", and never an
-  unrestricted fallback. Recovery/LSP/check-only capabilities are
-  reported separately as approval-required (policy rule) and never
-  triggered by the doctor, with their execution state reported
-  truthfully — currently `unavailable` at this stage.
-- **No secrets in reports.** Doctor checks report credential _names_ and
-  presence only, never values. The safe report (`--report-safe`) drops
-  details/remediations, sanitizes summaries (absolute paths and
-  credential-shaped tokens), and excludes source content; it keeps OS
-  family/Node major/version and is NOT anonymous (effect test 48).
-- **Task snapshots are facts.** The doctor may report differences between
-  a running task's immutable runtime snapshot and the current global
-  configuration; it never mutates the running task (behavior fixtures
-  23–24).
-
-## Environment filtering
-
-See "Credential isolation" above. The allowlist keeps only variables required to run ordinary development tools (`PATH`, `SystemRoot`, `WINDIR`, `COMSPEC`, `PATHEXT`, `HOME`, `USERPROFILE`, `TEMP`, `TMP`, `TMPDIR`, `LANG`, `LC_ALL`, `TERM`), then applies Siralos-fixed values (`NO_COLOR=1`, `FORCE_COLOR=0`, `TERM=dumb`, `GIT_TERMINAL_PROMPT=0`). Home and temporary-directory values pass through from the parent; there is no Siralos-controlled replacement today.
-
-## Approved workspace mutations
-
-> **Status note (amended corpus).** The `write`/`edit` design below is **offered** through the default tools behind per-action approval with auto-checkpoint (the `default-tools` subjects pin the outcomes, ADR 0038). `workspace.delete_file` stays fail-closed as `unavailable` (no delete tool exists by D5), and so do the legacy `workspace.create_file`/`workspace.edit_file` entry points (the frozen oracle deliberately pins that legacy surface unavailable). Checkpoint undo is **offered** as the user `/undo` family (`/undo`, `/undo <id>`, `/undo --last`): applied `write`/`edit` records with verified preimages restore byte-exactly behind an explicit confirmation (the `undo.*` subjects pin the outcomes); the model gets no undo tool. The retained layer is the core contracts, the reusable tested primitives, and the filesystem checkpoint store; approvals for mutations are requested exactly once per approved action.
-
-Write tools (`workspace.create_file`, `workspace.edit_file`, `workspace.delete_file`) would run through the full stack: capability policy, a complete reviewable diff, one-time user approval, workspace path safety, protected-path enforcement, hash-based conflict detection, a serialized mutation lock, and post-write verification.
-
-- Approval means **apply this exact prepared mutation once, bound to a digest of the immutable plan**. The approval request carries a SHA-256 digest over the plan (path, operation, before/after content hashes); `apply` verifies the plan it is asked to execute against that digest and refuses any mismatch. It never means future edits, process execution, network access, broader workspace roots, disabled protected paths, or a different execution posture.
-- Providers cannot approve their own actions, set approval defaults, hide diffs, modify policy, or retry a denied request without producing a new proposal that requires a new approval. An ordinary tool whose capability requires approval but that cannot produce a reviewable immutable plan is denied without execution (fail closed); approval is not inferred to apply to future tools.
-- A mutation does not execute when: the policy denies it, the execution posture does not permit the write (`workspace.write` is Ask, never Allow), no reviewer is available, the user rejects, the reviewer times out, the reviewer's input reaches EOF, the reviewer throws, input is invalid, the target changed after preparation, a path is protected or escapes the workspace, a target or parent is a symbolic link, the file is unsupported, the preview is oversized, preconditions cannot be revalidated, the write fails, or post-write verification fails.
-- `workspace.write` is `Ask` in the fixed execution posture (ADR 0045), and the one-time approval gate holds even under an allow rule. There is no `autoApproveEdits` setting and no workspace-write `allow` option in any configuration.
-- Exact SHA-256 hashes are the conflict precondition; the `read` tool (capability `workspace.read`) returns the complete-file hash. Timestamps and file sizes are never conflict preconditions. Preconditions are revalidated immediately before the irreversible commit point, and every commit is identity-bound with an absence-preserving primitive: the target is first displaced to a same-directory quarantine (an atomic displacement of exactly the object at the target), the displaced object is hash-verified against the approved state, and the staged content is then committed with an exclusive hard link that atomically requires the destination to remain absent (fails on `EEXIST`) — a rename is never used for the commit or the rollback, so a target that appears after the quarantine displacement is never overwritten. Rollback restores the quarantined original with the same absence-preserving primitive; if a newer object occupies the target, the operation returns an explicit uncertain/conflict result that preserves both the quarantine and the later target and never reports success. The committed target is verified (type, bytes, hash, expected post-state) before the quarantine is released, and exclusive creation verifies every parent component's identity immediately before the open and proves the created object's identity (handle vs path) before any byte is written, so a parent swapped for a link is detected before any write and cleanup removes only the identity-proven object. A target or parent swapped after approval is therefore a `conflict` or `failed`/`uncertain` recovery, never an overwrite or delete of unapproved content. Where the filesystem cannot provide the absence-preserving primitive (hard links unsupported), the operation fails closed. This identity-bound quarantine-and-link discipline is the scoped Edit route; the default `write`/`edit` tools commit through the atomic pathname writer with an advisory digest check, and the pinned `default-tools` records describe that path.
-- Protected paths (`.git/`, `.siralos/`, `.env`, `.env.*`, `*.pem`, `*.key`, and anything outside the workspace) cannot be overridden by approval or provider requests, are applied again immediately before mutation, and are matched case-insensitively on Windows and macOS (treated conservatively as case-insensitive), so `.GIT`, `.Git`, `.ENV` and equivalents cannot address protected paths. Windows junctions and reparse points are rejected through canonical containment.
-- Mutations are serialized in-process; temp files use unpredictable names, stay in the target directory, are hidden from listings, and are cleaned up after success or failure. Cancellation before the commit section prevents mutation; once the irreversible commit point is reached, cancellation cannot interrupt verification and lifecycle finalization. Every replacement and every deletion first moves the target to a same-directory quarantine (an atomic displacement of exactly the object at the target), verifies the displaced object against the expected hash, and only then commits through the exclusive absence-preserving hard link — so a substituted or externally-changed target is detected and restored on every platform, never silently destroyed, and a target that appears after displacement is never overwritten. The quarantine (potentially the only remaining copy of the original) is kept until the new content is verified and the checkpoint lifecycle is durably finalized; rollback conflicts and failures report an explicit uncertain state naming the recoverable quarantine, and the only valid copy is never unlinked before replacement is committed. Undo uses the same quarantine discipline in both directions (undo-delete and undo-create included), so a later user change is never overwritten by a rollback. A target with more than one hard link is not refused: replacing the file replaces that name, and the other names keep the old contents (the usual behaviour of rename-based editors).
-
-## Declarative module application (ADR 0040)
-
-`[modules.<id>]` entries in workspace `siralos.toml` are Host-controlled
-desired state. Startup and `/rebuild` resolve each declaration before any
-lifecycle mutation, verify the manifest id, the optional declared digest, the
-manifest digest, and any named component bytes, then install/enable/activate
-through the existing `ModuleHost` gates. A malformed whole document aborts the
-pass without changing any module; a malformed or unresolvable individual entry
-is reported and skipped, retains its previous working state, and does not block
-the session. A changed module is staged before the old host is deactivated or
-uninstalled, so a failed replacement leaves the previous working module in
-place.
-
-Startup activation executes a declared component's guest `bind`. The
-activation request uses an empty `HostAuthority`: a module that requests any
-capability cannot obtain it from a declaration, and activation fails and is
-reported. The guest remains bounded by the existing fuel, input/output,
-host-call, and component-byte limits, and by workspace containment and
-protected-path checks. Declarations grant no network, subprocess, filesystem,
-checkpoint, or approval authority.
-
-The opt-in prebuilt `rust_outline` plugin follows a stricter rule: the
-workspace declaration only requests it, and activation requires one
-`moduleApproval` object in the trusted user configuration with the exact module
-id, ABI (`siralos:rust-source-outline@0.1.0`), and component SHA-256. A missing
-or mismatched tuple leaves the tool unregistered; a matching tuple is checked
-before compilation, and the compiled component's typed export and linkage are
-validated once after compilation, before registration. The provider route is
-trusted user configuration and never authorizes this artifact.
-
-`/rebuild` applies module declarations only. It never reads the workspace
-document for authority, never writes `siralos.toml`, and never creates or
-updates `siralos.lock`; startup and `/rebuild` treat existing lock files as
-verify-only. The explicit Windows `siralos lock` command is the one writer; it
-recomputes the advisory lock from the module records and declared builds it can
-see, and it refuses when the workspace document does not validate.
-
-## Git inspection and recovery checkpoints
-
-> **Status note (fail-closed).** Git inspection is **unavailable at this stage**: the adapter requires verified Siralos-owned private run directories, and private run-directory creation and cleanup stay closed by the ported-parity decision until a reviewed amendment proves directory-relative (openat/mkdirat-style) creation and delete-by-handle cleanup (the frozen records pin this surface's typed `unavailable`, not the run-directory primitive itself) (a same-user process could otherwise substitute a verified parent between identity verification and a pathname-based create, and pathname-based cleanup could delete a substituted object). Nothing Git-related executes, and no isolation is claimed for any future launch. The design below documents the shape that becomes available when an identity-bound run-directory primitive exists: read-only, with only fixed inspection commands (`git --version`, `git rev-parse`, `git status`, `git diff`) through a dedicated adapter that uses no shell, fixed argument arrays, and an allowlisted subcommand set, writes limited to the exact private run directory (the repository is never writable), and host reads limited to the repository root and the trusted Git runtime roots. Repository-selected helper code would not be trusted to run unconfined. A future execution surface must answer the confinement question explicitly, because no OS boundary exists today. When the required primitive is absent, the adapter reports Git inspection unavailable and Git is never spawned; the adapter itself never spawns a process.
-
-Command-line overrides are **defense in depth**, not the boundary, and they matter only for a future Git surface: the mechanisms that can be enumerated are disabled mechanically (`core.fsmonitor` and the builtin fsmonitor switch, shell aliases, pagers, external diff programs, text conversion, credential helpers and prompts, and optional index locks). Repository-selected helpers that cannot be enumerated or disabled from the command line — notably `filter.<name>.clean`/`smudge`/`process` filters selected through `.gitattributes` — are NOT claimed to be disabled. There is no containment behind them either: the enforcing sandbox that used to be named here is deleted (ADR 0043 slice (c)), and Git inspection never spawns a process at all (status note above). The confinement test from the removed TypeScript tree (`packages/adapters/src/git/cli/git-helper-confinement.test.ts`) is TS-era archived evidence (freeze v32 at `5da5cde`), not live enforcement: the Rust Git-inspection surface it guarded reports `unavailable`, so no Git process ever spawns and there is deliberately no live counterpart. Containment of repository-selected helpers therefore rests on that unavailability. The archived test's sandbox-private result channel and its profile-specific writable-root expectations describe the deleted runtime and are not a property of this build. There is no Git write capability: staging, commits, reset, restore, checkout, clean, stash, branches, worktrees, and remotes are absent, and the architecture check rejects Git mutation command strings and spawn argument lists in runtime code. Repository roots must equal the workspace root; a parent repository never broadens the workspace.
-
-Every approved workspace mutation first records a durable Siralos-owned checkpoint: versioned metadata plus the exact pre-change bytes, stored outside the workspace at `~/.siralos/checkpoints/<workspace-fingerprint>/<checkpoint-id>/` (fingerprint = the canonical-workspace SHA-256: existing path bytes/text for Unix and valid-Unicode Windows paths, and a domain-separated SHA-256 over exact UTF-16 code units for a Windows path that is not valid Unicode; old version 1 directories for such paths are left untouched, not migrated or deleted). Checkpoints never depend on Git, the Git index, or the working tree; non-Git workspaces get identical protection. Approved `write`/`edit` mutations record a checkpoint automatically before applying (amended corpus); the legacy mutation entry points still fail closed as `unavailable` before recording — and `/undo` may still list historical checkpoint data from earlier sessions if any exists; the filesystem checkpoint store and its startup reconciliation are live and covered by tests, and the identity-bound commit design below is the offered path for the default `write`/`edit` tools.
-
-- **Checkpoints contain local source-code copies.** Preimages may be source code or configuration text. They stay on the local machine: they are never sent to providers, never returned to providers (the store's preimage loader is internal to the undo service), never listed by `/undo`, never indexed by `workspace.search`, and never included in workspace listings. Metadata is bounded and validated on load; preimages are hash-verified against their metadata on read.
-- **Storage is fail-closed and tamper-resistant.** Checkpoint metadata is written atomically with private permissions where supported (Windows mode bits alone are not equivalent to POSIX ACL enforcement); every path under the checkpoint root is validated with no-follow semantics on every operation — each component is lstat-checked for symlinks, the leaf must resolve canonically to its logical location (rejecting junctions and reparse points on Windows and links inserted after startup), and the root itself must remain a non-link directory outside the workspace; metadata whose fingerprint or relative path does not match the active workspace is rejected; sizes are bounded; preimage and metadata paths cannot be redirected to shared or attacker-selected paths. Retention is bounded (100 checkpoints / 100 MiB per workspace) and **automatic pruning evicts only verifiable terminal records under capacity pressure**: when a new checkpoint would exceed the count or byte bound, capacity enforcement prunes oldest-first — terminal non-restorable states (`undone`, `abandoned`, `conflicted`, `uncertain`) before `applied` (whose undo window closes), each oldest-first by creation time then id — while `prepared` records (pending intent) are never evicted. Only a record whose metadata verifies is evicted, as a whole `cp_<id>/` directory (`metadata.json` plus `preimage.bin`); failing to prove capacity because any existing checkpoint's metadata or preimage is missing, unreadable, invalid, oversized, linked, or size-inconsistent — or any unexpected files, directories, links, or special files beneath the store — fails closed with a typed storage-limit refusal before any write, and unexpected content is never repaired, deleted, renamed, truncated, or quarantined. If nothing evictable remains, creation refuses before any write. The 100 MiB limit measures the total actual regular-file bytes beneath the workspace's checkpoint directory, including every `metadata.json` and every `preimage.bin` byte (filesystem allocation overhead is outside this logical byte limit); metadata-declared lengths are never trusted as disk accounting, and the proposed checkpoint's exact serialized metadata and preimage bytes are counted before any write. Only the exact `cp_<valid-id>/metadata.json` + `cp_<valid-id>/preimage.bin` layout is accepted: unknown files, nested directories, temporary files, case-variant duplicate names, links, special files, or entries that cannot be inspected make capacity unverifiable and block new checkpoint creation, and the store never repairs, deletes, renames, truncates, or quarantines unexpected content — the entire tree is preserved for manual inspection. No checkpoint entry is ever skipped during retention: an entry whose storage contribution cannot be safely determined makes capacity unverifiable and blocks new checkpoint creation. The capacity check-to-write sequence is not atomic against a same-user process modifying the checkpoint tree concurrently: no atomic global quota enforcement is claimed, and a reviewed reopening of any closed storage surface would have to prove directory-relative identity binding rather than rely on a pathname recheck. Existing checkpoints are preserved for manual inspection, and `/undo` keeps listing them.
-- **Checkpoint integrity is content-verified, handle-bound, stability-bound, and operation-bound.** Every declared preimage is read through a shared bounded verifier and the exact bytes read must equal the metadata byte length and SHA-256 — file size alone is never treated as proof of content, so a same-size corrupted preimage, a metadata hash that no longer matches, or a preimage that grows, shrinks, disappears, becomes unreadable, or is substituted during inspection makes capacity unverifiable and is never repaired or deleted. Verification is bound to the inspected file's identity, never to content equality: the pathname is lstat'd (dev/ino snapshot, non-link regular file required), opened read-only (`O_NOFOLLOW` where the platform exposes it), and the opened handle's identity must equal the inspected snapshot. It is additionally bound to the object's content STATE through a pre-read/final stability snapshot captured from the opened handle before any byte is read — `dev`, `ino`, `size`, `mtimeNs`, `ctimeNs` (bigint) — and re-verified after the read loop: the handle must still be a regular file with identical identity, size, and mutation timestamps, and the pathname must still resolve to that exact object. A same-inode in-place rewrite during verification changes size and/or mutation timestamps and is refused even when the bytes happen to match; restoring `mtime` cannot hide a changed `ctime`, which user space cannot set. This is detection of mutation between the pre-read and final snapshots — never atomic protection against a modification occurring after final verification. Reading is a bounded loop with an explicit offset: one short read is never treated as EOF, and reading continues until EOF, `maxPreimageBytes + 1` collected bytes, cancellation, deadline expiry, a read error, or an identity mismatch, with cancellation and deadline checked between reads. Platform guarantees: on Windows `O_NOFOLLOW` is unavailable, so the open may follow a reparse point and the handle/path identity and stability comparisons carry the binding; on filesystems with unusable identity or stability fields (zero `dev`/`ino`, unrepresentable timestamps) verification fails closed rather than claiming a binding it cannot prove; no stronger no-follow guarantee is claimed on Windows. Configured preimage limits are capped at `MAX_SUPPORTED_PREIMAGE_BYTES` (64 MiB): larger configured values are rejected at store creation (never silently clamped) so an unchecked configuration value can never drive a proportional allocation. Checkpoint operations are bound to their before/after existence states (create: absentâ†’present; update: presentâ†’present; delete: presentâ†’absent) by one shared validator applied to prepared records and stored metadata alike: a prepared record declaring any other combination is refused before any write, and historical metadata declaring an invalid combination fails closed as unverifiable capacity and is never repaired or deleted.
-- **A mutation never runs without its checkpoint.** If checkpoint recording fails, the workspace is not modified. If finalization fails after a successful apply, Siralos reports an uncertain recovery state instead of success, and startup reconciliation resolves it from the recorded before/after hashes.
-- **Undo is strictly hash-gated.** `/undo` (and `/undo <checkpoint-id>`) requires the current file to match the checkpoint's recorded post-state exactly, revalidated after the explicit confirmation and immediately before the destructive commit; any later user or external change is a `conflict` and nothing is overwritten. Undo shows the exact restore (target, byte count, preimage digest), requires an explicit confirmation, restores through the atomic compare-and-swap writer with post-restore verification, and marks the checkpoint `undone` only after verification. Startup reconciliation resolves the undo commit ambiguity (a crash between restore and the state update is classified as undone). There is no force undo, no redo, and no provider-accessible undo; providers can never list checkpoint preimages. Restores re-apply the mutation gates (containment, protected paths); prepared, uncertain, conflicted, foreign-tool, protected, and escaping records refuse typed. Restore narrowing: only the addressed record's own unverifiable metadata or preimage blocks its restore — unrelated stray store content never disables undo of a valid record and is never repaired, deleted, or quarantined (unexpected content still blocks capacity checks for new checkpoints, without repair).
-
-## Recovery-mode project probing (ADR 0009)
-
-> **Status note (absent surface).** Recovery-mode project probing is **absent from this repository**: the design called for bounded static preparation, a one-time approval protocol, diagnostics, and truthful reporting, but no implementation of them lives here. No recovery runner exists, so no mirror is created, no approval is requested, and nothing executes. `godot.*` is denied by absence in the compiled posture. The requirements below are the design record for the external module.
-
-The recovery probe is the first moment Godot can execute project-authored code (`@tool` scripts, editor plugins, GDExtensions) and generate cache state, so it is never pointed at the source workspace:
-
-- **The source workspace is never opened by Godot.** A disposable mirror is the intended only project directory, constructed by Siralos at a private run root with fixed copy policy (regular files/directories only; symlinks, junctions, and special files rejected; generated/metadata directories never copied; `.gitignore` never a security policy) and bounded (100,000 files, 4 GiB total, 512 MiB per file, 1024 bytes per relative path, 64 levels of depth, 120 s deadline). Every copied byte is hash-verified against its source and the mirror is reverified immediately before launch; any addition, deletion, replacement, rename, or content change between preparation and execution is a `conflict` before Godot launches.
-- **Recovery mode is required, not optional.** The engine must advertise `--recovery-mode`, `--editor`, `--headless`, and `--path`; the fixed Siralos-owned invocation is `<godot> --headless --editor --recovery-mode --path <mirror> --quit-after <bounded-count>` with no shell and never `--script`/`--scene`/`--import`/export/LSP/DAP/debug options. The architecture checker enforces the boundary structurally (required pairing, forbidden options, no literal or workspace-root project path, no concatenated or imported argument arrays).
-- **Every probe requires explicit one-time approval** of a fresh static risk manifest (project file hash, engine identity/version, tool scripts, enabled editor plugins, GDExtension descriptors and referenced libraries, autoloads, .NET projects, bounded authored-file manifest digest). The prepared-probe digest also binds the fixed command, mirror policy version, and limits. Prepared probes are single-use, expiring (10-minute TTL), bounded (8 concurrent, 8 MiB aggregate), explicitly disposed on denial/abandonment, and cleared on session shutdown. Any change to the project or engine after approval is a `conflict`; approvals are never reused or persisted. Approval never replaces the execution posture; an ordinary `Tool` with an `ask` capability can never execute outside the protocol.
-- **Withdrawn design (surface absent; no enforcing backend remains).** The engine was designed to run with the source workspace read-only and excluded from a host-read allowlist; the mirror and a Siralos-private home/temp were the only writable roots; network denied; stdin closed; process tree confined; minimal environment minus Godot editor-path overrides and `LD_PRELOAD`/`LD_LIBRARY_PATH`/`DYLD_*` injection variables. None of that is implemented here, and no backend could enforce it today.
-- **Diagnostics are untrusted and bounded.** Per-stream 1 MiB output caps, retained-line caps, well-known-marker-only classification, control-character sanitization; all engine output, diagnostics, filenames, and generated metadata are untrusted and never reveal private absolute paths; the terminal's single sanitization boundary remains authoritative. A nonzero engine exit is never success merely because expected output files exist.
-- **Generated state stays private.** `.godot` data is collected only inside the mirror (bounded), never copied into the source workspace; authored/generated state is compared without assuming recovery mode is perfectly safe; no suppression claim (tool scripts, plugins, GDExtensions, autoloads) is made without a live observation, and while execution is unavailable the live conformance probe is reported skipped, never passed.
-- **Workspace integrity is verified before and after** with a bounded baseline combining Git status (when available) with the deterministic authored-file manifest; any unexpected change is `workspace_changed` and never auto-reverted.
-- **No `--godot-doctor` product command exists in this repository.** A future surface would have to report the capability truthfully and exit nonzero when an explicitly requested capability is unavailable or fails.
-
-## Version-matched API knowledge and GDScript diagnostics (ADR 0010)
-
-> **Status note (absent surface).** Exact-engine API knowledge generation and GDScript check-only diagnostics are **absent from this repository**: no fixed runner, knowledge index, or cache lives here, so nothing spawns, no approval is requested, and nothing is created or deleted. The design below belongs to the external `siralos-godot` module.
-
-- **The engine-generated with-docs dump is the API authority, bound to three identities**: executable SHA-256, API dump SHA-256, and the Siralos knowledge schema version; any mismatch invalidates the profile, and a profile never silently survives an executable fingerprint change. `latest` manual docs never silently guide a stable project (stable engines map to their exact `<major>.<minor>` manual channel; prerelease/custom map to `unverified`).
-- **Cached API documentation is local generated data, not trust data**: it is never executed, never interpreted as Siralos instructions, cannot affect permissions, cannot register tools, cannot select executables, and reaches the provider only as bounded tool-result data. The provider cannot request raw index files or the raw dump and cannot change the engine profile.
-- **`--check-only` is the security-relevant diagnostic invariant**: the only legitimate `--script` invocation is `--headless --path <disposable-mirror> --script <mirror-script> --check-only`, structurally enforced (mirror-only paths, no scene/editor/import/LSP/DAP, source workspace never the `--path`). If the engine does not advertise `--check-only`, the check refuses as unsupported and the script is never run normally.
-- **Diagnostics never touch the source workspace with the engine**: the disposable mirror (ADR 0009 architecture) is the only project directory; the source workspace is only read during static preparation (containment-verified, symlink-rejecting, size-bounded, identity-checked hashing).
-- **Diagnostics remain one-time approved** (`godot.*` is Deny in the fixed execution posture, so no diagnostic request reaches an approval gate in this repository; there is no public unconditional `allow`). The approval would bind the exact script hashes, risk-manifest digest, fixed command digest, and limits; a changed script, project, or engine is a `conflict` requiring a new approval; prepared checks are single-use, expiring, bounded, and disposed on denial/abandonment/shutdown. The provider cannot choose Godot arguments and cannot approve itself.
-- **A script parse failure is a valid diagnostic result**, never an infrastructure failure; infrastructure failures are distinct statuses. Diagnostic output is untrusted and bounded (control characters sanitized, mirror-absolute paths normalized away, per-script and per-run diagnostic limits with explicit truncation).
-- **Source-workspace integrity is verified after runs**; any unexpected mutation is `workspace_changed`, further Godot process operations are disabled for the session, and nothing is auto-reverted.
-
-## Bounded Godot GDScript LSP session (ADR 0011)
-
-> **Status note (absent surface).** The GDScript language-session surface is **absent from this repository**: no LSP runner exists here, so nothing spawns, no mirror is created, no port is opened, and no approval is requested. The design below belongs to the external `siralos-godot` module.
-
-- **The source workspace is never the LSP root.** The disposable mirror (ADR 0009 architecture) is the only project directory; `rootUri` is the mirror URI; source-workspace file URIs never enter initialization; provider-facing models carry workspace-relative paths only, and mirror absolute paths never leak.
-- **Recovery mode is mandatory and the invocation is fixed**: `--headless --editor --recovery-mode --path <disposable-mirror> --lsp-port <allocated-loopback-port>`, structurally enforced; scene/script/import/DAP/debug/export/quit options are prohibited; no user-supplied Godot arguments exist.
-- **The LSP channel is loopback-bound by design, not by an enforced offline posture.** A future session would bind a Siralos-generated, OS-assigned port to `127.0.0.1` only, never provider-controlled, so the listener would not be reachable from other hosts; the Host still claims no OS network isolation for any process. No LSP runner exists here, so no port is opened, and port-specific loopback isolation is never claimed without enforcement.
-- **LSP cannot mutate anything.** `workspace/applyEdit` and `workspace/executeCommand` are never implemented; unsupported server requests return MethodNotFound; completion `additionalTextEdits`/`command` attachments are dropped; insertText is returned as data and never applied; initialization advertises only diagnostics/hover/completion/definition.
-- **One-time session approval** (`godot.*` is Deny in the fixed execution posture, so no LSP session request reaches an approval gate in this repository; no public unconditional `allow`). The approval would bind the risk manifest, executable SHA-256 and version, mirror-copy policy, LSP capability set, LSP policy version, and session limits; a changed project or engine is a conflict; prepared sessions are single-use, expiring, bounded, and disposed on denial/abandonment/shutdown; the provider cannot approve sessions, select ports/hosts, send raw LSP methods, or request edits.
-- **Staleness fails closed**: the risk-manifest digest and executable identity are revalidated before every query; source/project/plugin/executable changes mark the session stale, shut it down, clean the mirror, and require a fresh approval; no stale mirror result is returned; mirror changes never propagate back to source; on shutdown the source workspace is verified unchanged.
-- **Transport hardening**: bounded headers (32 KiB) and bodies (16 MiB), malformed Content-Length rejected deterministically, 128 pending-request bound, request timeouts, cancellation with `$/cancelRequest`, late/duplicate responses ignored safely, malformed responses reported as protocol errors, session lifetimes bounded (30 s startup / 10 min idle / 30 min max / 5 s shutdown).
-
-## Bounded GDScript development workflow (ADR 0012)
-
-> **Status note (absent surface).** The GDScript development workflow is **absent from this repository**: no change-set applier exists here, so no write, lock, approval, or checkpoint occurs, and nothing executes. The design below belongs to the external `siralos-godot` module.
-
-- **The workflow never bypasses the approval or checkpoint services.** Every source mutation is an exact approved change set: preparation is read-only and freezes an immutable digest; the one-time approval binds to exactly that digest; application consumes the prepared change set once (never reusable) and runs the existing mutation lock, hash-gated preconditions, and per-file checkpoints before any file is written. A checkpoint failure applies nothing. There is no "approve all repairs" option, no automatic approval, and no provider self-approval.
-- **The workflow start approval is narrowly scoped.** One one-time approval (`godot.development`, CLI-mediated) binds the request text, the project authored-file fingerprint, the engine fingerprint, and the immutable limits. It covers only the read-only validation context: LSP recreation after approved edits, `--check-only` parsing, API lookup, workspace inspection, and Git inspection. It never covers source mutations; each change set and each repair still requires its own exact one-time approval (`workspace.write` stays `Ask` in the fixed execution posture).
-- **LSP recreation is revalidated, never assumed.** After an approved edit the language session is suspended before the edit (`closing_for_edit`); new LSP queries are rejected while it closes, and the edit never proceeds if the suspension fails. The fresh session is recreated only when the engine fingerprint is unchanged and the project delta equals exactly the approved change sets (capabilities and network policy unchanged); anything else is a `conflict` and the stale state is never served. While a workflow is active, `godot.lsp_session` and `/gdscript-lsp` defer to the workflow's session ownership.
-- **Change sets are bounded and fully previewed.** At most 16 files, 32 exact replacements per file, a complete diff of 512 KiB, and 4 MiB of resulting bytes; every existing file requires its exact current SHA-256; creates require complete content and a nonexistent target; no binary files, no directory mutation, no provider-supplied unified diffs, no regex replacement; protected paths and workspace containment apply unchanged. A truncated preview cannot be approved (`changeset_too_large` requires splitting).
-- **Validation gates cannot be skipped or reordered.** Changed `.gd` scripts run the fixed `--headless --path <disposable-mirror> --script <mirror-script> --check-only` invocation sequentially (ADR 0010 discipline); then a fresh LSP session starts and changed documents settle diagnostics deterministically; workspace integrity is verified against the workflow-start baseline, and any file that changed outside the approved change sets is an unexpected change reported truthfully, never reverted, and it invalidates the workflow (`conflict`). Git status is collected read-only; nothing is staged or committed.
-- **Infrastructure failure is never source invalidity.** A parser invocation that cannot run, an LSP session that cannot start, or an expired validation budget keeps the approved source changes and ends the workflow `validation_failed`; a skipped gate is never presented as success. Validation errors (parser or LSP diagnostics) are repairable evidence: the provider proposes a focused repair that requires its own approval; denial or cancellation preserves already approved changes and ends the workflow truthfully.
-- **Repair iterations are bounded and immutable** (3 repair proposals, 4 total iterations). The provider cannot raise these limits, cannot auto-approve repairs, and cannot trigger autonomous unbounded repair loops; budget exhaustion ends the workflow.
-- **Partial application recovery is hash-gated.** A partial infrastructure failure restores only the files Siralos just changed, each gated on its current hash still matching the partially applied result, restored from the just-created checkpoint preimages; external changes are preserved and reported; outcomes are `apply_failed_recovered`, `apply_failed_partial_recovery`, or `apply_failed_uncertain` — success is never reported after partial application.
-- **The source workspace is never a Godot project path**; runtime/game execution, scene execution, DAP, visual QA, and editor integration stay deferred; the workflow orchestrator and change-set executor import no Node infrastructure (architecture-enforced).
-
-## Host-controlled planning (ADR 0020)
-
-- **Planning depth is a host decision, never a model classification.** The
-  deterministic `PlanningPolicy` routes `none | light | full` from
-  host-visible task facts; the model never decides whether a plan is
-  needed, and provider adapters never choose depth (architecture-enforced).
-  `none` routing performs no planner call at all.
-- **The planner is structurally read-only and advisory.** The planner
-  registry contains no mutation, process, approval, checkpoint, or undo
-  tools; the executor refuses every non-read-only tool at the runtime
-  boundary; the ToolProjector `planning` mode hides the rest from the
-  provider-visible schema. Only tools projected as `available` execute;
-  visible-but-gated and fabricated hidden calls return failed tool results
-  without execution. The planner cannot approve anything, cannot
-  broaden capabilities, cannot mark validation or the task complete, and
-  its private reasoning is never stored or forwarded.
-- **Plan content never grants capability.** The plan model has no
-  capability/policy surface; validation rejects policy-shaped claims
-  ("enable unrestricted network", "disable protected paths") and secret-shaped
-  content; the execution posture, capability policy, approval, and checkpoint authority
-  all remain outside planning. A rejected plan changes nothing.
-- **Plan approval binds to the exact plan revision and TaskContract
-  revision.** Approving plan rev N approves ONLY rev N; advancing the plan
-  revision or the TaskContract revision invalidates the prior approval,
-  and the runtime refuses stale approvals. **Plan approval never
-  authorizes source edits or commands**: every mutation still requires the
-  exact prepared change set → one-time mutation approval → checkpoint →
-  apply path, and every command keeps its own approval rules. Plan
-  requirements are descriptive grants of nothing.
-- **Plans are immutable and bound to the contract.** A plan revision is
-  never mutated in place; a changed plan is a new revision, and a plan is
-  stale the moment its TaskContract revision is no longer current — stale
-  plans are never silently executed.
-- **Verified touchpoints require evidence.** A verified touchpoint records
-  the exact inspected workspace revision handle; candidate touchpoints are
-  explicitly unverified and never promoted without evidence. Paths stay
-  workspace-relative and contained; reference/research namespaces are
-  never editable workspace paths.
-- **Full-plan execution requires explicit acceptance criteria** (at least
-  two criteria, one host-verifiable) before any source mutation; plans
-  never change acceptance criteria and never create a second acceptance
-  system.
-- **Plan-only mode is zero-effect.** Read-only planning stops after the plan:
-  no source modification, no mutation approval requested (none was prepared),
-  zero workspace changes, zero mutation checkpoints.
-- **Planning has a bounded budget** (tool rounds, per-turn calls, output
-  bytes, timeout, attempts); repeated identical no-progress reads fail
-  planning cleanly and never grant mutation capability.
-- **Planner and reviewer streams are strict and cumulatively bounded.**
-  Iterator EOF is not completion, events after `completed` fail the turn,
-  duplicate call ids are rejected across an attempt, text/event/tool/id/name/
-  argument/aggregate byte budgets are enforced, and JSON tool inputs are
-  detached before execution. Exactly the configured number of tool rounds may
-  run, followed by one final provider turn that can consume the last result.
-
-## Development quality gates and independent review (ADR 0013)
-
-> **Status note (absent surface).** The quality stage (ADR 0013) is **not implemented in this repository**. No quality stage, reviewer plumbing, validation executor, or report machinery exists here, and no quality stage, review, or validation command runs. The rules below describe the contract any future stage must satisfy.
-
-- **Deterministic gates are authoritative; the reviewer is an isolated reasoning signal.** Parser checks, LSP diagnostics, hash verification, source-integrity checks, approval binding, and test exit codes are computed by the application and can never be replaced, weakened, or reordered by a reviewer. No OS isolation is among them: no enforcing backend remains (ADR 0043 slice (c)). The reviewer cannot approve, cannot execute, cannot mutate, and cannot change the blocking policy.
-- **The reviewer is strictly read-only.** A reviewer registry, where one exists, is built from read-only tools only; write tools, command execution, approval controls, checkpoint mutation, undo, and the completion tool are absent by construction, and reviewer construction stays composition-root owned.
-- **The reviewer uses a fresh provider context.** A new provider instance and a brand-new conversation per review; the primary implementer's history, hidden reasoning, and continuation data are never forwarded. The review request carries only the bounded intent, final diff, evidence summary, and guidance — never credentials, approval internals, mirror host paths, or unrelated conversation history.
-- **Reviewer output is untrusted data.** A strict JSON contract is validated at runtime (bounded findings and fields, safe relative paths only, malformed output rejects the whole review); output can never register tools, execute actions, or influence approvals. Deterministic finding ids are for tracking only, never security identifiers.
-- **Project validation commands remain unavailable and would require one-time approval.** A discovered `check`/`test`/`lint`/`typecheck` command is an untrusted executable project artifact: exact command and full repository script body would be shown, one-time process approval would be required per exact plan, and denial or infrastructure failure is `validation_incomplete`, never `passed`. The runners fail closed as unavailable at this stage, so no command runs and no approval is requested.
-- **The quality workflow cannot alter security settings.** The reviewer's tool registry is read-only by construction; the quality workflow cannot change the execution posture, provider credentials, capability policy, or approval machinery. `quality.reviewProvider` is trusted user-level configuration referencing an existing provider profile; a missing profile fails clearly with no silent fallback and no new credential system.
-
-## Conformance testing
-
-The former `test:sandbox` suite (deleted with the Sandbox Runtime and the TypeScript tree) exercised the enforcing backend: read/write containment, secret and host-read denial, network denial, process-tree confinement, output/timeout/cancellation bounds, and profile isolation. It does not run here: no enforcing backend exists, private run-directory creation fails closed, and a skipped probe is never a pass. The suite is recorded only as history; it is not a property of this build.
-
-## Host-read boundary
-
-**Retired 2026-11-28 (ADR 0043 slice (c)).** There is no enforced hide-by-default host-read allowlist any more, because there is no backend that could express one. The design it described — deny the host root and re-allow only the approved surface — went with the Sandbox Runtime, and no replacement is claimed. What an approved command can read is exactly what the launching account can read: the workspace, other user profiles, mounted volumes, service data, logs, caches and credential locations included. That is the accepted trade (decision 183 §4), and no document may restate the retired allowlist as a current property.
-
-The record above is kept so a later reader can see what was withdrawn and why, not as a description of today's behaviour. Git inspection remains refused for its own reason — it needs Siralos-private run directories whose creation and cleanup this build does not perform — and that refusal is unrelated to any isolation claim. The live `bash` surface is separate: it runs only an approved invocation and claims no isolation. Godot probe surfaces are absent from this repository on every platform.
-
-## Child environment contract
-
-**Retired 2026-11-28 (ADR 0043 slice (c)).** No Sandbox Runtime wrapper runs, so it returns no environment and no wrapper-variable merge exists. The contract that survives is the one the permission-only backend honours: `process.env` is never passed through wholesale. The approved plan carries exactly the allowlist-built pairs — kept parent names minus every denied secret, proxy, and loader-injection name, plus the Siralos-controlled values — and the launch passes exactly that list. A name outside the plan vocabulary refuses before the spawn, so a direct caller cannot smuggle an unlisted variable past the allowlist. `HOME`/`USERPROFILE` and `TEMP`/`TMP` pass through from the parent unchanged, and no isolation is claimed for what the child does with them.
-
-## Recursive search bounds
-
-`workspace.search` enforces independent global budgets over the entire traversal: directories visited, directory entries examined, regular files considered, eligible files scanned, total input bytes inspected, total output bytes, and elapsed time. Empty directories, oversized files, and non-regular entries consume traversal budget; directories are enumerated incrementally, cancellation is checked during enumeration and scanning, results stay deterministically ordered, and every truncation reports its exact reason.
-
-## Terminal output sanitization
-
-All terminal output — provider responses, repository filenames, Git output, checkpoint metadata, tool activity, errors, and approval information — is untrusted and passes through one final rendering boundary. The sanitizer neutralizes C0/C1 controls, ANSI CSI sequences, OSC sequences (links, title changes, clipboard writes), carriage-return and backspace rewriting, and DEL while preserving ordinary Unicode and newlines; escape sequences split across stream chunks stay inert, and dangling sequences are dropped so truncation can never leave the terminal inside an active escape sequence. Declarative UI panels render through the same boundary: every feed line, title, id echo, and error text is sanitized before it reaches a panel buffer, so a component cannot paint outside the sanitizer.
-
-## Structured development-command execution
-
-The structured-runner definitions (`node-script`, `npm-script`) cannot execute in this repository. **No structured-runner command can execute at this stage: both runners fail closed as unavailable.** The general `bash` surface is separate: it runs one exact approved invocation and is described under "Approval and execution posture" and "Platform support". Both availability predicates return false, and every structured-runner request is refused during preparation, before any approval. `process.execute` is `Ask` in the fixed execution posture; `bash` uses that Ask row and executes, while neither structured runner can. That unavailability is a deliberate ported-parity choice pinned by the frozen oracle, not a language limitation. The mechanical binding requirements for any reviewed reopening remain: the child must be bound to the approved script bytes; interpreter-reachable internals such as `process.binding` (for example `spawn_sync`) must not permit an unconstrained interpreter; the staged private copy must be protected from same-user substitution in the verify-to-launch window; and `npm run` executes whatever script body is present in the workspace `package.json` at npm's own read time, after Siralos's final revalidation. Binding the latter to the approved package bytes would require copying the broader package state. Because those bindings are not part of the current accepted surface, every structured-runner request is refused instead of claiming exact approval.
-
-- For a future structured-runner plan, every command would require explicit one-time approval of the exact immutable plan. The approval would show the exact plan (script and package identity, arguments, working directory, environment policy, stdin policy, timeout, and output limits), the immutable-execution notice, and the digest prefix. The digest would be a SHA-256 over the runner, trusted executable identity and version, script path and complete script SHA-256, arguments, working directory, environment policy, timeout, output limits, stdin policy, and network policy. It carries no profile field: the execution posture is compiled in and is not part of a command plan.
-- The approved plan may execute exactly once. Immediately before execution every precondition is revalidated (working directory, script file and hash, trusted executable identity, capability policy, backend availability, and the recomputed digest); any change is a `conflict` and nothing runs under an earlier approval.
-- **The executed bytes are the approved bytes, and the executable boundary is exactly one self-contained file — the `node-script` design, not offered at this stage.** The design: after revalidation the script's exact bytes are copied into the current run's private directory with exclusive creation, the private copy's hash is verified against the approved hash, and the child would execute the immutable private copy — never the mutable workspace path. `node-script` is a deliberately dependency-free runner: the approved single file must be self-contained, and every code-loading mechanism is denied mechanically at runtime, not by source inspection — `import`/`import()`/ESM resolution (a process-wide resolve hook that rejects every specifier), `require`/`Module._load` (patched to throw), worker-thread code files (`Worker` shadowed), `eval`/`new Function` (`--disallow-code-generation-from-strings`), and native addons (`--no-addons`). A script that attempts to load additional code fails closed; no unapproved module ever executes. The approval digest binds the single entry file's SHA-256, and the approval notice states this boundary exactly: the script runs alone from the immutable private copy, `__dirname`/`import.meta.url` refer to that copy, `process.cwd()` stays in the workspace, and imports do not resolve through the workspace. The staged copy and bootstraps are re-verified immediately before the execution request would be returned; the residual window between that verification and the backend's spawn would lie inside the Siralos-private (0700) run directory and is documented, not claimed closed. None of this executes at this stage. The unavailability is a deliberate ported-parity choice pinned by the frozen oracle, not a language limitation. The mechanical binding requirements for any reviewed reopening still include preventing interpreter-reachable internals such as `process.binding` (e.g. `spawn_sync`) from spawning an unconstrained interpreter and protecting the staged private copy from same-user substitution in the verify-to-launch window, so `node-script` fails closed as `unavailable`, exactly like `npm-script`.
-- Structured-runner commands would execute only through the `SandboxBackend`, and no backend reports the isolation they require (ADR 0043 slice (c) deleted the only enforcing one), so they stay unavailable (fail closed). There is no host-process fallback inside that path. The `bash` surface is the separately reported permission-only backend; it executes only the prepared, approved plan and claims none of those isolation properties.
-- **Private run directories are unavailable at this stage.** The design — each run gets a verified Siralos-owned directory beneath `~/.siralos/runs/<workspace-fingerprint>/<run-id>/` with private `home/`, `tmp/`, `npm-cache/`, and a script cache; the runs root and every path component verified with no-follow semantics before anything is created beneath them; exclusive creation with the verified parent identity re-checked immediately before each create; the full chain re-verified canonically before use; the runs root outside the workspace; the command granted exactly its current run directory — is NOT offered. Its unavailability is a deliberate ported-parity choice, not a claim that a language cannot implement a stronger primitive, and no corpus scenario pins this primitive directly: the frozen records pin the typed `unavailable` reported by the surfaces that depend on it. The concrete hazards that any reviewed reopening must close remain: a same-user process could substitute a verified parent between identity verification and a pathname-based create, and pathname-based cleanup could delete a substituted object. The provider performs zero filesystem operations: creation reports `unavailable` before creating anything, and cleanup reports a truthful failure while preserving anything that exists. The design becomes available when a mechanically identity-bound create/delete primitive exists.
-- Output streams to the CLI as bounded decoded UTF-8 events (16 KiB per event, line-oriented rendering, terminal sequences sanitized on display). Hard limits are enforced per stream on raw bytes; the default tool caps are 1 MiB stdout and 256 KiB stderr. Truncation never splits a multibyte sequence, and the provider-visible output is further bounded with explicit truncation markers. Nonzero exits are normal completed commands (`exitCode: 2`), never infrastructure failures.
-- Timeouts (default 120 s) and cancellation kill the direct shell child only; no process-tree confinement is claimed, and a descendant that outlives its parent is outside the bound. Cancellation removes timers and listeners, releases the execution lock, and returns the prompt.
-- Commands are serialized with the same in-process lock as approved file mutations: a mutation cannot begin while a command runs and vice versa.
-- Git structured status is **not** recorded: Git inspection is unavailable in this repository, so `bash` runs without a before/after Git signal. The approval is the boundary, and no OS sandbox boundary is claimed on any platform.
-- Bounded in-memory session metadata is kept for completed commands (command id, runner, safe summary, digest, start time, duration, exit code, outcome, truncation flags); full raw command output is never persisted. The bounded, typed, model-visible `ToolExecutionResult` the provider already saw may persist inside a conversation thread (ADR 0047); raw stdout/stderr bytes, provider request/response bodies, and unbounded output never do.
-
-## Conversation threads (ADR 0047)
-
-- **Bounded exact conversation only.** An ordinary unscoped interactive session may persist the authoritative provider-visible `SiralosApplication.history` items (user messages, assistant messages, assistant tool calls with present/omitted input, and paired typed tool results), plus thread id, timestamps, and opaque binding fingerprints. System/personal prompts, tool definitions/schemas, skill bodies, projections, metrics, streaming chunks, raw provider bodies, hidden reasoning, provider error bodies, approval prompts/verdicts, the failure ledger, checkpoints, UI notices, credentials, endpoints, and raw metadata paths are never persisted. Absolute paths inside message content may persist because the provider saw them; host metadata and notices stay path-free.
-- **Private linked store.** Files live under the trusted state root at `<state>/threads/v1/<workspace-fingerprint>/<authority-fingerprint>/{active.json, <thread-id>.json, <thread-id>.claim}` plus a private `quarantine/`. The workspace fingerprint is the checkpoint store's canonical-workspace SHA-256: the existing path-byte/text binding for Unix and valid-Unicode Windows paths, and on Windows a domain-separated SHA-256 over exact UTF-16 code units for a path that is not valid Unicode (old version 1 lossy-hash directories for such paths are left untouched, not migrated or deleted); the authority fingerprint is a domain-tagged SHA-256 over scope shape, capability rules, Read policy root/rules, and edit grant (a binding, never a grant); the provider-route fingerprint is a domain-tagged SHA-256 over provider id and effective endpoint (the model may change; raw endpoints and credentials are never stored). The store must not resolve inside the canonical workspace, and links/junctions/reparse points are rejected. On Unix directories are `0700` and files `0600`; on Windows files inherit the user-profile ACL and mode bits are not an ACL.
-- **Strict bounded format.** Thread documents are schema 1, kind `siralos-conversation-thread`, at most 8 MiB, with duplicate keys anywhere, unknown fields, and unknown item/result variants rejected. Load validates the application's 256-item / 1 MiB history budget and the core transcript-pairing validator before seeding. The `v1` directory is a version shield. Omitted tool input stays omitted. Corrupt/oversized known-schema files are quarantined by atomic rename (never deleted) and unknown/newer-schema files stay in place, never resumed.
-- **No authority restoration.** Resumed history is untrusted conversation data. Composition rebuilds the system prompt, tools, skills, and policy fresh, approvals start empty, and no approval, grant, or checkpoint is restored. The UI transcript is restored read-only through the terminal sanitizer; there is no event replay, automatic provider request, or tool re-execution. Headless, `--print`, evaluation, the harness, scoped sessions, `/permissions`/`--permissions`, the desktop app, and self-update health probes never read or save threads.
-- **Claims, CAS, and credential refusal.** One live writer is encouraged by an atomic `create_new` claim naming owner PID and nonce. A live or unverifiable owner (including parallel-ID reuse) blocks resume; a provably dead owner's exact stale claim is removed and retried once; invalid/unreadable claims are never auto-deleted. Claims are advisory, not an OS lock. Saves use the staged atomic digest compare-and-swap or commit-if-absent; conflicts and write failures never overwrite the previous snapshot and emit path-free notices. Each snapshot is credential-shape scanned; a match refuses the save whole without redaction, keeps the previous snapshot, and lets the in-memory session continue. Disclosed residual: a same-user process can race the advisory claim and the final check-then-rename window.
-- **Retention.** At most 64 thread files and 64 MiB per workspace and authority; oldest unclaimed valid threads are evicted deterministically. Current, claimed, unsupported/newer-schema, and unread invalid files are never evicted; with only protected files over quota the save is refused with a path-free notice. `/new` moves the active pointer to a new thread after clearing history, pending one-time approvals, and the failure ledger. Desktop threads, scoped threads, and thread pickers/search/titles/delete/export are deferred.
-
-## Godot probe security model
-
-> **Status note (absent surface).** Engine probing is **absent from this repository**: no probe runner exists here, so no probe runs here. Any future probe surface would still have to satisfy the same binding: the backend re-opens the staged copy's pathname at spawn time and a same-user process can substitute bytes between final verification and launch (no exec-by-handle primitive). No engine profile can be produced, `godot.inspect_engine` cannot return a profile, and no `/godot-installations` or `--godot-doctor` product command exists here (the frozen harness replay vocabulary is not product dispatch). The engine-profile cache does not exist in this repository: nothing is initialized, created, read, or written, because the frozen-oracle parity decision keeps cache storage closed until a reviewed amendment proves a directory-relative or handle-relative write bound to a verified parent object — the earlier storage implementation was removed rather than retained as an unsafe surface. The design and rules below document the shape for a future mechanically identity-bound launch primitive; no probe runs here, and no weaker model is used. Siralos does not open, import, execute, or run a Godot project at this stage. The recovery-mode project-probe design (ADR 0009) described contracts, bounded static preparation (authored-file manifest, risk digest, workspace-integrity baseline), a one-time approval protocol with expiring single-use prepared probes, diagnostics, and truthful reporting, but no such surface exists here and nothing executes: the disposable mirror and recovery runner exist only as design, so no mirror is created and nothing spawns, by the deliberate frozen-oracle ported-parity decision, until a reviewed amendment proves the identity bindings the invariants require (exec-by-handle launch, parent-bound directory-relative create, delete-by-handle cleanup), so the exact approved engine identity cannot be launched, the mirror cannot be guaranteed to contain exactly the approved bytes, and cleanup could delete a substituted object. No approval is requested; nothing is ever created or deleted; no conformance probe runs here, and a skipped probe is never a pass.
-
-Godot engine probing was designed around an internal offline preset that
-ADR 0045 deleted; the rules below are the design record for a
-future mechanically identity-bound launch primitive, not today's posture (the
-fixed posture denies `godot.*` and no probe runner exists):
-
-- **Fixed arguments only.** The probe adapter constructs every probe argument tuple through one narrow `fixedProbeArguments` constructor private to the adapter: exactly `--version`, `--help`, and `--dump-extension-api` — never `--path`/`--upwards`/`--import`/`--scene`/`--script`/`--editor`. There is no project path, no project working directory, and no provider-supplied argument; the provider can never select an executable or pass arguments. The architecture check mirrors this boundary structurally plus regex/text checks: non-fixed `--` tokens, concatenated construction, imported argument arrays, and construction outside the fixed runner are rejected in probe invocation code (a developer guardrail, not an OS security boundary; the runtime boundary is the private constructor).
-- **Executable identity binding.** Every probe recomputes the complete bounded SHA-256 of the canonical executable path and re-verifies a regular non-link file and unchanged canonical identity before running; size+mtime are never treated as identity. Execution binds to the verified bytes: the probe stages a private executable copy inside its run directory (exclusive creation, size-bounded, verified copy hash, executable mode), and only the verified private copy is executed — never the mutable configured path — so a same-size replacement with a restored mtime, a replacement between hash and spawn, or a symlink/junction target substitution can never execute under an old fingerprint. Cache hits revalidate the same full SHA-256 before a cached profile is served.
-- **Project independence.** Probes run without a project and are identical for every workspace; nothing project-derived influences the probe command. Project files are untrusted data and can never select an executable. The workspace path appears nowhere in probe requests — not in the executable, arguments, working directory, or environment — and the deleted preset excluded the workspace from readable roots; the request's explicit read-roots list would grant only the exact required identity (the private copy inside the run directory), never an installation parent containing unrelated data.
-- **No probe gate exists.** Probes would have required a backend reporting every restriction — host-read, write, network, and process-tree — and no backend can report that since ADR 0043 slice (c) deleted the enforcing one. No probe runner exists in this repository either, so no probe runs and none is refused by a gate that is gone.
-- **Private probe directories.** Probes would run from a Siralos-private run directory under `~/.siralos/runs` with per-run home/temp. The API dump would land in the run temp and be deleted after parsing; `--dump-extension-api` counts as verified success only when the backend result is completed, the exit code is exactly zero, the expected dump exists as a regular non-link file within the size bound, parsing succeeds, the fingerprint is over the exact raw dump bytes, and cleanup is recorded truthfully — a nonzero exit with a valid-looking dump is never success. Exactly `extension_api.json` is expected; unexpected files are ignored and never trusted. Cancellation kills the Godot process tree, removes run directories and partial dumps, and caches nothing.
-- **Network is denied by posture, not by an OS boundary.** `network.outbound` has no posture row and is denied by absence for Host-mediated requests. A future probe process would hold the launching account's network access unless a new mechanism enforces otherwise; no probe runner exists here.
-- **Credential absence.** Probe environments carry no provider or project credentials; the child environment comes from the same allowlisted builder as command execution.
-- **Workspace containment.** Probe working directories would be Siralos-owned run directories, never the workspace; the workspace would be excluded from the probe's readable roots, and executables inside the project workspace are rejected by default.
-- **Fail closed.** If the execution backend is unavailable or cannot run, the probe does not run — no host-process fallback, no weakened posture, no unrestricted backend.
-- **Untrusted project files.** `project.godot`, plugin descriptors, and scanned sources are parsed statically, bounded, and never evaluated or executed; they can never influence probe invocation.
-- **Provider-visible safe subset.** Provider-visible results use installation ids and executable fingerprints. Absolute paths, raw help output, and complete API dumps never enter provider context; only bounded normalized metadata is kept, and the complete dump is never persisted.
-- **Cache privacy (design note).** The intended engine-profile cache at `~/.siralos/godot/engine-profiles` would store only bounded normalized data — never credentials, complete dumps, project files, or absolute project paths — keyed by executable SHA-256 and validated by recomputing the executable's full SHA-256 before a hit is served (never size+mtime). At this stage the cache is an explicitly unavailable no-op (see the status note): nothing is stored, read, created, or removed, and the doctor reports it disabled. Discovery re-collects candidates and re-validates identities on every call, so candidate additions, removals, and content changes are visible within a session.
-- **No approval for fixed probes.** `godot.inspect` was `allow` in the retired preset policies, where a fixed, project-independent, read-only, offline probe required no one-time approval. The fixed posture denies `godot.*`, and no probe runner exists in this repository, so there is no probe to approve.
-- **The CLI never runs Godot.** No Godot probe adapter exists in this repository; any future invocation would go through the execution backend. Providers never run Godot.
-
-## Why the structured runners remain deferred
-
-The structured `node-script` and `npm-script` runners are defined but fail closed as unavailable. That outcome is a deliberate ported-parity choice pinned by the frozen oracle, not a language limitation. Reopening either runner requires a reviewed oracle amendment and mechanical proof of the binding described above; interpreter reachability and verify-to-launch substitution are specific gaps in that future proof, not the rationale for the frozen unavailability. The general `bash` tool is a different surface and is offered: it runs one exact approved invocation, on every platform permission-only, with the launching account's access and no isolation claimed. No package installation, interactive stdin, background-process, or remote-execution surface exists by name; an approved shell command can perform those actions itself, which is exactly why approval is the authority.
-
-## Rust candidate security posture (Stage 3R, ADR 0032)
-
-The Rust candidate implementation inherits the security contract of this
-document. Its foundation additionally enforces, mechanically:
-
-- **Unsafe Rust is forbidden, with two accepted exceptions.** The workspace lint
-  (`unsafe_code = "forbid"`) and the architecture check
-  (`npm run check:rust`) reject `unsafe` code. `siralos-adapters` restates the
-  workspace lint table with `unsafe_code = "deny"`, and exactly two Windows-only
-  files may carry `#[allow(unsafe_code)]`: `workspace/handle_dir.rs` for the
-  `GetFileInformationByHandleEx` enumeration call, and
-  `workspace/handle_mutation.rs` for the ordinary `FileRenameInformation` and
-  `FileLinkInformation` rename/link primitives with replacement disabled, plus
-  `FileDispositionInformation` on the two temporary handles the scoped Edit
-  route created and holds — see
-  [ADR 0041](docs/adr/0041-adapter-scoped-unsafe-waiver.md) and its 2026-12-14
-  amendment. The check enforces the crate, the value, the exact paths, the
-  Windows gate, a `SAFETY:` note per unsafe block, and that no other crate
-  weakens the workspace posture. Scoped Edit uses these primitives only inside
-  a scoped session that grants the exact file; the route is Windows-only and
-  unverified on other platforms. Any further exception
-  requires an evidenced requirement and the isolation/
-  documentation/testing/benchmarking protocol in
-  `docs/development/RUST_STYLE.md`.
-- **No UTF-8 assumption for filesystem identity.** Paths stay in
-  `Path`/`PathBuf`/`OsStr`/`OsString`; lossy conversion is never used
-  for authoritative identity, revision, security, comparison, or
-  mutation logic.
-- **Deterministic host decisions.** Authoritative decisions never depend
-  on unordered iteration, wall-clock time without an injected clock,
-  uncontrolled randomness, process scheduling, filesystem enumeration
-  order, or thread completion order.
-- **Capability enforcement stays explicit.** Authorization is never
-  encoded in comments, naming, instructions, or assumed call ordering;
-  lower-trust layers cannot acquire authority through generic helper
-  APIs, and security-sensitive methods make the authority boundary
-  visible.
-- **Debug output does not leak secrets.** `Debug` implementations never
-  expose credentials or full sensitive workspace contents.
-- **No Godot in core.** `siralos-core` is domain-neutral; Godot capability
-  lives in the external owner-managed module, with no installation,
-  enablement, detection, or acquisition surface in this repository.
-
-## Why full-access mode does not exist yet
-
-No legitimate current use case justifies an unrestricted execution posture. It would defeat the security boundary this document describes, and it is deliberately not implemented: the posture is compiled in, and no configuration file can select another one.
+# Security
+
+Siralos treats model output and all external content as untrusted. Capability
+comes from the host session, not from prompts, files, skills, or tools.
+
+## Execution boundary
+
+During this refactor the host supports workspace tools plus the permission-only
+`bash` runner. There is no filesystem, network, or process-tree isolation around
+an executed shell command: an approved command (or an Auto-mode command) runs
+with the launching account's access. The runner bounds output, applies a
+wall-clock timeout, and kills the direct shell child on timeout or cancellation.
+
+The workspace tools still enforce canonical-root containment, bounded reads and
+listings, and protected write targets. Deletion is not available. Bash is not
+confined by the workspace whitelist.
+
+## Permissions and approvals
+
+The default permission mode begins with the whole workspace readable and
+writable. The positive whitelist narrows read and write coverage; write entries
+imply read entries. Workspace tools enforce the whitelist and the session
+PreToolUse chain denies a forbidden path before any approval prompt or effect.
+Encoded path spelling, traversal, and symlink escape are rejected by the shared
+workspace resolver.
+
+Manual approval mode requires one host approval per reviewable action. The
+approval binds the exact input/action digest, is single-use, and is rechecked
+before execution. Auto mode runs the prepared action only after its exact
+binding and recheck. A hook `ask` forces manual review even in Auto, and
+noninteractive `ask` denies. Hook `deny` is final.
+
+Host-wide full-access mode is not implemented yet. `/permissions full-access`
+and `--full-access` fail with an explicit refusal, and default containment
+remains active.
+
+## PreToolUse hooks
+
+Hooks come only from trusted user configuration. Each command is an executable
+argv (no shell string) with bounded argv size and count. It receives one bounded
+JSON payload on stdin and may return exactly `allow`, `ask`, or `deny` after a
+zero exit. Invalid output, non-zero exit, spawn failure, timeout, cancellation,
+and oversize streams fail closed as deny. Hooks cannot rewrite tool input.
+
+## Protected data
+
+- Provider credentials live only in trusted user configuration and are redacted
+  from display and diagnostics. A child command does not receive them from
+  Siralos.
+- Ordinary workspace reads exclude protected credential and control paths;
+  ordinary writes refuse protected behavioral configuration and secret paths.
+- The terminal sanitizer is the single output boundary for model text and
+  diagnostics.
+- Undo entries live outside the workspace under the state directory and carry
+  exact before/after digests. Restores use atomic compare-and-swap checks;
+  legacy checkpoint directories are never modified.
+- Conversation threads store only provider-visible history. They restore no
+  grants, approvals, or filesystem authority and use last-writer-wins saves.
+- Skills and prompts are bounded declarative guidance only. They cannot grant
+  capability.
+
+## Known boundaries
+
+- No OS sandbox or network isolation exists; approved commands are trusted to
+  act as the user.
+- Full-access host-wide permissions and the out-of-process plugin host remain
+  approved targets not yet implemented.
