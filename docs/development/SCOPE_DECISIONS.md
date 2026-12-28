@@ -157,5 +157,7 @@ Completed on `refactor` (most recent last):
 - 995661d refactor: load folder skills as slash commands
 - 105eb34 refactor: remove workspace module declarations
 - 2830a7a refactor: remove unused instruction and URI helpers
+- d66acd4 refactor: remove the Wasm module platform
+- 589e1a7 docs: remove stale user config schema
 
 The scope is not yet fully implemented; the decisions above remain the target.
