@@ -1029,34 +1029,10 @@ struct CollectedTurn {
     tool_calls: Vec<TurnToolCall>,
 }
 
-enum Phase<'a> {
-    Idle,
-    Start,
-    CollectTurn,
-    // This request is disposable: after a Tool round, the conversation returns to
-    // CollectTurn and projects again from the current authoritative history.
-    InvokeProvider {
-        request: ProviderRequest,
-        pressure_pending: bool,
-    },
-    EmitText {
-        turn: CollectedTurn,
-    },
-    /// Streaming collection: the conversation pulls ONE provider
-    /// event per step, so a frontend gets control (and can repaint)
-    /// between events. Text deltas leave as they arrive; the collector
-    /// keeps validating to the same outcome as the whole-turn path.
-    StreamTurn {
-        stream: Box<dyn Iterator<Item = ProviderEvent> + 'a>,
-        collector: Box<crate::provider::ProviderTurnCollector>,
-    },
-    RunningRound {
-        assistant_text: String,
-    },
-    Terminal {
-        event: ToolLoopEvent,
-    },
-    Done,
+/// One provider stream pulled incrementally, with its validating collector.
+struct ActiveStream<'a> {
+    stream: Box<dyn Iterator<Item = ProviderEvent> + 'a>,
+    collector: Box<crate::provider::ProviderTurnCollector>,
 }
 
 enum ProviderRequest {
@@ -1065,310 +1041,241 @@ enum ProviderRequest {
 }
 
 impl<'a, P: ModelProvider> Conversation<'a, P> {
-    fn next_event(&mut self) -> Option<ToolLoopEvent> {
+    /// Advance the active response to its next observable event.
+    fn next_event(&mut self) -> ToolLoopEvent {
+        if !self.started {
+            self.started = true;
+            return ToolLoopEvent::ResponseStarted;
+        }
         loop {
-            let phase = std::mem::replace(&mut self.phase, Phase::Idle);
-            match phase {
-                Phase::Idle | Phase::Done => {
-                    self.phase = Phase::Idle;
-                    return None;
+            if let Some(event) = self.pending_terminal.take() {
+                self.finished = true;
+                return event;
+            }
+            if let Some(mut active) = self.active_stream.take() {
+                if self.token.is_cancelled() {
+                    self.pending_terminal =
+                        Some(ToolLoopEvent::ResponseCancelled);
+                    continue;
                 }
-                Phase::Start => {
-                    self.phase = Phase::CollectTurn;
-                    return Some(ToolLoopEvent::ResponseStarted);
+                let next = active.stream.next();
+                let Some(event) = next else {
+                    let outcome =
+                        Self::without_text_deltas(active.collector.finish());
+                    self.handle_provider_outcome(outcome);
+                    continue;
+                };
+                let before = active.collector.text_delta_count();
+                let before_reasoning = active.collector.reasoning_count();
+                let step = active.collector.push(event);
+                let live_text =
+                    active.collector.text_delta_at(before).map(str::to_owned);
+                let live_reasoning = active
+                    .collector
+                    .reasoning_at(before_reasoning)
+                    .map(str::to_owned);
+                match step {
+                    TurnStep::Terminal(outcome) => {
+                        self.handle_provider_outcome(outcome);
+                    }
+                    TurnStep::Stop => {
+                        let outcome = Self::without_text_deltas(
+                            active.collector.finish(),
+                        );
+                        self.handle_provider_outcome(outcome);
+                    }
+                    TurnStep::Continue => {
+                        self.active_stream = Some(active);
+                        if let Some(text) = live_text {
+                            return ToolLoopEvent::TextDelta { text };
+                        }
+                        if let Some(text) = live_reasoning {
+                            return ToolLoopEvent::ReasoningDelta { text };
+                        }
+                    }
                 }
-                Phase::CollectTurn => {
-                    if self.token.is_cancelled() {
-                        self.phase = Phase::Terminal {
-                            event: ToolLoopEvent::ResponseCancelled,
-                        };
-                        continue;
-                    }
-                    if self.projection_service.is_some() {
-                        let mut service =
-                            self.projection_service.take().expect("checked");
-                        let request =
-                            self.project_current_provider_turn(&mut service);
-                        self.projection_service = Some(service);
-                        let pressure_pending =
-                            request.pressure.state != PressureState::Normal;
-                        self.phase = Phase::InvokeProvider {
-                            request: ProviderRequest::Projected(Box::new(
-                                request,
-                            )),
-                            pressure_pending,
-                        };
-                    } else {
-                        self.phase = Phase::InvokeProvider {
-                            request: ProviderRequest::Raw,
-                            pressure_pending: false,
-                        };
-                    }
+                continue;
+            }
+            if let Some(mut turn) = self.pending_turn.take() {
+                if let Some(text) = turn.text_deltas.pop_front() {
+                    self.pending_turn = Some(turn);
+                    return ToolLoopEvent::TextDelta { text };
                 }
-                Phase::InvokeProvider { request, pressure_pending } => {
-                    if self.token.is_cancelled() {
-                        self.phase = Phase::Terminal {
-                            event: ToolLoopEvent::ResponseCancelled,
-                        };
-                        continue;
-                    }
-                    if pressure_pending {
-                        let (state, estimated_tokens, working_maximum) =
-                            match &request {
-                                ProviderRequest::Projected(request) => (
-                                    request.pressure.state.as_str().to_owned(),
-                                    request.pressure.estimated_tokens,
-                                    request.pressure.working_maximum,
-                                ),
-                                ProviderRequest::Raw => {
-                                    unreachable!(
-                                        "raw provider requests have no pressure"
-                                    )
-                                }
-                            };
-                        self.phase = Phase::InvokeProvider {
-                            request,
-                            pressure_pending: false,
-                        };
-                        return Some(ToolLoopEvent::ContextPressure {
-                            state,
-                            estimated_tokens,
-                            working_maximum,
-                        });
-                    }
-                    if let ProviderRequest::Projected(projected) = &request {
-                        if let Some(blocked) = &projected.blocked {
-                            let message = blocked.message().to_owned();
-                            self.phase = Phase::Terminal {
-                                event: ToolLoopEvent::ResponseFailed {
+                self.handle_collected_turn(turn);
+                continue;
+            }
+            if self.round_assistant_text.is_some() {
+                if let Some(event) = self.round_pending_events.pop_front() {
+                    return event;
+                }
+                if self.round_finish_cancelled_after_events {
+                    self.finish_cancelled_round();
+                    continue;
+                }
+                if self.round_calls.is_empty() {
+                    self.finish_completed_round();
+                    continue;
+                }
+                if self.token.is_cancelled() {
+                    self.finish_cancelled_round();
+                    continue;
+                }
+                let call =
+                    self.round_calls.pop_front().expect("checked non-empty");
+                match call {
+                    TurnToolCall::Invalid { call_id, tool_name, message } => {
+                        self.round_pending_events.push_back(
+                            ToolLoopEvent::ToolFailed {
+                                call_id: call_id.clone(),
+                                tool_name: tool_name.clone(),
+                                message: message.clone(),
+                            },
+                        );
+                        self.round_pending_failures.push(
+                            FailureObservation::invalid_input(
+                                &call_id, &tool_name, &message,
+                            ),
+                        );
+                        self.round_transcript.push(
+                            ConversationItem::ToolResult {
+                                call_id,
+                                tool_name,
+                                result: ToolExecutionResult::Failed {
                                     message,
                                 },
-                            };
-                            continue;
+                            },
+                        );
+                    }
+                    TurnToolCall::Execute { call_id, tool_name, input } => {
+                        let ordered_json =
+                            input.ordered_json().map(str::to_owned);
+                        let view = ToolCallView {
+                            call_id: &call_id,
+                            tool_name: &tool_name,
+                            input: input.value(),
+                            ordered_json: ordered_json.as_deref(),
+                        };
+                        let cancellation = self.token.signal();
+                        let execution =
+                            self.host.execute_call(view, cancellation);
+                        self.round_pending_events.extend(execution.events);
+                        if let Some(failure) = FailureObservation::from_result(
+                            &call_id,
+                            &tool_name,
+                            &execution.result,
+                        ) {
+                            self.round_pending_failures.push(failure);
+                        }
+                        let cancelled =
+                            execution.result.status_str() == "cancelled";
+                        self.round_transcript.push(
+                            ConversationItem::ToolResult {
+                                call_id,
+                                tool_name,
+                                result: execution.result,
+                            },
+                        );
+                        if cancelled {
+                            self.round_finish_cancelled_after_events = true;
                         }
                     }
-                    // S2 chunk 2: OPEN the turn, then stream it one event
-                    // per step instead of collecting it in one call.
-                    let opened = match request {
-                        ProviderRequest::Raw => {
-                            let definitions =
-                                self.host.provider_tool_definitions();
-                            open_provider_turn(
-                                self.provider,
-                                self.history.as_slice(),
-                                &definitions,
-                                None,
-                                &self.token,
-                                self.external_cancel.clone(),
-                            )
-                        }
-                        ProviderRequest::Projected(projected) => {
-                            let projected = *projected;
-                            open_provider_turn(
-                                self.provider,
-                                projected.messages.as_slice(),
-                                &projected.tools,
-                                projected.system,
-                                &self.token,
-                                self.external_cancel.clone(),
-                            )
-                        }
+                }
+                continue;
+            }
+            if let Some((request, pressure_pending)) =
+                self.pending_request.take()
+            {
+                if self.token.is_cancelled() {
+                    self.pending_terminal =
+                        Some(ToolLoopEvent::ResponseCancelled);
+                    continue;
+                }
+                if pressure_pending {
+                    let (state, estimated_tokens, working_maximum) =
+                        match &request {
+                            ProviderRequest::Projected(request) => (
+                                request.pressure.state.as_str().to_owned(),
+                                request.pressure.estimated_tokens,
+                                request.pressure.working_maximum,
+                            ),
+                            ProviderRequest::Raw => {
+                                unreachable!(
+                                    "raw provider requests have no pressure"
+                                )
+                            }
+                        };
+                    self.pending_request = Some((request, false));
+                    return ToolLoopEvent::ContextPressure {
+                        state,
+                        estimated_tokens,
+                        working_maximum,
                     };
-                    self.phase = match opened {
-                        Ok((stream, collector)) => Phase::StreamTurn {
+                }
+                if let ProviderRequest::Projected(projected) = &request {
+                    if let Some(blocked) = &projected.blocked {
+                        self.pending_terminal =
+                            Some(ToolLoopEvent::ResponseFailed {
+                                message: blocked.message().to_owned(),
+                            });
+                        continue;
+                    }
+                }
+                let opened = match request {
+                    ProviderRequest::Raw => {
+                        let definitions =
+                            self.host.provider_tool_definitions();
+                        open_provider_turn(
+                            self.provider,
+                            self.history.as_slice(),
+                            &definitions,
+                            None,
+                            &self.token,
+                            self.external_cancel.clone(),
+                        )
+                    }
+                    ProviderRequest::Projected(projected) => {
+                        let projected = *projected;
+                        open_provider_turn(
+                            self.provider,
+                            projected.messages.as_slice(),
+                            &projected.tools,
+                            projected.system,
+                            &self.token,
+                            self.external_cancel.clone(),
+                        )
+                    }
+                };
+                match opened {
+                    Ok((stream, collector)) => {
+                        self.active_stream = Some(ActiveStream {
                             stream,
                             collector: Box::new(collector),
-                        },
-                        Err(outcome) => self.handle_provider_outcome(outcome),
-                    };
-                    // S2 chunk 4b: one keep-alive tick BEFORE the first
-                    // pull. Waiting for the first byte can take seconds, and
-                    // this is the last moment a frontend can paint
-                    // "working" and read an interrupt key.
-                    if self.progress_ticks
-                        && matches!(self.phase, Phase::StreamTurn { .. })
-                    {
-                        return Some(ToolLoopEvent::ProviderPending);
+                        });
+                        if self.progress_ticks {
+                            return ToolLoopEvent::ProviderPending;
+                        }
                     }
+                    Err(outcome) => self.handle_provider_outcome(outcome),
                 }
-                Phase::StreamTurn { mut stream, mut collector } => {
-                    // The generic stream holds the frontend's shared cancel
-                    // flag; the Host is still the authority and checks its
-                    // own token between pulls.
-                    if self.token.is_cancelled() {
-                        self.phase = Phase::Terminal {
-                            event: ToolLoopEvent::ResponseCancelled,
-                        };
-                        continue;
-                    }
-                    match stream.next() {
-                        None => {
-                            let outcome =
-                                Self::without_text_deltas(collector.finish());
-                            self.phase = self.handle_provider_outcome(outcome);
-                        }
-                        Some(event) => {
-                            // Ask the collector what this event ADDED
-                            // instead of matching the event shape: a RAW
-                            // event is validated (and becomes a delta)
-                            // inside the collector.
-                            let before = collector.text_delta_count();
-                            let before_reasoning = collector.reasoning_count();
-                            let step = collector.push(event);
-                            let live_text = collector
-                                .text_delta_at(before)
-                                .map(str::to_owned);
-                            let live_reasoning = collector
-                                .reasoning_at(before_reasoning)
-                                .map(str::to_owned);
-                            match step {
-                                TurnStep::Terminal(outcome) => {
-                                    self.phase =
-                                        self.handle_provider_outcome(outcome);
-                                }
-                                TurnStep::Stop => {
-                                    let outcome = Self::without_text_deltas(
-                                        collector.finish(),
-                                    );
-                                    self.phase =
-                                        self.handle_provider_outcome(outcome);
-                                }
-                                TurnStep::Continue => {
-                                    self.phase = Phase::StreamTurn {
-                                        stream,
-                                        collector,
-                                    };
-                                    if let Some(text) = live_text {
-                                        // Live: the frontend sees the
-                                        // answer as it arrives.
-                                        return Some(
-                                            ToolLoopEvent::TextDelta { text },
-                                        );
-                                    }
-                                    if let Some(text) = live_reasoning {
-                                        // Thinking streams too, on its own
-                                        // channel: it never becomes the
-                                        // answer or the history.
-                                        return Some(
-                                            ToolLoopEvent::ReasoningDelta {
-                                                text,
-                                            },
-                                        );
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-                Phase::EmitText { mut turn } => {
-                    match turn.text_deltas.pop_front() {
-                        Some(text) => {
-                            self.phase = Phase::EmitText { turn };
-                            return Some(ToolLoopEvent::TextDelta { text });
-                        }
-                        None => {
-                            self.phase = self.handle_collected_turn(turn);
-                        }
-                    }
-                }
-                Phase::RunningRound { assistant_text } => {
-                    if let Some(event) = self.round_pending_events.pop_front()
-                    {
-                        self.phase = Phase::RunningRound { assistant_text };
-                        return Some(event);
-                    }
-                    if self.round_finish_cancelled_after_events {
-                        self.phase = self.finish_cancelled_round();
-                        continue;
-                    }
-                    if self.round_calls.is_empty() {
-                        self.phase =
-                            self.finish_completed_round(assistant_text);
-                        continue;
-                    }
-                    if self.token.is_cancelled() {
-                        self.phase = self.finish_cancelled_round();
-                        continue;
-                    }
-                    let call = self
-                        .round_calls
-                        .pop_front()
-                        .expect("checked non-empty");
-                    match call {
-                        TurnToolCall::Invalid {
-                            call_id,
-                            tool_name,
-                            message,
-                        } => {
-                            self.round_pending_events.push_back(
-                                ToolLoopEvent::ToolFailed {
-                                    call_id: call_id.clone(),
-                                    tool_name: tool_name.clone(),
-                                    message: message.clone(),
-                                },
-                            );
-                            self.round_pending_failures.push(
-                                FailureObservation::invalid_input(
-                                    &call_id, &tool_name, &message,
-                                ),
-                            );
-                            self.round_transcript.push(
-                                ConversationItem::ToolResult {
-                                    call_id,
-                                    tool_name,
-                                    result: ToolExecutionResult::Failed {
-                                        message,
-                                    },
-                                },
-                            );
-                        }
-                        TurnToolCall::Execute {
-                            call_id,
-                            tool_name,
-                            input,
-                        } => {
-                            let ordered_json =
-                                input.ordered_json().map(str::to_owned);
-                            let view = ToolCallView {
-                                call_id: &call_id,
-                                tool_name: &tool_name,
-                                input: input.value(),
-                                ordered_json: ordered_json.as_deref(),
-                            };
-                            let cancellation = self.token.signal();
-                            let execution =
-                                self.host.execute_call(view, cancellation);
-                            self.round_pending_events.extend(execution.events);
-                            if let Some(failure) =
-                                FailureObservation::from_result(
-                                    &call_id,
-                                    &tool_name,
-                                    &execution.result,
-                                )
-                            {
-                                self.round_pending_failures.push(failure);
-                            }
-                            let cancelled =
-                                execution.result.status_str() == "cancelled";
-                            self.round_transcript.push(
-                                ConversationItem::ToolResult {
-                                    call_id,
-                                    tool_name,
-                                    result: execution.result,
-                                },
-                            );
-                            if cancelled {
-                                self.round_finish_cancelled_after_events =
-                                    true;
-                            }
-                        }
-                    }
-                    self.phase = Phase::RunningRound { assistant_text };
-                }
-                Phase::Terminal { event } => {
-                    self.phase = Phase::Done;
-                    return Some(event);
-                }
+                continue;
+            }
+            if self.token.is_cancelled() {
+                self.pending_terminal = Some(ToolLoopEvent::ResponseCancelled);
+                continue;
+            }
+            if self.projection_service.is_some() {
+                let mut service =
+                    self.projection_service.take().expect("checked");
+                let request = self.project_current_provider_turn(&mut service);
+                self.projection_service = Some(service);
+                let pressure_pending =
+                    request.pressure.state != PressureState::Normal;
+                self.pending_request = Some((
+                    ProviderRequest::Projected(Box::new(request)),
+                    pressure_pending,
+                ));
+            } else {
+                self.pending_request = Some((ProviderRequest::Raw, false));
             }
         }
     }
@@ -1402,10 +1309,9 @@ impl<'a, P: ModelProvider> Conversation<'a, P> {
         projected
     }
 
-    /// The turn outcome with its text deltas REMOVED: the streaming phase
-    /// already emitted them as they arrived (S2 chunk 2), so replaying them
-    /// through `EmitText` would double the answer. The assistant text and the
-    /// tool calls -- everything the later phases act on -- are kept.
+    /// The turn outcome with its text deltas REMOVED: streaming already
+    /// emitted them as they arrived, so replaying them through a pending turn
+    /// would double the answer. The assistant text and tool calls are kept.
     fn without_text_deltas(outcome: TurnOutcome) -> TurnOutcome {
         match outcome {
             TurnOutcome::Turn { assistant_text, tool_calls, .. } => {
@@ -1419,16 +1325,16 @@ impl<'a, P: ModelProvider> Conversation<'a, P> {
         }
     }
 
-    fn handle_provider_outcome(&mut self, outcome: TurnOutcome) -> Phase<'a> {
+    fn handle_provider_outcome(&mut self, outcome: TurnOutcome) {
         match outcome {
             TurnOutcome::Cancelled => {
-                Phase::Terminal { event: ToolLoopEvent::ResponseCancelled }
+                self.pending_terminal = Some(ToolLoopEvent::ResponseCancelled);
             }
-            TurnOutcome::Failed { failure } => Phase::Terminal {
-                event: ToolLoopEvent::ResponseFailed {
+            TurnOutcome::Failed { failure } => {
+                self.pending_terminal = Some(ToolLoopEvent::ResponseFailed {
                     message: failure.application_message(),
-                },
-            },
+                });
+            }
             TurnOutcome::Turn { assistant_text, text_deltas, tool_calls } => {
                 let turn = CollectedTurn {
                     assistant_text,
@@ -1436,31 +1342,29 @@ impl<'a, P: ModelProvider> Conversation<'a, P> {
                     tool_calls,
                 };
                 if turn.text_deltas.is_empty() {
-                    self.handle_collected_turn(turn)
+                    self.handle_collected_turn(turn);
                 } else {
-                    Phase::EmitText { turn }
+                    self.pending_turn = Some(turn);
                 }
             }
         }
     }
 
-    fn handle_collected_turn(&mut self, turn: CollectedTurn) -> Phase<'a> {
+    fn handle_collected_turn(&mut self, turn: CollectedTurn) {
         if turn.tool_calls.is_empty() {
             if !turn.assistant_text.is_empty() {
                 self.history.push(ConversationItem::AssistantMessage {
                     content: turn.assistant_text,
                 });
             }
-            return Phase::Terminal {
-                event: ToolLoopEvent::ResponseCompleted,
-            };
+            self.pending_terminal = Some(ToolLoopEvent::ResponseCompleted);
+            return;
         }
         if self.attempted_tool_rounds >= self.max_tool_rounds.get() {
-            return Phase::Terminal {
-                event: ToolLoopEvent::ResponseFailed {
-                    message: self.max_tool_rounds.cap_message(),
-                },
-            };
+            self.pending_terminal = Some(ToolLoopEvent::ResponseFailed {
+                message: self.max_tool_rounds.cap_message(),
+            });
+            return;
         }
         self.attempted_tool_rounds += 1;
         self.round_transcript = seed_round_transcript(&turn.tool_calls);
@@ -1468,10 +1372,12 @@ impl<'a, P: ModelProvider> Conversation<'a, P> {
         self.round_pending_events.clear();
         self.round_pending_failures.clear();
         self.round_finish_cancelled_after_events = false;
-        Phase::RunningRound { assistant_text: turn.assistant_text }
+        self.round_assistant_text = Some(turn.assistant_text);
     }
 
-    fn finish_completed_round(&mut self, assistant_text: String) -> Phase<'a> {
+    fn finish_completed_round(&mut self) {
+        let assistant_text =
+            self.round_assistant_text.take().expect("active round");
         self.completed_tool_rounds += 1;
         if !assistant_text.is_empty() {
             self.history.push(ConversationItem::AssistantMessage {
@@ -1480,11 +1386,11 @@ impl<'a, P: ModelProvider> Conversation<'a, P> {
         }
         let transcript = std::mem::take(&mut self.round_transcript);
         self.history.extend(transcript);
-        Phase::CollectTurn
     }
 
-    fn finish_cancelled_round(&mut self) -> Phase<'a> {
+    fn finish_cancelled_round(&mut self) {
         self.round_finish_cancelled_after_events = false;
+        self.round_assistant_text = None;
         for call in std::mem::take(&mut self.round_calls) {
             let (call_id, tool_name) = match call {
                 TurnToolCall::Execute { call_id, tool_name, .. }
@@ -1504,7 +1410,7 @@ impl<'a, P: ModelProvider> Conversation<'a, P> {
         // but never the assistant text.
         let transcript = std::mem::take(&mut self.round_transcript);
         self.history.extend(transcript);
-        Phase::Terminal { event: ToolLoopEvent::ResponseCancelled }
+        self.pending_terminal = Some(ToolLoopEvent::ResponseCancelled);
     }
 }
 
@@ -1586,8 +1492,22 @@ pub struct Conversation<'a, P: ModelProvider> {
     /// Bounded ordered record of every failed Tool call this application
     /// observed, with the typed status the event surface drops.
     failures: FailureLedger,
-    /// Active response phase; `Idle` when no turn is active.
-    phase: Phase<'a>,
+    /// Whether a response is active through the poll returning final `None`.
+    responding: bool,
+    /// Whether the active response has emitted `ResponseStarted`.
+    started: bool,
+    /// Whether the terminal event was returned and the next poll closes.
+    finished: bool,
+    /// Queued terminal event waiting to be returned.
+    pending_terminal: Option<ToolLoopEvent>,
+    /// Provider request waiting to open, with its pending-pressure flag.
+    pending_request: Option<(ProviderRequest, bool)>,
+    /// Active provider stream and its validating collector.
+    active_stream: Option<ActiveStream<'a>>,
+    /// Collected turn whose text deltas are waiting to be emitted.
+    pending_turn: Option<CollectedTurn>,
+    /// Assistant text for the active tool round; `None` when no round runs.
+    round_assistant_text: Option<String>,
     /// Retained tool calls still to execute in the active round.
     round_calls: VecDeque<TurnToolCall>,
     /// Assistant calls and tool results accumulated for the active round.
@@ -1635,7 +1555,14 @@ impl<'a, P: ModelProvider> Conversation<'a, P> {
             external_cancel: None,
             token: CancellationToken::new(),
             failures: FailureLedger::new(),
-            phase: Phase::Idle,
+            responding: false,
+            started: false,
+            finished: false,
+            pending_terminal: None,
+            pending_request: None,
+            active_stream: None,
+            pending_turn: None,
+            round_assistant_text: None,
             round_calls: VecDeque::new(),
             round_transcript: Vec::new(),
             round_pending_events: VecDeque::new(),
@@ -1663,7 +1590,7 @@ impl<'a, P: ModelProvider> Conversation<'a, P> {
         &mut self,
         mode: ApprovalMode,
     ) -> Result<(), PromptStartError> {
-        if !matches!(self.phase, Phase::Idle) {
+        if self.responding {
             return Err(PromptStartError::AlreadyResponding);
         }
         self.host.approval_mode = mode;
@@ -1716,7 +1643,7 @@ impl<'a, P: ModelProvider> Conversation<'a, P> {
         &mut self,
         resolver: SharedApprovalResolver,
     ) -> Result<(), PromptStartError> {
-        if !matches!(self.phase, Phase::Idle) {
+        if self.responding {
             return Err(PromptStartError::AlreadyResponding);
         }
         self.host.resolver = Some(resolver);
@@ -1751,7 +1678,7 @@ impl<'a, P: ModelProvider> Conversation<'a, P> {
         &mut self,
         segments: Vec<SegmentInput>,
     ) -> Result<(), PromptStartError> {
-        if !matches!(self.phase, Phase::Idle) {
+        if self.responding {
             return Err(PromptStartError::AlreadyResponding);
         }
         self.projection_config.segments = segments;
@@ -1773,7 +1700,7 @@ impl<'a, P: ModelProvider> Conversation<'a, P> {
         &mut self,
         text: String,
     ) -> Result<(), PromptStartError> {
-        if !matches!(self.phase, Phase::Idle) {
+        if self.responding {
             return Err(PromptStartError::AlreadyResponding);
         }
         if text.len() > MAX_PROMPT_BYTES {
@@ -1794,11 +1721,18 @@ impl<'a, P: ModelProvider> Conversation<'a, P> {
         self.round_pending_events.clear();
         self.round_pending_failures.clear();
         self.round_finish_cancelled_after_events = false;
+        self.pending_terminal = None;
+        self.pending_request = None;
+        self.active_stream = None;
+        self.pending_turn = None;
+        self.round_assistant_text = None;
         self.token = self.external_cancel.clone().map_or_else(
             CancellationToken::new,
             CancellationToken::with_external,
         );
-        self.phase = Phase::Start;
+        self.responding = true;
+        self.started = false;
+        self.finished = false;
         Ok(())
     }
 
@@ -1817,7 +1751,13 @@ impl<'a, P: ModelProvider> Conversation<'a, P> {
     ///
     /// Returns `None` after the terminal event has been consumed.
     pub fn poll_event(&mut self) -> Option<ToolLoopEvent> {
-        if matches!(self.phase, Phase::Idle) {
+        if !self.responding {
+            return None;
+        }
+        if self.finished {
+            self.responding = false;
+            self.finished = false;
+            prune_history(&mut self.history);
             return None;
         }
         let event = self.next_event();
@@ -1834,16 +1774,13 @@ impl<'a, P: ModelProvider> Conversation<'a, P> {
                 failure.detail(),
             );
         }
-        if event.is_none() {
-            prune_history(&mut self.history);
-        }
-        event
+        Some(event)
     }
 
     /// Host cancellation authority. Tools and providers only ever
     /// observe the read-only signal.
     pub fn cancel(&mut self) {
-        if !matches!(self.phase, Phase::Idle) {
+        if self.responding {
             self.token.cancel();
         }
     }
@@ -1861,7 +1798,7 @@ impl<'a, P: ModelProvider> Conversation<'a, P> {
 
     /// Whether a response is currently active.
     pub fn is_responding(&self) -> bool {
-        !matches!(self.phase, Phase::Idle)
+        self.responding
     }
 
     /// The authoritative Host-owned conversation history.
@@ -1871,10 +1808,10 @@ impl<'a, P: ModelProvider> Conversation<'a, P> {
 
     /// Seed the Host-owned conversation history from validated data.
     ///
-    /// This is the only way an already-composed application accepts
+    /// This is the only way an already-composed conversation accepts
     /// conversation items from outside a prompt. The seed is validated with
     /// the same item count, byte budget, and transcript-pairing rules the
-    /// application uses for live history; an invalid or oversized seed is
+    /// conversation uses for live history; an invalid or oversized seed is
     /// refused whole and the existing history is left untouched. Seeding is
     /// only allowed while idle. Seeded items are untrusted provider-visible
     /// data: they grant no approval, capability, or authority.
@@ -1889,7 +1826,7 @@ impl<'a, P: ModelProvider> Conversation<'a, P> {
         &mut self,
         items: Vec<ConversationItem>,
     ) -> Result<(), HistorySeedError> {
-        if !matches!(self.phase, Phase::Idle) {
+        if self.responding {
             return Err(HistorySeedError::AlreadyResponding);
         }
         validate_history_seed(&items)?;
@@ -1908,7 +1845,7 @@ impl<'a, P: ModelProvider> Conversation<'a, P> {
     /// Returns [`PromptStartError::AlreadyResponding`] while a response is
     /// active; nothing is cleared in that case.
     pub fn clear_conversation(&mut self) -> Result<(), PromptStartError> {
-        if !matches!(self.phase, Phase::Idle) {
+        if self.responding {
             return Err(PromptStartError::AlreadyResponding);
         }
         self.history.clear();
