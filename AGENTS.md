@@ -75,7 +75,6 @@ Historical checkpoint data may be inspected, but unverifiable or unexpected cont
 - `npm run check:identity` — no project-owned file may use the former identity (narrow documented exclusions only).
 - `npm run check:rust` — Rust crate shape, dependency direction, binary identity, edition/toolchain/formatting policy, core domain neutrality, unsafe backstop.
 - `npm run check:differential` — the differential behavioral harness (ADR 0033) in **pinned mode** (decision 40): runs the scenario corpus against the **pinned** TypeScript oracle (`tests/differential/evidence/typescript-freeze-v32/oracle.json`) and the Rust candidate, compares canonical outcome records, and emits the migration audit report (exit 0 = parity, 1 = deviation, 2 = harness error). Live oracle requires worktree at freeze SHA (`5da5cde`) and is never part of `check`.
-- `npm run build:domain-conformance` — rebuilds the synthetic conformance module components (Stage 3R R6) and refreshes the checked-in fixture bytes; run it whenever the production WIT or a conformance guest changes, and update the fixture digest constants in the same change.
 - `npm run check:rust-format` / `npm run check:rust-clippy` / `npm run test:rust` — `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --all-features -- -D warnings`, `cargo test --workspace`.
 - `npm run siralos` — build and launch the Rust CLI (`cargo run --locked --bin siralos -- --help` / `--version`).
 

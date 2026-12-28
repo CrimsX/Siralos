@@ -9,40 +9,18 @@ publish = false
 
 [dependencies]
 siralos-core = { workspace = true }
-# The retained Component Model runtime line (ADR 0034, Stage 3R R6):
-# the experiment pinned wasmtime 47.0.3 with the minimal feature set
-# that provides components, JIT compilation, and the sync runtime; the
-# production host keeps that exact line until evidence justifies a
-# change. No WASI surface is granted to domain components: the world
-# declares exactly the host-effects import, so any additional import
-# fails instantiation (no ambient authority).
-wasmtime = { version = "=47.0.3", default-features = false, features = [
-    "component-model",
-    "cranelift",
-    "runtime",
-    "std",
-] }
-# The wasm32-wasip2 std plumbing of domain components imports the
-# wasi:cli/io/clocks interfaces (stdout/stderr/stdin plumbing, empty
-# environment, exit). The host grants exactly those interfaces with an
-# empty context: no filesystem, network, process, or ambient WASI
-# capability is ever exposed (the conformance component's import list
-# is asserted in tests).
-wasmtime-wasi = { version = "=47.0.3", default-features = false, features = [
-    "p2",
-] }
 # `dirs` provides the OS user-database home fallback (Windows
 # FOLDERID_Profile, POSIX getpwuid) behind a safe wrapper; the standard
 # library has no equivalent and hand-rolling it would require unsafe FFI.
 dirs = "6"
-# JSON tool-input parsing and checkpoint metadata documents: the
+# JSON tool-input parsing and undo-entry metadata documents: the
 # standard library has no JSON parser.
 serde_json = "1"
-# Strict map decoding for the bounded installation journal (duplicate
-# member and unknown-field refusal through a custom Deserialize visitor).
-serde = "1"
-# Add Plugin manifest + workspace plugin record parsing: the standard
-# library has no TOML parser.
+# Undo-entry serialization plus strict map decoding for conversation
+# threads (duplicate-member and unknown-field refusal through a custom
+# Deserialize visitor).
+serde = { version = "1", features = ["derive"] }
+# Workspace declaration parsing: the standard library has no TOML parser.
 toml = "1.1"
 # Real provider HTTP adapters (openai, anthropic): the standard library
 # has no HTTP client; `reqwest` with `blocking` and `json` uses `hyper`
@@ -60,7 +38,7 @@ reqwest = { version = "0.12", default-features = false, features = [
 tokio = { version = "1", features = ["rt", "time", "net"] }
 
 [target.'cfg(unix)'.dependencies]
-# Component bytes are opened with O_NOFOLLOW/O_NONBLOCK so a link or FIFO
+# Bounded workspace reads open with O_NOFOLLOW/O_NONBLOCK so a link or FIFO
 # inserted between validation and open cannot be followed or block the host.
 libc = "=0.2.189"
 

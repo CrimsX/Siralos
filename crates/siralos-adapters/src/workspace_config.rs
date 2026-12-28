@@ -15,18 +15,18 @@
 //! **S3.1 (ADR 0045):** a workspace cannot express a provider route; the route
 //! lives in the trusted user configuration (`~/.siralos/config.json`).
 
-use crate::module::manifest::{
-    MAX_SIRALOS_TOML_BYTES, SIRALOS_TOML_FILE_NAME,
-};
 use crate::workspace::fs::{BoundedFileRead, read_complete_file_bounded};
 use siralos_core::context::ContextPolicy;
 use std::path::Path;
 
 use crate::atomic::ObservedFile;
 use crate::workspace::fs::capture_file_identity;
+/// The workspace document file name.
+pub const SIRALOS_TOML_FILE_NAME: &str = "siralos.toml";
 /// Maximum complete workspace-document size in UTF-8 bytes.
-pub const MAX_WORKSPACE_DOCUMENT_BYTES: usize =
-    crate::module::manifest::MAX_SIRALOS_TOML_BYTES;
+pub const MAX_SIRALOS_TOML_BYTES: usize = 1024 * 1024;
+/// Maximum complete workspace-document size in UTF-8 bytes.
+pub const MAX_WORKSPACE_DOCUMENT_BYTES: usize = MAX_SIRALOS_TOML_BYTES;
 
 /// The hard refusal for any other top-level key (S3.3).
 ///

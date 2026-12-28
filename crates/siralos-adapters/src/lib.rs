@@ -12,7 +12,6 @@
 pub mod atomic;
 pub mod config;
 mod credential_shape;
-pub mod module;
 pub mod paths;
 pub mod process;
 pub mod provider;

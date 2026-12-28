@@ -461,7 +461,7 @@ impl GenericProvider {
             }
             CallOutcome::Streaming { transport, status, tool_names } => {
                 Box::new(StreamingTurn::new(
-                    transport,
+                    *transport,
                     status,
                     provider,
                     &self.hooks,
@@ -1126,7 +1126,7 @@ enum StreamState {
 impl<'a> StreamingTurn<'a> {
     #[allow(clippy::too_many_arguments)]
     fn new(
-        transport: Box<StreamTransport>,
+        transport: StreamTransport,
         status: u16,
         provider: String,
         hooks: &'a ObservationHooks,
@@ -1138,7 +1138,7 @@ impl<'a> StreamingTurn<'a> {
         let redactor = crate::provider::StreamingSecretRedactor::new(
             redaction.as_deref(),
         );
-        let StreamTransport { response, runtime } = *transport;
+        let StreamTransport { response, runtime } = transport;
         Self {
             response: Some(response),
             runtime: Some(runtime),

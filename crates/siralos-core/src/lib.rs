@@ -15,7 +15,6 @@ pub mod composition;
 pub mod context;
 pub mod identity;
 mod js_string;
-pub mod module;
 pub mod projection;
 pub mod provider;
 pub mod runtime;

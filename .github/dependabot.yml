@@ -10,49 +10,6 @@ updates:
     schedule:
       interval: "weekly"
     open-pull-requests-limit: 5
-  # Dependabot's `directory` names one manifest directory; it does not
-  # recurse into nested manifests. Each standalone (or root-excluded)
-  # Cargo workspace below therefore needs its own unique directory entry.
-  - package-ecosystem: "cargo"
-    directory: "/harness"
-    schedule:
-      interval: "weekly"
-    open-pull-requests-limit: 5
-  - package-ecosystem: "cargo"
-    directory: "/fuzz"
-    schedule:
-      interval: "weekly"
-    open-pull-requests-limit: 5
-  - package-ecosystem: "cargo"
-    directory: "/experiments/domain-abi/ipc"
-    schedule:
-      interval: "weekly"
-    open-pull-requests-limit: 5
-  - package-ecosystem: "cargo"
-    directory: "/experiments/domain-abi/wit/guest"
-    schedule:
-      interval: "weekly"
-    open-pull-requests-limit: 5
-  - package-ecosystem: "cargo"
-    directory: "/experiments/domain-abi/wit/host"
-    schedule:
-      interval: "weekly"
-    open-pull-requests-limit: 5
-  - package-ecosystem: "cargo"
-    directory: "/tests/domain-conformance/guest"
-    schedule:
-      interval: "weekly"
-    open-pull-requests-limit: 5
-  - package-ecosystem: "cargo"
-    directory: "/tests/domain-conformance/guest-incompatible"
-    schedule:
-      interval: "weekly"
-    open-pull-requests-limit: 5
-  - package-ecosystem: "cargo"
-    directory: "/examples/rust-source-outline"
-    schedule:
-      interval: "weekly"
-    open-pull-requests-limit: 5
   - package-ecosystem: "npm"
     directory: "/"
     schedule:
