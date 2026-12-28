@@ -1783,7 +1783,7 @@ fn pre_prompt_context_digest_stays_fresh_and_a_loaded_prompt_is_visible() {
     // remains an addition for a loaded prompt, so a saved binding must
     // stay fresh.
     const PRE_PROMPT_CLAIM: &str =
-        "4a44fe92da7fa0566f2ca04e996c7a376992037818ac5571f5132d16fb72b209";
+        "81d35c4b584a15c989fef50f45709ea976201ea2cba55f777048cc6701913019";
     let root = temporary_directory("personal-prompt-claim-compat");
     write(
         root.join("siralos.toml"),
@@ -4864,6 +4864,12 @@ fn bash_test_shell(name: &str) -> PathBuf {
     std::env::temp_dir().join(name)
 }
 
+/// The real host shell for audit tests that execute an approved command.
+fn audit_real_shell() -> PathBuf {
+    use siralos_adapters::process::shell::{PathShellResolver, ShellResolver};
+    PathShellResolver.resolve().expect("the host shell resolves")
+}
+
 /// A shell resolver with one fixed answer.
 struct FixedTestShell(PathBuf);
 
@@ -4887,32 +4893,6 @@ impl siralos_adapters::process::shell::ShellResolver for SwappableTestShell {
         self.0.borrow().clone().ok_or(
             siralos_adapters::process::shell::ShellResolutionError::NotFound,
         )
-    }
-}
-
-/// A backend that reports full enforcement and counts executions.
-struct CountingTestBackend {
-    executed: Rc<std::cell::Cell<usize>>,
-}
-
-impl siralos_core::runtime::sandbox::SandboxBackend for CountingTestBackend {
-    fn probe(&self) -> siralos_core::runtime::sandbox::SandboxAvailability {
-        siralos_core::runtime::sandbox::SandboxAvailability::Available(
-            siralos_core::runtime::sandbox::SandboxEnforcement::full(),
-        )
-    }
-
-    fn execute(
-        &self,
-        _command: &siralos_core::runtime::sandbox::SandboxCommand,
-        _limits: &siralos_core::runtime::sandbox::SandboxLimits,
-        _cancellation: siralos_core::provider::CancellationSignal<'_>,
-    ) -> Result<
-        siralos_core::runtime::sandbox::SandboxOutput,
-        siralos_core::runtime::sandbox::SandboxError,
-    > {
-        self.executed.set(self.executed.get() + 1);
-        Err(siralos_core::runtime::sandbox::SandboxError::ExecutionFailed)
     }
 }
 
@@ -5120,10 +5100,9 @@ fn bash_shell_swap_after_approval_denies_before_launch() {
     let root = temporary_directory("bash-shell-swap");
     let shell: Rc<RefCell<Option<PathBuf>>> =
         Rc::new(RefCell::new(Some(bash_test_shell("siralos-approved-shell"))));
-    let executed = Rc::new(std::cell::Cell::new(0));
-    let tool = siralos_adapters::tool::BashTool::with_backend_and_shell(
+    let marker = "shell-swap.txt";
+    let tool = siralos_adapters::tool::BashTool::with_shell(
         &root,
-        Box::new(CountingTestBackend { executed: Rc::clone(&executed) }),
         Box::new(SwappableTestShell(Rc::clone(&shell))),
     )
     .expect("bash tool");
@@ -5137,7 +5116,7 @@ fn bash_shell_swap_after_approval_denies_before_launch() {
                 approval_call(
                     "c1",
                     "bash",
-                    serde_json::json!({"command": "echo approved"}),
+                    serde_json::json!({"command": marker_command(marker)}),
                 ),
                 approval_completed(),
             ],
@@ -5188,10 +5167,9 @@ fn bash_shell_swap_after_approval_denies_before_launch() {
     let text = String::from_utf8(writer.borrow().bytes()).expect("utf8");
     assert!(text.contains("failed its post-grant recheck"), "{text:?}");
     assert!(text.contains("changed after preparation"), "{text:?}");
-    assert_eq!(
-        executed.get(),
-        0,
-        "the swapped resolution never reaches the backend"
+    assert!(
+        !root.join(marker).exists(),
+        "the swapped resolution never spawns"
     );
     let _ = remove_dir_all(&root);
 }
@@ -5201,10 +5179,9 @@ fn bash_without_approval_never_reaches_the_backend() {
     // No ledger record and no resolver: the call is denied by the
     // gate, so the backend's execute is never reached.
     let root = temporary_directory("bash-no-approval");
-    let executed = Rc::new(std::cell::Cell::new(0));
-    let tool = siralos_adapters::tool::BashTool::with_backend_and_shell(
+    let marker = "no-approval.txt";
+    let tool = siralos_adapters::tool::BashTool::with_shell(
         &root,
-        Box::new(CountingTestBackend { executed: Rc::clone(&executed) }),
         Box::new(FixedTestShell(bash_test_shell("siralos-approval-shell"))),
     )
     .expect("bash tool");
@@ -5218,7 +5195,7 @@ fn bash_without_approval_never_reaches_the_backend() {
                 approval_call(
                     "c1",
                     "bash",
-                    serde_json::json!({"command": "echo unapproved"}),
+                    serde_json::json!({"command": marker_command(marker)}),
                 ),
                 approval_completed(),
             ],
@@ -5258,105 +5235,11 @@ fn bash_without_approval_never_reaches_the_backend() {
     assert!(!exit);
     let text = String::from_utf8(writer.borrow().bytes()).expect("utf8");
     assert!(text.contains("requires a one-time host approval"), "{text:?}");
-    assert_eq!(executed.get(), 0, "an unapproved call never executes");
-    let _ = remove_dir_all(&root);
-}
-
-#[test]
-fn bash_approved_call_still_refuses_without_enforcement() {
-    // Approval is not execution: the host approves the exact
-    // command through the resolver, the gate passes, and the tool
-    // still reports typed unavailability because no live probe
-    // proves enforcement.
-    let root = temporary_directory("bash-approved-unavailable");
-    let tool =
-        siralos_adapters::tool::BashTool::new(&root).expect("bash tool");
-    let registry = siralos_core::tool::ToolRegistry::new(vec![
-        Box::new(tool) as Box<dyn siralos_core::tool::Tool>
-    ])
-    .unwrap();
-    let input = serde_json::json!({"command": "echo approved"});
-    let provider = ApprovalScriptProvider {
-        turns: vec![
-            vec![approval_call("c1", "bash", input), approval_completed()],
-            vec![approval_completed()],
-        ],
-        next: std::cell::Cell::new(0),
-    };
-    let mut application = siralos_core::tool::SiralosApplication::new(
-        &provider,
-        &registry,
-        bash_ask_policy(),
-        None,
-        None,
-    );
-    let reader: Rc<RefCell<Cursor<Vec<u8>>>> =
-        Rc::new(RefCell::new(Cursor::new(b"y\n".to_vec())));
-    let writer: Rc<RefCell<SharedOutput>> =
-        Rc::new(RefCell::new(SharedOutput::default()));
-    application
-        .set_approval_resolver(super::StdioApprovalPrompter::resolver(
-            Rc::clone(&reader),
-            Rc::clone(&writer),
-        ))
-        .expect("idle session accepts a resolver");
-    let live_provider = super::SessionProvider::Host(
-        siralos_adapters::provider::HostProvider::from_provider_str_with_protocol(
-            "deterministic-fake",
-            None,
-            None,
-            None,
-            siralos_core::composition::Protocol::default(),
-        )
-        .expect("deterministic fake host"),
-    );
-    let exit = dispatch_prompt(
-        &root,
-        &mut application,
-        &writer,
-        &reader,
-        &live_provider,
-        "run the command",
-    );
-    assert!(!exit);
-    let text = String::from_utf8(writer.borrow().bytes()).expect("utf8");
-    assert!(text.contains("bash execution is unavailable"), "{text:?}");
+    assert!(!root.join(marker).exists(), "an unapproved call never spawns");
     let _ = remove_dir_all(&root);
 }
 
 // --- Decision 183 slice a2: approval audit ---
-
-/// A scripted backend that reports a successful run, for terminal-status
-/// coverage of the approved path.
-struct SuccessTestBackend;
-
-impl siralos_core::runtime::sandbox::SandboxBackend for SuccessTestBackend {
-    fn probe(&self) -> siralos_core::runtime::sandbox::SandboxAvailability {
-        siralos_core::runtime::sandbox::SandboxAvailability::Available(
-            siralos_core::runtime::sandbox::SandboxEnforcement::full(),
-        )
-    }
-
-    fn execute(
-        &self,
-        _command: &siralos_core::runtime::sandbox::SandboxCommand,
-        _limits: &siralos_core::runtime::sandbox::SandboxLimits,
-        _cancellation: siralos_core::provider::CancellationSignal<'_>,
-    ) -> Result<
-        siralos_core::runtime::sandbox::SandboxOutput,
-        siralos_core::runtime::sandbox::SandboxError,
-    > {
-        Ok(siralos_core::runtime::sandbox::SandboxOutput {
-            status_code: Some(0),
-            stdout: b"ok\n".to_vec(),
-            stderr: Vec::new(),
-            stdout_truncated: false,
-            stderr_truncated: false,
-            timed_out: false,
-            cancelled: false,
-        })
-    }
-}
 
 /// A fixed environment source for deterministic audit plan digests.
 struct FixedTestEnvironment(Vec<(String, String)>);
@@ -5381,21 +5264,26 @@ impl siralos_adapters::process::env_source::EnvironmentSource
 }
 
 fn audit_environment() -> Vec<(String, String)> {
-    vec![
+    let mut env = vec![
         ("HOME".to_owned(), "SECRET-HOME-VALUE".to_owned()),
         ("TEMP".to_owned(), "SECRET-TEMP-VALUE".to_owned()),
-    ]
+    ];
+    for name in ["PATH", "SystemRoot", "WINDIR", "COMSPEC", "PATHEXT", "LANG"]
+    {
+        if let Ok(value) = std::env::var(name) {
+            env.push((name.to_owned(), value));
+        }
+    }
+    env
 }
 
 fn audit_tool(
     root: &Path,
-    backend: Box<dyn siralos_core::runtime::sandbox::SandboxBackend>,
     shell: PathBuf,
     env: Vec<(String, String)>,
 ) -> siralos_adapters::tool::BashTool {
-    siralos_adapters::tool::BashTool::with_backend_shell_and_env(
+    siralos_adapters::tool::BashTool::with_shell_and_env(
         root,
-        backend,
         Box::new(FixedTestShell(shell)),
         Box::new(FixedTestEnvironment(env)),
     )
@@ -5458,23 +5346,13 @@ fn approval_audit_records_one_approved_execution() {
     };
     let root = temporary_directory("audit-approved");
     let state = temporary_directory("audit-approved-state");
-    let shell = bash_test_shell("siralos-audit-approved-shell");
+    let shell = audit_real_shell();
     let input = serde_json::json!({"command": "echo audited"});
-    let expected = audit_tool(
-        &root,
-        Box::new(SuccessTestBackend),
-        shell.clone(),
-        audit_environment(),
-    );
+    let expected = audit_tool(&root, shell.clone(), audit_environment());
     let (plan_digest, approval_digest) =
         audit_digests(&expected, &input, Some(9));
     drop(expected);
-    let tool = audit_tool(
-        &root,
-        Box::new(SuccessTestBackend),
-        shell,
-        audit_environment(),
-    );
+    let tool = audit_tool(&root, shell, audit_environment());
     let registry = ToolRegistry::new(vec![
         Box::new(tool) as Box<dyn siralos_core::tool::Tool>
     ])
@@ -5534,20 +5412,14 @@ fn approval_audit_records_one_denied_decision() {
     let root = temporary_directory("audit-denied");
     let state = temporary_directory("audit-denied-state");
     let shell = bash_test_shell("siralos-audit-denied-shell");
-    let input = serde_json::json!({"command": "echo denied"});
-    let expected = audit_tool(
-        &root,
-        Box::new(SuccessTestBackend),
-        shell.clone(),
-        audit_environment(),
-    );
+    let marker = "audit-denied.txt";
+    let input = serde_json::json!({"command": marker_command(marker)});
+    let expected = audit_tool(&root, shell.clone(), audit_environment());
     let (plan_digest, approval_digest) =
         audit_digests(&expected, &input, None);
     drop(expected);
-    let executed = Rc::new(std::cell::Cell::new(0));
-    let tool = siralos_adapters::tool::BashTool::with_backend_shell_and_env(
+    let tool = siralos_adapters::tool::BashTool::with_shell_and_env(
         &root,
-        Box::new(CountingTestBackend { executed: Rc::clone(&executed) }),
         Box::new(FixedTestShell(shell)),
         Box::new(FixedTestEnvironment(audit_environment())),
     )
@@ -5589,7 +5461,7 @@ fn approval_audit_records_one_denied_decision() {
     assert_eq!(records[0]["task_revision"], serde_json::Value::Null);
     assert_eq!(records[0]["verdict"], "denied");
     assert_eq!(records[0]["terminal_status"], "denied");
-    assert_eq!(executed.get(), 0, "a denied call never executes");
+    assert!(!root.join(marker).exists(), "a denied call never spawns");
     assert_no_audit_secret(&path, &root);
     let _ = remove_dir_all(&root);
     let _ = remove_dir_all(&state);
@@ -5605,21 +5477,15 @@ fn approval_audit_records_one_recheck_denial() {
     let state = temporary_directory("audit-recheck-state");
     let original = bash_test_shell("siralos-audit-original-shell");
     let swapped = bash_test_shell("siralos-audit-swapped-shell");
-    let input = serde_json::json!({"command": "echo rechecked"});
-    let expected = audit_tool(
-        &root,
-        Box::new(SuccessTestBackend),
-        original.clone(),
-        audit_environment(),
-    );
+    let marker = "audit-rechecked.txt";
+    let input = serde_json::json!({"command": marker_command(marker)});
+    let expected = audit_tool(&root, original.clone(), audit_environment());
     let (plan_digest, approval_digest) =
         audit_digests(&expected, &input, None);
     drop(expected);
     let shell = Rc::new(RefCell::new(Some(original)));
-    let executed = Rc::new(std::cell::Cell::new(0));
-    let tool = siralos_adapters::tool::BashTool::with_backend_shell_and_env(
+    let tool = siralos_adapters::tool::BashTool::with_shell_and_env(
         &root,
-        Box::new(CountingTestBackend { executed: Rc::clone(&executed) }),
         Box::new(SwappableTestShell(Rc::clone(&shell))),
         Box::new(FixedTestEnvironment(audit_environment())),
     )
@@ -5662,7 +5528,7 @@ fn approval_audit_records_one_recheck_denial() {
     assert_eq!(records[0]["approval_digest"], approval_digest);
     assert_eq!(records[0]["verdict"], "recheck-denied");
     assert_eq!(records[0]["terminal_status"], "denied");
-    assert_eq!(executed.get(), 0, "a recheck denial never executes");
+    assert!(!root.join(marker).exists(), "a recheck denial never spawns");
     assert_no_audit_secret(&path, &root);
     let _ = remove_dir_all(&root);
     let _ = remove_dir_all(&state);
@@ -5677,20 +5543,14 @@ fn approval_audit_records_one_cancellation() {
     let root = temporary_directory("audit-cancelled");
     let state = temporary_directory("audit-cancelled-state");
     let shell = bash_test_shell("siralos-audit-cancelled-shell");
-    let input = serde_json::json!({"command": "echo cancelled"});
-    let expected = audit_tool(
-        &root,
-        Box::new(SuccessTestBackend),
-        shell.clone(),
-        audit_environment(),
-    );
+    let marker = "audit-cancelled.txt";
+    let input = serde_json::json!({"command": marker_command(marker)});
+    let expected = audit_tool(&root, shell.clone(), audit_environment());
     let (plan_digest, approval_digest) =
         audit_digests(&expected, &input, None);
     drop(expected);
-    let executed = Rc::new(std::cell::Cell::new(0));
-    let tool = siralos_adapters::tool::BashTool::with_backend_shell_and_env(
+    let tool = siralos_adapters::tool::BashTool::with_shell_and_env(
         &root,
-        Box::new(CountingTestBackend { executed: Rc::clone(&executed) }),
         Box::new(FixedTestShell(shell)),
         Box::new(FixedTestEnvironment(audit_environment())),
     )
@@ -5735,7 +5595,7 @@ fn approval_audit_records_one_cancellation() {
     assert_eq!(records[0]["approval_digest"], approval_digest);
     assert_eq!(records[0]["verdict"], "cancelled");
     assert_eq!(records[0]["terminal_status"], "cancelled");
-    assert_eq!(executed.get(), 0, "a cancelled call never executes");
+    assert!(!root.join(marker).exists(), "a cancelled call never spawns");
     assert_no_audit_secret(&path, &root);
     let _ = remove_dir_all(&root);
     let _ = remove_dir_all(&state);
@@ -5762,7 +5622,7 @@ fn approval_audit_write_failure_is_reported_not_dropped() {
         ToolRegistry,
     };
     let root = temporary_directory("audit-failure");
-    let shell = bash_test_shell("siralos-audit-failure-shell");
+    let shell = audit_real_shell();
     let provider = ApprovalScriptProvider {
         turns: vec![
             vec![
@@ -5777,12 +5637,7 @@ fn approval_audit_write_failure_is_reported_not_dropped() {
         ],
         next: std::cell::Cell::new(0),
     };
-    let tool = audit_tool(
-        &root,
-        Box::new(SuccessTestBackend),
-        shell,
-        audit_environment(),
-    );
+    let tool = audit_tool(&root, shell, audit_environment());
     let registry = ToolRegistry::new(vec![
         Box::new(tool) as Box<dyn siralos_core::tool::Tool>
     ])
@@ -5850,12 +5705,7 @@ fn approval_audit_write_failure_is_reported_not_dropped() {
         ],
         next: std::cell::Cell::new(0),
     };
-    let tool = audit_tool(
-        &root,
-        Box::new(SuccessTestBackend),
-        bash_test_shell("siralos-audit-failure-shell"),
-        audit_environment(),
-    );
+    let tool = audit_tool(&root, audit_real_shell(), audit_environment());
     let registry = ToolRegistry::new(vec![
         Box::new(tool) as Box<dyn siralos_core::tool::Tool>
     ])
@@ -5923,12 +5773,7 @@ fn cancelled_approval_audit_write_failure_is_reported_not_dropped() {
         ],
         next: std::cell::Cell::new(0),
     };
-    let tool = audit_tool(
-        &root,
-        Box::new(SuccessTestBackend),
-        shell,
-        audit_environment(),
-    );
+    let tool = audit_tool(&root, shell, audit_environment());
     let registry = ToolRegistry::new(vec![
         Box::new(tool) as Box<dyn siralos_core::tool::Tool>
     ])
@@ -6167,10 +6012,9 @@ fn bash_environment_swap_after_approval_denies_before_launch() {
     use siralos_core::tool::{ApprovalVerdict, SharedApprovalResolver};
     let root = temporary_directory("bash-env-swap");
     let source = Rc::new(RefCell::new(audit_environment()));
-    let executed = Rc::new(std::cell::Cell::new(0));
-    let tool = siralos_adapters::tool::BashTool::with_backend_shell_and_env(
+    let marker = "env-swap.txt";
+    let tool = siralos_adapters::tool::BashTool::with_shell_and_env(
         &root,
-        Box::new(CountingTestBackend { executed: Rc::clone(&executed) }),
         Box::new(FixedTestShell(bash_test_shell("siralos-env-swap-shell"))),
         Box::new(SwappableTestEnvironment(Rc::clone(&source))),
     )
@@ -6185,7 +6029,7 @@ fn bash_environment_swap_after_approval_denies_before_launch() {
                 approval_call(
                     "c1",
                     "bash",
-                    serde_json::json!({"command": "echo environment"}),
+                    serde_json::json!({"command": marker_command(marker)}),
                 ),
                 approval_completed(),
             ],
@@ -6231,7 +6075,10 @@ fn bash_environment_swap_after_approval_denies_before_launch() {
         ),
         "the changed environment must deny: {denied:?}"
     );
-    assert_eq!(executed.get(), 0, "the swapped environment never launches");
+    assert!(
+        !root.join(marker).exists(),
+        "the swapped environment never launches"
+    );
     let _ = remove_dir_all(&root);
 }
 
@@ -6244,11 +6091,8 @@ fn permission_only_tool(
     root: &Path,
     env: Vec<(String, String)>,
 ) -> siralos_adapters::tool::BashTool {
-    siralos_adapters::tool::BashTool::with_backend_shell_and_env(
+    siralos_adapters::tool::BashTool::with_shell_and_env(
         root,
-        Box::new(
-            siralos_adapters::process::permission_backend::PermissionOnlyBackend::new(),
-        ),
         Box::new(siralos_adapters::process::shell::PathShellResolver),
         Box::new(FixedTestEnvironment(env)),
     )
@@ -6586,11 +6430,8 @@ fn bash_permission_only_environment_swap_after_approval_never_spawns() {
     let marker = "swapped-spawn.txt";
     let input = serde_json::json!({"command": marker_command(marker)});
     let source = Rc::new(RefCell::new(probe_environment()));
-    let tool = siralos_adapters::tool::BashTool::with_backend_shell_and_env(
+    let tool = siralos_adapters::tool::BashTool::with_shell_and_env(
         &root,
-        Box::new(
-            siralos_adapters::process::permission_backend::PermissionOnlyBackend::new(),
-        ),
         Box::new(siralos_adapters::process::shell::PathShellResolver),
         Box::new(SwappableTestEnvironment(Rc::clone(&source))),
     )

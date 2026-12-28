@@ -21,8 +21,8 @@
 //! and the typed timeout/cap outcome never depends on the tree helper
 //! succeeding.
 //!
-//! The module is portable. The permission-only backend uses it for the
-//! real launch path on every platform; the adversarial tests spawn a
+//! The module is portable. The permission-only command runner uses it
+//! for the real launch path on every platform; the adversarial tests spawn a
 //! real child and prove the child is terminated, not merely unread.
 //!
 //! The bounded readers run on detached threads: a grandchild that
@@ -43,7 +43,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use siralos_core::provider::CancellationSignal;
-use siralos_core::runtime::sandbox::SandboxLimits;
+use siralos_core::runtime::command::CommandLimits;
 
 /// Windows `CREATE_NO_WINDOW` for the best-effort tree-termination helper.
 #[cfg(windows)]
@@ -103,7 +103,7 @@ pub enum SuperviseFault {
 /// and reaped).
 pub fn supervise_child(
     child: &mut Child,
-    limits: &SandboxLimits,
+    limits: &CommandLimits,
     cancellation: CancellationSignal<'_>,
 ) -> Result<BoundedRun, SuperviseFault> {
     let Some(stdout) = child.stdout.take() else {
@@ -122,16 +122,16 @@ fn supervise_streams<R, W>(
     child: &mut Child,
     stdout: R,
     stderr: W,
-    limits: &SandboxLimits,
+    limits: &CommandLimits,
     cancellation: CancellationSignal<'_>,
 ) -> Result<BoundedRun, SuperviseFault>
 where
     R: Read + Send + 'static,
     W: Read + Send + 'static,
 {
-    let stdout_sink = spawn_reader(stdout, limits.stdout_max_bytes);
-    let stderr_sink = spawn_reader(stderr, limits.stderr_max_bytes);
-    let deadline = Instant::now() + Duration::from_millis(limits.timeout_ms);
+    let stdout_sink = spawn_reader(stdout, limits.stdout_max_bytes());
+    let stderr_sink = spawn_reader(stderr, limits.stderr_max_bytes());
+    let deadline = Instant::now() + Duration::from_millis(limits.timeout_ms());
     let (status_code, timed_out, cancelled) = loop {
         match child.try_wait() {
             Ok(Some(status)) => break (status.code(), false, false),
@@ -668,7 +668,7 @@ mod tests {
         powershell_tree_kill_command, taskkill_command, windows_system_root,
     };
     use siralos_core::provider::CancellationToken;
-    use siralos_core::runtime::sandbox::SandboxLimits;
+    use siralos_core::runtime::command::CommandLimits;
     use std::collections::VecDeque;
     #[cfg(windows)]
     use std::ffi::OsStr;
@@ -716,12 +716,8 @@ mod tests {
         }
     }
 
-    fn limits(stdout: usize, stderr: usize) -> SandboxLimits {
-        SandboxLimits {
-            timeout_ms: 30_000,
-            stdout_max_bytes: stdout,
-            stderr_max_bytes: stderr,
-        }
+    fn limits(stdout: usize, stderr: usize) -> CommandLimits {
+        CommandLimits::new(30_000, stdout, stderr).expect("valid limits")
     }
 
     fn read_all(data: &[u8], cap: usize) -> (Vec<u8>, bool) {

@@ -1,22 +1,8 @@
-//! Host refusal backend over the core [`SandboxBackend`] port.
+//! Pure child-environment and stream helpers for approved shell plans.
 //!
-//! This is the honest refusal path for a genuinely unproven
-//! configuration: the live probe reports that this type cannot express
-//! the required enforcement on this host, and `execute` re-checks the
-//! probe before it would spawn anything, refusing without a child
-//! process. Since ADR 0043 slice (c) the permission-only backend is the
-//! only path that runs an approved command; this type answers the direct
-//! callers that construct it (`BashTool::new`) and never spawns. No
-//! `Command::spawn` exists in this module. This module also owns the pure
-//! execution contracts the tool shares: the explicit environment allowlist
-//! builder (never the parent environment verbatim) and bounded stream
-//! truncation with explicit flags.
-
-use siralos_core::provider::CancellationSignal;
-use siralos_core::runtime::sandbox::{
-    SandboxAvailability, SandboxBackend, SandboxCommand, SandboxError,
-    SandboxLimits, SandboxOutput, SandboxUnavailableReason,
-};
+//! This module owns the explicit environment allowlist builder (never the
+//! parent environment verbatim) and bounded stream truncation with explicit
+//! flags. It spawns nothing and makes no availability claim.
 
 /// Parent environment names kept for the child, matched
 /// case-insensitively (Windows names are case-insensitive; the
@@ -26,7 +12,7 @@ use siralos_core::runtime::sandbox::{
 /// decision 183 retired the private run directory, so there is no
 /// Siralos-controlled HOME or TEMP to substitute. `USERPROFILE` is the
 /// Windows home name; `HOME` covers the POSIX form.
-const SANDBOX_KEPT_ENV: &[&str] = &[
+const CHILD_ENV_KEPT: &[&str] = &[
     "PATH",
     "SystemRoot",
     "WINDIR",
@@ -43,7 +29,7 @@ const SANDBOX_KEPT_ENV: &[&str] = &[
 ];
 
 /// Siralos-controlled values that always win over the parent.
-const SANDBOX_FIXED_ENV: &[(&str, &str)] = &[
+const CHILD_ENV_FIXED: &[(&str, &str)] = &[
     ("NO_COLOR", "1"),
     ("FORCE_COLOR", "0"),
     ("TERM", "dumb"),
@@ -58,13 +44,13 @@ fn env_name_eq(left: &str, right: &str) -> bool {
 /// Whether one name belongs to the plan environment vocabulary: a kept
 /// parent name or a fixed Siralos value.
 ///
-/// The permission-only backend uses this to refuse a direct
-/// SandboxCommand whose environment was not allowlist-built, so the
-/// credential allowlist cannot be bypassed below the plan builder.
+/// The permission-only runner uses this to refuse a `CommandPlan` whose
+/// environment was not allowlist-built, so the credential allowlist
+/// cannot be bypassed below the plan builder.
 #[must_use]
 pub fn is_plan_env_name(name: &str) -> bool {
-    SANDBOX_KEPT_ENV.iter().any(|kept| env_name_eq(kept, name))
-        || SANDBOX_FIXED_ENV.iter().any(|(fixed, _)| env_name_eq(fixed, name))
+    CHILD_ENV_KEPT.iter().any(|kept| env_name_eq(kept, name))
+        || CHILD_ENV_FIXED.iter().any(|(fixed, _)| env_name_eq(fixed, name))
 }
 
 /// Whether an environment name is denied under the SECURITY.md
@@ -123,7 +109,7 @@ pub fn is_denied_env_name(name: &str) -> bool {
 /// TEMP/TMP pass through from the parent unchanged. Controlled overrides
 /// remain a seam for a later decision that reintroduces one.
 #[must_use]
-pub fn build_sandbox_env(
+pub fn build_child_env(
     parent: &[(String, String)],
     controlled: &[(String, String)],
 ) -> Vec<(String, String)> {
@@ -141,7 +127,7 @@ pub fn build_sandbox_env(
         if is_denied_env_name(name) {
             continue;
         }
-        if SANDBOX_KEPT_ENV.iter().any(|kept| env_name_eq(kept, name)) {
+        if CHILD_ENV_KEPT.iter().any(|kept| env_name_eq(kept, name)) {
             place(name.clone(), value.clone());
         }
     }
@@ -151,7 +137,7 @@ pub fn build_sandbox_env(
         }
         place(name.clone(), value.clone());
     }
-    for (name, value) in SANDBOX_FIXED_ENV {
+    for (name, value) in CHILD_ENV_FIXED {
         place((*name).to_owned(), (*value).to_owned());
     }
     env
@@ -168,54 +154,11 @@ pub fn truncate_bounded(bytes: &[u8], max_bytes: usize) -> (Vec<u8>, bool) {
     }
 }
 
-/// The host refusal backend. Probing is a truthful negative: this
-/// type drives no enforcing mechanism and cannot express per-execution
-/// grants or a host-read allowlist, so it never reports availability
-/// and never spawns.
-pub struct HostSandboxBackend;
-
-impl SandboxBackend for HostSandboxBackend {
-    fn probe(&self) -> SandboxAvailability {
-        // This type drives no backend binary or OS facility, so
-        // per-execution filesystem grants and the host-read allowlist
-        // cannot be expressed here. The probe reports exactly that
-        // instead of passing an unobserved enforcement.
-        SandboxAvailability::Unavailable(
-            SandboxUnavailableReason::EnforcementUnsupported,
-        )
-    }
-
-    fn execute(
-        &self,
-        _command: &SandboxCommand,
-        _limits: &SandboxLimits,
-        _cancellation: CancellationSignal<'_>,
-    ) -> Result<SandboxOutput, SandboxError> {
-        // Defense in depth: the tool path maps unavailability
-        // before calling here, but a direct caller without a
-        // passing probe is refused without spawning anything.
-        match self.probe() {
-            SandboxAvailability::Available(_) => {
-                Err(SandboxError::ExecutionFailed)
-            }
-            SandboxAvailability::PermissionOnly(_)
-            | SandboxAvailability::Unavailable(_) => {
-                Err(SandboxError::BackendUnavailable)
-            }
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::{
-        HostSandboxBackend, build_sandbox_env, is_denied_env_name,
-        is_plan_env_name, truncate_bounded,
-    };
-    use siralos_core::provider::CancellationToken;
-    use siralos_core::runtime::sandbox::{
-        SandboxAvailability, SandboxBackend, SandboxCommand, SandboxLimits,
-        SandboxUnavailableReason,
+        build_child_env, is_denied_env_name, is_plan_env_name,
+        truncate_bounded,
     };
 
     fn pair(name: &str, value: &str) -> (String, String) {
@@ -254,7 +197,7 @@ mod tests {
             pair("UNRELATED_VAR", "dropped"),
         ];
         let controlled = [pair("HOME", "/private/home")];
-        let env = build_sandbox_env(&parent, &controlled);
+        let env = build_child_env(&parent, &controlled);
         let get = |name: &str| {
             env.iter().find(|(kept, _)| kept == name).map(|(_, v)| v)
         };
@@ -266,7 +209,7 @@ mod tests {
         assert!(get("SIRALOS_TEST_API_KEY").is_none());
         assert!(get("UNRELATED_VAR").is_none());
         // A denied controlled name cannot smuggle itself in either.
-        let smuggled = build_sandbox_env(&[], &[pair("AWS_KEY", "x")]);
+        let smuggled = build_child_env(&[], &[pair("AWS_KEY", "x")]);
         assert!(smuggled.iter().all(|(name, _)| name != "AWS_KEY"));
     }
 
@@ -279,7 +222,7 @@ mod tests {
             pair("TMP", "/tmp/parent"),
             pair("TMPDIR", "/tmp/parent"),
         ];
-        let env = build_sandbox_env(&parent, &[]);
+        let env = build_child_env(&parent, &[]);
         let get = |name: &str| {
             env.iter()
                 .find(|(kept, _)| kept == name)
@@ -325,52 +268,5 @@ mod tests {
         assert_eq!(truncate_bounded(b"abcd", 3), (b"abc".to_vec(), true));
         assert_eq!(truncate_bounded(b"a", 0), (b"".to_vec(), true));
         assert_eq!(truncate_bounded(b"", 0), (b"".to_vec(), false));
-    }
-
-    #[test]
-    fn probe_reports_typed_unavailability_without_side_effects() {
-        let backend = HostSandboxBackend;
-        assert_eq!(
-            backend.probe(),
-            SandboxAvailability::Unavailable(
-                SandboxUnavailableReason::EnforcementUnsupported
-            )
-        );
-    }
-
-    #[test]
-    fn execute_without_proven_enforcement_spawns_nothing() {
-        // The command would create this file if it ever ran: its
-        // absence after the refused call proves no spawn happened.
-        let marker = std::env::temp_dir().join(format!(
-            "siralos-bash-never-{}-{}",
-            std::process::id(),
-            "spawned.txt"
-        ));
-        let _ = std::fs::remove_file(&marker);
-        let backend = HostSandboxBackend;
-        let error = backend
-            .execute(
-                &SandboxCommand {
-                    program: "sh".to_owned(),
-                    args: vec![
-                        "-c".to_owned(),
-                        format!("touch {}", marker.display()),
-                    ],
-                    env: Vec::new(),
-                    workdir: std::env::temp_dir(),
-                },
-                &SandboxLimits::default_tool_limits(),
-                CancellationToken::new().signal(),
-            )
-            .expect_err("unproven enforcement must refuse");
-        assert_eq!(
-            error,
-            siralos_core::runtime::sandbox::SandboxError::BackendUnavailable
-        );
-        assert!(
-            !marker.exists(),
-            "a refused execution must leave no child effects"
-        );
     }
 }

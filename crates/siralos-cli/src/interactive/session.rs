@@ -890,17 +890,9 @@ fn compose_session_inner<R>(
             );
         }
     }
-    // ADR 0043: bash runs through the permission-only backend and is
+    // Bash runs through the one permission-only command runner and is
     // available beside the workspace tools on every platform.
-    let bash_backend: Box<
-        dyn siralos_core::runtime::sandbox::SandboxBackend,
-    > = Box::new(
-        siralos_adapters::process::permission_backend::PermissionOnlyBackend::new(),
-    );
-    tools.push(Box::new(BashTool::with_backend(
-        &workspace_root,
-        bash_backend,
-    )?));
+    tools.push(Box::new(BashTool::new(&workspace_root)?));
     // The compiled-in fail-closed posture (ADR 0045) is the only rule
     // table: no document can add, remove, or narrow one. Read-only
     // workspace inspection is allowed and its decision is still checked

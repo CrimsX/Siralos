@@ -1,11 +1,9 @@
 //! Runtime command-plan and execution boundaries that remain live.
 //!
-//! `command` owns the approval-bound command plan identity and bounds;
-//! `sandbox` owns the command-execution port the permission-only backend
-//! reports through. No process is launched by these types.
+//! `command` owns the approval-bound command plan identity and bounds.
+//! No process is launched by these types.
 
 pub mod command;
-pub mod sandbox;
 
 pub use command::{
     CommandEnvironment, CommandLimits, CommandPlan, CommandPlanError,
