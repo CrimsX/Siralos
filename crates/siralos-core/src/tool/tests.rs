@@ -23,6 +23,9 @@ use crate::tool::approval::{
 };
 use crate::tool::capability::CapabilityId;
 use crate::tool::events::ToolLoopEvent;
+use crate::tool::hook::{
+    PreToolUseDecision, PreToolUseHooks, SharedPreToolUseHooks,
+};
 use crate::tool::permission::{
     ApprovalMode, PermissionPolicy, PermissionRule, PolicyRule,
 };
@@ -2522,4 +2525,163 @@ fn auto_approval_denies_prepared_action_when_recheck_refuses() {
         Some(ToolExecutionResult::Denied { message })
             if message.contains("trusted resolver changed")
     ));
+}
+
+struct FixedHook {
+    decision: PreToolUseDecision,
+    calls: Rc<Cell<usize>>,
+}
+
+impl FixedHook {
+    fn new(decision: PreToolUseDecision) -> Self {
+        Self { decision, calls: Rc::new(Cell::new(0)) }
+    }
+}
+
+impl PreToolUseHooks for FixedHook {
+    fn decide(
+        &self,
+        _tool_name: &str,
+        _input: &Value,
+        _cancellation: CancellationSignal<'_>,
+    ) -> PreToolUseDecision {
+        self.calls.set(self.calls.get() + 1);
+        self.decision
+    }
+}
+
+fn shared_hook(
+    decision: PreToolUseDecision,
+) -> (SharedPreToolUseHooks, Rc<Cell<usize>>) {
+    let hook = FixedHook::new(decision);
+    let calls = hook.calls.clone();
+    (Rc::new(hook), calls)
+}
+
+#[test]
+fn pre_tool_use_deny_blocks_auto_execution() {
+    let tool = ApprovalStubTool::new(Some(stub_preview()));
+    let calls = tool.calls.clone();
+    let registry = registry(vec![boxed(tool)]);
+    let input = json!({"path": "a.txt"});
+    let provider = TurnScriptProvider::new(vec![
+        vec![tool_call("c1", "gated.tool", input), completed()],
+        vec![text("done"), completed()],
+    ]);
+    let (hooks, hook_calls) = shared_hook(PreToolUseDecision::Deny);
+    let mut app = SiralosApplication::new(
+        &provider,
+        &registry,
+        default_policy(),
+        None,
+        None,
+    )
+    .with_pre_tool_use_hooks(hooks);
+    app.set_approval_mode(ApprovalMode::Auto).unwrap();
+    app.send_prompt("hello".to_owned()).unwrap();
+    run_to_end(&mut app);
+    assert_eq!(hook_calls.get(), 1);
+    assert_eq!(calls.get(), 0);
+    assert!(matches!(
+        result_in_history(app.history(), "c1"),
+        Some(ToolExecutionResult::Denied { message })
+            if message.contains("PreToolUse hook denied")
+    ));
+}
+
+#[test]
+fn pre_tool_use_ask_forces_manual_review_in_auto() {
+    let tool = ApprovalStubTool::new(Some(stub_preview()));
+    let calls = tool.calls.clone();
+    let registry = registry(vec![boxed(tool)]);
+    let input = json!({"path": "a.txt"});
+    let provider = TurnScriptProvider::new(vec![
+        vec![tool_call("c1", "gated.tool", input), completed()],
+        vec![text("done"), completed()],
+    ]);
+    let (hooks, hook_calls) = shared_hook(PreToolUseDecision::Ask);
+    let mut app = SiralosApplication::new(
+        &provider,
+        &registry,
+        default_policy(),
+        None,
+        None,
+    )
+    .with_pre_tool_use_hooks(hooks);
+    app.set_approval_mode(ApprovalMode::Auto).unwrap();
+    let prompts = Rc::new(Cell::new(0));
+    let seen = prompts.clone();
+    app.set_approval_resolver(SharedApprovalResolver::new(move |_| {
+        seen.set(seen.get() + 1);
+        ApprovalVerdict::Approve
+    }))
+    .unwrap();
+    app.send_prompt("hello".to_owned()).unwrap();
+    run_to_end(&mut app);
+    assert_eq!(hook_calls.get(), 1);
+    assert_eq!(prompts.get(), 1, "hook ask forces one manual review");
+    assert_eq!(calls.get(), 1);
+}
+
+#[test]
+fn pre_tool_use_ask_without_interactive_review_denies_plain_tool() {
+    let tool = FixedTool::new("plain.tool", success_result());
+    let calls = tool.calls.clone();
+    let registry = registry(vec![boxed(tool)]);
+    let input = json!({"path": "a.txt"});
+    let provider = TurnScriptProvider::new(vec![
+        vec![tool_call("c1", "plain.tool", input), completed()],
+        vec![text("done"), completed()],
+    ]);
+    let (hooks, _hook_calls) = shared_hook(PreToolUseDecision::Ask);
+    let mut app = SiralosApplication::new(
+        &provider,
+        &registry,
+        default_policy(),
+        None,
+        None,
+    )
+    .with_pre_tool_use_hooks(hooks);
+    app.set_approval_mode(ApprovalMode::Auto).unwrap();
+    app.send_prompt("hello".to_owned()).unwrap();
+    run_to_end(&mut app);
+    assert_eq!(calls.get(), 0);
+    assert!(matches!(
+        result_in_history(app.history(), "c1"),
+        Some(ToolExecutionResult::Denied { message })
+            if message.contains("requires a one-time host approval")
+    ));
+}
+
+#[test]
+fn pre_tool_use_ask_reviews_plain_tool_with_generic_preview() {
+    let tool = FixedTool::new("plain.tool", success_result());
+    let calls = tool.calls.clone();
+    let registry = registry(vec![boxed(tool)]);
+    let input = json!({"path": "a.txt"});
+    let provider = TurnScriptProvider::new(vec![
+        vec![tool_call("c1", "plain.tool", input), completed()],
+        vec![text("done"), completed()],
+    ]);
+    let (hooks, _hook_calls) = shared_hook(PreToolUseDecision::Ask);
+    let mut app = SiralosApplication::new(
+        &provider,
+        &registry,
+        default_policy(),
+        None,
+        None,
+    )
+    .with_pre_tool_use_hooks(hooks);
+    app.set_approval_mode(ApprovalMode::Auto).unwrap();
+    let titles = Rc::new(RefCell::new(Vec::new()));
+    let seen = titles.clone();
+    app.set_approval_resolver(SharedApprovalResolver::new(move |request| {
+        seen.borrow_mut().push(request.preview.title.clone());
+        ApprovalVerdict::Approve
+    }))
+    .unwrap();
+    app.send_prompt("hello".to_owned()).unwrap();
+    run_to_end(&mut app);
+    assert_eq!(calls.get(), 1);
+    assert_eq!(titles.borrow().as_slice(), ["run plain.tool"]);
 }

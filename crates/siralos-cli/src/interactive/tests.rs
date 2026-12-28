@@ -6979,3 +6979,71 @@ fn rebuild_revalidates_the_workspace_document_all_or_nothing() {
     .expect("compose");
     let _ = remove_dir_all(root);
 }
+
+#[test]
+fn configured_pre_tool_use_hook_denies_before_tool_execution() {
+    use crate::session_worker::WorkerSession;
+    use siralos_core::provider::{
+        ConversationItem, ModelEvent, ProviderEvent, ToolCallInput,
+        ToolExecutionResult,
+    };
+    let root = temporary_directory("configured-pretooluse-hook");
+    let config = root.join("config.json");
+    let argv: Vec<&str> = if cfg!(windows) {
+        vec!["cmd", "/C", "echo deny"]
+    } else {
+        vec!["sh", "-c", "echo deny"]
+    };
+    write(
+        &config,
+        serde_json::json!({
+            "hooks": { "preToolUse": [{ "argv": argv }] }
+        })
+        .to_string(),
+    )
+    .expect("hook config");
+    let provider = super::model::ScriptedProvider::new(vec![
+        vec![
+            ProviderEvent::Event(ModelEvent::ToolCall {
+                call_id: "c1".to_owned(),
+                tool_name: "list".to_owned(),
+                input: ToolCallInput::from_value(serde_json::json!({})),
+            }),
+            ProviderEvent::Event(ModelEvent::Completed),
+        ],
+        vec![ProviderEvent::Event(ModelEvent::Completed)],
+    ]);
+    super::session::compose_session_with_provider_for_test(
+        InteractiveOptions {
+            workspace_root: Some(&root),
+            config_path: Some(&config),
+        },
+        provider,
+        |mut session| {
+            WorkerSession::send_prompt(&mut session, "list it")
+                .expect("prompt");
+            while WorkerSession::poll_event(&mut session).is_some() {}
+            let result = session
+                .application
+                .history()
+                .iter()
+                .find_map(|item| match item {
+                    ConversationItem::ToolResult {
+                        call_id, result, ..
+                    } if call_id == "c1" => Some(result.clone()),
+                    _ => None,
+                })
+                .expect("tool result");
+            assert!(
+                matches!(
+                    result,
+                    ToolExecutionResult::Denied { ref message }
+                        if message.contains("PreToolUse hook denied")
+                ),
+                "{result:?}"
+            );
+        },
+    )
+    .expect("compose");
+    let _ = remove_dir_all(root);
+}

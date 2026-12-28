@@ -28,6 +28,7 @@ use crate::configuration::{
     ProjectGuidanceLoad, Skill, SkillsLoad, UserPromptLoad,
     load_project_guidance, load_skills, load_user_prompt,
 };
+use siralos_adapters::hooks::PreToolUseRunner;
 
 /// One composed session: every host-owned handle both frontends need.
 ///
@@ -1147,6 +1148,12 @@ fn compose_session_inner<R>(
         Some(f64::from(siralos_core::tool::budget::MAX_TOOL_ROUNDS)),
     )
     .with_projection(ProjectionService::new(), projection_config);
+    let hook_runner =
+        PreToolUseRunner::from_config(&composed.config.hooks, &workspace_root);
+    if hook_runner.command_count() > 0 {
+        application =
+            application.with_pre_tool_use_hooks(Rc::new(hook_runner));
+    }
     if approval_audit {
         match approval_audit_root.as_deref() {
             Some(root) => {

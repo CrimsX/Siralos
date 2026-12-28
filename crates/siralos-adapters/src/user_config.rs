@@ -641,4 +641,30 @@ mod tests {
         assert!(observe_user_config(&path).is_none());
         let _ = std::fs::remove_dir_all(root);
     }
+
+    #[test]
+    fn provider_writes_and_removal_preserve_configured_hooks() {
+        let root = scratch("preserve-hooks");
+        let path = root.join("config.json");
+        std::fs::write(
+            &path,
+            r#"{"hooks":{"preToolUse":[{"argv":["hook-bin","--flag"]}]}}"#,
+        )
+        .expect("seed");
+        let observed = observe_user_config(&path).expect("observation");
+        write_provider_route_at(&path, &observed, &route()).expect("write");
+        let config = parsed(&path);
+        assert_eq!(
+            config.hooks.pre_tool_use,
+            vec![crate::config::PreToolUseHook {
+                argv: vec!["hook-bin".to_owned(), "--flag".to_owned()],
+            }]
+        );
+        let observed = observe_user_config(&path).expect("observation");
+        remove_provider_route_at(&path, &observed).expect("remove");
+        let config = parsed(&path);
+        assert!(config.provider.provider.is_none());
+        assert_eq!(config.hooks.pre_tool_use.len(), 1);
+        let _ = std::fs::remove_dir_all(root);
+    }
 }

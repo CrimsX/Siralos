@@ -20,6 +20,45 @@ use siralos_core::composition::{Protocol, ProviderRoute};
 
 /// Maximum complete configuration-file size, including the JSON bytes.
 pub const MAX_CONFIG_FILE_BYTES: usize = 1024 * 1024;
+/// Maximum configured PreToolUse hooks.
+pub const MAX_PRE_TOOL_USE_HOOKS: usize = 16;
+/// Maximum argv words in one hook command.
+pub const MAX_HOOK_ARGV_WORDS: usize = 32;
+/// Maximum complete bytes in one hook argv.
+pub const MAX_HOOK_ARGV_BYTES: usize = 32 * 1024;
+
+/// One configured PreToolUse hook executable argv.
+#[derive(Clone, PartialEq, Eq)]
+pub struct PreToolUseHook {
+    /// Executable followed by its exact arguments.
+    pub argv: Vec<String>,
+}
+
+impl fmt::Debug for PreToolUseHook {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("PreToolUseHook")
+            .field("argv_words", &self.argv.len())
+            .finish()
+    }
+}
+
+/// Trusted user hook configuration.
+#[derive(Clone, PartialEq, Eq, Default)]
+pub struct UserHooks {
+    /// Commands evaluated before every allowed tool call.
+    pub pre_tool_use: Vec<PreToolUseHook>,
+}
+
+impl fmt::Debug for UserHooks {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("UserHooks")
+            .field("pre_tool_use", &self.pre_tool_use.len())
+            .finish()
+    }
+}
+
 /// Parsed user configuration with all absent sections materialized to their
 /// deterministic defaults.
 #[derive(Clone, PartialEq, Eq)]
@@ -28,6 +67,8 @@ pub struct UserConfig {
     /// endpoint, protocol, and display name. A workspace cannot express any
     /// of these.
     pub provider: ProviderRoute,
+    /// Trusted PreToolUse hook commands.
+    pub hooks: UserHooks,
 }
 
 impl fmt::Debug for UserConfig {
@@ -35,13 +76,14 @@ impl fmt::Debug for UserConfig {
         formatter
             .debug_struct("UserConfig")
             .field("provider", &self.provider)
+            .field("hooks", &self.hooks)
             .finish()
     }
 }
 
 impl Default for UserConfig {
     fn default() -> Self {
-        Self { provider: ProviderRoute::absent() }
+        Self { provider: ProviderRoute::absent(), hooks: UserHooks::default() }
     }
 }
 
@@ -231,7 +273,7 @@ pub fn load_user_config(path: &Path) -> Result<UserConfig, ConfigError> {
 /// Parse the JSON representation without accessing the filesystem.
 pub fn parse_user_config(value: &Value) -> Result<UserConfig, ConfigError> {
     let root = object(value, "Siralos configuration")?;
-    if first_unknown(root, &["provider"]).is_some() {
+    if first_unknown(root, &["provider", "hooks"]).is_some() {
         return Err(ConfigError::new(
             ConfigErrorCategory::InvalidValue,
             "Unknown Siralos configuration section.".to_owned(),
@@ -241,6 +283,10 @@ pub fn parse_user_config(value: &Value) -> Result<UserConfig, ConfigError> {
         provider: match root.get("provider") {
             Some(value) => parse_provider(value)?,
             None => ProviderRoute::absent(),
+        },
+        hooks: match root.get("hooks") {
+            Some(value) => parse_hooks(value)?,
+            None => UserHooks::default(),
         },
     })
 }
@@ -347,6 +393,98 @@ fn parse_provider(value: &Value) -> Result<ProviderRoute, ConfigError> {
         ConfigError::new(ConfigErrorCategory::InvalidValue, error.message)
     })?;
     Ok(route)
+}
+
+/// Parse the trusted PreToolUse hook commands.
+///
+/// Values are bounded and never echoed in diagnostics. Every hook is an
+/// executable argv: an absolute program path or a bare program name resolved
+/// from `PATH`. Shell strings are deliberately not accepted.
+fn parse_hooks(value: &Value) -> Result<UserHooks, ConfigError> {
+    let hooks_object =
+        object(value, "Siralos configuration section \"hooks\"")?;
+    reject_unknown(
+        hooks_object,
+        &["preToolUse"],
+        "Siralos hooks configuration",
+    )?;
+    let Some(commands) = hooks_object.get("preToolUse") else {
+        return Ok(UserHooks::default());
+    };
+    let commands = commands.as_array().ok_or_else(|| {
+        ConfigError::new(
+            ConfigErrorCategory::InvalidValue,
+            "hooks.preToolUse must be an array.",
+        )
+    })?;
+    if commands.len() > MAX_PRE_TOOL_USE_HOOKS {
+        return Err(ConfigError::new(
+            ConfigErrorCategory::InvalidValue,
+            "hooks.preToolUse exceeds the command bound.",
+        ));
+    }
+    let mut hooks = Vec::with_capacity(commands.len());
+    for command in commands {
+        let entry = object(command, "hooks.preToolUse entry")?;
+        reject_unknown(entry, &["argv"], "hooks.preToolUse entry")?;
+        let argv = entry
+            .get("argv")
+            .ok_or_else(|| {
+                ConfigError::new(
+                    ConfigErrorCategory::InvalidValue,
+                    "hooks.preToolUse entry requires argv.",
+                )
+            })?
+            .as_array()
+            .ok_or_else(|| {
+                ConfigError::new(
+                    ConfigErrorCategory::InvalidValue,
+                    "hooks.preToolUse argv must be an array.",
+                )
+            })?;
+        if argv.is_empty() || argv.len() > MAX_HOOK_ARGV_WORDS {
+            return Err(ConfigError::new(
+                ConfigErrorCategory::InvalidValue,
+                "hooks.preToolUse argv has an invalid word count.",
+            ));
+        }
+        let mut words = Vec::with_capacity(argv.len());
+        let mut total_bytes = 0usize;
+        for word in argv {
+            let word = string_value(word, "hooks.preToolUse argv item")?;
+            if word.contains('\0') {
+                return Err(ConfigError::new(
+                    ConfigErrorCategory::InvalidValue,
+                    "hooks.preToolUse argv contains a NUL byte.",
+                ));
+            }
+            total_bytes = total_bytes.saturating_add(word.len());
+            if total_bytes > MAX_HOOK_ARGV_BYTES {
+                return Err(ConfigError::new(
+                    ConfigErrorCategory::InvalidValue,
+                    "hooks.preToolUse argv exceeds the byte bound.",
+                ));
+            }
+            words.push(word.to_owned());
+        }
+        let program = &words[0];
+        if program.trim().is_empty() {
+            return Err(ConfigError::new(
+                ConfigErrorCategory::InvalidValue,
+                "hooks.preToolUse program must not be empty.",
+            ));
+        }
+        if !Path::new(program).is_absolute()
+            && (program.contains('/') || program.contains('\\'))
+        {
+            return Err(ConfigError::new(
+                ConfigErrorCategory::InvalidValue,
+                "hooks.preToolUse program with a path separator must be absolute.",
+            ));
+        }
+        hooks.push(PreToolUseHook { argv: words });
+    }
+    Ok(UserHooks { pre_tool_use: hooks })
 }
 
 #[cfg(test)]
@@ -490,5 +628,51 @@ mod tests {
         let _ = remove_file(path);
         let _ = remove_file(target);
         let _ = remove_dir_all(directory);
+    }
+
+    #[test]
+    fn hooks_parse_strictly_and_never_echo_argv() {
+        let config = parse_user_config(&json!({
+            "hooks": {
+                "preToolUse": [
+                    { "argv": ["hook-bin", "--flag", "a"] },
+                    { "argv": ["C:\\tools\\hook.exe"] },
+                ]
+            }
+        }))
+        .expect("valid hooks");
+        assert_eq!(config.hooks.pre_tool_use.len(), 2);
+        assert_eq!(
+            config.hooks.pre_tool_use[0].argv,
+            vec!["hook-bin".to_owned(), "--flag".to_owned(), "a".to_owned()]
+        );
+        let debug = format!("{config:?}");
+        assert!(!debug.contains("hook-bin"), "{debug}");
+        assert!(!debug.contains("--flag"), "{debug}");
+
+        for bad in [
+            json!({ "hooks": [] }),
+            json!({ "hooks": { "unknown": [] } }),
+            json!({ "hooks": { "preToolUse": {} } }),
+            json!({ "hooks": { "preToolUse": [{}] } }),
+            json!({ "hooks": { "preToolUse": [{ "argv": [] }] } }),
+            json!({ "hooks": { "preToolUse": [{ "argv": ["relative/script"] }] } }),
+            json!({ "hooks": { "preToolUse": [{ "argv": ["hook"], "extra": 1 }] } }),
+            json!({ "hooks": { "preToolUse": [{ "argv": ["secret-value", "bad\u{0}"] }] } }),
+        ] {
+            let error =
+                parse_user_config(&bad).expect_err("invalid hooks refused");
+            assert!(
+                !error.message().contains("secret-value"),
+                "{}",
+                error.message()
+            );
+        }
+        let too_many: Vec<_> =
+            (0..17).map(|_| json!({ "argv": ["hook"] })).collect();
+        assert!(
+            parse_user_config(&json!({ "hooks": { "preToolUse": too_many } }))
+                .is_err()
+        );
     }
 }

@@ -39,6 +39,7 @@ use crate::tool::budget::RoundBudget;
 use crate::tool::capability::CapabilityId;
 use crate::tool::events::ToolLoopEvent;
 use crate::tool::failure::{FailureLedger, FailureObservation, FailureRecord};
+use crate::tool::hook::{PreToolUseDecision, SharedPreToolUseHooks};
 use crate::tool::permission::{
     ApprovalMode, PermissionDecision, PermissionPolicy, evaluate_permission,
 };
@@ -210,6 +211,24 @@ fn prepared_missing_binding_denial(capability: &CapabilityId) -> String {
     )
 }
 
+/// Generic reviewable preview for a plain tool forced to manual review by a
+/// PreToolUse hook. It carries a bounded exact-input prefix; approval remains
+/// bound to the complete canonical action digest.
+fn generic_approval_preview(
+    tool_name: &str,
+    input: &serde_json::Value,
+) -> ApprovalPreview {
+    let canonical = canonical_input_json(input);
+    let mut preview: String = canonical.chars().take(160).collect();
+    if canonical.chars().count() > 160 {
+        preview.push_str("...");
+    }
+    ApprovalPreview {
+        title: format!("run {tool_name}"),
+        lines: vec![format!("input: {preview}")],
+    }
+}
+
 /// Exact cancellation text for an approved-or-pending prepared action.
 const PREPARED_CANCELLED_MESSAGE: &str =
     "The prepared action was cancelled before execution.";
@@ -291,6 +310,7 @@ struct HostToolExecutor<'a> {
     registry: &'a ToolRegistry,
     policy: PermissionPolicy,
     approval_mode: ApprovalMode,
+    pre_tool_use: Option<SharedPreToolUseHooks>,
     surface: Option<ApprovedToolSurface>,
     /// Host-owned one-time per-action approvals shared with the
     /// application (see [`SharedApprovals`]: the round runner owns
@@ -347,6 +367,23 @@ impl HostToolExecutor<'_> {
         call: ExecutableToolCall<'_>,
         cancellation: crate::provider::CancellationSignal<'_>,
     ) -> ApprovalGate {
+        self.approval_gate_with_fallback(
+            tool,
+            capability,
+            call,
+            cancellation,
+            false,
+        )
+    }
+
+    fn approval_gate_with_fallback(
+        &mut self,
+        tool: &dyn Tool,
+        capability: &CapabilityId,
+        call: ExecutableToolCall<'_>,
+        cancellation: crate::provider::CancellationSignal<'_>,
+        allow_generic_preview: bool,
+    ) -> ApprovalGate {
         let preparation = match catch_unwind(AssertUnwindSafe(|| {
             tool.prepare_approval(call.input, cancellation)
         })) {
@@ -354,9 +391,12 @@ impl HostToolExecutor<'_> {
             Err(_) => return ApprovalGate::Failed,
         };
         match preparation {
-            ApprovalPreparation::Unprepared => {
-                self.legacy_approval_gate(tool, capability, call)
-            }
+            ApprovalPreparation::Unprepared => self.legacy_approval_gate(
+                tool,
+                capability,
+                call,
+                allow_generic_preview,
+            ),
             ApprovalPreparation::Prepared(prepared) => self
                 .prepared_approval_gate(
                     capability,
@@ -455,6 +495,7 @@ impl HostToolExecutor<'_> {
         tool: &dyn Tool,
         capability: &CapabilityId,
         call: ExecutableToolCall<'_>,
+        allow_generic_preview: bool,
     ) -> ApprovalGate {
         let digest = action_digest(
             call.tool_name,
@@ -468,7 +509,11 @@ impl HostToolExecutor<'_> {
         {
             return ApprovalGate::Execute;
         }
-        let Some(preview) = tool.approval_preview(call.input) else {
+        let preview = tool.approval_preview(call.input).or_else(|| {
+            allow_generic_preview
+                .then(|| generic_approval_preview(call.tool_name, call.input))
+        });
+        let Some(preview) = preview else {
             return ApprovalGate::Denied {
                 message: unreviewable_denial(capability),
                 audit_failure: None,
@@ -758,21 +803,33 @@ impl ToolCallExecutor for HostToolExecutor<'_> {
             }
         }
         let capability = tool.capability();
-        let gate = match evaluate_permission(capability, &self.policy) {
-            PermissionDecision::Deny { reason } => {
-                let message = format!(
-                    "Capability {capability} is denied by policy: {reason}"
-                );
-                events.push(failure_event(
-                    call.call_id,
-                    call.tool_name,
-                    &message,
-                ));
-                return ToolCallExecution {
-                    events,
-                    result: ToolExecutionResult::Denied { message },
-                };
-            }
+        let policy_decision = evaluate_permission(capability, &self.policy);
+        if let PermissionDecision::Deny { reason } = &policy_decision {
+            let message = format!(
+                "Capability {capability} is denied by policy: {reason}"
+            );
+            events.push(failure_event(call.call_id, call.tool_name, &message));
+            return ToolCallExecution {
+                events,
+                result: ToolExecutionResult::Denied { message },
+            };
+        }
+        let hook_decision = match &self.pre_tool_use {
+            Some(hooks) => catch_unwind(AssertUnwindSafe(|| {
+                hooks.decide(call.tool_name, call.input, cancellation)
+            }))
+            .unwrap_or(PreToolUseDecision::Deny),
+            None => PreToolUseDecision::Allow,
+        };
+        if hook_decision == PreToolUseDecision::Deny {
+            let message = "PreToolUse hook denied this tool call.".to_owned();
+            events.push(failure_event(call.call_id, call.tool_name, &message));
+            return ToolCallExecution {
+                events,
+                result: ToolExecutionResult::Denied { message },
+            };
+        }
+        let gate = match policy_decision {
             PermissionDecision::Ask { .. } => {
                 if tool.requires_approval() {
                     self.approval_gate(tool, capability, call, cancellation)
@@ -792,11 +849,26 @@ impl ToolCallExecutor for HostToolExecutor<'_> {
                     };
                 }
             }
-            PermissionDecision::Allow => {
-                // Manual approval still gates every reviewable action even when
-                // its capability is allowed. Auto runs the prepared action
-                // after its exact recheck; hooks can still force manual review.
-                if tool.requires_approval() {
+            PermissionDecision::Allow => match hook_decision {
+                PreToolUseDecision::Ask => {
+                    if tool.requires_approval() {
+                        self.approval_gate(
+                            tool,
+                            capability,
+                            call,
+                            cancellation,
+                        )
+                    } else {
+                        self.approval_gate_with_fallback(
+                            tool,
+                            capability,
+                            call,
+                            cancellation,
+                            true,
+                        )
+                    }
+                }
+                PreToolUseDecision::Allow if tool.requires_approval() => {
                     if self.approval_mode == ApprovalMode::Auto {
                         self.auto_approval_gate(capability, call, cancellation)
                     } else {
@@ -807,10 +879,11 @@ impl ToolCallExecutor for HostToolExecutor<'_> {
                             cancellation,
                         )
                     }
-                } else {
-                    ApprovalGate::Execute
                 }
-            }
+                PreToolUseDecision::Allow => ApprovalGate::Execute,
+                PreToolUseDecision::Deny => unreachable!(),
+            },
+            PermissionDecision::Deny { .. } => unreachable!(),
         };
         let result = match gate {
             ApprovalGate::Execute => {
@@ -1531,6 +1604,7 @@ pub struct SiralosApplication<'a, P: ModelProvider> {
     registry: &'a ToolRegistry,
     policy: PermissionPolicy,
     approval_mode: ApprovalMode,
+    pre_tool_use: Option<SharedPreToolUseHooks>,
     surface: Option<ApprovedToolSurface>,
     max_tool_rounds: RoundBudget,
     history: Vec<ConversationItem>,
@@ -1588,6 +1662,7 @@ impl<'a, P: ModelProvider> SiralosApplication<'a, P> {
             registry,
             policy,
             approval_mode: ApprovalMode::Manual,
+            pre_tool_use: None,
             surface,
             max_tool_rounds: RoundBudget::normalize(max_tool_rounds),
             history: Vec::new(),
@@ -1652,6 +1727,15 @@ impl<'a, P: ModelProvider> SiralosApplication<'a, P> {
     #[must_use]
     pub fn approval_mode(&self) -> ApprovalMode {
         self.approval_mode
+    }
+
+    /// Install the Host-owned PreToolUse hook chain.
+    pub fn with_pre_tool_use_hooks(
+        mut self,
+        hooks: SharedPreToolUseHooks,
+    ) -> Self {
+        self.pre_tool_use = Some(hooks);
+        self
     }
 
     /// Install the host-owned approval audit sink.
@@ -1751,6 +1835,7 @@ impl<'a, P: ModelProvider> SiralosApplication<'a, P> {
             registry: self.registry,
             policy: self.policy.clone(),
             approval_mode: self.approval_mode,
+            pre_tool_use: self.pre_tool_use.clone(),
             // R7.3 refreshes the surface from the current projection before
             // each provider request. The direct R7.2 path keeps its caller-
             // supplied surface unchanged.
