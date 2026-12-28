@@ -268,6 +268,94 @@ pub(super) fn dispatch_tui_command(
             };
             arm_undo_modal(state, sink, workspace_root, &id);
         }
+        SlashCommand::PermissionsShow => {
+            let answer = ask_worker(
+                worker,
+                sink,
+                state,
+                pane,
+                progress,
+                reasoning,
+                WorkerCommand::PermissionsReport,
+                Until::Answer,
+            )?;
+            render_answer(answer, sink)?;
+        }
+        SlashCommand::PermissionsDefault => {
+            let answer = ask_worker(
+                worker,
+                sink,
+                state,
+                pane,
+                progress,
+                reasoning,
+                WorkerCommand::SetPermissionMode(
+                    siralos_core::tool::PermissionMode::Default,
+                ),
+                Until::Answer,
+            )?;
+            render_answer(answer, sink)?;
+        }
+        SlashCommand::PermissionsFullAccess => {
+            let answer = ask_worker(
+                worker,
+                sink,
+                state,
+                pane,
+                progress,
+                reasoning,
+                WorkerCommand::SetPermissionMode(
+                    siralos_core::tool::PermissionMode::FullAccess,
+                ),
+                Until::Answer,
+            )?;
+            render_answer(answer, sink)?;
+        }
+        SlashCommand::PermissionsRead(path) => {
+            let answer = ask_worker(
+                worker,
+                sink,
+                state,
+                pane,
+                progress,
+                reasoning,
+                WorkerCommand::AllowWhitelist {
+                    write: false,
+                    path: (*path).to_owned(),
+                },
+                Until::Answer,
+            )?;
+            render_answer(answer, sink)?;
+        }
+        SlashCommand::PermissionsWrite(path) => {
+            let answer = ask_worker(
+                worker,
+                sink,
+                state,
+                pane,
+                progress,
+                reasoning,
+                WorkerCommand::AllowWhitelist {
+                    write: true,
+                    path: (*path).to_owned(),
+                },
+                Until::Answer,
+            )?;
+            render_answer(answer, sink)?;
+        }
+        SlashCommand::PermissionsResetWhitelist => {
+            let answer = ask_worker(
+                worker,
+                sink,
+                state,
+                pane,
+                progress,
+                reasoning,
+                WorkerCommand::ResetWhitelist,
+                Until::Answer,
+            )?;
+            render_answer(answer, sink)?;
+        }
         SlashCommand::Provider => {
             // Rendered from the cached snapshot. The raw credential never
             // crosses (decision 168 R2), so the display form is what shows —

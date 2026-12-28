@@ -14,7 +14,9 @@
 
 use crate::interactive::ApprovalExchange;
 use crate::sanitize::{TerminalSanitizer, sanitize_for_display};
-use siralos_core::tool::{ApprovalMode, FailureRecord, ToolLoopEvent};
+use siralos_core::tool::{
+    ApprovalMode, FailureRecord, PermissionMode, ToolLoopEvent,
+};
 
 /// Bounded cooperative drain budget used before a stopping worker flushes.
 const SHUTDOWN_QUIESCE_TIMEOUT: std::time::Duration =
@@ -105,6 +107,19 @@ pub enum WorkerCommand {
     FlushThread,
     /// Toggle manual/auto approval behavior for this session.
     ToggleApprovalMode,
+    /// Display permission mode and the current whitelist.
+    PermissionsReport,
+    /// Set the session filesystem permission mode.
+    SetPermissionMode(PermissionMode),
+    /// Add one positive read or write whitelist entry.
+    AllowWhitelist {
+        /// True for a write entry (which also implies read); false for read.
+        write: bool,
+        /// Workspace-relative file or folder path.
+        path: String,
+    },
+    /// Restore the whole-workspace whitelist defaults.
+    ResetWhitelist,
 }
 
 /// An event from the worker to the UI.
@@ -353,6 +368,29 @@ pub trait WorkerSession {
     /// Toggle manual/auto approval behavior; returns the new mode.
     fn toggle_approval_mode(&mut self) -> Result<ApprovalMode, String> {
         Err("approval mode is unavailable in this session".to_owned())
+    }
+    /// Display permission mode and whitelist.
+    fn permission_report(&self) -> String {
+        "Permissions: unavailable.\n".to_owned()
+    }
+    /// Set the filesystem permission mode.
+    fn set_permission_mode(
+        &mut self,
+        _mode: PermissionMode,
+    ) -> Result<String, String> {
+        Err("permission mode is unavailable in this session".to_owned())
+    }
+    /// Add one positive whitelist entry.
+    fn allow_whitelist(
+        &mut self,
+        _write: bool,
+        _path: &str,
+    ) -> Result<String, String> {
+        Err("permissions are unavailable in this session".to_owned())
+    }
+    /// Restore the whole-workspace whitelist defaults.
+    fn reset_whitelist(&mut self) -> Result<String, String> {
+        Err("permissions are unavailable in this session".to_owned())
     }
     /// The next session event, or `None` when the turn is over.
     fn poll_event(&mut self) -> Option<ToolLoopEvent>;
@@ -909,6 +947,38 @@ fn run_worker_loop_with_stop<S: WorkerSession>(
                     }
                 }
             }
+            WorkerCommand::PermissionsReport => {
+                let _ = events
+                    .send(WorkerEvent::Report(session.permission_report()));
+            }
+            WorkerCommand::SetPermissionMode(mode) => {
+                match session.set_permission_mode(mode) {
+                    Ok(report) => {
+                        let _ = events.send(WorkerEvent::Report(report));
+                    }
+                    Err(message) => {
+                        let _ = events.send(WorkerEvent::Failed(message));
+                    }
+                }
+            }
+            WorkerCommand::AllowWhitelist { write, path } => {
+                match session.allow_whitelist(write, &path) {
+                    Ok(report) => {
+                        let _ = events.send(WorkerEvent::Report(report));
+                    }
+                    Err(message) => {
+                        let _ = events.send(WorkerEvent::Failed(message));
+                    }
+                }
+            }
+            WorkerCommand::ResetWhitelist => match session.reset_whitelist() {
+                Ok(report) => {
+                    let _ = events.send(WorkerEvent::Report(report));
+                }
+                Err(message) => {
+                    let _ = events.send(WorkerEvent::Failed(message));
+                }
+            },
             WorkerCommand::SetModel(model) => {
                 match session.set_model(&model) {
                     // No report of its own: the frontend owns the profile
@@ -1032,6 +1102,7 @@ impl WorkerHandle {
                 Some(value.len())
             }
             WorkerCommand::Skill { task, .. } => Some(task.len()),
+            WorkerCommand::AllowWhitelist { path, .. } => Some(path.len()),
             WorkerCommand::Cancel
             | WorkerCommand::NewConversation
             | WorkerCommand::ClearThread
@@ -1043,6 +1114,9 @@ impl WorkerHandle {
             | WorkerCommand::ModelsFetch
             | WorkerCommand::FlushThread
             | WorkerCommand::ToggleApprovalMode
+            | WorkerCommand::PermissionsReport
+            | WorkerCommand::SetPermissionMode(_)
+            | WorkerCommand::ResetWhitelist
             | WorkerCommand::Shutdown => None,
         };
         if string_len.is_some_and(|length| length > MAX_COMMAND_STRING_BYTES) {

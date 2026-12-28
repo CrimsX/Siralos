@@ -41,6 +41,18 @@ pub(super) enum SlashCommand<'a> {
     Models,
     /// `/undo` — restore the most recent restorable change.
     Undo,
+    /// `/permissions` — show permission mode and whitelist.
+    PermissionsShow,
+    /// `/permissions default` — workspace-scoped default permissions.
+    PermissionsDefault,
+    /// `/permissions full-access` — host-wide full access.
+    PermissionsFullAccess,
+    /// `/permissions read <path>` — add a positive read whitelist entry.
+    PermissionsRead(&'a str),
+    /// `/permissions write <path>` — add a positive write whitelist entry.
+    PermissionsWrite(&'a str),
+    /// `/permissions reset-whitelist` — restore whole-workspace defaults.
+    PermissionsResetWhitelist,
     /// `/<skill> <task>` — load one folder skill for this turn.
     Skill {
         /// Folder name of the loaded skill.
@@ -76,6 +88,10 @@ pub fn slash_command_catalog() -> Vec<(&'static str, &'static str)> {
         ("/model <id>", "Switch applied model"),
         ("/models", "List available models"),
         ("/undo", "Undo the most recent change"),
+        (
+            "/permissions",
+            "Show or change permissions: default|full-access, read|write <path>, reset-whitelist",
+        ),
         ("/exit", "Exit the session"),
     ]
 }
@@ -150,6 +166,12 @@ pub(super) fn parse_slash_command(input: &str) -> SlashCommand<'_> {
         "/provider setup" => SlashCommand::ProviderSetup,
         "/provider clear" => SlashCommand::ProviderClear,
         "/undo" => SlashCommand::Undo,
+        "/permissions" => SlashCommand::PermissionsShow,
+        "/permissions default" => SlashCommand::PermissionsDefault,
+        "/permissions full-access" => SlashCommand::PermissionsFullAccess,
+        "/permissions reset-whitelist" => {
+            SlashCommand::PermissionsResetWhitelist
+        }
         "/model" => SlashCommand::Model(None),
         "/models" => SlashCommand::Models,
         "/exit" => SlashCommand::Exit,
@@ -162,6 +184,21 @@ pub(super) fn parse_slash_command(input: &str) -> SlashCommand<'_> {
                 SlashCommand::Prompt(input)
             } else if let Some(id) = input.strip_prefix("/model ") {
                 SlashCommand::Model(Some(id))
+            } else if let Some(path) = input.strip_prefix("/permissions read ")
+            {
+                if path.trim().is_empty() {
+                    SlashCommand::Prompt(input)
+                } else {
+                    SlashCommand::PermissionsRead(path.trim())
+                }
+            } else if let Some(path) =
+                input.strip_prefix("/permissions write ")
+            {
+                if path.trim().is_empty() {
+                    SlashCommand::Prompt(input)
+                } else {
+                    SlashCommand::PermissionsWrite(path.trim())
+                }
             } else {
                 SlashCommand::Prompt(input)
             }

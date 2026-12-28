@@ -10,6 +10,7 @@ use siralos_core::provider::{
 use siralos_core::tool::{CapabilityId, Tool};
 use siralos_core::workspace::bounds::WORKSPACE_LIMITS;
 
+use crate::workspace::access::WorkspaceAccess;
 use crate::workspace::list::{EntryKind, ListOutcome, list_directory};
 use crate::workspace::read::{
     ReadInputError, ReadOutcome, parse_read_input, read_file,
@@ -35,6 +36,7 @@ pub struct WorkspaceListTool {
     definition: ToolDefinition,
     capability: CapabilityId,
     root: PathBuf,
+    access: WorkspaceAccess,
 }
 
 impl WorkspaceListTool {
@@ -59,7 +61,15 @@ impl WorkspaceListTool {
             },
             capability: workspace_read_capability(),
             root: workspace_root(root)?,
+            access: WorkspaceAccess::new(),
         })
+    }
+
+    /// Share the session workspace whitelist with this tool.
+    #[must_use]
+    pub fn with_access(mut self, access: WorkspaceAccess) -> Self {
+        self.access = access;
+        self
     }
 }
 
@@ -86,6 +96,11 @@ impl Tool for WorkspaceListTool {
         if cancellation.is_cancelled() {
             return ToolExecutionResult::Cancelled {
                 message: "Listing was cancelled.".to_owned(),
+            };
+        }
+        if !self.access.allows_read(&requested) {
+            return ToolExecutionResult::Denied {
+                message: "Path is not in the read whitelist.".to_owned(),
             };
         }
         map_list_outcome(
@@ -168,6 +183,7 @@ pub struct ReadTool {
     definition: ToolDefinition,
     capability: CapabilityId,
     root: PathBuf,
+    access: WorkspaceAccess,
 }
 
 impl ReadTool {
@@ -202,7 +218,15 @@ impl ReadTool {
             },
             capability: workspace_read_capability(),
             root: workspace_root(root)?,
+            access: WorkspaceAccess::new(),
         })
+    }
+
+    /// Share the session workspace whitelist with this tool.
+    #[must_use]
+    pub fn with_access(mut self, access: WorkspaceAccess) -> Self {
+        self.access = access;
+        self
     }
 }
 
@@ -226,7 +250,7 @@ impl Tool for ReadTool {
                     .to_owned(),
             };
         }
-        execute_read(&self.root, input, cancellation)
+        execute_read(&self.root, input, cancellation, &self.access)
     }
 }
 
@@ -235,6 +259,7 @@ fn execute_read(
     root: &Path,
     input: &Value,
     cancellation: CancellationSignal<'_>,
+    access: &WorkspaceAccess,
 ) -> ToolExecutionResult {
     let parsed = match parse_read_input(input) {
         Ok(parsed) => parsed,
@@ -247,6 +272,11 @@ fn execute_read(
     if cancellation.is_cancelled() {
         return ToolExecutionResult::Cancelled {
             message: "Reading was cancelled.".to_owned(),
+        };
+    }
+    if !access.allows_read(&parsed.path) {
+        return ToolExecutionResult::Denied {
+            message: "Path is not in the read whitelist.".to_owned(),
         };
     }
     map_read_outcome(read_file(
@@ -308,6 +338,7 @@ pub struct WorkspaceSearchTool {
     definition: ToolDefinition,
     capability: CapabilityId,
     root: PathBuf,
+    access: WorkspaceAccess,
 }
 
 impl WorkspaceSearchTool {
@@ -342,7 +373,15 @@ impl WorkspaceSearchTool {
             },
             capability: workspace_read_capability(),
             root: workspace_root(root)?,
+            access: WorkspaceAccess::new(),
         })
+    }
+
+    /// Share the session workspace whitelist with this tool.
+    #[must_use]
+    pub fn with_access(mut self, access: WorkspaceAccess) -> Self {
+        self.access = access;
+        self
     }
 }
 
@@ -369,6 +408,11 @@ impl Tool for WorkspaceSearchTool {
         if cancellation.is_cancelled() {
             return ToolExecutionResult::Cancelled {
                 message: "Search was cancelled.".to_owned(),
+            };
+        }
+        if !self.access.allows_read(&parsed.path) {
+            return ToolExecutionResult::Denied {
+                message: "Path is not in the read whitelist.".to_owned(),
             };
         }
         map_search_outcome(
@@ -672,5 +716,54 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn shared_whitelist_restricts_read_list_and_search_until_reset() {
+        use crate::workspace::access::WorkspaceAccess;
+        let fixture = Fixture::new();
+        let access = WorkspaceAccess::new();
+        access.allow_write("src", true).expect("narrow to src");
+        let token = CancellationToken::new();
+        let read =
+            ReadTool::new(&fixture.root).unwrap().with_access(access.clone());
+        assert!(matches!(
+            read.execute(&json!({ "path": "a.txt" }), token.signal()),
+            ToolExecutionResult::Denied { .. }
+        ));
+        assert!(matches!(
+            read.execute(&json!({ "path": "src/b.txt" }), token.signal()),
+            ToolExecutionResult::Success { .. }
+        ));
+        let list = WorkspaceListTool::new(&fixture.root)
+            .unwrap()
+            .with_access(access.clone());
+        assert!(matches!(
+            list.execute(&json!({}), token.signal()),
+            ToolExecutionResult::Denied { .. }
+        ));
+        assert!(matches!(
+            list.execute(&json!({ "path": "src" }), token.signal()),
+            ToolExecutionResult::Success { .. }
+        ));
+        let search = WorkspaceSearchTool::new(&fixture.root)
+            .unwrap()
+            .with_access(access.clone());
+        assert!(matches!(
+            search.execute(&json!({ "query": "hello" }), token.signal()),
+            ToolExecutionResult::Denied { .. }
+        ));
+        assert!(matches!(
+            search.execute(
+                &json!({ "query": "needle", "path": "src" }),
+                token.signal()
+            ),
+            ToolExecutionResult::Success { .. }
+        ));
+        access.reset();
+        assert!(matches!(
+            read.execute(&json!({ "path": "a.txt" }), token.signal()),
+            ToolExecutionResult::Success { .. }
+        ));
     }
 }

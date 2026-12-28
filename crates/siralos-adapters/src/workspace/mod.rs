@@ -7,6 +7,7 @@
 //! domain interpretation lives here: every workspace file remains opaque
 //! data.
 
+pub mod access;
 pub mod fs;
 pub(crate) mod key;
 pub mod list;

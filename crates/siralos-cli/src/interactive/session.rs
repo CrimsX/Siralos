@@ -28,7 +28,10 @@ use crate::configuration::{
     ProjectGuidanceLoad, Skill, SkillsLoad, UserPromptLoad,
     load_project_guidance, load_skills, load_user_prompt,
 };
-use siralos_adapters::hooks::PreToolUseRunner;
+use siralos_adapters::hooks::WorkspacePreToolUse;
+use siralos_adapters::workspace::access::WorkspaceAccess;
+use siralos_core::tool::{PermissionMode, WhitelistEntry};
+use siralos_core::workspace::path::WorkspaceRelativePath;
 
 /// One composed session: every host-owned handle both frontends need.
 ///
@@ -59,6 +62,10 @@ pub(crate) struct SessionComposition<'a> {
     skill_turn_active: bool,
     /// Current session approval behavior (manual by default).
     pub(super) approval_mode: ApprovalMode,
+    /// Current filesystem permission mode (default workspace mode).
+    pub(super) permission_mode: PermissionMode,
+    /// Shared positive workspace read/write whitelist.
+    pub(super) workspace_access: WorkspaceAccess,
     /// Registration-ordered tool definitions snapshot (same content as
     /// `registry.definitions()` — immutable, so byte-equal forever).
     pub(super) tool_definitions:
@@ -247,6 +254,82 @@ impl<'a> SessionComposition<'a> {
             }
         }
     }
+
+    /// Report the current permission mode and whitelist without host paths.
+    pub(super) fn permission_report(&self) -> String {
+        let snapshot = self.workspace_access.snapshot();
+        let (read, write) = if snapshot.is_unrestricted() {
+            ("whole workspace".to_owned(), "whole workspace".to_owned())
+        } else {
+            (
+                format_whitelist_entries(snapshot.read_entries()),
+                format_whitelist_entries(snapshot.write_entries()),
+            )
+        };
+        format!(
+            "Permissions: {}\nRead whitelist: {}\nWrite whitelist: {}\n",
+            self.permission_mode.as_str(),
+            read,
+            write
+        )
+    }
+
+    /// Change the session permission mode. Full access is not yet available.
+    pub(super) fn set_permission_mode(
+        &mut self,
+        mode: PermissionMode,
+    ) -> Result<String, String> {
+        if self.authority_revoked {
+            return Err(
+                "session authority was revoked by reload; restart required"
+                    .to_owned(),
+            );
+        }
+        match mode {
+            PermissionMode::Default => {
+                self.permission_mode = PermissionMode::Default;
+                Ok(self.permission_report())
+            }
+            PermissionMode::FullAccess => {
+                Err("full-access permission mode is not available yet"
+                    .to_owned())
+            }
+        }
+    }
+
+    /// Add one positive read or write whitelist entry.
+    pub(super) fn allow_whitelist(
+        &mut self,
+        write: bool,
+        requested: &str,
+    ) -> Result<String, String> {
+        if self.authority_revoked {
+            return Err(
+                "session authority was revoked by reload; restart required"
+                    .to_owned(),
+            );
+        }
+        let (path, folder) =
+            whitelist_target(&self.workspace_root, requested)?;
+        if write {
+            self.workspace_access.allow_write(path.as_str(), folder)?;
+        } else {
+            self.workspace_access.allow_read(path.as_str(), folder)?;
+        }
+        Ok(self.permission_report())
+    }
+
+    /// Restore the whole-workspace read/write defaults.
+    pub(super) fn reset_whitelist(&mut self) -> Result<String, String> {
+        if self.authority_revoked {
+            return Err(
+                "session authority was revoked by reload; restart required"
+                    .to_owned(),
+            );
+        }
+        self.workspace_access.reset();
+        Ok(self.permission_report())
+    }
 }
 
 impl crate::session_worker::EventSource for SessionComposition<'_> {
@@ -294,6 +377,29 @@ impl crate::session_worker::WorkerSession for SessionComposition<'_> {
             .map_err(|error| format!("approval mode unchanged: {error}"))?;
         self.approval_mode = mode;
         Ok(mode)
+    }
+
+    fn permission_report(&self) -> String {
+        SessionComposition::permission_report(self)
+    }
+
+    fn set_permission_mode(
+        &mut self,
+        mode: PermissionMode,
+    ) -> Result<String, String> {
+        SessionComposition::set_permission_mode(self, mode)
+    }
+
+    fn allow_whitelist(
+        &mut self,
+        write: bool,
+        path: &str,
+    ) -> Result<String, String> {
+        SessionComposition::allow_whitelist(self, write, path)
+    }
+
+    fn reset_whitelist(&mut self) -> Result<String, String> {
+        SessionComposition::reset_whitelist(self)
     }
 
     fn turn_settled(&mut self) {
@@ -951,6 +1057,7 @@ fn compose_session_inner<R>(
             .map_err(InteractiveError::CurrentDirectory)?,
     };
     let workspace_root = resolve_workspace_root(&workspace_root)?;
+    let workspace_access = WorkspaceAccess::new();
     let skills = validated_skills(&composed.path, &workspace_root)
         .map_err(InteractiveError::Skills)?;
     let mut startup_notices = Vec::new();
@@ -965,10 +1072,19 @@ fn compose_session_inner<R>(
             .push(format!("siralos: AGENTS.md not applied: {reason}"));
     }
     let mut tools: Vec<Box<dyn siralos_core::tool::Tool>> = vec![
-        Box::new(WorkspaceListTool::new(&workspace_root)?),
-        Box::new(WorkspaceSearchTool::new(&workspace_root)?),
+        Box::new(
+            WorkspaceListTool::new(&workspace_root)?
+                .with_access(workspace_access.clone()),
+        ),
+        Box::new(
+            WorkspaceSearchTool::new(&workspace_root)?
+                .with_access(workspace_access.clone()),
+        ),
         // ONE model-facing read tool; `workspace.read` is no longer registered.
-        Box::new(ReadTool::new(&workspace_root)?),
+        Box::new(
+            ReadTool::new(&workspace_root)?
+                .with_access(workspace_access.clone()),
+        ),
     ];
     // The default mutation tools join the registry with the undo store
     // bound to this workspace. A store that cannot be
@@ -977,11 +1093,14 @@ fn compose_session_inner<R>(
     // terminal sanitizer.
     match WriteTool::default_store(&workspace_root) {
         Ok(store) => {
-            tools.push(Box::new(WriteTool::new(
-                &workspace_root,
-                store.clone(),
-            )?));
-            tools.push(Box::new(EditTool::new(&workspace_root, store)?));
+            tools.push(Box::new(
+                WriteTool::new(&workspace_root, store.clone())?
+                    .with_access(workspace_access.clone()),
+            ));
+            tools.push(Box::new(
+                EditTool::new(&workspace_root, store)?
+                    .with_access(workspace_access.clone()),
+            ));
         }
         Err(_error) => {
             startup_notices.push(
@@ -1148,12 +1267,13 @@ fn compose_session_inner<R>(
         Some(f64::from(siralos_core::tool::budget::MAX_TOOL_ROUNDS)),
     )
     .with_projection(ProjectionService::new(), projection_config);
-    let hook_runner =
-        PreToolUseRunner::from_config(&composed.config.hooks, &workspace_root);
-    if hook_runner.command_count() > 0 {
-        application =
-            application.with_pre_tool_use_hooks(Rc::new(hook_runner));
-    }
+    application = application.with_pre_tool_use_hooks(Rc::new(
+        WorkspacePreToolUse::new(
+            workspace_access.clone(),
+            &composed.config.hooks,
+            &workspace_root,
+        ),
+    ));
     if approval_audit {
         match approval_audit_root.as_deref() {
             Some(root) => {
@@ -1217,6 +1337,8 @@ fn compose_session_inner<R>(
         base_segments,
         skill_turn_active: false,
         approval_mode: ApprovalMode::Manual,
+        permission_mode: PermissionMode::Default,
+        workspace_access,
         tool_definitions,
         #[cfg(test)]
         policy,
@@ -1261,6 +1383,42 @@ fn validated_skills(
         }
         SkillsLoad::Invalid(reason) => Err(reason),
     }
+}
+
+fn format_whitelist_entries(entries: &[WhitelistEntry]) -> String {
+    if entries.is_empty() {
+        return "none".to_owned();
+    }
+    entries
+        .iter()
+        .map(|entry| {
+            if entry.folder {
+                format!("{}/", entry.path)
+            } else {
+                entry.path.to_string()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn whitelist_target(
+    workspace_root: &std::path::Path,
+    requested: &str,
+) -> Result<(WorkspaceRelativePath, bool), String> {
+    let trimmed = requested.trim();
+    if trimmed.is_empty() {
+        return Err("a workspace-relative path is required".to_owned());
+    }
+    let explicit_folder = trimmed.ends_with('/') || trimmed.ends_with('\\');
+    let candidate = trimmed.trim_end_matches(['/', '\\']);
+    let candidate = if candidate.is_empty() { "." } else { candidate };
+    let path = WorkspaceRelativePath::parse(candidate)
+        .map_err(|error| error.to_string())?;
+    let folder = explicit_folder
+        || candidate == "."
+        || workspace_root.join(candidate).is_dir();
+    Ok((path, folder))
 }
 
 /// Render the validated thread history as read-only transcript lines.

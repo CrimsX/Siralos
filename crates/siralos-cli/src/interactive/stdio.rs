@@ -271,6 +271,45 @@ where
                             .map_err(InteractiveError::Io)?;
                         continue;
                     }
+                    let permission_result = match &command {
+                        SlashCommand::PermissionsShow => {
+                            Some(Ok(session.permission_report()))
+                        }
+                        SlashCommand::PermissionsDefault => {
+                            Some(session.set_permission_mode(
+                                siralos_core::tool::PermissionMode::Default,
+                            ))
+                        }
+                        SlashCommand::PermissionsFullAccess => {
+                            Some(session.set_permission_mode(
+                                siralos_core::tool::PermissionMode::FullAccess,
+                            ))
+                        }
+                        SlashCommand::PermissionsRead(path) => {
+                            Some(session.allow_whitelist(false, path))
+                        }
+                        SlashCommand::PermissionsWrite(path) => {
+                            Some(session.allow_whitelist(true, path))
+                        }
+                        SlashCommand::PermissionsResetWhitelist => {
+                            Some(session.reset_whitelist())
+                        }
+                        _ => None,
+                    };
+                    if let Some(result) = permission_result {
+                        let text = match result {
+                            Ok(message) | Err(message) => message,
+                        };
+                        let rendered = sanitize_for_display(&format!(
+                            "{}\n",
+                            text.trim_end_matches('\n')
+                        ));
+                        writer
+                            .borrow_mut()
+                            .write_all(rendered.as_bytes())
+                            .map_err(InteractiveError::Io)?;
+                        continue;
+                    }
                     if matches!(command, SlashCommand::Rebuild) {
                         let text =
                             match crate::session_worker::WorkerSession::rebuild(
@@ -658,6 +697,17 @@ where
             writer
                 .borrow_mut()
                 .write_all(b"skill invocation requires the session loop\n")
+                .map_err(InteractiveError::Io)?;
+        }
+        SlashCommand::PermissionsShow
+        | SlashCommand::PermissionsDefault
+        | SlashCommand::PermissionsFullAccess
+        | SlashCommand::PermissionsRead(_)
+        | SlashCommand::PermissionsWrite(_)
+        | SlashCommand::PermissionsResetWhitelist => {
+            writer
+                .borrow_mut()
+                .write_all(b"permissions require the session loop\n")
                 .map_err(InteractiveError::Io)?;
         }
         SlashCommand::Prompt(prompt) => {

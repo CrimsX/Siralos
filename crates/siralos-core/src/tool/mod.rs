@@ -60,8 +60,9 @@ pub use failure::{
 };
 pub use hook::{PreToolUseDecision, PreToolUseHooks, SharedPreToolUseHooks};
 pub use permission::{
-    ApprovalMode, PermissionDecision, PermissionPolicy, PermissionRule,
-    PolicyRule, evaluate_permission,
+    ApprovalMode, PermissionDecision, PermissionMode, PermissionPolicy,
+    PermissionRule, PolicyRule, WhitelistEntry, WorkspaceWhitelist,
+    evaluate_permission,
 };
 pub use registry::{
     ApprovedToolSurface, RegisteredToolInfo, Tool, ToolRegistry,

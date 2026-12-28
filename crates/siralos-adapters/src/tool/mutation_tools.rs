@@ -27,6 +27,7 @@ use siralos_core::tool::{
 use siralos_core::workspace::bounds::WORKSPACE_LIMITS;
 
 use crate::atomic::{AtomicWriteFailure, stage_atomic};
+use crate::workspace::access::WorkspaceAccess;
 use crate::workspace::fs::{
     BoundedFileRead, DEFAULT_EXCLUDED_DIRECTORIES, MUTATION_TEMP_PREFIX,
     fold_path_component, is_case_insensitive_platform,
@@ -368,6 +369,7 @@ pub struct WriteTool {
     definition: ToolDefinition,
     capability: CapabilityId,
     backend: MutationBackend,
+    access: WorkspaceAccess,
 }
 
 impl WriteTool {
@@ -401,7 +403,15 @@ impl WriteTool {
             },
             capability: workspace_write_capability(),
             backend: MutationBackend::new(root, store)?,
+            access: WorkspaceAccess::new(),
         })
+    }
+
+    /// Share the session workspace whitelist with this tool.
+    #[must_use]
+    pub fn with_access(mut self, access: WorkspaceAccess) -> Self {
+        self.access = access;
+        self
     }
 
     /// Open the default undo store for one workspace root.
@@ -451,7 +461,7 @@ impl Tool for WriteTool {
         input: &Value,
         cancellation: CancellationSignal<'_>,
     ) -> ToolExecutionResult {
-        execute_write(&self.backend, input, cancellation)
+        execute_write(&self.backend, input, cancellation, &self.access)
     }
 }
 
@@ -480,6 +490,7 @@ fn execute_write(
     backend: &MutationBackend,
     input: &Value,
     cancellation: CancellationSignal<'_>,
+    access: &WorkspaceAccess,
 ) -> ToolExecutionResult {
     let path = match parse_string_field(input, "path") {
         Ok(path) => path,
@@ -501,6 +512,11 @@ fn execute_write(
                 content.len(),
                 WORKSPACE_LIMITS.max_created_content_bytes
             ),
+        };
+    }
+    if !access.allows_write(&path) {
+        return ToolExecutionResult::Denied {
+            message: "Path is not in the write whitelist.".to_owned(),
         };
     }
     let target = match resolve_create_target(&backend.root, &path) {
@@ -672,6 +688,7 @@ pub struct EditTool {
     definition: ToolDefinition,
     capability: CapabilityId,
     backend: MutationBackend,
+    access: WorkspaceAccess,
 }
 
 impl EditTool {
@@ -709,7 +726,15 @@ impl EditTool {
             },
             capability: workspace_write_capability(),
             backend: MutationBackend::new(root, store)?,
+            access: WorkspaceAccess::new(),
         })
+    }
+
+    /// Share the session workspace whitelist with this tool.
+    #[must_use]
+    pub fn with_access(mut self, access: WorkspaceAccess) -> Self {
+        self.access = access;
+        self
     }
 }
 
@@ -740,7 +765,7 @@ impl Tool for EditTool {
         input: &Value,
         cancellation: CancellationSignal<'_>,
     ) -> ToolExecutionResult {
-        execute_edit(&self.backend, input, cancellation)
+        execute_edit(&self.backend, input, cancellation, &self.access)
     }
 }
 
@@ -749,6 +774,7 @@ fn execute_edit(
     backend: &MutationBackend,
     input: &Value,
     cancellation: CancellationSignal<'_>,
+    access: &WorkspaceAccess,
 ) -> ToolExecutionResult {
     let path = match parse_string_field(input, "path") {
         Ok(path) => path,
@@ -770,6 +796,11 @@ fn execute_edit(
     if old_string.is_empty() {
         return ToolExecutionResult::InvalidInput {
             message: "oldString must not be empty.".to_owned(),
+        };
+    }
+    if !access.allows_write(&path) {
+        return ToolExecutionResult::Denied {
+            message: "Path is not in the write whitelist.".to_owned(),
         };
     }
     for (key, value) in
@@ -2471,5 +2502,41 @@ mod tests {
         }
         assert!(strays.is_empty(), "outside writes: {strays:?}");
         let _ = fs::remove_dir_all(&outside);
+    }
+
+    #[test]
+    fn write_whitelist_denies_before_any_file_or_undo_entry() {
+        use crate::workspace::access::WorkspaceAccess;
+        let fixture = Fixture::new();
+        let access = WorkspaceAccess::new();
+        access.allow_write("allowed.txt", false).expect("entry");
+        let tool = fixture.write_tool().with_access(access.clone());
+        let token = CancellationToken::new();
+        let denied = tool.execute(
+            &json!({"path": "blocked.txt", "content": "blocked"}),
+            token.signal(),
+        );
+        assert!(matches!(
+            denied,
+            ToolExecutionResult::Denied { message }
+                if message.contains("write whitelist")
+        ));
+        assert!(!fixture.root.join("blocked.txt").exists());
+        assert_eq!(fixture.undo_count(), 0);
+        let allowed = tool.execute(
+            &json!({"path": "allowed.txt", "content": "allowed"}),
+            token.signal(),
+        );
+        assert!(matches!(allowed, ToolExecutionResult::Success { .. }));
+        assert_eq!(
+            fs::read(fixture.root.join("allowed.txt")).unwrap(),
+            b"allowed"
+        );
+        access.reset();
+        let restored = tool.execute(
+            &json!({"path": "blocked.txt", "content": "now allowed"}),
+            token.signal(),
+        );
+        assert!(matches!(restored, ToolExecutionResult::Success { .. }));
     }
 }

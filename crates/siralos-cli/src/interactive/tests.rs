@@ -2262,7 +2262,7 @@ fn slash_command_catalog_lists_provider_model_evolve() {
     assert!(names.contains(&"/clear"));
     assert!(names.contains(&"/undo"));
     assert!(names.contains(&"/cost"));
-    assert_eq!(names.len(), 16);
+    assert_eq!(names.len(), 17);
 }
 
 #[test]
@@ -2306,9 +2306,29 @@ fn parse_slash_recognizes_provider_model_evolve() {
     assert!(matches!(parse_slash_command("/models"), SlashCommand::Models));
     assert!(matches!(
         parse_slash_command("/permissions"),
-        SlashCommand::Prompt("/permissions")
+        SlashCommand::PermissionsShow
     ));
-    assert!(is_unknown_slash_command("/permissions"));
+    assert!(!is_unknown_slash_command("/permissions"));
+    assert!(matches!(
+        parse_slash_command("/permissions default"),
+        SlashCommand::PermissionsDefault
+    ));
+    assert!(matches!(
+        parse_slash_command("/permissions full-access"),
+        SlashCommand::PermissionsFullAccess
+    ));
+    assert!(matches!(
+        parse_slash_command("/permissions read src"),
+        SlashCommand::PermissionsRead("src")
+    ));
+    assert!(matches!(
+        parse_slash_command("/permissions write src/lib.rs"),
+        SlashCommand::PermissionsWrite("src/lib.rs")
+    ));
+    assert!(matches!(
+        parse_slash_command("/permissions reset-whitelist"),
+        SlashCommand::PermissionsResetWhitelist
+    ));
     assert!(matches!(
         parse_slash_command("/permissions extra"),
         SlashCommand::Prompt("/permissions extra")
@@ -7045,5 +7065,106 @@ fn configured_pre_tool_use_hook_denies_before_tool_execution() {
         },
     )
     .expect("compose");
+    let _ = remove_dir_all(root);
+}
+
+#[test]
+fn permissions_commands_narrow_the_shared_whitelist_and_reset() {
+    use siralos_core::tool::PermissionMode;
+    let root = temporary_directory("permissions-whitelist");
+    create_dir_all(root.join("src")).expect("src");
+    write(root.join("src").join("main.txt"), "hello").expect("file");
+    compose_session_without_audit(
+        InteractiveOptions { workspace_root: Some(&root), config_path: None },
+        |mut session| {
+            let initial = session.permission_report();
+            assert!(initial.contains("Permissions: default"), "{initial}");
+            assert!(
+                initial.contains("Read whitelist: whole workspace"),
+                "{initial}"
+            );
+            assert!(
+                initial.contains("Write whitelist: whole workspace"),
+                "{initial}"
+            );
+            let read =
+                session.allow_whitelist(false, "src").expect("read whitelist");
+            assert!(read.contains("Read whitelist: src/"), "{read}");
+            assert!(session.workspace_access.allows_read("src/main.txt"));
+            assert!(!session.workspace_access.allows_read("README.md"));
+            assert!(!session.workspace_access.allows_write("src/main.txt"));
+            let write =
+                session.allow_whitelist(true, "src").expect("write whitelist");
+            assert!(write.contains("Write whitelist: src/"), "{write}");
+            assert!(session.workspace_access.allows_write("src/new.txt"));
+            assert!(session.allow_whitelist(false, "../outside").is_err());
+            assert!(matches!(
+                session.set_permission_mode(PermissionMode::FullAccess),
+                Err(message) if message.contains("not available yet")
+            ));
+            assert_eq!(
+                session.permission_mode,
+                PermissionMode::Default,
+                "a refused mode change leaves default active"
+            );
+            let reset = session.reset_whitelist().expect("reset");
+            assert!(
+                reset.contains("Read whitelist: whole workspace"),
+                "{reset}"
+            );
+            assert!(session.workspace_access.allows_write("README.md"));
+        },
+    )
+    .expect("compose");
+    let _ = remove_dir_all(root);
+}
+
+#[test]
+fn the_dispatcher_routes_permissions_commands_to_the_worker() {
+    let root = temporary_directory("permissions-worker-dispatch");
+    for (command, expected) in [
+        (
+            SlashCommand::PermissionsRead("src"),
+            crate::session_worker::WorkerCommand::AllowWhitelist {
+                write: false,
+                path: "src".to_owned(),
+            },
+        ),
+        (
+            SlashCommand::PermissionsWrite("src/lib.rs"),
+            crate::session_worker::WorkerCommand::AllowWhitelist {
+                write: true,
+                path: "src/lib.rs".to_owned(),
+            },
+        ),
+        (
+            SlashCommand::PermissionsDefault,
+            crate::session_worker::WorkerCommand::SetPermissionMode(
+                siralos_core::tool::PermissionMode::Default,
+            ),
+        ),
+        (
+            SlashCommand::PermissionsResetWhitelist,
+            crate::session_worker::WorkerCommand::ResetWhitelist,
+        ),
+    ] {
+        let mut tui = ScriptedTui::new();
+        tui.answer(vec![crate::session_worker::WorkerEvent::Report(
+            "Permissions: default\n".to_owned(),
+        )]);
+        let mut ticks = 0usize;
+        tui.dispatch(&command, &root, &mut ticks);
+        assert_eq!(tui.command(), Some(expected), "{command:?}");
+    }
+    let mut tui = ScriptedTui::new();
+    tui.answer(vec![crate::session_worker::WorkerEvent::Report(
+        "Permissions: default\n".to_owned(),
+    )]);
+    let mut ticks = 0usize;
+    tui.dispatch(&SlashCommand::PermissionsShow, &root, &mut ticks);
+    assert_eq!(
+        tui.command(),
+        Some(crate::session_worker::WorkerCommand::PermissionsReport)
+    );
     let _ = remove_dir_all(root);
 }

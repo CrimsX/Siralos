@@ -17,6 +17,7 @@ use siralos_core::tool::{PreToolUseDecision, PreToolUseHooks};
 
 use crate::config::UserHooks;
 use crate::process::supervise_child;
+use crate::workspace::access::WorkspaceAccess;
 
 /// Wall-clock bound for one hook command.
 pub const HOOK_TIMEOUT_MS: u64 = 5_000;
@@ -83,6 +84,60 @@ impl PreToolUseRunner {
             }
         }
         Some(decision)
+    }
+}
+
+/// Session PreToolUse chain: workspace whitelist first, then configured hooks.
+#[derive(Clone)]
+pub struct WorkspacePreToolUse {
+    access: WorkspaceAccess,
+    configured: PreToolUseRunner,
+}
+
+impl WorkspacePreToolUse {
+    /// Build the combined session hook chain.
+    #[must_use]
+    pub fn new(
+        access: WorkspaceAccess,
+        hooks: &UserHooks,
+        workspace_root: &Path,
+    ) -> Self {
+        Self {
+            access,
+            configured: PreToolUseRunner::from_config(hooks, workspace_root),
+        }
+    }
+}
+
+impl PreToolUseHooks for WorkspacePreToolUse {
+    fn decide(
+        &self,
+        tool_name: &str,
+        input: &serde_json::Value,
+        cancellation: CancellationSignal<'_>,
+    ) -> PreToolUseDecision {
+        let path = match tool_name {
+            "list" => match input.get("path") {
+                Some(serde_json::Value::String(path)) => Some(path.as_str()),
+                None => Some("."),
+                _ => None,
+            },
+            "read" | "search" | "write" | "edit" => {
+                input.get("path").and_then(serde_json::Value::as_str)
+            }
+            _ => None,
+        };
+        if let Some(path) = path {
+            let allowed = if matches!(tool_name, "write" | "edit") {
+                self.access.allows_write(path)
+            } else {
+                self.access.allows_read(path)
+            };
+            if !allowed {
+                return PreToolUseDecision::Deny;
+            }
+        }
+        self.configured.decide(tool_name, input, cancellation)
     }
 }
 
@@ -252,5 +307,55 @@ mod tests {
         );
         let runner = runner(&["echo allow"]);
         assert_eq!(runner.command_count(), 1);
+    }
+
+    #[test]
+    fn whitelist_chain_denies_file_tools_before_configured_hooks() {
+        use super::WorkspacePreToolUse;
+        use crate::workspace::access::WorkspaceAccess;
+        let access = WorkspaceAccess::new();
+        access.allow_read("src", true).expect("read entry");
+        let chain = WorkspacePreToolUse::new(
+            access,
+            &UserHooks::default(),
+            &std::env::temp_dir(),
+        );
+        let token = CancellationToken::new();
+        assert_eq!(
+            chain.decide(
+                "read",
+                &serde_json::json!({"path": "src/a.txt"}),
+                token.signal()
+            ),
+            PreToolUseDecision::Allow
+        );
+        assert_eq!(
+            chain.decide(
+                "read",
+                &serde_json::json!({"path": "docs/a.txt"}),
+                token.signal()
+            ),
+            PreToolUseDecision::Deny
+        );
+        assert_eq!(
+            chain.decide(
+                "write",
+                &serde_json::json!({"path": "src/a.txt"}),
+                token.signal()
+            ),
+            PreToolUseDecision::Deny
+        );
+        assert_eq!(
+            chain.decide("list", &serde_json::json!({}), token.signal()),
+            PreToolUseDecision::Deny
+        );
+        assert_eq!(
+            chain.decide(
+                "bash",
+                &serde_json::json!({"command": "echo hi"}),
+                token.signal()
+            ),
+            PreToolUseDecision::Allow
+        );
     }
 }
