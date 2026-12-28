@@ -1,7 +1,7 @@
 //! Generic workspace Tool adapters (Stage 3R R7.2, ADR 0038).
 //!
 //! Read tools wrap the R4 read-only primitives; `write` and `edit`
-//! wrap the atomic staging and checkpoint lifecycle primitives;
+//! wrap the atomic staging and undo-entry primitives;
 //! `bash` prepares one exact command plan for approval, runs the
 //! approved plan through the execution backend port (enforcing where
 //! its probe passes, permission-only where approval is the authority),

@@ -238,7 +238,7 @@ fn ready_startup_notices_land_in_transcript_sanitized() {
                 live_model_switchable: true,
                 metrics: crate::tui::SessionMetrics::default(),
                 startup_notices: vec![
-                    "siralos: checkpoint store unavailable: mutation tools disabled (details hidden)"
+                    "siralos: undo store unavailable: mutation tools disabled (details hidden)"
                         .to_owned(),
                     "\u{1b}]0;evil\u{07}plain".to_owned(),
                 ],
@@ -1823,7 +1823,7 @@ fn pre_prompt_context_digest_stays_fresh_and_a_loaded_prompt_is_visible() {
     // remains an addition for a loaded prompt, so a saved binding must
     // stay fresh.
     const PRE_PROMPT_CLAIM: &str =
-        "81d35c4b584a15c989fef50f45709ea976201ea2cba55f777048cc6701913019";
+        "53d0e02331d3d0abbe9845e6d226e823dbae84cbadda56038b732a6eb424e638";
     let root = temporary_directory("personal-prompt-claim-compat");
     write(
         root.join("siralos.toml"),
@@ -4798,11 +4798,8 @@ fn stdio_prompt_approves_write_end_to_end() {
     let root = temporary_directory("stdio-approve-write");
     let store_root = temporary_directory("stdio-approve-store");
     let store =
-        siralos_adapters::workspace::checkpoint::open_checkpoint_store(
-            &root,
-            &store_root,
-        )
-        .unwrap();
+        siralos_adapters::workspace::undo::UndoStore::open(&root, &store_root)
+            .unwrap();
     let tool = super::WriteTool::new(&root, store).expect("write tool");
     let registry = siralos_core::tool::ToolRegistry::new(vec![
         Box::new(tool) as Box<dyn siralos_core::tool::Tool>
@@ -4869,11 +4866,8 @@ fn stdio_prompt_deny_leaves_the_workspace_untouched() {
     let root = temporary_directory("stdio-deny-write");
     let store_root = temporary_directory("stdio-deny-store");
     let store =
-        siralos_adapters::workspace::checkpoint::open_checkpoint_store(
-            &root,
-            &store_root,
-        )
-        .unwrap();
+        siralos_adapters::workspace::undo::UndoStore::open(&root, &store_root)
+            .unwrap();
     let tool = super::WriteTool::new(&root, store).expect("write tool");
     let registry = siralos_core::tool::ToolRegistry::new(vec![
         Box::new(tool) as Box<dyn siralos_core::tool::Tool>
@@ -7076,11 +7070,8 @@ fn shown_preview_and_executed_bytes_stay_bound() {
     let root = temporary_directory("stdio-shown-mutated");
     let store_root = temporary_directory("stdio-shown-store");
     let store =
-        siralos_adapters::workspace::checkpoint::open_checkpoint_store(
-            &root,
-            &store_root,
-        )
-        .unwrap();
+        siralos_adapters::workspace::undo::UndoStore::open(&root, &store_root)
+            .unwrap();
     let tool = super::WriteTool::new(&root, store).expect("write tool");
     let input_a =
         serde_json::json!({"path": "shown.txt", "content": "approved"});

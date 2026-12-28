@@ -6,7 +6,7 @@
 //! messages, assistant tool calls (with present or omitted input), and paired
 //! typed tool results. System prompts, tool definitions, skills, projections,
 //! metrics, streaming chunks, raw provider bodies, hidden reasoning, provider
-//! errors, approvals, checkpoints, UI notices, credentials, endpoints, and raw
+//! errors, approvals, undo entries, UI notices, credentials, endpoints, and raw
 //! paths are never part of a snapshot. A thread file carries only the thread
 //! id, timestamps, schema metadata, and the conversation items.
 //!
@@ -48,10 +48,10 @@ use siralos_core::tool::{HistorySeedError, validate_history_seed};
 
 use crate::atomic::stage_atomic;
 use crate::credential_shape::body_credential_shape;
-use crate::workspace::checkpoint::fingerprint_of as workspace_key_for;
 use crate::workspace::fs::{
     BoundedFileRead, is_link_or_reparse, read_complete_file_bounded,
 };
+use crate::workspace::key::workspace_key as derive_workspace_key;
 
 /// Schema version written into every thread and pointer document.
 pub const THREAD_SCHEMA_VERSION: u64 = 1;
@@ -827,7 +827,7 @@ impl ThreadStore {
                 )
             })?;
         let state = resolve_real_path(state_root)?;
-        let workspace_key = workspace_key_for(&canonical_workspace);
+        let workspace_key = derive_workspace_key(&canonical_workspace);
         let candidate =
             state.join(THREADS_DIR).join(VERSION_DIR).join(&workspace_key);
         let store_dir = resolve_real_path(&candidate)?;

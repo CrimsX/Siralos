@@ -45,7 +45,7 @@ use crate::process::shell::{
 };
 use crate::workspace::root::{WorkspaceRootError, resolve_workspace_root};
 
-/// Tool name bound into approvals, digests, and checkpoints.
+/// Tool name bound into approvals and digests.
 pub const BASH_TOOL_NAME: &str = "bash";
 /// Capability guarding command execution.
 pub const BASH_CAPABILITY: &str = "process.execute";

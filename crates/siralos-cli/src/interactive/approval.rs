@@ -113,13 +113,11 @@ pub(super) fn handle_pending_approval_key_outcome(
     // the decided state for resume; a removal consumes its staged
     // revision. Anything else leaves no approval behind.
     let taken = tui_state.borrow_mut().pending_approval.take();
-    // Checkpoint-undo resolves through the recorded confirmation:
-    // approval executes the restore, denial cancels with no effect.
+    // Undo resolves through the recorded confirmation: approval executes
+    // the restore/removal, denial cancels with no effect.
     // Either way the modal is consumed above.
-    if let Some(crate::tui::PendingApproval::UndoRestore {
-        checkpoint_id,
-        ..
-    }) = taken
+    if let Some(crate::tui::PendingApproval::UndoRestore { undo_id, .. }) =
+        taken
     {
         let confirmation = if decision == crate::tui::ApprovalDecision::Approve
         {
@@ -130,7 +128,7 @@ pub(super) fn handle_pending_approval_key_outcome(
         let text = match super::undo::open_undo_store(workspace_root) {
             Ok(store) => super::undo::execute_undo_restore(
                 &store,
-                &checkpoint_id,
+                &undo_id,
                 confirmation,
             ),
             Err(error) => format!("{}\n", error.message),

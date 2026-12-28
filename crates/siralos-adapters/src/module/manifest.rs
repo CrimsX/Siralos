@@ -11,7 +11,7 @@
 //! `Enable`/`Activate` remain Host-gated and are not implemented here.
 //!
 //! Decision 114 Q4 — approved atomic-writer surfaces (documented):
-//! checkpoint storage (`crates/siralos-adapters/src/workspace/checkpoint.rs`),
+//! undo storage (`crates/siralos-adapters/src/workspace/undo.rs`),
 //! replay store (`crates/siralos-adapters/src/replay_store.rs`
 //! `write_replay_store`), module manifest records
 //! (`crates/siralos-adapters/src/module/manifest.rs`), and the profile config

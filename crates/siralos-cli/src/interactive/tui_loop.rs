@@ -116,7 +116,7 @@ fn arm_undo_modal(
                             .map(sanitize_for_display)
                             .collect(),
                     ),
-                    checkpoint_id: plan.id.clone(),
+                    undo_id: plan.id.clone(),
                 });
         }
     }

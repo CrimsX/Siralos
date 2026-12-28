@@ -861,8 +861,8 @@ fn compose_session_inner<R>(
         // ONE model-facing read tool; `workspace.read` is no longer registered.
         Box::new(ReadTool::new(&workspace_root)?),
     ];
-    // ADR 0038: the default mutation tools join the registry with the
-    // checkpoint store bound to this workspace. A store that cannot be
+    // The default mutation tools join the registry with the undo store
+    // bound to this workspace. A store that cannot be
     // opened degrades truthfully to the read-only surface: the notice
     // joins the bundle for the owning frontend to render through the
     // terminal sanitizer.
@@ -876,7 +876,7 @@ fn compose_session_inner<R>(
         }
         Err(_error) => {
             startup_notices.push(
-                "siralos: checkpoint store unavailable: mutation tools disabled (details hidden)"
+                "siralos: undo store unavailable: mutation tools disabled (details hidden)"
                     .to_owned(),
             );
         }
@@ -1073,7 +1073,7 @@ fn compose_session_inner<R>(
     // sessions only. Scoped sessions, desktop, headless, evaluation, harness,
     // and health probes never open the thread store. The active pointer is
     // the only resume source; seeding restores provider-visible history and
-    // read-only UI lines, never events, approvals, grants, or checkpoints.
+    // read-only UI lines, never events, approvals, grants, or undo entries.
     let (thread_session, restored_transcript) = if threads_enabled {
         match approval_audit_root.as_deref() {
             Some(state_root) => {

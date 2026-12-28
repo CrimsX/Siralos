@@ -1,6 +1,6 @@
 //! User state directory resolution.
 //!
-//! Siralos keeps user-level state (configuration, runs, checkpoints)
+//! Siralos keeps user-level state (configuration, runs, undo entries)
 //! beneath one home-directory-owned state directory, canonically
 //! `~/.siralos`. R1 established the resolution primitive; the
 //! differential behavioral harness (ADR 0033) audits it against the

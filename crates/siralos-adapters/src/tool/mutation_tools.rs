@@ -1,29 +1,19 @@
-//! `write` / `edit` Tool adapters over the atomic staging and
-//! checkpoint lifecycle primitives.
+//! `write` / `edit` Tool adapters over atomic staging and self-contained
+//! undo entries.
 //!
 //! `write` creates one new text file (the target must be absent);
-//! `edit` replaces one exact substring occurrence in an existing
-//! text file (the old string must occur exactly once). Neither tool
-//! deletes: undoing a creation stays unavailable (ADR 0038 D5).
-//!
-//! Every mutation runs the same host gate order: input validation,
-//! cancellation, containment-safe resolution, requested-name
-//! stability, excluded-directory and protected-path refusal,
-//! contract bounds, checkpoint-before-mutation, parent revalidation,
-//! atomic compare-and-swap commit, post-commit verification (exact
-//! bytes, parent still contained, target not a link), and
-//! checkpoint state marking. A target or parent swapped
-//! outside the final rename and verify-then-report gaps is detected
-//! and refused (conflict, failure, or denial) with no success claim;
-//! the two residual gaps are pathname-inherent on this platform (no
-//! directory-relative primitives), so a swap landing inside them can
-//! only be bounded after the fact: the checkpoint stays prepared and
-//! reconciliation classifies the true state instead of recording a
-//! guess. The rename-inside-resolution gap is closed, not residual:
-//! the resolved path must still name the request, so an approval can
-//! never be evaded by a same-object rename. Per-action approval is
-//! enforced by the application executor ([`Tool::requires_approval`]),
-//! never by these adapters: adapters never decide Host authorization.
+//! `edit` replaces one exact substring occurrence in an existing text file
+//! (the old string must occur exactly once). Every mutation runs the same
+//! host gate order: input validation, cancellation, containment-safe
+//! resolution, requested-name stability, excluded-directory and
+//! protected-path refusal, contract bounds, undo-entry-before-mutation,
+//! parent revalidation, atomic compare-and-swap commit, and post-commit
+//! verification (exact bytes, parent still contained, target not a link).
+//! Failed mutations discard their undo entry; successful ones keep it for
+//! `/undo` until the exact after-digest no longer matches. Per-action
+//! approval is enforced by the application executor
+//! ([`Tool::requires_approval`]), never by these adapters: adapters never
+//! decide Host authorization.
 
 use std::path::{Path, PathBuf};
 
@@ -37,28 +27,21 @@ use siralos_core::tool::{
 use siralos_core::workspace::bounds::WORKSPACE_LIMITS;
 
 use crate::atomic::{AtomicWriteFailure, stage_atomic};
-use crate::workspace::checkpoint::{
-    CheckpointStore, CheckpointStoreError, open_checkpoint_store,
-};
-use crate::workspace::checkpoint_lifecycle::{
-    CheckpointCreation, create_checkpoint, resolve_create_target,
-    split_requested_parent,
-};
 use crate::workspace::fs::{
     BoundedFileRead, DEFAULT_EXCLUDED_DIRECTORIES, MUTATION_TEMP_PREFIX,
     fold_path_component, is_case_insensitive_platform,
     is_model_protected_workspace_path, read_complete_file_bounded,
 };
 use crate::workspace::list::excluded_component;
+use crate::workspace::mutation_target::{
+    resolve_create_target, split_requested_parent,
+};
 use crate::workspace::resolve::{
     PathRejection, ResolvedWorkspacePath, resolve_workspace_path,
 };
 use crate::workspace::root::{WorkspaceRootError, resolve_workspace_root};
+use crate::workspace::undo::{UndoStore, UndoStoreError};
 use siralos_core::identity::sha256_hex;
-use siralos_core::workspace::checkpoint::{
-    CheckpointFileState, CheckpointOperation, CheckpointPreview,
-    CheckpointTerminalState,
-};
 use siralos_core::workspace::path::validate_relative_path;
 
 const WORKSPACE_WRITE_CAPABILITY: &str = "workspace.write";
@@ -68,25 +51,18 @@ fn workspace_write_capability() -> CapabilityId {
         .expect("workspace.write is a valid capability id")
 }
 
-/// Shared host-side mutation backend: the canonical root plus the
-/// checkpoint store bound to the same workspace.
+/// Shared host-side mutation backend: the canonical root plus the undo
+/// store bound to the same workspace.
 struct MutationBackend {
     root: PathBuf,
-    store: CheckpointStore,
+    store: UndoStore,
 }
 
 impl MutationBackend {
-    /// Build the backend, refusing a checkpoint store bound to a
-    /// different workspace (fail closed: checkpoints must never
-    /// record one workspace while mutating another).
-    fn new(
-        root: &Path,
-        store: CheckpointStore,
-    ) -> Result<Self, WorkspaceRootError> {
+    /// Build the backend, refusing an undo store bound to another workspace.
+    fn new(root: &Path, store: UndoStore) -> Result<Self, WorkspaceRootError> {
         let canonical = resolve_workspace_root(root)?;
-        if crate::workspace::checkpoint::fingerprint_of(&canonical)
-            != store.workspace_fingerprint()
-        {
+        if canonical != store.workspace_root() {
             return Err(WorkspaceRootError::StoreBindingMismatch);
         }
         Ok(Self { root: canonical, store })
@@ -113,12 +89,11 @@ impl MutationBackend {
     }
 }
 
-/// Map a checkpoint failure to a report-safe tool result.
+/// Map an undo-store failure to a report-safe tool result.
 ///
-/// Checkpoint messages carry no absolute paths (store roots are
-/// host-only; relative paths are model-supplied), so the stable
-/// text is safe to project.
-fn checkpoint_failed(error: CheckpointStoreError) -> ToolExecutionResult {
+/// Store messages carry no absolute paths, so the stable text is safe to
+/// project.
+fn undo_failed(error: UndoStoreError) -> ToolExecutionResult {
     ToolExecutionResult::Failed { message: error.to_string() }
 }
 
@@ -251,7 +226,7 @@ fn require_requested_parent_name(
 }
 
 /// Read one complete text file for editing: regular file, bounded,
-/// valid UTF-8. Anything else fails before any checkpoint exists.
+/// valid UTF-8. Anything else fails before any undo exists.
 fn read_edit_target(
     resolved: &ResolvedWorkspacePath,
 ) -> Result<(Vec<u8>, String), ToolExecutionResult> {
@@ -297,10 +272,6 @@ fn read_edit_target(
         }
     })?;
     Ok((bytes, text))
-}
-
-fn preview_counts(removed_lines: u64, added_lines: u64) -> CheckpointPreview {
-    CheckpointPreview { added_lines, removed_lines }
 }
 
 /// Maximum content lines carried by one approval preview. This is
@@ -401,16 +372,16 @@ pub struct WriteTool {
 
 impl WriteTool {
     /// Construct the adapter over a canonicalized workspace root
-    /// with the checkpoint store bound to the same workspace.
+    /// with the undo store bound to the same workspace.
     pub fn new(
         root: &Path,
-        store: CheckpointStore,
+        store: UndoStore,
     ) -> Result<Self, WorkspaceRootError> {
         Ok(Self {
             definition: ToolDefinition {
                 name: "write".to_owned(),
                 description:
-                    "Create one new text file inside the workspace. Create-only: the target must not exist. Requires a one-time host approval for the exact bytes; the mutation is checkpointed before it applies."
+                    "Create one new text file inside the workspace. Create-only: the target must not exist. Requires a one-time host approval for the exact bytes; an undo entry is recorded before it applies."
                         .to_owned(),
                 input_schema: json!({
                     "type": "object",
@@ -433,25 +404,23 @@ impl WriteTool {
         })
     }
 
-    /// Open the default checkpoint store for one workspace root.
+    /// Open the default undo store for one workspace root.
     ///
-    /// The store lives outside the workspace under the caller
-    /// state directory; resolution failures are host-side
-    /// configuration errors, not tool results.
-    pub fn default_store(
-        root: &Path,
-    ) -> Result<CheckpointStore, CheckpointStoreError> {
+    /// The store lives outside the workspace under the caller state
+    /// directory; resolution failures are host-side configuration errors,
+    /// not tool results.
+    pub fn default_store(root: &Path) -> Result<UndoStore, UndoStoreError> {
         let canonical = resolve_workspace_root(root).map_err(|_| {
-            CheckpointStoreError::RootUnavailable(
-                "Checkpoint store paths cannot be resolved".to_owned(),
+            UndoStoreError::RootUnavailable(
+                "Undo store paths cannot be resolved".to_owned(),
             )
         })?;
         let state = crate::paths::state_dir().map_err(|_| {
-            CheckpointStoreError::RootUnavailable(
-                "Checkpoint store root cannot be resolved".to_owned(),
+            UndoStoreError::RootUnavailable(
+                "Undo store root cannot be resolved".to_owned(),
             )
         })?;
-        open_checkpoint_store(&canonical, &state.join("checkpoints"))
+        UndoStore::open(&canonical, &state.join("undo"))
     }
 }
 
@@ -543,7 +512,7 @@ fn execute_write(
         }
     };
     // The parent may have been renamed inside resolution itself
-    // (same object, new name): refuse before any checkpoint exists
+    // (same object, new name): refuse before any undo exists
     // so the approval stays bound to the requested path. The parent
     // derivation shares the resolver's own split, so both agree on
     // what was asked regardless of separator style.
@@ -578,41 +547,17 @@ fn execute_write(
         };
     }
     let bytes = content.as_bytes();
-    let Some(created_at) = host_timestamp() else {
-        return ToolExecutionResult::Failed {
-            message: "Host clock is unavailable; the mutation is refused without a creation timestamp."
-                .to_owned(),
-        };
-    };
-    let creation = CheckpointCreation {
-        relative_path: relative.clone(),
-        operation: CheckpointOperation::Create,
-        tool_name: "write".to_owned(),
-        created_at,
-        before: CheckpointFileState {
-            exists: false,
-            sha256: None,
-            byte_length: None,
-        },
-        before_bytes: None,
-        after: CheckpointFileState {
-            exists: true,
-            sha256: Some(sha256_hex(bytes)),
-            byte_length: Some(bytes.len() as u64),
-        },
-        preview: preview_counts(0, count_lines(&content)),
-    };
-    let checkpoint = match create_checkpoint(&backend.store, &creation) {
-        Ok(checkpoint) => checkpoint,
-        Err(error) => return checkpoint_failed(error),
+    let after_sha256 = sha256_hex(bytes);
+    let undo_id = match backend.store.prepare_create(&relative, &after_sha256)
+    {
+        Ok(id) => id,
+        Err(error) => return undo_failed(error),
     };
     // The parent resolved inside the root above; recheck it
     // immediately before staging so a swapped parent refuses here
     // instead of staging outside the workspace.
     if let Err(error) = revalidate_parent(&backend.root, &target.parent) {
-        let _ = backend
-            .store
-            .mark_state(&checkpoint.id, CheckpointTerminalState::Abandoned);
+        let _ = backend.store.discard(&undo_id);
         return commit_failed(error);
     }
     let staged = match stage_atomic(
@@ -624,13 +569,7 @@ fn execute_write(
     ) {
         Ok(staged) => staged,
         Err(error) => {
-            // Best-effort: a failed mark leaves the record prepared,
-            // and the before-state still holds, so reconciliation
-            // heals it to abandoned.
-            let _ = backend.store.mark_state(
-                &checkpoint.id,
-                CheckpointTerminalState::Abandoned,
-            );
+            let _ = backend.store.discard(&undo_id);
             return commit_failed(error);
         }
     };
@@ -638,36 +577,24 @@ fn execute_write(
     // observable time, and a parent swapped during it must refuse
     // rather than commit outside the workspace.
     if let Err(error) = revalidate_parent(&backend.root, &target.parent) {
-        let _ = backend
-            .store
-            .mark_state(&checkpoint.id, CheckpointTerminalState::Abandoned);
+        let _ = backend.store.discard(&undo_id);
         return commit_failed(error);
     }
     if let Err(error) = staged.commit_if_absent() {
-        // Best-effort (see above): the failed commit changed no
-        // bytes, so a prepared record still describes the truth.
-        let _ = backend
-            .store
-            .mark_state(&checkpoint.id, CheckpointTerminalState::Abandoned);
+        let _ = backend.store.discard(&undo_id);
         return commit_failed(error);
     }
-    // A failed post-commit verification leaves the record prepared:
-    // reconciliation classifies the true state (applied, abandoned,
-    // or uncertain) instead of recording a guess.
+    // A failed post-commit verification leaves the undo entry in place:
+    // the mutation may have happened, and the entry's after digest lets
+    // `/undo` decide whether restoring is still exact.
     if let Err(result) = verify_committed(&backend.root, &absolute, bytes) {
         return result;
     }
-    // Best-effort: a failed mark leaves a prepared record whose
-    // after-state holds, which reconciliation heals to applied.
-    let _ = backend
-        .store
-        .mark_state(&checkpoint.id, CheckpointTerminalState::Applied);
     ToolExecutionResult::Success {
         output: json!({
             "path": relative,
-            "sha256": sha256_hex(bytes),
+            "sha256": after_sha256,
             "bytes": bytes.len(),
-            "checkpoint": checkpoint.id,
         }),
         summary: format!("created {} bytes", bytes.len()),
     }
@@ -696,8 +623,8 @@ fn create_relative(root: &Path, parent: &Path, leaf: &str) -> Option<String> {
 /// containment recheck and the no-link check are part of the same
 /// verdict. A swap landing between this verification and the
 /// report is outside every check (see [`revalidate_parent`]); the
-/// checkpoint stays prepared then, and reconciliation classifies
-/// the true state instead of recording a guess.
+/// undo entry remains and `/undo` still requires its exact after
+/// digest before changing the target.
 fn verify_committed(
     root: &Path,
     absolute: &Path,
@@ -727,17 +654,8 @@ fn verify_committed(
     }
 }
 
-/// Host creation timestamp for a checkpoint record, if the system
-/// clock can supply one.
-///
-/// A pre-epoch clock is a broken-host condition, not a defaultable
-/// one: a `"0.0"` sentinel would sort oldest and get pruned first,
-/// so callers refuse the mutation instead.
-fn host_timestamp() -> Option<String> {
-    format_timestamp(std::time::SystemTime::now())
-}
-
 /// Pure timestamp formatting (testable clock edge).
+#[cfg(test)]
 fn format_timestamp(now: std::time::SystemTime) -> Option<String> {
     now.duration_since(std::time::UNIX_EPOCH).ok().map(|duration| {
         format!("{}.{:09}", duration.as_secs(), duration.subsec_nanos())
@@ -758,16 +676,16 @@ pub struct EditTool {
 
 impl EditTool {
     /// Construct the adapter over a canonicalized workspace root
-    /// with the checkpoint store bound to the same workspace.
+    /// with the undo store bound to the same workspace.
     pub fn new(
         root: &Path,
-        store: CheckpointStore,
+        store: UndoStore,
     ) -> Result<Self, WorkspaceRootError> {
         Ok(Self {
             definition: ToolDefinition {
                 name: "edit".to_owned(),
                 description:
-                    "Replace one exact substring occurrence in an existing text file inside the workspace. The old string must occur exactly once; ambiguous or stale matches refuse. Requires a one-time host approval for the exact old and new strings; the mutation is checkpointed before it applies."
+                    "Replace one exact substring occurrence in an existing text file inside the workspace. The old string must occur exactly once; ambiguous or stale matches refuse. Requires a one-time host approval for the exact old and new strings; the mutation is undoed before it applies."
                         .to_owned(),
                 input_schema: json!({
                     "type": "object",
@@ -905,43 +823,21 @@ fn execute_edit(
     let new_text = current_text.replacen(&old_string, &new_string, 1);
     let new_bytes = new_text.as_bytes();
     let current_sha256 = sha256_hex(&current_bytes);
-    let Some(created_at) = host_timestamp() else {
-        return ToolExecutionResult::Failed {
-            message: "Host clock is unavailable; the mutation is refused without a creation timestamp."
-                .to_owned(),
-        };
+    let after_sha256 = sha256_hex(new_bytes);
+    let undo_id = match backend.store.prepare_update(
+        &resolved.workspace_relative_path,
+        &current_bytes,
+        &after_sha256,
+    ) {
+        Ok(id) => id,
+        Err(error) => return undo_failed(error),
     };
-    let creation = CheckpointCreation {
-        relative_path: resolved.workspace_relative_path.clone(),
-        operation: CheckpointOperation::Update,
-        tool_name: "edit".to_owned(),
-        created_at,
-        before: CheckpointFileState {
-            exists: true,
-            sha256: Some(current_sha256.clone()),
-            byte_length: Some(current_bytes.len() as u64),
-        },
-        before_bytes: Some(current_bytes.clone()),
-        after: CheckpointFileState {
-            exists: true,
-            sha256: Some(sha256_hex(new_bytes)),
-            byte_length: Some(new_bytes.len() as u64),
-        },
-        preview: preview_counts(
-            count_lines(&old_string),
-            count_lines(&new_string),
-        ),
-    };
-    let checkpoint = match create_checkpoint(&backend.store, &creation) {
-        Ok(checkpoint) => checkpoint,
-        Err(error) => return checkpoint_failed(error),
-    };
-    // The path resolved inside the canonical root, so a parent
-    // exists; a non-UTF-8 leaf cannot be staged. Both leave the
-    // record prepared for reconciliation to classify.
+    // The path resolved inside the canonical root, so a parent exists;
+    // a non-UTF-8 leaf cannot be staged. Neither changed any bytes.
     let parent = match resolved.absolute_path.parent() {
         Some(parent) => parent.to_path_buf(),
         None => {
+            let _ = backend.store.discard(&undo_id);
             return ToolExecutionResult::Failed {
                 message: "Target has no parent directory.".to_owned(),
             };
@@ -954,6 +850,7 @@ fn execute_edit(
     {
         Some(leaf) => leaf.to_owned(),
         None => {
+            let _ = backend.store.discard(&undo_id);
             return ToolExecutionResult::Failed {
                 message: "Target name is not UTF-8.".to_owned(),
             };
@@ -963,9 +860,7 @@ fn execute_edit(
     // before staging so a swapped parent refuses here instead of
     // staging outside the workspace.
     if let Err(error) = revalidate_parent(&backend.root, &parent) {
-        let _ = backend
-            .store
-            .mark_state(&checkpoint.id, CheckpointTerminalState::Abandoned);
+        let _ = backend.store.discard(&undo_id);
         return commit_failed(error);
     }
     let staged = match stage_atomic(
@@ -977,13 +872,7 @@ fn execute_edit(
     ) {
         Ok(staged) => staged,
         Err(error) => {
-            // Best-effort: a failed mark leaves the record prepared,
-            // and the before-state still holds, so reconciliation
-            // heals it to abandoned.
-            let _ = backend.store.mark_state(
-                &checkpoint.id,
-                CheckpointTerminalState::Abandoned,
-            );
+            let _ = backend.store.discard(&undo_id);
             return commit_failed(error);
         }
     };
@@ -991,38 +880,26 @@ fn execute_edit(
     // observable time, and a parent swapped during it must refuse
     // rather than commit outside the workspace.
     if let Err(error) = revalidate_parent(&backend.root, &parent) {
-        let _ = backend
-            .store
-            .mark_state(&checkpoint.id, CheckpointTerminalState::Abandoned);
+        let _ = backend.store.discard(&undo_id);
         return commit_failed(error);
     }
     if let Err(error) = staged.commit_if_digest(&current_sha256) {
-        // Best-effort (see above): the failed commit changed no
-        // bytes, so a prepared record still describes the truth.
-        let _ = backend
-            .store
-            .mark_state(&checkpoint.id, CheckpointTerminalState::Abandoned);
+        let _ = backend.store.discard(&undo_id);
         return commit_failed(error);
     }
-    // A failed post-commit verification leaves the record prepared:
-    // reconciliation classifies the true state instead of recording
-    // a guess.
+    // A failed post-commit verification leaves the undo entry in place:
+    // the mutation may have happened, and the entry's after digest lets
+    // `/undo` decide whether restoring is still exact.
     if let Err(result) =
         verify_committed(&backend.root, &resolved.absolute_path, new_bytes)
     {
         return result;
     }
-    // Best-effort: a failed mark leaves a prepared record whose
-    // after-state holds, which reconciliation heals to applied.
-    let _ = backend
-        .store
-        .mark_state(&checkpoint.id, CheckpointTerminalState::Applied);
     ToolExecutionResult::Success {
         output: json!({
             "path": resolved.workspace_relative_path,
-            "sha256": sha256_hex(new_bytes),
+            "sha256": after_sha256,
             "bytes": new_bytes.len(),
-            "checkpoint": checkpoint.id,
         }),
         summary: format!("replaced 1 occurrence ({} bytes)", new_bytes.len()),
     }
@@ -1035,12 +912,10 @@ mod tests {
     use serde_json::json;
     use siralos_core::provider::{CancellationToken, ToolExecutionResult};
     use siralos_core::tool::Tool;
-    use siralos_core::workspace::checkpoint::CheckpointOperation;
 
     use super::{EditTool, WriteTool};
     use crate::test_support::unique;
-    use crate::workspace::checkpoint::open_checkpoint_store;
-    use crate::workspace::checkpoint_lifecycle::checkpoint_capacity;
+    use crate::workspace::undo::{UndoOperation, UndoStore};
 
     struct Fixture {
         root: std::path::PathBuf,
@@ -1062,21 +937,20 @@ mod tests {
         }
 
         fn write_tool(&self) -> WriteTool {
-            let store =
-                open_checkpoint_store(&self.root, &self.store_root).unwrap();
+            let store = UndoStore::open(&self.root, &self.store_root).unwrap();
             WriteTool::new(&self.root, store).expect("backend")
         }
 
         fn edit_tool(&self) -> EditTool {
-            let store =
-                open_checkpoint_store(&self.root, &self.store_root).unwrap();
+            let store = UndoStore::open(&self.root, &self.store_root).unwrap();
             EditTool::new(&self.root, store).expect("backend")
         }
 
-        fn checkpoint_count(&self) -> usize {
-            let store =
-                open_checkpoint_store(&self.root, &self.store_root).unwrap();
-            checkpoint_capacity(&store).unwrap().checkpoints
+        fn undo_count(&self) -> usize {
+            UndoStore::open(&self.root, &self.store_root)
+                .unwrap()
+                .entry_count()
+                .unwrap()
         }
     }
 
@@ -1088,17 +962,17 @@ mod tests {
     }
 
     #[test]
-    fn mismatched_checkpoint_store_is_a_typed_refusal() {
+    fn mismatched_undo_store_is_a_typed_refusal() {
         let first = Fixture::new();
         let second = Fixture::new();
         let foreign =
-            open_checkpoint_store(&second.root, &second.store_root).unwrap();
+            UndoStore::open(&second.root, &second.store_root).unwrap();
         assert!(matches!(
             WriteTool::new(&first.root, foreign),
             Err(crate::workspace::root::WorkspaceRootError::StoreBindingMismatch)
         ));
         let foreign =
-            open_checkpoint_store(&second.root, &second.store_root).unwrap();
+            UndoStore::open(&second.root, &second.store_root).unwrap();
         assert!(matches!(
             EditTool::new(&first.root, foreign),
             Err(crate::workspace::root::WorkspaceRootError::StoreBindingMismatch)
@@ -1106,7 +980,7 @@ mod tests {
         assert_eq!(
             crate::workspace::root::WorkspaceRootError::StoreBindingMismatch
                 .to_string(),
-            "Checkpoint store is bound to a different workspace."
+            "Undo store is bound to a different workspace."
         );
     }
 
@@ -1207,7 +1081,7 @@ mod tests {
     }
 
     #[test]
-    fn write_creates_file_with_checkpoint_and_identity() {
+    fn write_creates_file_with_undo_and_identity() {
         let fixture = Fixture::new();
         let tool = fixture.write_tool();
         let token = CancellationToken::new();
@@ -1222,20 +1096,16 @@ mod tests {
             siralos_core::identity::sha256_hex(b"hello")
         );
         assert_eq!(fs::read(fixture.root.join("new.txt")).unwrap(), b"hello");
-        let id = output["checkpoint"].as_str().unwrap();
+        assert!(output.get("checkpoint").is_none());
+        assert!(output.get("undo").is_none());
         let store =
-            open_checkpoint_store(&fixture.root, &fixture.store_root).unwrap();
-        let record = store.get(id).expect("checkpoint stored");
-        assert_eq!(record.operation, CheckpointOperation::Create);
-        assert_eq!(
-            record.state,
-            siralos_core::workspace::checkpoint::CheckpointState::Applied
-        );
-        assert!(!record.before.exists);
-        assert_eq!(
-            record.after.sha256.as_deref(),
-            Some(output["sha256"].as_str().unwrap())
-        );
+            UndoStore::open(&fixture.root, &fixture.store_root).unwrap();
+        let entry = store.entries().unwrap().pop().expect("undo entry");
+        assert_eq!(entry.operation, UndoOperation::Create);
+        assert_eq!(entry.path, "new.txt");
+        assert_eq!(entry.after_sha256, output["sha256"].as_str().unwrap());
+        assert!(entry.before_sha256.is_none());
+        assert!(entry.before_bytes.is_none());
     }
 
     #[test]
@@ -1283,7 +1153,7 @@ mod tests {
                 assert_eq!(actual, message, "{path}");
             }
         }
-        assert_eq!(fixture.checkpoint_count(), 0);
+        assert_eq!(fixture.undo_count(), 0);
     }
 
     #[cfg(unix)]
@@ -1311,7 +1181,7 @@ mod tests {
                 if message == "Path is outside the Siralos workspace."
         ));
         assert!(!outside.join("secret.txt").exists());
-        assert_eq!(fixture.checkpoint_count(), 0);
+        assert_eq!(fixture.undo_count(), 0);
         let _ = fs::remove_dir_all(&outside);
     }
 
@@ -1319,7 +1189,7 @@ mod tests {
     fn write_refuses_the_ui_document_as_protected() {
         // ADR 0039: `.siralos/ui.toml` is behavioral configuration.
         // Workspace mutation tools refuse it before approval,
-        // checkpoint, or staging — only the Host write path in the
+        // undo, or staging — only the Host write path in the
         // cli may touch it.
         let fixture = Fixture::new();
         fs::create_dir_all(fixture.root.join(".siralos")).unwrap();
@@ -1339,7 +1209,7 @@ mod tests {
                 "Path is protected from model-facing workspace mutation."
             );
         }
-        assert_eq!(fixture.checkpoint_count(), 0);
+        assert_eq!(fixture.undo_count(), 0);
     }
 
     #[test]
@@ -1382,7 +1252,7 @@ mod tests {
                 "{path}: {result:?}"
             );
         }
-        assert_eq!(fixture.checkpoint_count(), 0);
+        assert_eq!(fixture.undo_count(), 0);
     }
 
     #[test]
@@ -1401,7 +1271,7 @@ mod tests {
         );
         assert!(matches!(result, ToolExecutionResult::InvalidInput { .. }));
         assert!(!fixture.root.join("big.txt").exists());
-        assert_eq!(fixture.checkpoint_count(), 0);
+        assert_eq!(fixture.undo_count(), 0);
     }
 
     #[test]
@@ -1424,7 +1294,7 @@ mod tests {
                 "{input}"
             );
         }
-        assert_eq!(fixture.checkpoint_count(), 0);
+        assert_eq!(fixture.undo_count(), 0);
     }
 
     #[test]
@@ -1439,7 +1309,7 @@ mod tests {
         );
         assert!(matches!(result, ToolExecutionResult::Cancelled { .. }));
         assert!(!fixture.root.join("cancelled.txt").exists());
-        assert_eq!(fixture.checkpoint_count(), 0);
+        assert_eq!(fixture.undo_count(), 0);
     }
 
     #[test]
@@ -1465,7 +1335,7 @@ mod tests {
     }
 
     #[test]
-    fn edit_replaces_exactly_once_and_checkpoints() {
+    fn edit_replaces_exactly_once_and_undos() {
         let fixture = Fixture::new();
         fs::write(fixture.root.join("a.txt"), b"hello world").unwrap();
         let tool = fixture.edit_tool();
@@ -1483,22 +1353,20 @@ mod tests {
             fs::read(fixture.root.join("a.txt")).unwrap(),
             b"hello there"
         );
-        let id = output["checkpoint"].as_str().unwrap();
+        assert!(output.get("checkpoint").is_none());
+        assert!(output.get("undo").is_none());
         let store =
-            open_checkpoint_store(&fixture.root, &fixture.store_root).unwrap();
-        let record = store.get(id).expect("checkpoint stored");
-        assert_eq!(record.operation, CheckpointOperation::Update);
+            UndoStore::open(&fixture.root, &fixture.store_root).unwrap();
+        let entry = store.entries().unwrap().pop().expect("undo entry");
+        assert_eq!(entry.operation, UndoOperation::Update);
+        assert_eq!(entry.path, "a.txt");
         assert_eq!(
-            record.state,
-            siralos_core::workspace::checkpoint::CheckpointState::Applied
-        );
-        assert_eq!(
-            record.before.sha256.as_deref(),
+            entry.before_sha256.as_deref(),
             Some(siralos_core::identity::sha256_hex(b"hello world").as_str())
         );
         assert_eq!(
-            record.after.sha256.as_deref(),
-            Some(siralos_core::identity::sha256_hex(b"hello there").as_str())
+            entry.after_sha256,
+            siralos_core::identity::sha256_hex(b"hello there")
         );
     }
 
@@ -1634,35 +1502,28 @@ mod tests {
             ToolExecutionResult::Denied { message }
                 if message == "Path cannot be resolved."
         ));
-        assert_eq!(fixture.checkpoint_count(), 0);
+        assert_eq!(fixture.undo_count(), 0);
     }
 
     #[test]
-    fn write_checkpoint_undo_is_delete_unavailable() {
+    fn write_undo_removes_unchanged_created_file() {
         let fixture = Fixture::new();
         let tool = fixture.write_tool();
         let token = CancellationToken::new();
-        let output = success_output(tool.execute(
+        let _ = success_output(tool.execute(
             &json!({"path": "doomed.txt", "content": "temporary"}),
             token.signal(),
         ));
-        let id = output["checkpoint"].as_str().unwrap().to_owned();
         let store =
-            open_checkpoint_store(&fixture.root, &fixture.store_root).unwrap();
-        let outcome = crate::workspace::checkpoint_lifecycle::apply_undo(
-            &store,
-            &id,
-            1024 * 1024,
-        )
-        .unwrap();
+            UndoStore::open(&fixture.root, &fixture.store_root).unwrap();
+        let plan = store.latest_plan().unwrap().expect("undo plan");
+        let outcome = store.apply_plan(&plan).expect("undo applies");
         assert!(matches!(
             outcome,
-            crate::workspace::checkpoint_lifecycle::UndoApplyOutcome::DeleteUnavailable { .. }
+            crate::workspace::undo::UndoOutcome::Removed { .. }
         ));
-        assert_eq!(
-            fs::read(fixture.root.join("doomed.txt")).unwrap(),
-            b"temporary"
-        );
+        assert!(!fixture.root.join("doomed.txt").exists());
+        assert_eq!(store.entry_count().unwrap(), 0);
     }
 
     // --- A5: approval-gate proofs through the executor/round path ---
@@ -1816,7 +1677,7 @@ mod tests {
             "write without approval must be denied without execution"
         );
         assert!(!fixture.root.join("gated.txt").exists());
-        assert_eq!(fixture.checkpoint_count(), 0);
+        assert_eq!(fixture.undo_count(), 0);
     }
 
     #[test]
@@ -1855,7 +1716,7 @@ mod tests {
             "edit without approval must be denied without execution"
         );
         assert_eq!(fs::read(fixture.root.join("a.txt")).unwrap(), b"keep me");
-        assert_eq!(fixture.checkpoint_count(), 0);
+        assert_eq!(fixture.undo_count(), 0);
     }
 
     #[test]
@@ -1892,7 +1753,7 @@ mod tests {
             "allow must not bypass the per-action approval gate"
         );
         assert!(!fixture.root.join("allowed.txt").exists());
-        assert_eq!(fixture.checkpoint_count(), 0);
+        assert_eq!(fixture.undo_count(), 0);
     }
 
     #[test]
@@ -1921,19 +1782,16 @@ mod tests {
         .with_action_approvals(approvals);
         app.send_prompt("create it".to_owned()).unwrap();
         drive(&mut app);
-        let output = match tool_result(app.history(), "c1") {
-            ToolExecutionResult::Success { output, .. } => output.clone(),
+        match tool_result(app.history(), "c1") {
+            ToolExecutionResult::Success { .. } => {}
             other => panic!("approved write must succeed: {other:?}"),
-        };
+        }
         assert_eq!(fs::read(fixture.root.join("made.txt")).unwrap(), b"exact");
-        let id = output["checkpoint"].as_str().expect("checkpoint id");
         let store =
-            open_checkpoint_store(&fixture.root, &fixture.store_root).unwrap();
-        let record = store.get(id).expect("checkpoint stored");
-        assert_eq!(
-            record.state,
-            siralos_core::workspace::checkpoint::CheckpointState::Applied
-        );
+            UndoStore::open(&fixture.root, &fixture.store_root).unwrap();
+        let entry = store.entries().unwrap().pop().expect("undo entry");
+        assert_eq!(entry.operation, UndoOperation::Create);
+        assert_eq!(entry.path, "made.txt");
     }
 
     #[test]
@@ -2018,7 +1876,7 @@ mod tests {
             "mutated bytes must not match the recorded approval"
         );
         assert!(!fixture.root.join("swapped.txt").exists());
-        assert_eq!(fixture.checkpoint_count(), 0);
+        assert_eq!(fixture.undo_count(), 0);
     }
 
     #[test]
@@ -2069,7 +1927,7 @@ mod tests {
             fs::read(fixture.root.join("c.txt")).unwrap(),
             b"alpha omega"
         );
-        assert_eq!(fixture.checkpoint_count(), 0);
+        assert_eq!(fixture.undo_count(), 0);
     }
 
     #[test]
@@ -2119,7 +1977,7 @@ mod tests {
             );
         }
         assert_eq!(fs::read(fixture.root.join("v.txt")).unwrap(), b"stay");
-        assert_eq!(fixture.checkpoint_count(), 0);
+        assert_eq!(fixture.undo_count(), 0);
     }
 
     #[test]
@@ -2208,7 +2066,7 @@ mod tests {
         );
         assert_eq!(forward, back, "refusal twins must match");
         // Success twins under an existing parent both succeed with
-        // workspace-relative paths (checkpoint ids differ by
+        // workspace-relative paths (undo ids differ by
         // construction, so compare status, bytes, and paths).
         let forward = tool.execute(
             &json!({"path": "sub/a.txt", "content": "x"}),
@@ -2258,7 +2116,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn write_refuses_a_symlinked_parent_before_any_checkpoint() {
+    fn write_refuses_a_symlinked_parent_before_any_undo() {
         let fixture = Fixture::new();
         let real = fixture.root.join("real");
         fs::create_dir_all(&real).unwrap();
@@ -2283,7 +2141,7 @@ mod tests {
             "{refused:?}"
         );
         assert!(!real.join("t.txt").exists());
-        assert_eq!(fixture.checkpoint_count(), 0);
+        assert_eq!(fixture.undo_count(), 0);
     }
 
     #[cfg(unix)]
@@ -2552,7 +2410,7 @@ mod tests {
         // recorded Success are the documented verify-race aftermath
         // (rename succeeded correctly, a later swap broke post-commit
         // verification, the caller was honestly told Failed, the
-        // checkpoint stayed prepared for reconciliation to heal):
+        // undo entry remains for an exact-digest check):
         // coherent bytes, never misdirection, and tolerated here.
         // (The per-Success `output["path"]` assert above catches a
         // wrong-path claim at dispatch time.)

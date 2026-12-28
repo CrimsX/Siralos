@@ -60,14 +60,14 @@ pub enum PendingApproval {
         /// Exchange the resume helper clears.
         exchange_id: u64,
     },
-    /// Checkpoint-undo y/N modal open with its addressed record.
-    /// The verdict executes the restore behind the recorded
-    /// confirmation (ADR 0038); denial cancels with no effect.
+    /// Undo y/N modal open with its addressed entry.
+    /// The verdict executes the restore/removal behind the recorded
+    /// confirmation; denial cancels with no effect.
     UndoRestore {
         /// The open y/N modal (the exact restore prompt).
         modal: ApprovalModal,
-        /// Checkpoint id to restore on approval.
-        checkpoint_id: String,
+        /// Undo entry id to apply on approval.
+        undo_id: String,
     },
     /// `/clear` confirmation modal. Approval asks the worker to clear the
     /// current saved thread; denial changes nothing.

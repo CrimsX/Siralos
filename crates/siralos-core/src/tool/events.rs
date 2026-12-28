@@ -5,7 +5,7 @@ use crate::tool::display_input::DisplayInput;
 /// One generic Tool-loop observable.
 ///
 /// The R7.2 surface is closed; R7.3 adds the UI-neutral
-/// `ContextPressure` event. Later milestones own approval, checkpoint,
+/// `ContextPressure` event. Later milestones own approval, undo,
 /// command, and optional-domain events; none of those variants exist here.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ToolLoopEvent {
