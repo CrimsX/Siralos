@@ -4,17 +4,9 @@
 //! directories, regular-file verification, bounded complete read (EOF
 //! verified; one short read is never treated as EOF and a partial
 //! prefix is never returned as complete), binary probe, strict UTF-8
-//! decoding, whole-file SHA-256, revision issuance, and deterministic
-//! line-range slicing with UTF-16-aware content truncation (whole-file
-//! identity is never derived from truncated returned text).
-//! Structural/summary modes are language
-//! surfaces: for non-GDScript files the reference returns an explicit
-//! `supported: false` success; for GDScript files this adapter reports
-//! the typed unsupported disposition. The generic structural
-//! representation and advisory summary formatter are verified in R5
-//! (siralos-core::language); the GDScript scanner itself is Godot-module
-//! language intelligence (R8/R9) and lives in the external
-//! `siralos-godot` repository, so this adapter stays typed-unsupported.
+//! decoding, and deterministic line-range slicing with UTF-16-aware
+//! content truncation. The path resolver owns containment and the read
+//! adapter owns only exact text and its requested line range.
 
 use crate::workspace::authorize_read;
 use crate::workspace::fs::{
@@ -27,43 +19,7 @@ use crate::workspace::resolve::resolve_workspace_path;
 
 use siralos_core::tool::permission::ReadPolicy;
 use siralos_core::workspace::bounds::WorkspaceLimits;
-use siralos_core::workspace::revision::{
-    ObservedReadMode, WorkspaceRevisionRegistry,
-};
-
 use std::path::Path;
-
-/// Read mode requested by the caller (protocol vocabulary).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ReadMode {
-    /// Authoritative exact source read.
-    Exact,
-    /// Structural mode (language surface).
-    Structural,
-    /// Summary mode (language surface).
-    Summary,
-}
-
-impl ReadMode {
-    /// The canonical protocol string for this mode.
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Exact => "exact",
-            Self::Structural => "structural",
-            Self::Summary => "summary",
-        }
-    }
-
-    /// Parse a protocol mode string.
-    pub fn parse(value: &str) -> Option<Self> {
-        match value {
-            "exact" => Some(Self::Exact),
-            "structural" => Some(Self::Structural),
-            "summary" => Some(Self::Summary),
-            _ => None,
-        }
-    }
-}
 
 /// Validated read request.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -74,8 +30,6 @@ pub struct ReadInput {
     pub start_line: u64,
     /// Inclusive one-based end line (default: last line).
     pub end_line: Option<u64>,
-    /// Read mode (default exact).
-    pub mode: ReadMode,
 }
 
 /// Why a read request was rejected as invalid input.
@@ -91,13 +45,11 @@ pub enum ReadInputError {
     InvalidLineNumber(String),
     /// `endLine` precedes `startLine`.
     EndBeforeStart,
-    /// `mode` is not a read mode.
-    InvalidMode,
 }
 
-/// Parse and validate a read request against the reference input
-/// schema (JSON object, required non-empty path, positive integer line
-/// bounds, read-mode enum).
+/// Parse and validate a read request against the input schema: a JSON
+/// object with a required non-empty path and optional positive integer line
+/// bounds.
 pub fn parse_read_input(
     input: &serde_json::Value,
 ) -> Result<ReadInput, ReadInputError> {
@@ -135,14 +87,7 @@ pub fn parse_read_input(
     if end_line.is_some_and(|end| end < start_line) {
         return Err(ReadInputError::EndBeforeStart);
     }
-    let mode = match object.get("mode") {
-        None => ReadMode::Exact,
-        Some(serde_json::Value::String(value)) => {
-            ReadMode::parse(value).ok_or(ReadInputError::InvalidMode)?
-        }
-        Some(_) => return Err(ReadInputError::InvalidMode),
-    };
-    Ok(ReadInput { path, start_line, end_line, mode })
+    Ok(ReadInput { path, start_line, end_line })
 }
 
 /// Outcome of one exact read.
@@ -169,10 +114,6 @@ pub enum ReadOutcome {
     Success {
         /// Canonical workspace-relative path.
         path: String,
-        /// Whole-file SHA-256 of the exact bytes.
-        sha256: String,
-        /// Issued revision handle (when a registry is provided).
-        revision: Option<String>,
         /// Returned content (line range, UTF-16-truncated).
         content: String,
         /// One-based start line actually returned.
@@ -184,24 +125,6 @@ pub enum ReadOutcome {
         /// True when returned content was truncated to the char bound.
         truncated: bool,
     },
-    /// Explicit typed unsupported disposition for language modes: the
-    /// reference returns `supported: false` success for non-GDScript
-    /// files, and GDScript structural/summary extraction is Godot-module
-    /// language intelligence (R8/R9); extraction itself is not ported
-    /// at R5.
-    Unsupported {
-        /// Canonical workspace-relative path.
-        path: String,
-        /// The requested language mode.
-        mode: ReadMode,
-        /// Issued revision handle (when a registry is provided).
-        revision: Option<String>,
-        /// True when the file type is structurally supported (`.gd`);
-        /// extraction itself is not ported at R5.
-        supported: bool,
-        /// Stable reason string.
-        reason: String,
-    },
 }
 
 /// Read one text file inside the workspace with the reference bounds.
@@ -209,7 +132,6 @@ pub fn read_file(
     root: &Path,
     input: &ReadInput,
     limits: &WorkspaceLimits,
-    revisions: Option<&mut WorkspaceRevisionRegistry>,
     cancelled: bool,
     policy: &ReadPolicy,
 ) -> ReadOutcome {
@@ -287,23 +209,17 @@ pub fn read_file(
         resolved.workspace_relative_path,
         input,
         limits,
-        revisions,
         cancelled,
     )
 }
 
-/// Project already-read file bytes into the exact-read outcome.
-///
-/// The ordinary pathname route and the handle-bound route both call this, so
-/// the binary/UTF-8 refusals, the complete-file SHA-256, revision issuance,
-/// the non-exact mode dispositions, and the line-range projection are
-/// identical by construction rather than by a parallel implementation.
-pub(crate) fn project_read_bytes(
+/// Project already-read file bytes into the exact-read outcome: binary and
+/// UTF-8 refusals, line-range projection, and bounded content truncation.
+fn project_read_bytes(
     bytes: &[u8],
     relative: String,
     input: &ReadInput,
     limits: &WorkspaceLimits,
-    mut revisions: Option<&mut WorkspaceRevisionRegistry>,
     cancelled: bool,
 ) -> ReadOutcome {
     if cancelled {
@@ -322,42 +238,6 @@ pub(crate) fn project_read_bytes(
             };
         }
     };
-    let sha256 = siralos_core::identity::sha256_hex(bytes);
-    let revision =
-        revisions.as_mut().map(|registry| registry.issue(&relative, &sha256));
-    if let Some(registry) = revisions.as_mut() {
-        if let Some(handle) = &revision {
-            let mode = match input.mode {
-                ReadMode::Exact => ObservedReadMode::Exact,
-                ReadMode::Structural => ObservedReadMode::Structural,
-                ReadMode::Summary => ObservedReadMode::Summary,
-            };
-            registry.observe_read(&relative, handle, mode);
-        }
-    }
-    match input.mode {
-        ReadMode::Structural | ReadMode::Summary => {
-            let mode = input.mode;
-            if !relative.to_lowercase().ends_with(".gd") {
-                return ReadOutcome::Unsupported {
-                    path: relative,
-                    mode,
-                    revision,
-                    supported: false,
-                    reason: "Structural and summary modes support GDScript (.gd) files only."
-                        .to_owned(),
-                };
-            }
-            return ReadOutcome::Unsupported {
-                path: relative,
-                mode,
-                revision,
-                supported: true,
-                reason: "GDScript structural/summary extraction is Godot-module language intelligence (R8/R9) and is not ported in R5.".to_owned(),
-            };
-        }
-        ReadMode::Exact => {}
-    }
     if input.start_line == 0
         || input.end_line.is_some_and(|end| end < input.start_line)
     {
@@ -391,8 +271,6 @@ pub(crate) fn project_read_bytes(
     }
     ReadOutcome::Success {
         path: relative,
-        sha256,
-        revision,
         content,
         start_line: input.start_line,
         end_line,
@@ -402,9 +280,7 @@ pub(crate) fn project_read_bytes(
 }
 #[cfg(test)]
 mod tests {
-    use super::{
-        ReadInput, ReadMode, ReadOutcome, parse_read_input, read_file,
-    };
+    use super::{ReadInput, ReadOutcome, parse_read_input, read_file};
     use crate::test_support::unique;
     use siralos_core::tool::permission::ReadPolicy;
     use siralos_core::workspace::bounds::WORKSPACE_LIMITS;
@@ -429,19 +305,17 @@ mod tests {
     }
 
     #[test]
-    fn exact_read_returns_identity_and_content() {
+    fn exact_read_returns_content_and_line_range() {
         let base = workspace();
         let input = ReadInput {
             path: "a.txt".to_owned(),
             start_line: 1,
             end_line: None,
-            mode: ReadMode::Exact,
         };
         let outcome = read_file(
             &base,
             &input,
             &WORKSPACE_LIMITS,
-            None,
             false,
             &ReadPolicy::allow_all(),
         );
@@ -467,98 +341,17 @@ mod tests {
     }
 
     #[test]
-    fn exact_identity_covers_complete_file_bytes_not_a_prefix() {
-        // Whole-file source identity: files sharing an identical prefix
-        // but differing later bytes must produce different digests, and a
-        // short read containing only the common prefix must never
-        // produce either authoritative identity. A bounded complete read
-        // (EOF verified) is the only basis for digest and revision.
-        use siralos_core::identity::sha256_hex;
-        let base = workspace();
-        let prefix = b"shared prefix line\n";
-        let suffix_a = b"suffix A\n";
-        let suffix_b = b"suffix B\n";
-        std::fs::write(
-            base.join("ident-a.txt"),
-            [prefix.as_slice(), suffix_a.as_slice()].concat(),
-        )
-        .unwrap();
-        std::fs::write(
-            base.join("ident-b.txt"),
-            [prefix.as_slice(), suffix_b.as_slice()].concat(),
-        )
-        .unwrap();
-        let read_digest = |name: &str| -> (String, Option<String>) {
-            let input = ReadInput {
-                path: name.to_owned(),
-                start_line: 1,
-                end_line: None,
-                mode: ReadMode::Exact,
-            };
-            let mut registry =
-                siralos_core::workspace::revision::WorkspaceRevisionRegistry::new(
-                    siralos_core::workspace::revision::WorkspaceRevisionRegistryOptions {
-                        workspace_fingerprint: "fixture-suffix-identity".to_owned(),
-                        max_entries: None,
-                    },
-                )
-                .unwrap();
-            match read_file(
-                &base,
-                &input,
-                &WORKSPACE_LIMITS,
-                Some(&mut registry),
-                false,
-                &ReadPolicy::allow_all(),
-            ) {
-                ReadOutcome::Success { sha256, revision, .. } => {
-                    (sha256, revision)
-                }
-                other => panic!("read failed: {other:?}"),
-            }
-        };
-        let (digest_a, revision_a) = read_digest("ident-a.txt");
-        let (digest_b, revision_b) = read_digest("ident-b.txt");
-        assert_ne!(
-            digest_a, digest_b,
-            "suffix change must alter source identity"
-        );
-        assert_eq!(
-            digest_a,
-            sha256_hex(&[prefix.as_slice(), suffix_a.as_slice()].concat())
-        );
-        assert_eq!(
-            digest_b,
-            sha256_hex(&[prefix.as_slice(), suffix_b.as_slice()].concat())
-        );
-        // The common prefix alone is not either identity: a short first
-        // read containing only the prefix can never masquerade as the
-        // complete file.
-        let prefix_digest = sha256_hex(prefix);
-        assert_ne!(prefix_digest, digest_a);
-        assert_ne!(prefix_digest, digest_b);
-        // Revision handles are issued per complete content identity.
-        let revision_a = revision_a.expect("revision issued for file A");
-        let revision_b = revision_b.expect("revision issued for file B");
-        assert_ne!(revision_a, revision_b);
-        assert!(revision_a.starts_with("rev_"));
-        let _ = std::fs::remove_dir_all(&base);
-    }
-
-    #[test]
     fn line_ranges_clamp_and_fail_at_boundaries() {
         let base = workspace();
         let ranged = ReadInput {
             path: "a.txt".to_owned(),
             start_line: 2,
             end_line: Some(99),
-            mode: ReadMode::Exact,
         };
         let ReadOutcome::Success { content, end_line, .. } = read_file(
             &base,
             &ranged,
             &WORKSPACE_LIMITS,
-            None,
             false,
             &ReadPolicy::allow_all(),
         ) else {
@@ -570,14 +363,12 @@ mod tests {
             path: "a.txt".to_owned(),
             start_line: 9,
             end_line: None,
-            mode: ReadMode::Exact,
         };
         assert!(matches!(
             read_file(
                 &base,
                 &beyond,
                 &WORKSPACE_LIMITS,
-                None,
                 false,
                 &ReadPolicy::allow_all()
             ),
@@ -595,14 +386,12 @@ mod tests {
             path: "bin.dat".to_owned(),
             start_line: 1,
             end_line: None,
-            mode: ReadMode::Exact,
         };
         assert!(matches!(
             read_file(
                 &base,
                 &binary,
                 &WORKSPACE_LIMITS,
-                None,
                 false,
                 &ReadPolicy::allow_all()
             ),
@@ -612,14 +401,12 @@ mod tests {
             path: "dir".to_owned(),
             start_line: 1,
             end_line: None,
-            mode: ReadMode::Exact,
         };
         assert!(matches!(
             read_file(
                 &base,
                 &directory,
                 &WORKSPACE_LIMITS,
-                None,
                 false,
                 &ReadPolicy::allow_all()
             ),
@@ -629,14 +416,12 @@ mod tests {
             path: "node_modules/pkg/x.js".to_owned(),
             start_line: 1,
             end_line: None,
-            mode: ReadMode::Exact,
         };
         assert!(matches!(
             read_file(
                 &base,
                 &excluded,
                 &WORKSPACE_LIMITS,
-                None,
                 false,
                 &ReadPolicy::allow_all()
             ),
@@ -646,14 +431,12 @@ mod tests {
             path: "../secret".to_owned(),
             start_line: 1,
             end_line: None,
-            mode: ReadMode::Exact,
         };
         assert!(matches!(
             read_file(
                 &base,
                 &escape,
                 &WORKSPACE_LIMITS,
-                None,
                 false,
                 &ReadPolicy::allow_all()
             ),
@@ -676,45 +459,18 @@ mod tests {
                 path: path.to_owned(),
                 start_line: 1,
                 end_line: None,
-                mode: ReadMode::Exact,
             };
             assert!(matches!(
                 read_file(
                     &base,
                     &input,
                     &WORKSPACE_LIMITS,
-                    None,
                     false,
                     &ReadPolicy::allow_all()
                 ),
                 ReadOutcome::Denied { .. }
             ));
         }
-        let _ = std::fs::remove_dir_all(&base);
-    }
-
-    #[test]
-    fn unsupported_modes_report_the_typed_disposition() {
-        let base = workspace();
-        let summary = ReadInput {
-            path: "README.md".to_owned(),
-            start_line: 1,
-            end_line: None,
-            mode: ReadMode::Summary,
-        };
-        let outcome = read_file(
-            &base,
-            &summary,
-            &WORKSPACE_LIMITS,
-            None,
-            false,
-            &ReadPolicy::allow_all(),
-        );
-        let ReadOutcome::Unsupported { supported, mode, .. } = outcome else {
-            panic!("expected unsupported disposition: {outcome:?}");
-        };
-        assert!(!supported);
-        assert_eq!(mode, ReadMode::Summary);
         let _ = std::fs::remove_dir_all(&base);
     }
 
@@ -739,12 +495,6 @@ mod tests {
                 &serde_json::json!({ "path": "a.txt", "startLine": 3, "endLine": 2 })
             ),
             Err(super::ReadInputError::EndBeforeStart),
-        );
-        assert_eq!(
-            parse_read_input(
-                &serde_json::json!({ "path": "a.txt", "mode": "fancy" })
-            ),
-            Err(super::ReadInputError::InvalidMode),
         );
         assert_eq!(
             parse_read_input(&serde_json::json!([1, 2])),

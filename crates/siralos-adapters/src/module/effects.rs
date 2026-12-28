@@ -10,7 +10,7 @@
 use siralos_core::module::capability::CapabilityGrant;
 use siralos_core::module::failure::{ModuleFailure, ResourceExceededKind};
 
-use crate::workspace::read::{ReadInput, ReadMode, read_file};
+use crate::workspace::read::{ReadInput, read_file};
 use crate::workspace::resolve::resolve_workspace_path;
 
 use siralos_core::workspace::bounds::{WORKSPACE_LIMITS, WorkspaceLimits};
@@ -249,10 +249,8 @@ impl EffectMediator {
                         path: path.clone(),
                         start_line: 1,
                         end_line: None,
-                        mode: ReadMode::Exact,
                     },
                     &limits,
-                    None,
                     self.cancelled,
                     // Module host effects are gated by capability grants, not
                     // by the model-facing path policy.
@@ -294,11 +292,6 @@ impl EffectMediator {
                     } => {
                         EffectMediation::Answer(MediatedAnswer::Error(message))
                     }
-                    crate::workspace::read::ReadOutcome::Unsupported {
-                        ..
-                    } => EffectMediation::Answer(MediatedAnswer::Error(
-                        "unsupported read mode".to_owned(),
-                    )),
                     crate::workspace::read::ReadOutcome::InvalidInput {
                         ..
                     } => EffectMediation::Answer(MediatedAnswer::Error(

@@ -290,7 +290,6 @@ fn execute_read(
         root,
         &parsed,
         &WORKSPACE_LIMITS,
-        None,
         cancellation.is_cancelled(),
         policy,
     ))
@@ -298,8 +297,8 @@ fn execute_read(
 
 /// Project one [`ReadOutcome`] onto the tool result surface.
 ///
-/// The ordinary and handle-bound routes share this, so their JSON shape,
-/// summaries, and refusal mapping cannot drift apart.
+/// The read adapter and the tool boundary share one outcome mapping, so the
+/// JSON shape, summaries, and refusal mapping cannot drift apart.
 pub(super) fn map_read_outcome(outcome: ReadOutcome) -> ToolExecutionResult {
     match outcome {
         ReadOutcome::InvalidInput { message } => {
@@ -313,9 +312,6 @@ pub(super) fn map_read_outcome(outcome: ReadOutcome) -> ToolExecutionResult {
         },
         ReadOutcome::Failed { message } => {
             ToolExecutionResult::Failed { message }
-        }
-        ReadOutcome::Unsupported { reason, .. } => {
-            ToolExecutionResult::Unavailable { message: reason }
         }
         ReadOutcome::Success {
             path,
@@ -531,10 +527,6 @@ fn read_input_error_message(error: ReadInputError) -> String {
         }
         ReadInputError::EndBeforeStart => {
             "\"endLine\" must not precede \"startLine\".".to_owned()
-        }
-        ReadInputError::InvalidMode => {
-            "\"mode\" must be \"exact\", \"structural\", or \"summary\"."
-                .to_owned()
         }
     }
 }
