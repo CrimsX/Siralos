@@ -61,6 +61,13 @@ pub(crate) fn safe_shutdown_detail(value: &str) -> String {
 pub enum WorkerCommand {
     /// Run one prompt turn.
     Prompt(String),
+    /// Run one turn with the named loaded skill appended as guidance.
+    Skill {
+        /// Command name (the skill's folder name).
+        name: String,
+        /// The non-empty task text for this turn.
+        task: String,
+    },
     /// `/new`: clear the conversation and switch to a new thread when idle.
     NewConversation,
     /// `/clear`: remove the current saved thread and clear the conversation.
@@ -194,6 +201,8 @@ pub struct SessionStatus {
     /// evaluation path has no terminal and ignores them). Re-sent on
     /// every status; only the startup path renders them.
     pub startup_notices: Vec<String>,
+    /// Loaded skill command names, in catalog order.
+    pub skills: Vec<String>,
 }
 
 impl std::fmt::Debug for SessionStatus {
@@ -219,6 +228,7 @@ impl std::fmt::Debug for SessionStatus {
             .field("live_model_switchable", &self.live_model_switchable)
             .field("metrics", &self.metrics)
             .field("startup_notices", &self.startup_notices.len())
+            .field("skills", &self.skills.len())
             .finish()
     }
 }
@@ -322,6 +332,14 @@ impl std::error::Error for WorkerShutdownError {}
 pub trait WorkerSession {
     /// Start one prompt turn.
     fn send_prompt(&mut self, prompt: &str) -> Result<(), String>;
+    /// Start one turn with a loaded skill's guidance appended last.
+    fn send_skill_prompt(
+        &mut self,
+        _name: &str,
+        _task: &str,
+    ) -> Result<(), String> {
+        Err("skill invocation is unavailable in this session".to_owned())
+    }
     /// The next session event, or `None` when the turn is over.
     fn poll_event(&mut self) -> Option<ToolLoopEvent>;
     /// The current projection's context use, if any.
@@ -781,6 +799,30 @@ fn run_worker_loop_with_stop<S: WorkerSession>(
                     }
                 }
             }
+            WorkerCommand::Skill { name, task } => {
+                if cancel.is_requested() {
+                    session.cancel();
+                    let _ = events.send(WorkerEvent::Failed(
+                        "prompt cancelled before it started".to_owned(),
+                    ));
+                    let _ = events.send(WorkerEvent::TurnFinished);
+                    cancel.clear();
+                    continue;
+                }
+                match session.send_skill_prompt(&name, &task) {
+                    Ok(()) => run_started_turn(
+                        session,
+                        &events,
+                        cancel,
+                        &mut failures,
+                    ),
+                    Err(message) => {
+                        let _ = events.send(WorkerEvent::Failed(message));
+                        let _ = events.send(WorkerEvent::TurnFinished);
+                        cancel.clear();
+                    }
+                }
+            }
             WorkerCommand::NewConversation => {
                 match session.begin_new_thread() {
                     Ok(report) => {
@@ -956,6 +998,7 @@ impl WorkerHandle {
             WorkerCommand::Prompt(value) | WorkerCommand::SetModel(value) => {
                 Some(value.len())
             }
+            WorkerCommand::Skill { task, .. } => Some(task.len()),
             WorkerCommand::Cancel
             | WorkerCommand::NewConversation
             | WorkerCommand::ClearThread
@@ -2095,6 +2138,7 @@ mod loop_tests {
     struct FakeSession {
         events: std::collections::VecDeque<ToolLoopEvent>,
         prompts: Vec<String>,
+        skill_prompts: Vec<(String, String)>,
         cancels: usize,
         refuse: Option<String>,
         responding: bool,
@@ -2134,6 +2178,18 @@ mod loop_tests {
                 return Err(message);
             }
             self.prompts.push(prompt.to_owned());
+            self.responding = true;
+            Ok(())
+        }
+        fn send_skill_prompt(
+            &mut self,
+            name: &str,
+            task: &str,
+        ) -> Result<(), String> {
+            if let Some(message) = self.refuse.take() {
+                return Err(message);
+            }
+            self.skill_prompts.push((name.to_owned(), task.to_owned()));
             self.responding = true;
             Ok(())
         }
@@ -2238,6 +2294,7 @@ mod loop_tests {
                 live_model_switchable: true,
                 metrics,
                 startup_notices: Vec::new(),
+                skills: Vec::new(),
             }
         }
         fn enable_progress_ticks(&mut self) {}
@@ -2410,6 +2467,7 @@ mod loop_tests {
                     live_model_switchable: true,
                     metrics: crate::tui::SessionMetrics::default(),
                     startup_notices: Vec::new(),
+                    skills: Vec::new(),
                 })),
                 WorkerEvent::Report(
                     "reload applied: model=beta (restart to converge)\n"
@@ -2426,6 +2484,7 @@ mod loop_tests {
                     live_model_switchable: true,
                     metrics: crate::tui::SessionMetrics::default(),
                     startup_notices: Vec::new(),
+                    skills: Vec::new(),
                 })),
                 // The command channel closed without a Shutdown: the loop
                 // still flushes once, and says so.
@@ -2819,6 +2878,7 @@ mod loop_tests {
                 live_model_switchable: true,
                 metrics: crate::tui::SessionMetrics::default(),
                 startup_notices: Vec::new(),
+                skills: Vec::new(),
             }
         }
         fn cancel(&mut self) {
@@ -2955,6 +3015,7 @@ mod loop_tests {
                 ..crate::tui::SessionMetrics::default()
             },
             startup_notices: Vec::new(),
+            skills: Vec::new(),
         };
         let mut session = FakeSession {
             events: vec![
@@ -3027,5 +3088,32 @@ mod loop_tests {
         // The response is still held here; release it and let the turn end.
         release_tx.send(()).expect("release");
         handle.join().expect("worker thread");
+    }
+
+    #[test]
+    fn a_skill_command_reaches_the_session_skill_path() {
+        let mut session = FakeSession::default();
+        let events = run(
+            vec![
+                WorkerCommand::Skill {
+                    name: "alpha".to_owned(),
+                    task: "do it".to_owned(),
+                },
+                WorkerCommand::Shutdown,
+            ],
+            &mut session,
+            &CancelFlag::new(),
+        );
+        assert_eq!(
+            session.skill_prompts,
+            vec![("alpha".to_owned(), "do it".to_owned())]
+        );
+        assert!(session.prompts.is_empty());
+        assert!(
+            events
+                .iter()
+                .any(|event| matches!(event, WorkerEvent::TurnFinished))
+        );
+        assert_eq!(session.settled, 1);
     }
 }

@@ -7,12 +7,12 @@ use super::{
     TuiState, Until, VecDeque, WorkerCommand, WorkerEvent, WorkerGuard,
     WorkerSource, Write, ask_worker, ask_worker_effects, await_worker_ready,
     drain_pending_worker, handle_pending_approval_key_outcome, io,
-    is_unknown_slash_command, observe_config_for_write, parse_slash_command,
-    relay_suspended_turn, remove_provider_config, render_answer,
-    render_cost_segment, render_model_line, render_modules,
+    is_unknown_slash_command_for, observe_config_for_write,
+    parse_input_command, relay_suspended_turn, remove_provider_config,
+    render_answer, render_cost_segment, render_model_line, render_modules,
     render_provider_line_display, resolve_workspace_root,
-    safe_alias_for_display, sanitize_for_display, slash_command_catalog,
-    slash_command_help, spawn_tui_worker, transient_status,
+    safe_alias_for_display, sanitize_for_display, slash_command_catalog_for,
+    slash_command_help_for, spawn_tui_worker, transient_status,
     write_provider_config_at,
 };
 
@@ -140,7 +140,9 @@ pub(super) fn dispatch_tui_command(
         // worker holds the projection, the context control and the audit, and
         // answers with the very bytes the frontend used to build.
         SlashCommand::Help => {
-            let rendered = sanitize_for_display(&slash_command_help());
+            let skills = state.borrow().skills.clone();
+            let rendered =
+                sanitize_for_display(&slash_command_help_for(&skills));
             let _ = sink.write_all(rendered.as_bytes());
         }
         SlashCommand::Context => {
@@ -376,6 +378,26 @@ pub(super) fn dispatch_tui_command(
                 // The relay has already reported a worker that stopped.
                 _ => {}
             }
+        }
+        SlashCommand::SkillUsage(name) => {
+            let rendered =
+                sanitize_for_display(&format!("usage: /{name} <task>\n"));
+            let _ = sink.write_all(rendered.as_bytes());
+        }
+        SlashCommand::Skill { name, task } => {
+            let _ = ask_worker_effects(
+                worker,
+                sink,
+                state,
+                pane,
+                progress,
+                reasoning,
+                WorkerCommand::Skill {
+                    name: (*name).to_owned(),
+                    task: (*task).to_owned(),
+                },
+                Until::TurnFinished,
+            )?;
         }
         SlashCommand::Prompt(prompt) => {
             // The turn runs where the session is. The relay renders the whole
@@ -1069,14 +1091,16 @@ fn run_interactive_tui_inner(
                 // through the single shared helper (decision 114 Q3 — both loops
                 // call one definition).
                 let trimmed = input_line.trim().to_owned();
-                let command = parse_slash_command(&trimmed);
+                let skills = tui_state.borrow().skills.clone();
+                let command = parse_input_command(&trimmed, &skills);
                 tui_state.borrow_mut().begin_turn(std::time::Instant::now());
                 let mut command_exit = false;
-                let is_unknown = is_unknown_slash_command(&trimmed);
+                let is_unknown =
+                    is_unknown_slash_command_for(&trimmed, &skills);
                 if is_unknown {
-                    let catalog_names = slash_command_catalog()
-                        .iter()
-                        .map(|(n, _)| *n)
+                    let catalog_names = slash_command_catalog_for(&skills)
+                        .into_iter()
+                        .map(|(n, _)| n)
                         .collect::<Vec<_>>()
                         .join(", ");
                     let msg = format!(

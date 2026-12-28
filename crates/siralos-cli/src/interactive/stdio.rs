@@ -6,12 +6,12 @@ use super::{
     InteractiveOptions, ModuleHost, ModuleLifecycle, ModuleManifest, Path,
     PermissionPolicy, Rc, RefCell, SessionProvider, SiralosApplication,
     SlashCommand, StdioApprovalPrompter, Write, compose_session_with_threads,
-    drain_events, io, is_unknown_slash_command, parse_slash_command,
+    drain_events, io, is_unknown_slash_command_for, parse_input_command,
     read_approval_via_input_queue, render_context_segment,
     render_cost_segment, render_model_line, render_modules,
     render_provider_line, render_startup_notices, render_tools_segment,
-    safe_alias_for_display, sanitize_for_display, slash_command_catalog,
-    slash_command_help,
+    safe_alias_for_display, sanitize_for_display, slash_command_catalog_for,
+    slash_command_help_for,
 };
 /// Maximum bytes accepted for one stdio input line.
 const MAX_STDIO_INPUT_BYTES: usize = 64 * 1024;
@@ -190,10 +190,11 @@ where
                     // render the explicit honesty line instead of falling through to
                     // the prompt path.
                     let trimmed = input.trim();
-                    if is_unknown_slash_command(trimmed) {
-                        let catalog_names = slash_command_catalog()
-                            .iter()
-                            .map(|(n, _)| *n)
+                    let skills = session.skill_names();
+                    if is_unknown_slash_command_for(trimmed, &skills) {
+                        let catalog_names = slash_command_catalog_for(&skills)
+                            .into_iter()
+                            .map(|(n, _)| n)
                             .collect::<Vec<_>>()
                             .join(", ");
                         let msg = format!(
@@ -206,7 +207,7 @@ where
                             .map_err(InteractiveError::Io)?;
                         continue;
                     }
-                    let command = parse_slash_command(trimmed);
+                    let command = parse_input_command(trimmed, &skills);
                     if matches!(command, SlashCommand::New) {
                         let report = crate::session_worker::WorkerSession::begin_new_thread(
                         &mut session,
@@ -272,6 +273,48 @@ where
                             .map_err(InteractiveError::Io)?;
                         continue;
                     }
+                    if matches!(command, SlashCommand::Rebuild) {
+                        let text =
+                            match crate::session_worker::WorkerSession::rebuild(
+                                &mut session,
+                            ) {
+                                Ok(message) | Err(message) => message,
+                            };
+                        let rendered =
+                            sanitize_for_display(&format!("{text}\n"));
+                        writer
+                            .borrow_mut()
+                            .write_all(rendered.as_bytes())
+                            .map_err(InteractiveError::Io)?;
+                        continue;
+                    }
+                    if let SlashCommand::Skill { name, task } = &command {
+                        match session.send_skill_prompt(name, task) {
+                            Ok(()) => {
+                                let mut harvest = || false;
+                                drain_events(
+                                    &mut session,
+                                    &writer,
+                                    &mut harvest,
+                                    &mut |_| {},
+                                )?;
+                                crate::session_worker::WorkerSession::turn_settled(
+                                    &mut session,
+                                );
+                                write_settled_notices(&mut session, &writer)?;
+                            }
+                            Err(message) => {
+                                let rendered = sanitize_for_display(&format!(
+                                    "{message}\n"
+                                ));
+                                writer
+                                    .borrow_mut()
+                                    .write_all(rendered.as_bytes())
+                                    .map_err(InteractiveError::Io)?;
+                            }
+                        }
+                        continue;
+                    }
                     let was_prompt =
                         matches!(command, SlashCommand::Prompt(_));
                     if dispatch_stdio_command(
@@ -295,6 +338,7 @@ where
                         &mut session.applied_credential_raw,
                         &mut session.applied_credential,
                         &mut session.authority_revoked,
+                        &skills,
                     )? {
                         break;
                     }
@@ -406,6 +450,7 @@ pub(super) fn dispatch_stdio_command<P, W, R>(
     applied_credential_raw: &mut Option<String>,
     applied_credential: &mut Option<HostCredential>,
     authority_revoked: &mut bool,
+    skills: &[String],
 ) -> Result<bool, InteractiveError>
 where
     P: siralos_core::provider::ModelProvider,
@@ -414,7 +459,8 @@ where
 {
     match command {
         SlashCommand::Help => {
-            let rendered = sanitize_for_display(&slash_command_help());
+            let rendered =
+                sanitize_for_display(&slash_command_help_for(skills));
             writer
                 .borrow_mut()
                 .write_all(rendered.as_bytes())
@@ -613,6 +659,20 @@ where
             writer
                 .borrow_mut()
                 .write_all(b"clear conversation requires the session loop\n")
+                .map_err(InteractiveError::Io)?;
+        }
+        SlashCommand::SkillUsage(name) => {
+            let rendered =
+                sanitize_for_display(&format!("usage: /{name} <task>\n"));
+            writer
+                .borrow_mut()
+                .write_all(rendered.as_bytes())
+                .map_err(InteractiveError::Io)?;
+        }
+        SlashCommand::Skill { .. } => {
+            writer
+                .borrow_mut()
+                .write_all(b"skill invocation requires the session loop\n")
                 .map_err(InteractiveError::Io)?;
         }
         SlashCommand::Prompt(prompt) => {

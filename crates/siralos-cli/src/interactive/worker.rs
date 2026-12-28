@@ -90,6 +90,10 @@ fn apply_status(
     state.credential_resolved = status.credential_resolved;
     state.live_model_switchable = status.live_model_switchable;
     state.metrics = status.metrics.clone();
+    state.skills = status.skills.clone();
+    if state.palette.is_some() {
+        state.update_palette();
+    }
 }
 
 /// Relay worker events into the frontend (C2 step 3).

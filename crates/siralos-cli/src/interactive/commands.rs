@@ -41,6 +41,15 @@ pub(super) enum SlashCommand<'a> {
     Models,
     /// `/undo` — restore the most recent restorable change.
     Undo,
+    /// `/<skill> <task>` — load one folder skill for this turn.
+    Skill {
+        /// Folder name of the loaded skill.
+        name: &'a str,
+        /// The non-empty task that starts the turn.
+        task: &'a str,
+    },
+    /// `/<skill>` without a task.
+    SkillUsage(&'a str),
     /// Anything else: a prompt for the application.
     Prompt(&'a str),
 }
@@ -71,14 +80,55 @@ pub fn slash_command_catalog() -> Vec<(&'static str, &'static str)> {
     ]
 }
 
+/// The full command catalog: built-ins followed by loaded skill commands.
+#[must_use]
+pub fn slash_command_catalog_for(skills: &[String]) -> Vec<(String, String)> {
+    let mut catalog: Vec<(String, String)> = slash_command_catalog()
+        .into_iter()
+        .map(|(name, description)| (name.to_owned(), description.to_owned()))
+        .collect();
+    for skill in skills {
+        catalog.push((format!("/{skill}"), format!("Run the {skill} skill")));
+    }
+    catalog
+}
+
 /// Render the shared command list for `/help`. Raw text; dispatch sanitizes.
 #[must_use]
 pub fn slash_command_help() -> String {
+    slash_command_help_for(&[])
+}
+
+/// Render the command list including one command per loaded skill.
+#[must_use]
+pub fn slash_command_help_for(skills: &[String]) -> String {
     let mut out = String::from("Commands:\n");
-    for (name, description) in slash_command_catalog() {
+    for (name, description) in slash_command_catalog_for(skills) {
         out.push_str(&format!("  {name} - {description}\n"));
     }
     out
+}
+
+/// Whether a folder skill name would collide with a built-in command.
+pub(super) fn is_builtin_command_name(name: &str) -> bool {
+    matches!(
+        name,
+        "help"
+            | "context"
+            | "tools"
+            | "cost"
+            | "modules"
+            | "models"
+            | "model"
+            | "provider"
+            | "permissions"
+            | "undo"
+            | "new"
+            | "clear"
+            | "rebuild"
+            | "exit"
+            | "skill"
+    )
 }
 
 /// Parse one trimmed input line into the shared [`SlashCommand`]
@@ -130,9 +180,46 @@ pub(super) fn parse_slash_command(input: &str) -> SlashCommand<'_> {
 /// loses that ability for non-command strings; the user accepted this
 /// ruling (decision 114 Q3).
 pub fn is_unknown_slash_command(line: &str) -> bool {
+    is_unknown_slash_command_for(line, &[])
+}
+
+/// Returns `true` when `line` is an unknown slash command for one catalog.
+pub fn is_unknown_slash_command_for(line: &str, skills: &[String]) -> bool {
     let trimmed = line.trim();
     if !trimmed.starts_with('/') {
         return false;
     }
-    matches!(parse_slash_command(trimmed), SlashCommand::Prompt(_))
+    matches!(parse_input_command(trimmed, skills), SlashCommand::Prompt(_))
+}
+
+/// Parse one line against the built-in vocabulary plus loaded skill names.
+pub(super) fn parse_input_command<'a>(
+    input: &'a str,
+    skills: &[String],
+) -> SlashCommand<'a> {
+    match parse_slash_command(input) {
+        SlashCommand::Prompt(_) => parse_skill_command(input, skills)
+            .unwrap_or(SlashCommand::Prompt(input)),
+        command => command,
+    }
+}
+
+fn parse_skill_command<'a>(
+    input: &'a str,
+    skills: &[String],
+) -> Option<SlashCommand<'a>> {
+    let rest = input.strip_prefix('/')?;
+    let (name, tail) = match rest.find(char::is_whitespace) {
+        Some(index) => (&rest[..index], &rest[index..]),
+        None => (rest, ""),
+    };
+    if !skills.iter().any(|skill| skill == name) {
+        return None;
+    }
+    let task = tail.trim();
+    if task.is_empty() {
+        Some(SlashCommand::SkillUsage(name))
+    } else {
+        Some(SlashCommand::Skill { name, task })
+    }
 }

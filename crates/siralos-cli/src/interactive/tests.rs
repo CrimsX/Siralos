@@ -242,6 +242,7 @@ fn ready_startup_notices_land_in_transcript_sanitized() {
                         .to_owned(),
                     "\u{1b}]0;evil\u{07}plain".to_owned(),
                 ],
+                skills: Vec::new(),
             },
         )))
         .expect("scripted ready");
@@ -336,6 +337,7 @@ fn the_dispatcher_applies_the_header_pane_and_failure_it_receives() {
                     ..crate::tui::SessionMetrics::default()
                 },
                 startup_notices: Vec::new(),
+                skills: vec!["alpha".to_owned()],
             },
         )),
         crate::session_worker::WorkerEvent::Report("ok\n".to_owned()),
@@ -364,6 +366,7 @@ fn the_dispatcher_applies_the_header_pane_and_failure_it_receives() {
                 stale: false,
             })
         );
+        assert_eq!(state.skills, vec!["alpha".to_owned()]);
     }
     assert!(
         tui.pane.borrow().is_some(),
@@ -636,6 +639,7 @@ fn a_model_switch_commands_the_worker_without_writing_config() {
             live_model_switchable: true,
             metrics: crate::tui::SessionMetrics::default(),
             startup_notices: Vec::new(),
+            skills: Vec::new(),
         },
     ))]);
     let mut ticks = 0usize;
@@ -4733,6 +4737,7 @@ fn dispatch_prompt(
         &mut applied_credential_raw,
         &mut applied_credential,
         &mut authority_revoked,
+        &[],
     )
     .expect("dispatch")
 }
@@ -7225,5 +7230,242 @@ fn a_declaration_renders_without_a_build_line() {
         "{rendered}",
     );
     assert!(!rendered.contains("build:"), "{rendered}");
+    let _ = remove_dir_all(root);
+}
+
+#[test]
+fn loaded_skills_extend_the_shared_command_vocabulary() {
+    let skills = vec!["alpha".to_owned()];
+    assert_eq!(
+        super::parse_input_command("/alpha do it", &skills),
+        SlashCommand::Skill { name: "alpha", task: "do it" }
+    );
+    assert_eq!(
+        super::parse_input_command("/alpha", &skills),
+        SlashCommand::SkillUsage("alpha")
+    );
+    assert_eq!(
+        super::parse_input_command("/help", &skills),
+        SlashCommand::Help
+    );
+    assert!(!super::is_unknown_slash_command_for("/alpha do it", &skills));
+    assert!(super::is_unknown_slash_command_for("/unknown do it", &skills));
+    assert!(super::is_unknown_slash_command("/alpha do it"));
+    assert_eq!(
+        super::slash_command_catalog_for(&skills).last(),
+        Some(&("/alpha".to_owned(), "Run the alpha skill".to_owned()))
+    );
+    let help = super::slash_command_help_for(&skills);
+    assert!(help.contains("  /alpha - Run the alpha skill\n"), "{help}");
+    assert_eq!(
+        crate::tui::command_catalog_for(&skills),
+        super::slash_command_catalog_for(&skills)
+    );
+    let mut state = crate::tui::TuiState::new();
+    state.skills = skills;
+    state.input = "/al".to_owned();
+    state.update_palette();
+    assert!(
+        state
+            .palette
+            .expect("palette")
+            .iter()
+            .any(|(name, _)| name == "/alpha")
+    );
+}
+
+#[test]
+fn skill_guidance_is_appended_last_for_one_turn_only() {
+    use crate::session_worker::WorkerSession;
+    use siralos_core::provider::{ModelEvent, ProviderEvent};
+    let root = temporary_directory("skill-turn-guidance");
+    let state = root.join("state");
+    let config = state.join("config.json");
+    let global = state.join("skills").join("alpha");
+    let local = root.join(".agents").join("skills");
+    let local_alpha = local.join("alpha");
+    let local_beta = local.join("beta");
+    create_dir_all(&global).expect("global skill");
+    create_dir_all(&local_alpha).expect("local alpha");
+    create_dir_all(&local_beta).expect("local beta");
+    write(global.join("SKILL.md"), "GLOBAL-ALPHA-BODY").expect("global");
+    write(local_alpha.join("SKILL.md"), "LOCAL-ALPHA-BODY").expect("alpha");
+    write(local_beta.join("SKILL.md"), "BETA-BODY").expect("beta");
+    write(state.join("prompt.md"), "PERSONAL-MARKER").expect("prompt");
+    write(root.join("AGENTS.md"), "PROJECT-MARKER").expect("project");
+    let provider = super::model::ScriptedProvider::new(vec![
+        vec![ProviderEvent::Event(ModelEvent::Completed)],
+        vec![ProviderEvent::Event(ModelEvent::Completed)],
+    ]);
+    let requests = provider.requests();
+    super::session::compose_session_with_provider_for_test(
+        InteractiveOptions {
+            workspace_root: Some(&root),
+            config_path: Some(&config),
+        },
+        provider,
+        |mut session| {
+            assert_eq!(
+                session.skill_names(),
+                vec!["alpha".to_owned(), "beta".to_owned()]
+            );
+            assert_eq!(session.skills[0].content, "LOCAL-ALPHA-BODY");
+            WorkerSession::send_skill_prompt(
+                &mut session,
+                "alpha",
+                "do alpha",
+            )
+            .expect("skill turn starts");
+            while WorkerSession::poll_event(&mut session).is_some() {}
+            WorkerSession::turn_settled(&mut session);
+            WorkerSession::send_prompt(&mut session, "plain task")
+                .expect("plain turn starts");
+            while WorkerSession::poll_event(&mut session).is_some() {}
+            WorkerSession::turn_settled(&mut session);
+        },
+    )
+    .expect("compose");
+    let recorded = requests.borrow();
+    assert_eq!(recorded.len(), 2);
+    let first = recorded[0].system.as_deref().expect("first system");
+    let positions: Vec<usize> = [
+        "Siralos instructions",
+        "PERSONAL-MARKER",
+        "PROJECT-MARKER",
+        "LOCAL-ALPHA-BODY",
+    ]
+    .iter()
+    .map(|marker| {
+        first
+            .find(marker)
+            .unwrap_or_else(|| panic!("missing {marker} in {first}"))
+    })
+    .collect();
+    assert!(
+        positions.windows(2).all(|pair| pair[0] < pair[1]),
+        "ordering must be built-in, personal, project, skill: {positions:?}"
+    );
+    assert!(!first.contains("BETA-BODY"));
+    assert!(
+        recorded[0].messages.iter().any(|item| matches!(
+            item,
+            siralos_core::provider::ConversationItem::UserMessage { content }
+                if content == "do alpha"
+        )),
+        "the skill command text must not become the user message"
+    );
+    let second = recorded[1].system.as_deref().expect("second system");
+    assert!(second.contains("PROJECT-MARKER"));
+    assert!(
+        !second.contains("LOCAL-ALPHA-BODY"),
+        "skill guidance must be restored after the turn"
+    );
+    assert!(recorded[1].messages.iter().any(|item| matches!(
+        item,
+        siralos_core::provider::ConversationItem::UserMessage { content }
+            if content == "plain task"
+    )));
+    drop(recorded);
+    let _ = remove_dir_all(root);
+}
+
+#[test]
+fn invalid_or_reserved_skills_refuse_session_startup() {
+    let root = temporary_directory("skill-startup-refusal");
+    let state = root.join("state");
+    let config = state.join("config.json");
+    let broken = root.join(".agents").join("skills").join("broken");
+    create_dir_all(&state).expect("state");
+    create_dir_all(&broken).expect("broken skill folder");
+    write(broken.join("SKILL.md"), [0xff_u8, 0xfe]).expect("bad skill");
+    let outcome = compose_session_without_audit(
+        InteractiveOptions {
+            workspace_root: Some(&root),
+            config_path: Some(&config),
+        },
+        |_session| (),
+    );
+    match outcome {
+        Err(super::InteractiveError::Skills(reason))
+            if reason.contains("not valid UTF-8") => {}
+        other => panic!("expected a skill startup refusal, got {other:?}"),
+    }
+    remove_dir_all(&broken).expect("remove broken skill");
+    let reserved = root.join(".agents").join("skills").join("help");
+    create_dir_all(&reserved).expect("reserved skill folder");
+    write(reserved.join("SKILL.md"), "reserved").expect("reserved skill");
+    let outcome = compose_session_without_audit(
+        InteractiveOptions {
+            workspace_root: Some(&root),
+            config_path: Some(&config),
+        },
+        |_session| (),
+    );
+    match outcome {
+        Err(super::InteractiveError::Skills(reason))
+            if reason.contains("collides with a built-in command") => {}
+        other => panic!("expected a reserved-name refusal, got {other:?}"),
+    }
+    let _ = remove_dir_all(root);
+}
+
+#[test]
+fn rebuild_revalidates_skills_all_or_nothing() {
+    use crate::session_worker::WorkerSession;
+    let root = temporary_directory("skill-rebuild");
+    let state = root.join("state");
+    let config = state.join("config.json");
+    let skill_dir = root.join(".agents").join("skills").join("alpha");
+    let skill_file = skill_dir.join("SKILL.md");
+    create_dir_all(&state).expect("state");
+    create_dir_all(&skill_dir).expect("skill folder");
+    write(&skill_file, "OLD-ALPHA").expect("old skill");
+    compose_session_without_audit(
+        InteractiveOptions {
+            workspace_root: Some(&root),
+            config_path: Some(&config),
+        },
+        |mut session| {
+            assert_eq!(session.skill_names(), vec!["alpha".to_owned()]);
+            write(&skill_file, "NEW-ALPHA").expect("new skill");
+            session.rebuild().expect("valid rebuild");
+            assert_eq!(session.skills[0].content, "NEW-ALPHA");
+            write(&skill_file, [0xff_u8, 0xfe]).expect("invalid skill");
+            let error = session.rebuild().expect_err("invalid rebuild");
+            assert!(error.contains("skills refused"), "{error}");
+            assert!(
+                error.contains("not valid UTF-8"),
+                "the refusal names the real cause: {error}"
+            );
+            assert_eq!(
+                session.skills[0].content, "NEW-ALPHA",
+                "a failed rebuild must leave the loaded skill untouched"
+            );
+        },
+    )
+    .expect("compose");
+    let _ = remove_dir_all(root);
+}
+
+#[test]
+fn the_dispatcher_routes_skill_runs_and_renders_usage() {
+    let root = temporary_directory("worker-skill-dispatch");
+    let mut tui = ScriptedTui::new();
+    tui.answer(vec![crate::session_worker::WorkerEvent::TurnFinished]);
+    let mut ticks = 0usize;
+    tui.dispatch(
+        &SlashCommand::Skill { name: "alpha", task: "do it" },
+        &root,
+        &mut ticks,
+    );
+    assert_eq!(
+        tui.command(),
+        Some(crate::session_worker::WorkerCommand::Skill {
+            name: "alpha".to_owned(),
+            task: "do it".to_owned(),
+        })
+    );
+    tui.dispatch(&SlashCommand::SkillUsage("alpha"), &root, &mut ticks);
+    assert!(tui.transcript().contains("usage: /alpha <task>"));
     let _ = remove_dir_all(root);
 }

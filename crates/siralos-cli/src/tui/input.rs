@@ -1,7 +1,9 @@
 //! Key and mouse handling: turn keys, scrolling, palette completion,
 //! and input acceptance for [`TuiState`].
 
-use super::{MAX_INPUT_BYTES, TuiState, command_catalog, local_timestamp_now};
+use super::{
+    MAX_INPUT_BYTES, TuiState, command_catalog_for, local_timestamp_now,
+};
 
 /// Compute the longest common prefix among non-empty strings (case-sensitive,
 /// char-level). Empty input returns empty.
@@ -47,7 +49,7 @@ fn complete_palette_prefix(state: &mut TuiState) {
         }
     }
     let prefix_lower = state.input.to_ascii_lowercase();
-    let matches: Vec<String> = command_catalog()
+    let matches: Vec<String> = command_catalog_for(&state.skills)
         .into_iter()
         .filter(|(name, _)| {
             name.to_ascii_lowercase().starts_with(&prefix_lower)

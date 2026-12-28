@@ -468,6 +468,7 @@ mod tests {
                 live_model_switchable: true,
                 metrics: crate::tui::SessionMetrics::default(),
                 startup_notices: Vec::new(),
+                skills: Vec::new(),
             }
         }
         fn cancel(&mut self) {

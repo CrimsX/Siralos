@@ -26,8 +26,8 @@ use super::model::ScriptedProvider;
 use std::path::PathBuf;
 
 use crate::configuration::{
-    ProjectGuidanceLoad, UserPromptLoad, load_project_guidance,
-    load_user_prompt,
+    ProjectGuidanceLoad, Skill, SkillsLoad, UserPromptLoad,
+    load_project_guidance, load_skills, load_user_prompt,
 };
 
 /// One composed session: every host-owned handle both frontends need.
@@ -51,6 +51,12 @@ use crate::configuration::{
 pub(crate) struct SessionComposition<'a> {
     /// Canonical workspace root.
     pub(super) workspace_root: std::path::PathBuf,
+    /// Loaded folder skills, sorted by command name.
+    pub(super) skills: Vec<Skill>,
+    /// Stable built-in, personal, and project guidance segments.
+    base_segments: Vec<SegmentInput>,
+    /// Whether the current turn carries one temporary skill segment.
+    skill_turn_active: bool,
     /// Registration-ordered tool definitions snapshot (same content as
     /// `registry.definitions()` — immutable, so byte-equal forever).
     pub(super) tool_definitions:
@@ -181,6 +187,71 @@ impl<'a> SessionComposition<'a> {
         self.live_provider.harvest_round(&mut self.session_metrics);
         Some(event)
     }
+
+    /// Loaded skill command names in deterministic order.
+    pub(super) fn skill_names(&self) -> Vec<String> {
+        self.skills.iter().map(|skill| skill.name.clone()).collect()
+    }
+
+    /// Restore base guidance after one skill turn has ended.
+    fn settle_skill_turn(&mut self) {
+        if self.skill_turn_active
+            && self
+                .application
+                .set_projection_segments(self.base_segments.clone())
+                .is_ok()
+        {
+            self.skill_turn_active = false;
+        }
+    }
+
+    /// Start one turn with one loaded skill's guidance appended last.
+    pub(super) fn send_skill_prompt(
+        &mut self,
+        name: &str,
+        task: &str,
+    ) -> Result<(), String> {
+        if self.authority_revoked {
+            return Err(
+                "session authority was revoked by reload; restart required"
+                    .to_owned(),
+            );
+        }
+        if self.application.is_responding() {
+            return Err(
+                "Siralos is already responding to a prompt.".to_owned()
+            );
+        }
+        if task.trim().is_empty() {
+            return Err(format!("usage: /{name} <task>"));
+        }
+        let Some(skill) = self.skills.iter().find(|skill| skill.name == name)
+        else {
+            return Err("skill unavailable: not loaded".to_owned());
+        };
+        let mut segments = self.base_segments.clone();
+        segments.push(SegmentInput {
+            id: "siralos-skill-guidance".to_owned(),
+            stability: Stability::Stable,
+            title: format!("Skill: {}", skill.name),
+            content: skill.content.clone(),
+        });
+        self.application
+            .set_projection_segments(segments)
+            .map_err(|error| error.to_string())?;
+        match self.application.send_prompt(task.to_owned()) {
+            Ok(()) => {
+                self.skill_turn_active = true;
+                Ok(())
+            }
+            Err(error) => {
+                let _ = self
+                    .application
+                    .set_projection_segments(self.base_segments.clone());
+                Err(error.to_string())
+            }
+        }
+    }
 }
 
 impl crate::session_worker::EventSource for SessionComposition<'_> {
@@ -201,12 +272,24 @@ impl crate::session_worker::WorkerSession for SessionComposition<'_> {
                     .to_owned(),
             );
         }
+        // A previous skill turn restores its temporary guidance even if the
+        // caller skipped settlement; ordinary prompts never inherit it.
+        self.settle_skill_turn();
         self.application
             .send_prompt(prompt.to_owned())
             .map_err(|error| error.to_string())
     }
 
+    fn send_skill_prompt(
+        &mut self,
+        name: &str,
+        task: &str,
+    ) -> Result<(), String> {
+        SessionComposition::send_skill_prompt(self, name, task)
+    }
+
     fn turn_settled(&mut self) {
+        self.settle_skill_turn();
         let notices = self.flush_thread_snapshot();
         self.pending_thread_notices.extend(notices);
     }
@@ -241,6 +324,7 @@ impl crate::session_worker::WorkerSession for SessionComposition<'_> {
                 "Siralos is already responding to a prompt.".to_owned()
             );
         }
+        self.settle_skill_turn();
         let mut notices = Vec::new();
         if let Some(threads) = self.threads.as_mut() {
             let outcome = threads.start_new_thread(thread_clock_millis());
@@ -269,6 +353,7 @@ impl crate::session_worker::WorkerSession for SessionComposition<'_> {
                 "Siralos is already responding to a prompt.".to_owned()
             );
         }
+        self.settle_skill_turn();
         if let Some(threads) = self.threads.as_mut() {
             threads.clear_current_thread()?;
         }
@@ -385,15 +470,20 @@ impl crate::session_worker::WorkerSession for SessionComposition<'_> {
                     .to_owned(),
             );
         }
+        // Revalidate every folder skill before changing any live state. A
+        // malformed skill fails the whole rebuild; the previous catalog stays.
+        let skills = validated_skills(&self.config_path, &self.workspace_root)
+            .map_err(|reason| format!("skills refused: {reason}"))?;
+        self.settle_skill_turn();
         // The registry and the hosts live here, so the mutation does too
-        // (decision 168 R4). The workspace document is deliberately not
-        // re-read: `/rebuild` applies module declarations only.
+        // (decision 168 R4).
         let outcome = apply_declared_modules(
             &self.workspace_root,
             &mut self.hosts,
             &mut self.hostless,
             &mut self.manifests,
         );
+        self.skills = skills;
         Ok(outcome.render())
     }
 
@@ -410,6 +500,7 @@ impl crate::session_worker::WorkerSession for SessionComposition<'_> {
                 live_model_switchable: false,
                 metrics: crate::tui::SessionMetrics::default(),
                 startup_notices: Vec::new(),
+                skills: Vec::new(),
             };
         }
         // The same recipe the TUI entry used before the session moved here: a
@@ -484,6 +575,7 @@ impl crate::session_worker::WorkerSession for SessionComposition<'_> {
             // Re-sent on every status (reload re-announces a still-true
             // notice); only the startup path renders them.
             startup_notices: self.startup_notices.clone(),
+            skills: self.skill_names(),
         }
     }
 
@@ -844,6 +936,8 @@ fn compose_session_inner<R>(
             .map_err(InteractiveError::CurrentDirectory)?,
     };
     let workspace_root = resolve_workspace_root(&workspace_root)?;
+    let skills = validated_skills(&composed.path, &workspace_root)
+        .map_err(InteractiveError::Skills)?;
     let mut startup_notices = Vec::new();
     let user_prompt = load_user_prompt(&composed.path);
     if let UserPromptLoad::Invalid(reason) = &user_prompt {
@@ -1020,6 +1114,7 @@ fn compose_session_inner<R>(
             content: content.clone(),
         });
     }
+    let base_segments = segments.clone();
     let policy = PermissionPolicy::from_rules(policy_rules);
     let projection_config = ApplicationProjectionConfig {
         capacity: Some(ContextCapacity::default()),
@@ -1111,6 +1206,9 @@ fn compose_session_inner<R>(
     };
     Ok(run(SessionComposition {
         workspace_root,
+        skills,
+        base_segments,
+        skill_turn_active: false,
         tool_definitions,
         #[cfg(test)]
         policy,
@@ -1137,6 +1235,27 @@ fn compose_session_inner<R>(
         restored_transcript,
         pending_thread_notices: Vec::new(),
     }))
+}
+
+fn validated_skills(
+    config_path: &std::path::Path,
+    workspace_root: &std::path::Path,
+) -> Result<Vec<Skill>, String> {
+    match load_skills(config_path, workspace_root) {
+        SkillsLoad::Loaded(skills) => {
+            if let Some(skill) = skills
+                .iter()
+                .find(|skill| super::is_builtin_command_name(&skill.name))
+            {
+                return Err(format!(
+                    "skill '{}': name collides with a built-in command",
+                    skill.name
+                ));
+            }
+            Ok(skills)
+        }
+        SkillsLoad::Invalid(reason) => Err(reason),
+    }
 }
 
 /// Render the validated thread history as read-only transcript lines.

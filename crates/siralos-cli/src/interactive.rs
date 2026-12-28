@@ -91,9 +91,14 @@ pub use approval::read_approval_via_input_queue;
 pub use approval::shared_evaluate_approval;
 pub(crate) use approval::{ApprovalExchange, exchange_resolver};
 use commands::SlashCommand;
-pub use commands::is_unknown_slash_command;
+#[cfg(test)]
 use commands::parse_slash_command;
-pub use commands::{slash_command_catalog, slash_command_help};
+use commands::{is_builtin_command_name, parse_input_command};
+pub use commands::{is_unknown_slash_command, is_unknown_slash_command_for};
+pub use commands::{
+    slash_command_catalog, slash_command_catalog_for, slash_command_help,
+    slash_command_help_for,
+};
 #[cfg(test)]
 use config::ReloadedConfig;
 use config::apply_reloaded_config;

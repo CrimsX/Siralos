@@ -32,10 +32,13 @@ pub struct TranscriptEntry {
 /// (R3); the owned `String` conversion keeps the TUI palette type stable.
 #[must_use]
 pub fn command_catalog() -> Vec<(String, String)> {
-    crate::interactive::slash_command_catalog()
-        .into_iter()
-        .map(|(name, desc)| (name.to_owned(), desc.to_owned()))
-        .collect()
+    command_catalog_for(&[])
+}
+
+/// The full palette catalog for the loaded folder skills.
+#[must_use]
+pub fn command_catalog_for(skills: &[String]) -> Vec<(String, String)> {
+    crate::interactive::slash_command_catalog_for(skills)
 }
 
 /// One pending approval: the modal (when open) plus what its verdict
@@ -159,6 +162,8 @@ pub struct TuiState {
     /// provider round time, context assembled). Host-observed only: an
     /// unobserved value stays absent and the row renders nothing for it.
     pub metrics: SessionMetrics,
+    /// Loaded skill names, used by the command palette and its completion.
+    pub skills: Vec<String>,
     /// Submitted prompt history (I4): oldest first, bounded to 100, per-session
     /// in-memory with no persistence.
     pub prompt_history: Vec<String>,
@@ -254,6 +259,7 @@ impl Default for TuiState {
             credential_resolved: false,
             live_model_switchable: true,
             metrics: SessionMetrics::default(),
+            skills: Vec::new(),
             prompt_history: Vec::new(),
             history_index: None,
             history_draft: None,
@@ -519,12 +525,13 @@ impl TuiState {
     pub fn update_palette(&mut self) {
         if self.input.starts_with('/') {
             let prefix = self.input.to_ascii_lowercase();
-            let filtered: Vec<(String, String)> = command_catalog()
-                .into_iter()
-                .filter(|(name, _)| {
-                    name.to_ascii_lowercase().starts_with(&prefix)
-                })
-                .collect();
+            let filtered: Vec<(String, String)> =
+                command_catalog_for(&self.skills)
+                    .into_iter()
+                    .filter(|(name, _)| {
+                        name.to_ascii_lowercase().starts_with(&prefix)
+                    })
+                    .collect();
             if filtered.is_empty() {
                 self.palette = Some(vec![]);
             } else {

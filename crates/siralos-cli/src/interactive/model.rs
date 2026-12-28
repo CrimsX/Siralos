@@ -431,6 +431,8 @@ pub enum InteractiveError {
     WorkspaceRoot(WorkspaceRootError),
     /// The workspace declaration is invalid; startup applies nothing.
     WorkspaceDocument(String),
+    /// A folder skill or skills root is invalid; startup applies nothing.
+    Skills(String),
     /// The immutable Tool Registry could not be constructed.
     ToolRegistry(ToolRegistryError),
     /// Terminal input or output failed.
@@ -456,6 +458,9 @@ impl fmt::Display for InteractiveError {
             Self::WorkspaceRoot(error) => write!(formatter, "{error}"),
             Self::WorkspaceDocument(message) => {
                 write!(formatter, "workspace document refused: {message}")
+            }
+            Self::Skills(message) => {
+                write!(formatter, "skills refused: {message}")
             }
             Self::ToolRegistry(error) => write!(formatter, "{error}"),
             Self::Provider(message) => {

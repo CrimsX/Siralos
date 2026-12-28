@@ -3,6 +3,7 @@
 //! The adapter parses the external file format. This module chooses the
 //! explicit path override or the canonical user path.
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
@@ -155,6 +156,176 @@ pub fn load_project_guidance(workspace_root: &Path) -> ProjectGuidanceLoad {
     }
 }
 
+/// Maximum accepted bytes for one folder skill's SKILL.md.
+pub const MAX_SKILL_BYTES: usize = 256 * 1024;
+/// Maximum number of loaded skills after local overrides.
+pub const MAX_SKILL_COUNT: usize = 128;
+/// Maximum directory entries inspected under one skills root.
+const MAX_SKILL_DIRECTORY_ENTRIES: usize = MAX_SKILL_COUNT * 2;
+
+/// One folder skill loaded from disk.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Skill {
+    /// Folder name; also the slash-command name without the leading slash.
+    pub name: String,
+    /// Complete guidance body read from SKILL.md.
+    pub content: String,
+}
+
+/// Outcome of loading the folder skill catalog.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SkillsLoad {
+    /// Every loaded skill, sorted by name with local overrides applied.
+    Loaded(Vec<Skill>),
+    /// A skill or skills root is malformed.
+    Invalid(String),
+}
+
+fn valid_skill_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 64
+        && name.bytes().all(|byte| {
+            byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-'
+        })
+}
+
+fn read_skill(folder: &Path, name: &str) -> Result<Skill, String> {
+    let path = folder.join("SKILL.md");
+    match std::fs::symlink_metadata(&path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Err(format!("skill '{name}': SKILL.md is missing"));
+        }
+        Err(_) => {
+            return Err(format!("skill '{name}': SKILL.md could not be read"));
+        }
+        Ok(metadata)
+            if is_link_or_reparse(&metadata) || !metadata.is_file() =>
+        {
+            return Err(format!(
+                "skill '{name}': SKILL.md must be a regular file"
+            ));
+        }
+        Ok(_) => {}
+    }
+    match read_complete_file_bounded(&path, MAX_SKILL_BYTES) {
+        BoundedFileRead::Complete(bytes) => match String::from_utf8(bytes) {
+            Ok(content) if content.trim().is_empty() => {
+                Err(format!("skill '{name}': SKILL.md is empty"))
+            }
+            Ok(content) => Ok(Skill { name: name.to_owned(), content }),
+            Err(_) => {
+                Err(format!("skill '{name}': SKILL.md is not valid UTF-8"))
+            }
+        },
+        BoundedFileRead::TooLarge => Err(format!(
+            "skill '{name}': SKILL.md exceeds the {MAX_SKILL_BYTES}-byte bound"
+        )),
+        BoundedFileRead::NotReadable | BoundedFileRead::IoError(_) => {
+            Err(format!("skill '{name}': SKILL.md could not be read"))
+        }
+    }
+}
+
+fn load_skills_root(
+    root: &Path,
+    skills: &mut BTreeMap<String, Skill>,
+) -> Result<(), String> {
+    match std::fs::symlink_metadata(root) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(());
+        }
+        Err(_) => return Err("skills directory could not be read".to_owned()),
+        Ok(metadata)
+            if is_link_or_reparse(&metadata) || !metadata.is_dir() =>
+        {
+            return Err("skills path must be a regular directory".to_owned());
+        }
+        Ok(_) => {}
+    }
+    let entries = std::fs::read_dir(root)
+        .map_err(|_| "skills directory could not be read".to_owned())?;
+    let mut inspected = 0usize;
+    let mut own = BTreeMap::new();
+    for entry in entries {
+        inspected += 1;
+        if inspected > MAX_SKILL_DIRECTORY_ENTRIES {
+            return Err(format!(
+                "skills directory exceeds the {MAX_SKILL_DIRECTORY_ENTRIES}-entry bound"
+            ));
+        }
+        let entry = entry
+            .map_err(|_| "skills directory could not be read".to_owned())?;
+        let os_name = entry.file_name();
+        let Some(name) = os_name.to_str() else {
+            return Err("skill folder names must be valid UTF-8".to_owned());
+        };
+        let metadata =
+            std::fs::symlink_metadata(entry.path()).map_err(|_| {
+                "skills directory entry could not be read".to_owned()
+            })?;
+        if is_link_or_reparse(&metadata) {
+            return Err(
+                "skills directory entries must not be links".to_owned()
+            );
+        }
+        if !metadata.is_dir() {
+            // Ordinary files beside skill folders are not skills.
+            continue;
+        }
+        if !valid_skill_name(name) {
+            return Err(
+                "skill folder name must use only ASCII letters, digits, underscore, or hyphen and be at most 64 bytes".to_owned()
+            );
+        }
+        own.insert(name.to_owned(), read_skill(&entry.path(), name)?);
+    }
+    for (name, skill) in own {
+        skills.insert(name, skill);
+    }
+    Ok(())
+}
+
+/// Load all folder skills from the trusted user state and the workspace.
+///
+/// The global root is the skills folder beside the trusted user
+/// configuration (~/.siralos/skills). The local root is
+/// <workspace>/.agents/skills. A local folder with the same name replaces
+/// the global one. Extra files or folders inside a skill folder are ignored.
+#[must_use]
+pub fn load_skills(config_path: &Path, workspace_root: &Path) -> SkillsLoad {
+    let mut skills = BTreeMap::new();
+    if let Some(global) = global_skills_root(config_path)
+        && let Err(reason) = load_skills_root(&global, &mut skills)
+    {
+        return SkillsLoad::Invalid(reason);
+    }
+    let local = workspace_root.join(".agents").join("skills");
+    if let Err(reason) = load_skills_root(&local, &mut skills) {
+        return SkillsLoad::Invalid(reason);
+    }
+    if skills.len() > MAX_SKILL_COUNT {
+        return SkillsLoad::Invalid(format!(
+            "skill catalog exceeds the {MAX_SKILL_COUNT}-skill bound"
+        ));
+    }
+    SkillsLoad::Loaded(skills.into_values().collect())
+}
+
+fn global_skills_root(config_path: &Path) -> Option<PathBuf> {
+    #[cfg(test)]
+    if default_user_config_path()
+        .is_ok_and(|default_path| default_path == config_path)
+    {
+        // Unit tests must not consume a developer's real personal skills.
+        return None;
+    }
+    let parent = config_path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    Some(parent.join("skills"))
+}
+
 /// Configuration loaded and composed for the CLI bootstrap boundary.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ComposedUserConfig {
@@ -237,10 +408,11 @@ pub fn load_user_configuration(
 #[cfg(test)]
 mod tests {
     use super::{
-        MAX_USER_PROMPT_BYTES, UserPromptLoad, default_user_config_path,
-        load_user_configuration, load_user_prompt,
+        MAX_SKILL_BYTES, MAX_USER_PROMPT_BYTES, SkillsLoad, UserPromptLoad,
+        default_user_config_path, load_skills, load_user_configuration,
+        load_user_prompt,
     };
-    use std::fs::{create_dir, write};
+    use std::fs::{create_dir, create_dir_all, write};
     use std::path::PathBuf;
     use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -305,5 +477,92 @@ mod tests {
             );
         }
         let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[test]
+    fn folder_skills_load_globally_locally_and_override_by_name() {
+        let base = temp_path("folder-skills");
+        let state = base.join("state");
+        let workspace = base.join("workspace");
+        let global = state.join("skills");
+        let local = workspace.join(".agents").join("skills");
+        for directory in [
+            global.join("alpha"),
+            global.join("zeta"),
+            local.join("alpha"),
+            local.join("beta"),
+        ] {
+            create_dir_all(&directory).expect("skill folder");
+        }
+        write(global.join("alpha").join("SKILL.md"), "GLOBAL ALPHA")
+            .expect("global alpha");
+        write(global.join("zeta").join("SKILL.md"), "ZETA BODY")
+            .expect("global zeta");
+        write(global.join("README.md"), "ignored root file")
+            .expect("root file");
+        write(local.join("alpha").join("SKILL.md"), "LOCAL ALPHA")
+            .expect("local alpha");
+        write(local.join("beta").join("SKILL.md"), "BETA BODY")
+            .expect("local beta");
+        create_dir_all(local.join("alpha").join("references"))
+            .expect("ignored resources");
+        write(
+            local.join("alpha").join("references").join("extra.md"),
+            "ignored resource",
+        )
+        .expect("resource file");
+        let config = state.join("config.json");
+        let loaded = load_skills(&config, &workspace);
+        let skills = match loaded {
+            SkillsLoad::Loaded(skills) => skills,
+            other => panic!("expected loaded skills, got {other:?}"),
+        };
+        let summary: Vec<(&str, &str)> = skills
+            .iter()
+            .map(|skill| (skill.name.as_str(), skill.content.as_str()))
+            .collect();
+        assert_eq!(
+            summary,
+            vec![
+                ("alpha", "LOCAL ALPHA"),
+                ("beta", "BETA BODY"),
+                ("zeta", "ZETA BODY"),
+            ]
+        );
+
+        write(local.join("alpha").join("SKILL.md"), [0xff_u8, 0xfe])
+            .expect("invalid UTF-8");
+        assert!(matches!(
+            load_skills(&config, &workspace),
+            SkillsLoad::Invalid(reason) if reason.contains("not valid UTF-8")
+        ));
+
+        write(local.join("alpha").join("SKILL.md"), "LOCAL ALPHA")
+            .expect("restore alpha");
+        std::fs::remove_file(local.join("beta").join("SKILL.md"))
+            .expect("remove beta body");
+        assert!(matches!(
+            load_skills(&config, &workspace),
+            SkillsLoad::Invalid(reason)
+                if reason.contains("'beta'") && reason.contains("missing")
+        ));
+
+        write(
+            local.join("beta").join("SKILL.md"),
+            vec![b'a'; MAX_SKILL_BYTES + 1],
+        )
+        .expect("oversized beta");
+        assert!(matches!(
+            load_skills(&config, &workspace),
+            SkillsLoad::Invalid(reason)
+                if reason.contains("'beta'") && reason.contains("byte bound")
+        ));
+
+        create_dir_all(local.join("Bad Name")).expect("invalid name folder");
+        assert!(matches!(
+            load_skills(&config, &workspace),
+            SkillsLoad::Invalid(reason) if reason.contains("name must use")
+        ));
+        let _ = std::fs::remove_dir_all(base);
     }
 }
