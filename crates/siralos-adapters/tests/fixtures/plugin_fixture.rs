@@ -6,12 +6,27 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use serde_json::{Value, json};
 use siralos_plugin_sdk::{
     ContextSegment, ContextStability, GuidanceSegment, HookDecision, HookSpec,
-    Plugin, PluginError, ServiceSpec, ToolResult, ToolSpec, run_plugin,
+    Plugin, PluginError, ProviderMessage, ProviderReply, ProviderRequest,
+    ProviderSpec, ProviderToolCall, ServiceSpec, ToolResult, ToolSpec,
+    run_plugin,
 };
 
 #[derive(Default)]
 struct Fixture {
     service_starts: Arc<AtomicUsize>,
+}
+
+impl Fixture {
+    fn provider_id(&self) -> String {
+        let module = std::env::current_dir()
+            .ok()
+            .and_then(|path| {
+                path.file_name()
+                    .map(|name| name.to_string_lossy().into_owned())
+            })
+            .unwrap_or_else(|| "fixture".to_owned());
+        format!("{module}-provider")
+    }
 }
 
 impl Plugin for Fixture {
@@ -114,6 +129,50 @@ impl Plugin for Fixture {
         } else {
             Err(PluginError::new("unknown service"))
         }
+    }
+
+    fn providers(&self) -> Vec<ProviderSpec> {
+        vec![ProviderSpec {
+            id: self.provider_id(),
+            description: "Fixture provider.".to_owned(),
+            models: vec!["fixture-1".to_owned()],
+        }]
+    }
+
+    fn complete(
+        &mut self,
+        request: &ProviderRequest,
+    ) -> Result<ProviderReply, PluginError> {
+        if request.provider != self.provider_id() {
+            return Err(PluginError::new("unknown provider"));
+        }
+        if let Some(model) = request.model.as_deref()
+            && model != "fixture-1"
+        {
+            return Err(PluginError::new("unknown model"));
+        }
+        let last_user = request
+            .messages
+            .iter()
+            .rev()
+            .find_map(|message| match message {
+                ProviderMessage::User { content } => Some(content.as_str()),
+                _ => None,
+            })
+            .unwrap_or("");
+        let tool_calls = if last_user.contains("use-tool") {
+            vec![ProviderToolCall {
+                call_id: "c1".to_owned(),
+                tool_name: "read".to_owned(),
+                input: json!({"path": "a.txt"}),
+            }]
+        } else {
+            Vec::new()
+        };
+        Ok(ProviderReply {
+            text: format!("fixture provider replied to {last_user}"),
+            tool_calls,
+        })
     }
 }
 

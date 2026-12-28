@@ -8,8 +8,12 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::json;
 use siralos_adapters::plugin::load_plugins;
+use siralos_adapters::provider::HostProvider;
 use siralos_core::projection::segments::Stability;
-use siralos_core::provider::{CancellationToken, ToolExecutionResult};
+use siralos_core::provider::{
+    CancellationToken, ConversationItem, ModelEvent, ModelProvider,
+    ModelRequest, ProviderEvent, ToolExecutionResult,
+};
 use siralos_core::tool::{PreToolUseDecision, PreToolUseHooks, Tool};
 
 fn scratch() -> PathBuf {
@@ -75,12 +79,16 @@ fn real_module_process_initializes_lists_calls_fails_and_dies() {
         vec!["echo.die", "echo.echo", "echo.fail", "echo.service_count"]
     );
     assert!(loaded.report.contains(
-        "echo 0.1.0 [global] tools: echo.die, echo.echo, echo.fail, echo.service_count; guidance: 1; context: 1; hooks: 1; services: 1"
+        "echo 0.1.0 [global] tools: echo.die, echo.echo, echo.fail, echo.service_count; guidance: 1; context: 1; hooks: 1; services: 1; providers: 1"
     ));
     assert_eq!(loaded.services.len(), 1);
     assert_eq!(loaded.services[0].module, "echo");
     assert_eq!(loaded.services[0].id, "ticker");
     assert_eq!(loaded.services[0].description, "Count service starts.");
+    assert_eq!(loaded.providers.len(), 1);
+    let provider = loaded.providers[0].clone();
+    assert_eq!(provider.provider_id(), "echo-provider");
+    assert_eq!(provider.models(), vec!["fixture-1"]);
     assert_eq!(loaded.guidance.len(), 1);
     assert_eq!(loaded.guidance[0].id, "siralos-project-plugin/echo/fixture");
     assert_eq!(loaded.guidance[0].title, "Plugin echo: Fixture guidance");
@@ -102,6 +110,40 @@ fn real_module_process_initializes_lists_calls_fails_and_dies() {
         loaded.hooks.decide("echo.echo", &json!({}), token.signal()),
         PreToolUseDecision::Ask
     );
+    let host_provider = HostProvider::plugin(provider.clone());
+    let model_request = ModelRequest {
+        messages: vec![ConversationItem::UserMessage {
+            content: "hello".to_owned(),
+        }],
+        tools: Vec::new(),
+        system: None,
+    };
+    let events: Vec<ProviderEvent> =
+        host_provider.stream(&model_request, token.signal()).collect();
+    assert_eq!(events.len(), 2);
+    assert!(matches!(
+        &events[0],
+        ProviderEvent::Event(ModelEvent::TextDelta { text })
+            if text == "fixture provider replied to hello"
+    ));
+    assert!(matches!(&events[1], ProviderEvent::Event(ModelEvent::Completed)));
+    let tool_request = ModelRequest {
+        messages: vec![ConversationItem::UserMessage {
+            content: "use-tool".to_owned(),
+        }],
+        tools: Vec::new(),
+        system: None,
+    };
+    let events: Vec<ProviderEvent> =
+        host_provider.stream(&tool_request, token.signal()).collect();
+    assert!(matches!(
+        &events[1],
+        ProviderEvent::Event(ModelEvent::ToolCall {
+            call_id,
+            tool_name,
+            ..
+        }) if call_id == "c1" && tool_name == "read"
+    ));
     let echo = tool_by_name(&loaded.tools, "echo.echo");
     let ToolExecutionResult::Success { output, summary } =
         echo.execute(&json!({"message": "hello"}), token.signal())
@@ -141,6 +183,13 @@ fn real_module_process_initializes_lists_calls_fails_and_dies() {
             .expect("local load");
     assert_eq!(enabled.tools.len(), 8);
     assert_eq!(enabled.services.len(), 2);
+    assert_eq!(enabled.providers.len(), 2);
+    assert!(
+        enabled
+            .providers
+            .iter()
+            .any(|provider| provider.provider_id() == "localmod-provider")
+    );
     assert!(enabled.services.iter().any(|service| {
         service.module == "localmod" && service.id == "ticker"
     }));
@@ -156,7 +205,7 @@ fn real_module_process_initializes_lists_calls_fails_and_dies() {
     assert!(enabled.guidance.iter().any(|segment| {
         segment.id == "siralos-project-plugin/localmod/fixture"
     }));
-    assert!(enabled.report.contains("localmod 0.1.0 [local, enabled] tools: localmod.die, localmod.echo, localmod.fail, localmod.service_count; guidance: 1; context: 1; hooks: 1; services: 1"));
+    assert!(enabled.report.contains("localmod 0.1.0 [local, enabled] tools: localmod.die, localmod.echo, localmod.fail, localmod.service_count; guidance: 1; context: 1; hooks: 1; services: 1; providers: 1"));
     let local_echo = tool_by_name(&enabled.tools, "localmod.echo");
     let ToolExecutionResult::Success { output, .. } =
         local_echo.execute(&json!({"local": true}), token.signal())
