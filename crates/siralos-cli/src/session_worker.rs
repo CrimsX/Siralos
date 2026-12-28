@@ -459,8 +459,8 @@ pub trait WorkerSession {
         &mut self,
         cancellation: &CancelFlag,
     ) -> Result<Vec<String>, String>;
-    /// Revalidate the workspace declaration, folder skills, and plugin modules,
-    /// returning the report the frontend shows.
+    /// Reload the workspace declaration, folder skills, and plugin modules into
+    /// the live session, returning the report the frontend shows.
     fn rebuild(&mut self) -> Result<String, String>;
     /// The header the frontend shows (C2 step 3). The status segment is derived
     /// from the composition and its context metrics, so the frontend cannot

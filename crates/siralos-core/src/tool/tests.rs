@@ -2178,6 +2178,45 @@ fn shared_hook(
 }
 
 #[test]
+fn hook_chain_replacement_applies_to_the_next_prompt() {
+    let tool = ApprovalStubTool::new(Some(stub_preview()));
+    let calls = tool.calls.clone();
+    let registry = registry(vec![boxed(tool)]);
+    let input = json!({});
+    let provider = TurnScriptProvider::new(vec![
+        vec![tool_call("c1", "gated.tool", input.clone()), completed()],
+        vec![text("denied"), completed()],
+        vec![tool_call("c2", "gated.tool", input), completed()],
+        vec![text("allowed"), completed()],
+    ]);
+    let (deny_hooks, deny_calls) = shared_hook(PreToolUseDecision::Deny);
+    let mut app = Conversation::new(&provider, &registry, None, None)
+        .with_pre_tool_use_hooks(deny_hooks);
+    app.set_approval_mode(ApprovalMode::Auto).unwrap();
+    app.send_prompt("first".to_owned()).unwrap();
+    run_to_end(&mut app);
+    assert_eq!(deny_calls.get(), 1);
+    assert_eq!(calls.get(), 0);
+    assert!(matches!(
+        result_in_history(app.history(), "c1"),
+        Some(ToolExecutionResult::Denied { message })
+            if message.contains("PreToolUse hook denied")
+    ));
+
+    let (allow_hooks, allow_calls) = shared_hook(PreToolUseDecision::Allow);
+    app.set_pre_tool_use_hooks(allow_hooks).unwrap();
+    app.send_prompt("second".to_owned()).unwrap();
+    run_to_end(&mut app);
+    assert_eq!(deny_calls.get(), 1);
+    assert_eq!(allow_calls.get(), 1);
+    assert_eq!(calls.get(), 1);
+    assert!(matches!(
+        result_in_history(app.history(), "c2"),
+        Some(ToolExecutionResult::Success { .. })
+    ));
+}
+
+#[test]
 fn pre_tool_use_deny_blocks_auto_execution() {
     let tool = ApprovalStubTool::new(Some(stub_preview()));
     let calls = tool.calls.clone();

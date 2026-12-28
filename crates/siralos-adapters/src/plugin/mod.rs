@@ -193,6 +193,21 @@ fn parse_hook_decision(value: &Value) -> Option<PreToolUseDecision> {
     }
 }
 
+/// Keepalive handle for every loaded module process.
+///
+/// A module process terminates when the last handle to it drops; a rebuild
+/// replaces plugin tool/hook/provider handles before dropping this runtime.
+#[derive(Default)]
+pub struct PluginRuntime {
+    processes: Vec<Arc<dyn ModuleTransport>>,
+}
+
+impl Drop for PluginRuntime {
+    fn drop(&mut self) {
+        self.processes.clear();
+    }
+}
+
 /// Loaded module tools, prompt guidance/context, hooks, started services,
 /// provider routes, and the deterministic `/modules` report.
 pub struct LoadedPlugins {
@@ -210,6 +225,8 @@ pub struct LoadedPlugins {
     pub services: Vec<PluginService>,
     /// Module-backed model provider routes.
     pub providers: Vec<PluginProvider>,
+    /// Keeps every loaded module process and its services alive.
+    pub runtime: PluginRuntime,
 }
 
 /// Discover and load the global modules and the explicitly enabled local modules.
@@ -234,23 +251,6 @@ pub fn load_plugins(
                 .map(|process| Arc::new(process) as Arc<dyn ModuleTransport>)
         },
     )
-}
-
-/// Revalidate the global and explicitly enabled local module catalogs.
-///
-/// This performs the same discovery, manifest, and startup handshake checks as
-/// [`load_plugins`] and then drops every module process. It is the validation
-/// seam used by rebuild; it does not replace the live session's modules.
-///
-/// # Errors
-///
-/// Returns [`PluginHostError`] under the same conditions as [`load_plugins`].
-pub fn validate_plugins(
-    global_root: &Path,
-    local_root: &Path,
-    enabled_local: &[String],
-) -> Result<(), PluginHostError> {
-    load_plugins(global_root, local_root, enabled_local).map(|_| ())
 }
 
 type TransportFactory<'a> = dyn Fn(
@@ -308,6 +308,7 @@ fn load_plugins_with(
     let mut providers: Vec<PluginProvider> = Vec::new();
     let mut provider_ids = BTreeSet::new();
     let mut report_lines: Vec<(String, String)> = Vec::new();
+    let mut processes: Vec<Arc<dyn ModuleTransport>> = Vec::new();
     for (name, folder) in &global_dirs {
         let manifest = read_manifest(name, folder)?;
         let started =
@@ -387,6 +388,7 @@ fn load_plugins_with(
                 providers_suffix
             ),
         ));
+        processes.push(started.transport);
     }
     for name in &enabled {
         let folder = local_map[name];
@@ -468,6 +470,7 @@ fn load_plugins_with(
                 providers_suffix
             ),
         ));
+        processes.push(started.transport);
     }
     for (name, _) in &local_dirs {
         if !enabled.contains(name.as_str()) {
@@ -499,6 +502,7 @@ fn load_plugins_with(
         hooks: PluginHookChain { hooks: plugin_hooks },
         services,
         providers,
+        runtime: PluginRuntime { processes },
     })
 }
 
@@ -539,6 +543,7 @@ struct StartedModule {
     hook_count: usize,
     services: Vec<PluginService>,
     providers: Vec<PluginProvider>,
+    transport: Arc<dyn ModuleTransport>,
 }
 
 fn start_module(
@@ -694,6 +699,7 @@ fn start_module(
         hook_count,
         services,
         providers,
+        transport,
     })
 }
 
@@ -1738,5 +1744,180 @@ mod tests {
                 other => panic!("unexpected result for {check}: {other:?}"),
             }
         }
+    }
+    #[test]
+    fn provider_refresh_swaps_live_transport_and_preserves_model() {
+        struct RefreshMock {
+            label: &'static str,
+            models: Vec<&'static str>,
+            description: &'static str,
+        }
+        impl ModuleTransport for RefreshMock {
+            fn request(
+                &self,
+                method: &str,
+                _params: Value,
+                _cancellation: siralos_core::provider::CancellationSignal<'_>,
+                _timeout: std::time::Duration,
+            ) -> Result<Value, TransportError> {
+                match method {
+                    "initialize" => Ok(json!({"protocol": 1})),
+                    "tools/list" => Ok(json!({"tools": []})),
+                    "guidance/list" => Ok(json!({"segments": []})),
+                    "context/list" => Ok(json!({"segments": []})),
+                    "hooks/list" => Ok(json!({"hooks": []})),
+                    "services/list" => Ok(json!({"services": []})),
+                    "providers/list" => Ok(json!({"providers": [{
+                        "id": "echo-provider",
+                        "description": self.description,
+                        "models": self.models
+                    }]})),
+                    "providers/complete" => {
+                        Ok(json!({"text": self.label, "toolCalls": []}))
+                    }
+                    _ => Err(TransportError::Protocol),
+                }
+            }
+        }
+        let scratch = scratch("provider-refresh");
+        let global = scratch.join("global");
+        let local = scratch.join("local");
+        std::fs::create_dir_all(&global).unwrap();
+        std::fs::create_dir_all(&local).unwrap();
+        add_module(&global, "alpha");
+        let load = |label: &'static str,
+                    models: Vec<&'static str>,
+                    description: &'static str| {
+            let factory = move |_: &str,
+                                _: &Path,
+                                _: &super::ModuleManifest|
+                  -> Result<
+                Arc<dyn ModuleTransport>,
+                PluginHostError,
+            > {
+                Ok(Arc::new(RefreshMock {
+                    label,
+                    models: models.clone(),
+                    description,
+                }) as Arc<dyn ModuleTransport>)
+            };
+            load_plugins_with(&global, &local, &[], &factory).unwrap()
+        };
+        let old = load("OLD", vec!["echo-1", "echo-2"], "Old provider.");
+        let old_provider = old.providers[0].clone();
+        assert!(old_provider.set_model("echo-2"));
+        let live = crate::provider::HostProvider::plugin(old_provider.clone());
+        let new = load("NEW", vec!["echo-2", "echo-3"], "New provider.");
+        assert!(old_provider.refresh_from(
+            &new.providers[0],
+            old_provider.selected_model().as_deref()
+        ));
+        assert_eq!(old_provider.models(), vec!["echo-2", "echo-3"]);
+        assert_eq!(old_provider.description(), "New provider.");
+        assert_eq!(old_provider.current_model().as_deref(), Some("echo-2"));
+        let events: Vec<ProviderEvent> = ModelProvider::open_stream(
+            &live,
+            ModelRequest {
+                messages: vec![ConversationItem::UserMessage {
+                    content: "hi".to_owned(),
+                }],
+                tools: Vec::new(),
+                system: None,
+            },
+        )
+        .collect();
+        let text = events.iter().find_map(|event| match event {
+            ProviderEvent::Event(ModelEvent::TextDelta { text }) => {
+                Some(text.clone())
+            }
+            _ => None,
+        });
+        assert_eq!(text.as_deref(), Some("NEW"));
+        let missing = load("MISSING", vec!["echo-3"], "Missing.");
+        assert!(
+            !old_provider.refresh_from(&missing.providers[0], Some("echo-2"))
+        );
+        assert_eq!(old_provider.models(), vec!["echo-2", "echo-3"]);
+        drop(live);
+        drop(old);
+        drop(new);
+        drop(missing);
+        let _ = std::fs::remove_dir_all(scratch);
+    }
+    #[test]
+    fn runtime_keeps_service_only_module_alive() {
+        struct ServiceOnly {
+            started: Arc<Mutex<bool>>,
+            dropped: Arc<Mutex<bool>>,
+        }
+        impl Drop for ServiceOnly {
+            fn drop(&mut self) {
+                *self.dropped.lock().unwrap() = true;
+            }
+        }
+        impl ModuleTransport for ServiceOnly {
+            fn request(
+                &self,
+                method: &str,
+                _params: Value,
+                _cancellation: siralos_core::provider::CancellationSignal<'_>,
+                _timeout: std::time::Duration,
+            ) -> Result<Value, TransportError> {
+                match method {
+                    "initialize" => Ok(json!({"protocol": 1})),
+                    "tools/list" => Ok(json!({"tools": []})),
+                    "guidance/list" => Ok(json!({"segments": []})),
+                    "context/list" => Ok(json!({"segments": []})),
+                    "hooks/list" => Ok(json!({"hooks": []})),
+                    "services/list" => Ok(json!({"services": [{
+                        "id": "ticker",
+                        "description": "Ticker."
+                    }]})),
+                    "services/start" => {
+                        *self.started.lock().unwrap() = true;
+                        Ok(json!({}))
+                    }
+                    "providers/list" => Ok(json!({"providers": []})),
+                    _ => Err(TransportError::Protocol),
+                }
+            }
+        }
+        let scratch = scratch("service-only");
+        let global = scratch.join("global");
+        let local = scratch.join("local");
+        std::fs::create_dir_all(&global).unwrap();
+        std::fs::create_dir_all(&local).unwrap();
+        add_module(&global, "alpha");
+        let started = Arc::new(Mutex::new(false));
+        let dropped = Arc::new(Mutex::new(false));
+        let started_moved = Arc::clone(&started);
+        let dropped_moved = Arc::clone(&dropped);
+        let factory = move |_: &str,
+                            _: &Path,
+                            _: &super::ModuleManifest|
+              -> Result<
+            Arc<dyn ModuleTransport>,
+            PluginHostError,
+        > {
+            Ok(Arc::new(ServiceOnly {
+                started: Arc::clone(&started_moved),
+                dropped: Arc::clone(&dropped_moved),
+            }) as Arc<dyn ModuleTransport>)
+        };
+        let loaded =
+            load_plugins_with(&global, &local, &[], &factory).unwrap();
+        assert_eq!(loaded.services.len(), 1);
+        assert_eq!(loaded.services[0].id, "ticker");
+        assert!(*started.lock().unwrap());
+        assert!(
+            !*dropped.lock().unwrap(),
+            "the runtime keeps the module process alive"
+        );
+        drop(loaded);
+        assert!(
+            *dropped.lock().unwrap(),
+            "dropping the runtime terminates the module process"
+        );
+        let _ = std::fs::remove_dir_all(scratch);
     }
 }

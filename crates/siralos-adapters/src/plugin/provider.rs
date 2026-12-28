@@ -23,12 +23,16 @@ const PROVIDER_TIMEOUT: Duration = Duration::from_secs(120);
 #[derive(Clone)]
 pub struct PluginProvider {
     provider_id: String,
+    state: Rc<RefCell<PluginProviderState>>,
+    model: Rc<RefCell<Option<String>>>,
+    last_round_millis: Rc<Cell<Option<u64>>>,
+}
+
+struct PluginProviderState {
     description: String,
     models: Vec<String>,
     default_model: Option<String>,
-    model: Rc<RefCell<Option<String>>>,
     transport: Arc<dyn ModuleTransport>,
-    last_round_millis: Rc<Cell<Option<u64>>>,
 }
 
 impl PluginProvider {
@@ -39,11 +43,13 @@ impl PluginProvider {
         let default_model = spec.models.first().cloned();
         Self {
             provider_id: spec.id,
-            description: spec.description,
-            models: spec.models,
-            default_model,
+            state: Rc::new(RefCell::new(PluginProviderState {
+                description: spec.description,
+                models: spec.models,
+                default_model,
+                transport,
+            })),
             model: Rc::new(RefCell::new(None)),
-            transport,
             last_round_millis: Rc::new(Cell::new(None)),
         }
     }
@@ -56,30 +62,69 @@ impl PluginProvider {
 
     /// Short description advertised by the module.
     #[must_use]
-    pub fn description(&self) -> &str {
-        &self.description
+    pub fn description(&self) -> String {
+        self.state.borrow().description.clone()
     }
 
     /// Advertised model ids in module order.
     #[must_use]
     pub fn models(&self) -> Vec<String> {
-        self.models.clone()
+        self.state.borrow().models.clone()
     }
 
     /// The model the next completion will request.
     #[must_use]
     pub fn current_model(&self) -> Option<String> {
-        self.model.borrow().clone().or_else(|| self.default_model.clone())
+        self.model
+            .borrow()
+            .clone()
+            .or_else(|| self.state.borrow().default_model.clone())
+    }
+
+    /// The explicitly selected model, if any.
+    #[must_use]
+    pub fn selected_model(&self) -> Option<String> {
+        self.model.borrow().clone()
     }
 
     /// Select a model only when it is one of the module's advertised models.
     pub fn set_model(&self, model: &str) -> bool {
         if !valid_model_id(model)
-            || !self.models.iter().any(|known| known == model)
+            || !self.state.borrow().models.iter().any(|known| known == model)
         {
             return false;
         }
         *self.model.borrow_mut() = Some(model.to_owned());
+        true
+    }
+
+    /// Refresh this live provider from replacement module state.
+    ///
+    /// Returns false when the provider id differs or an explicitly selected
+    /// model is no longer advertised. The live state is unchanged on false.
+    pub fn refresh_from(
+        &self,
+        replacement: &Self,
+        selected_model: Option<&str>,
+    ) -> bool {
+        if self.provider_id != replacement.provider_id {
+            return false;
+        }
+        let new_state = replacement.state.borrow();
+        if let Some(model) = selected_model
+            && !new_state.models.iter().any(|known| known == model)
+        {
+            return false;
+        }
+        let state = PluginProviderState {
+            description: new_state.description.clone(),
+            models: new_state.models.clone(),
+            default_model: new_state.default_model.clone(),
+            transport: Arc::clone(&new_state.transport),
+        };
+        drop(new_state);
+        *self.state.borrow_mut() = state;
+        *self.model.borrow_mut() = selected_model.map(str::to_owned);
         true
     }
 
@@ -117,7 +162,8 @@ impl PluginProvider {
                 )];
             }
         };
-        let value = match self.transport.request(
+        let transport = self.state.borrow().transport.clone();
+        let value = match transport.request(
             "providers/complete",
             params,
             cancellation,

@@ -105,8 +105,11 @@ loaded modules. The host starts every advertised service during module startup;
 a service-start error refuses the session. Services run as trusted local code
 inside the module process with the launching account's access and the
 allowlisted child environment, and they stop when that process terminates.
-Rebuild validation performs the same startup handshakes, including service
-starts, in temporary processes that are dropped immediately afterward.
+`/rebuild` loads a fresh module set and starts its services before swapping the
+live plugin tools, guidance/context, hooks, and module-provider behavior. A
+failed load or incompatible provider catalog leaves the previous module set
+active. Old module processes are then dropped, stopping their services. Rebuild
+refuses while a response is active.
 
 Modules may advertise bounded model provider routes (at most 4 per module, 32
 models each). A trusted user configuration can explicitly select a module
@@ -116,7 +119,10 @@ tool definitions, and system context to the trusted local module process; no
 provider credentials are injected, and credential or endpoint settings on a
 module provider route are rejected. Model selection is limited to advertised
 model ids. Replies, tool calls, and text are bounded before becoming native
-provider events.
+provider events. On `/rebuild`, an active module provider refreshes in place
+only when the same provider id remains and any explicitly selected model is
+still advertised; otherwise rebuild is refused and the old provider stays
+active.
 
 ## PreToolUse hooks
 

@@ -101,6 +101,13 @@ provider id; the configured model must be one of the route's advertised models
 credential and endpoint settings, report the protocol label `module`, and
 participate in `/models` and `/model` for their advertised models.
 
+`/rebuild` reloads plugin code into the current session while idle. It loads and
+validates a fresh module set, then atomically replaces plugin tools,
+guidance/context segments, hooks, services, and module-provider behavior. A
+failed load, duplicate tool, or incompatible provider catalog leaves the active
+plugins unchanged. Conversation history and settings are preserved; services in
+replaced module processes stop when the old runtime is dropped.
+
 ## Current limits
 
 - Full-access mode is explicit and host-wide: `list`, `read`, `search`,
@@ -113,12 +120,10 @@ participate in `/models` and `/model` for their advertised models.
   contextual/volatile context contributions, PreToolUse hooks, services, and
   module-backed providers. Plugins are code modules; they do not add commands,
   UI, or app/thing-kind surfaces. Modules are trusted local executables, not
-  sandboxed code, and there is no remote
-  installation. Module folders are loaded at session startup, so module changes
-  take effect on the next session; `/rebuild` revalidates the active module
-  catalog, manifests, and startup handshakes (including service starts in
-  temporary processes that are dropped) all-or-nothing alongside the workspace
-  document and skills.
+  sandboxed code, and there is no remote installation. Module folders are loaded
+  at session startup and `/rebuild` atomically reloads them into the active
+  session; module edits take effect without restarting Siralos. Rebuild refuses
+  while a response is active.
 - `bash` is permission-only: an approved or Auto-mode command runs with the
   launching account's filesystem and network access. No OS sandbox is claimed.
 

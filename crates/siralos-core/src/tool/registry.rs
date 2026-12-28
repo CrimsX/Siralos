@@ -1,4 +1,4 @@
-//! Immutable generic Tool Registry and the one callable Tool seam.
+//! Generic Tool Registry and the one callable Tool seam.
 //!
 //! The registry is a heterogeneous runtime boundary by design: the host
 //! composes multiple concrete adapter Tools (workspace list/read/search
@@ -9,7 +9,9 @@
 //! confined to the registry entry storage. The conversation loop receives
 //! `&dyn Tool` only at the single lookup/call seam.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
+use std::rc::Rc;
 
 use serde_json::Value;
 
@@ -121,14 +123,18 @@ impl std::fmt::Display for ToolRegistryError {
 
 impl std::error::Error for ToolRegistryError {}
 
-/// Immutable ordered Tool Registry.
+/// Ordered Tool Registry with atomic plugin-tail replacement.
 ///
 /// Observable definition order is the registration order and is stored
 /// independently in a `Vec`. The internal `HashMap` is used only for
 /// exact case-sensitive O(1) lookup and its iteration order is never
 /// observable.
 pub struct ToolRegistry {
-    entries: Vec<Box<dyn Tool>>,
+    state: RefCell<ToolRegistryState>,
+}
+
+struct ToolRegistryState {
+    entries: Vec<Rc<dyn Tool>>,
     index: HashMap<String, usize>,
 }
 
@@ -136,27 +142,46 @@ impl ToolRegistry {
     /// Build one registry from concrete tools in registration order.
     ///
     /// Duplicate names fail construction deterministically with the
-    /// frozen message. The table is immutable after construction.
+    /// frozen message. Callers can later replace plugin-owned tools atomically.
     pub fn new(
         tools: impl IntoIterator<Item = Box<dyn Tool>>,
     ) -> Result<Self, ToolRegistryError> {
-        let mut entries = Vec::new();
-        let mut index = HashMap::new();
-        for tool in tools {
-            let name = tool.definition().name;
-            if index.contains_key(&name) {
-                return Err(ToolRegistryError::DuplicateName(name));
-            }
-            index.insert(name, entries.len());
-            entries.push(tool);
-        }
-        Ok(Self { entries, index })
+        let entries: Vec<Rc<dyn Tool>> =
+            tools.into_iter().map(Rc::from).collect();
+        Ok(Self { state: RefCell::new(build_state(entries)?) })
+    }
+
+    /// Replace tools whose names are not in retained_names.
+    pub fn replace_retaining(
+        &self,
+        retained_names: &[String],
+        replacements: impl IntoIterator<Item = Box<dyn Tool>>,
+    ) -> Result<(), ToolRegistryError> {
+        let retained: std::collections::BTreeSet<&str> =
+            retained_names.iter().map(String::as_str).collect();
+        let retained_entries: Vec<Rc<dyn Tool>> = {
+            let state = self.state.borrow();
+            state
+                .entries
+                .iter()
+                .filter(|tool| {
+                    retained.contains(tool.definition().name.as_str())
+                })
+                .cloned()
+                .collect()
+        };
+        let mut entries = retained_entries;
+        entries.extend(replacements.into_iter().map(Rc::from));
+        let candidate = build_state(entries)?;
+        *self.state.borrow_mut() = candidate;
+        Ok(())
     }
 
     /// Exact case-sensitive lookup; unknown names return `None`.
-    pub fn get(&self, name: &str) -> Option<&dyn Tool> {
-        let position = self.index.get(name)?;
-        self.entries.get(*position).map(Box::as_ref)
+    pub fn get(&self, name: &str) -> Option<Rc<dyn Tool>> {
+        let state = self.state.borrow();
+        let position = *state.index.get(name)?;
+        state.entries.get(position).cloned()
     }
 
     /// Fresh registration-ordered definitions.
@@ -164,7 +189,9 @@ impl ToolRegistry {
     /// The returned `Vec` and each `ToolDefinition` are freshly cloned
     /// owned values; caller mutation cannot affect registry state.
     pub fn definitions(&self) -> Vec<RegisteredToolInfo> {
-        self.entries
+        let state = self.state.borrow();
+        state
+            .entries
             .iter()
             .map(|tool| RegisteredToolInfo {
                 definition: tool.definition(),
@@ -174,22 +201,29 @@ impl ToolRegistry {
     }
 }
 
+fn build_state(
+    entries: Vec<Rc<dyn Tool>>,
+) -> Result<ToolRegistryState, ToolRegistryError> {
+    let mut index = HashMap::new();
+    for (position, tool) in entries.iter().enumerate() {
+        let name = tool.definition().name;
+        if index.contains_key(&name) {
+            return Err(ToolRegistryError::DuplicateName(name));
+        }
+        index.insert(name, position);
+    }
+    Ok(ToolRegistryState { entries, index })
+}
+
 impl std::fmt::Debug for ToolRegistry {
     fn fmt(
         &self,
         formatter: &mut std::fmt::Formatter<'_>,
     ) -> std::fmt::Result {
-        formatter
-            .debug_struct("ToolRegistry")
-            .field(
-                "tools",
-                &self
-                    .entries
-                    .iter()
-                    .map(|tool| tool.definition().name)
-                    .collect::<Vec<_>>(),
-            )
-            .finish()
+        let state = self.state.borrow();
+        let tools: Vec<String> =
+            state.entries.iter().map(|tool| tool.definition().name).collect();
+        formatter.debug_struct("ToolRegistry").field("tools", &tools).finish()
     }
 }
 
@@ -302,6 +336,49 @@ mod tests {
         assert_eq!(registry.definitions()[0].definition.name, "b.tool");
         let expected: Vec<RegisteredToolInfo> = registry.definitions();
         assert_ne!(definitions[0], expected[0]);
+    }
+
+    #[test]
+    fn replace_retaining_swaps_only_unretained_tools_atomically() {
+        let registry = ToolRegistry::new([
+            tool("list"),
+            tool("old.one"),
+            tool("old.two"),
+        ])
+        .unwrap();
+        registry
+            .replace_retaining(
+                &["list".to_owned()],
+                [tool("new.one"), tool("new.two")],
+            )
+            .unwrap();
+        let names: Vec<String> = registry
+            .definitions()
+            .into_iter()
+            .map(|info| info.definition.name)
+            .collect();
+        assert_eq!(names, ["list", "new.one", "new.two"]);
+        assert!(registry.get("old.one").is_none());
+        assert!(registry.get("new.one").is_some());
+
+        let error = registry
+            .replace_retaining(
+                &["list".to_owned()],
+                [tool("dup"), tool("dup")],
+            )
+            .unwrap_err();
+        assert_eq!(error, ToolRegistryError::DuplicateName("dup".to_owned()));
+        let unchanged: Vec<String> = registry
+            .definitions()
+            .into_iter()
+            .map(|info| info.definition.name)
+            .collect();
+        assert_eq!(unchanged, ["list", "new.one", "new.two"]);
+
+        let error = registry
+            .replace_retaining(&["list".to_owned()], [tool("list")])
+            .unwrap_err();
+        assert_eq!(error, ToolRegistryError::DuplicateName("list".to_owned()));
     }
 
     #[test]

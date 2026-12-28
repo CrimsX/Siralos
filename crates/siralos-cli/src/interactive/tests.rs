@@ -6686,6 +6686,132 @@ fn rebuild_revalidates_the_workspace_document_all_or_nothing() {
 }
 
 #[test]
+fn rebuild_preserves_configured_pre_tool_use_hook() {
+    use crate::session_worker::WorkerSession;
+    use siralos_adapters::plugin::LoadedPlugins;
+    use siralos_core::provider::{
+        ConversationItem, ModelEvent, ProviderEvent, ToolCallInput,
+        ToolExecutionResult,
+    };
+    let root = temporary_directory("rebuild-configured-hook");
+    let config = root.join("config.json");
+    let argv: Vec<&str> = if cfg!(windows) {
+        vec!["cmd", "/C", "echo deny"]
+    } else {
+        vec!["sh", "-c", "echo deny"]
+    };
+    write(
+        &config,
+        serde_json::json!({
+            "hooks": { "preToolUse": [{ "argv": argv }] }
+        })
+        .to_string(),
+    )
+    .expect("hook config");
+    let provider = super::model::ScriptedProvider::new(vec![
+        vec![
+            ProviderEvent::Event(ModelEvent::ToolCall {
+                call_id: "c1".to_owned(),
+                tool_name: "list".to_owned(),
+                input: ToolCallInput::from_value(serde_json::json!({})),
+            }),
+            ProviderEvent::Event(ModelEvent::Completed),
+        ],
+        vec![ProviderEvent::Event(ModelEvent::Completed)],
+        vec![
+            ProviderEvent::Event(ModelEvent::ToolCall {
+                call_id: "c2".to_owned(),
+                tool_name: "list".to_owned(),
+                input: ToolCallInput::from_value(serde_json::json!({})),
+            }),
+            ProviderEvent::Event(ModelEvent::Completed),
+        ],
+        vec![ProviderEvent::Event(ModelEvent::Completed)],
+    ]);
+    super::session::compose_session_with_provider_for_test(
+        InteractiveOptions {
+            workspace_root: Some(&root),
+            config_path: Some(&config),
+            approval_mode: siralos_core::tool::ApprovalMode::Manual,
+            permission_mode: siralos_core::tool::PermissionMode::Default,
+            read_whitelist: &[],
+            write_whitelist: &[],
+            enabled_local_modules: &[],
+        },
+        provider,
+        |mut session| {
+            let denied = |session: &super::session::SessionComposition<'_>| {
+                let result = session
+                    .application
+                    .history()
+                    .iter()
+                    .find_map(|item| match item {
+                        ConversationItem::ToolResult {
+                            call_id,
+                            result,
+                            ..
+                        } if call_id == "c1" || call_id == "c2" => {
+                            Some(result.clone())
+                        }
+                        _ => None,
+                    })
+                    .expect("tool result");
+                assert!(
+                    matches!(
+                        result,
+                        ToolExecutionResult::Denied { ref message }
+                            if message.contains("PreToolUse hook denied")
+                    ),
+                    "{result:?}"
+                );
+            };
+            WorkerSession::send_prompt(&mut session, "list it")
+                .expect("prompt");
+            while WorkerSession::poll_event(&mut session).is_some() {}
+            denied(&session);
+            session
+                .rebuild_with(|_, _, _| {
+                    Ok(LoadedPlugins {
+                        tools: Vec::new(),
+                        report: "No modules installed.\n".to_owned(),
+                        guidance: Vec::new(),
+                        context: Vec::new(),
+                        hooks: Default::default(),
+                        services: Vec::new(),
+                        providers: Vec::new(),
+                        runtime: Default::default(),
+                    })
+                })
+                .expect("rebuild");
+            WorkerSession::send_prompt(&mut session, "list again")
+                .expect("prompt");
+            while WorkerSession::poll_event(&mut session).is_some() {}
+            let result = session
+                .application
+                .history()
+                .iter()
+                .rev()
+                .find_map(|item| match item {
+                    ConversationItem::ToolResult {
+                        call_id, result, ..
+                    } if call_id == "c2" => Some(result.clone()),
+                    _ => None,
+                })
+                .expect("second tool result");
+            assert!(
+                matches!(
+                    result,
+                    ToolExecutionResult::Denied { ref message }
+                        if message.contains("PreToolUse hook denied")
+                ),
+                "{result:?}"
+            );
+        },
+    )
+    .expect("compose");
+    let _ = remove_dir_all(root);
+}
+#[test]
 fn configured_pre_tool_use_hook_denies_before_tool_execution() {
     use crate::session_worker::WorkerSession;
     use siralos_core::provider::{
@@ -7031,6 +7157,203 @@ fn plugin_context_preserves_stability_and_segment_fields() {
     assert_eq!(segments[1].content, "Volatile body.");
 }
 
+#[test]
+fn rebuild_hot_swaps_plugin_tools_and_prompt_segments() {
+    use crate::session_worker::WorkerSession;
+    use siralos_adapters::plugin::{
+        LoadedPlugins, PluginContext, PluginGuidance,
+    };
+    use siralos_core::projection::segments::Stability;
+    use siralos_core::provider::{
+        CancellationSignal, ModelEvent, ProviderEvent, ToolDefinition,
+        ToolExecutionResult,
+    };
+    use siralos_core::tool::{CapabilityId, Tool};
+
+    struct ReloadFixtureTool {
+        name: &'static str,
+        capability: CapabilityId,
+    }
+    impl ReloadFixtureTool {
+        fn boxed(name: &'static str) -> Box<dyn Tool> {
+            Box::new(Self {
+                name,
+                capability: CapabilityId::parse("workspace.read").unwrap(),
+            })
+        }
+    }
+    impl Tool for ReloadFixtureTool {
+        fn definition(&self) -> ToolDefinition {
+            ToolDefinition {
+                name: self.name.to_owned(),
+                description: "hot reload fixture".to_owned(),
+                input_schema: serde_json::json!({}),
+            }
+        }
+        fn capability(&self) -> &CapabilityId {
+            &self.capability
+        }
+        fn execute(
+            &self,
+            _input: &serde_json::Value,
+            _cancellation: CancellationSignal<'_>,
+        ) -> ToolExecutionResult {
+            ToolExecutionResult::Success {
+                output: serde_json::json!({}),
+                summary: "ok".to_owned(),
+            }
+        }
+    }
+
+    let loaded = |tools: Vec<&'static str>, tag: &str| -> LoadedPlugins {
+        let (guidance, context) = if tag.is_empty() {
+            (Vec::new(), Vec::new())
+        } else {
+            (
+                vec![PluginGuidance {
+                    id: "siralos-project-plugin/reload/note".to_owned(),
+                    title: "Plugin reload: Note".to_owned(),
+                    content: format!("GUIDANCE-{tag}"),
+                }],
+                vec![PluginContext {
+                    id: "siralos-context-plugin/reload/state".to_owned(),
+                    title: "Plugin reload: State".to_owned(),
+                    content: format!("CONTEXT-{tag}"),
+                    stability: Stability::Contextual,
+                }],
+            )
+        };
+        LoadedPlugins {
+            tools: tools.into_iter().map(ReloadFixtureTool::boxed).collect(),
+            report: "Modules: reload\n".to_owned(),
+            guidance,
+            context,
+            hooks: Default::default(),
+            services: Vec::new(),
+            providers: Vec::new(),
+            runtime: Default::default(),
+        }
+    };
+    let turn = |answer: &str| {
+        vec![
+            ProviderEvent::Event(ModelEvent::TextDelta {
+                text: answer.to_owned(),
+            }),
+            ProviderEvent::Event(ModelEvent::Completed),
+        ]
+    };
+    let provider = super::model::ScriptedProvider::new(vec![
+        turn("first reply"),
+        turn("second reply"),
+        turn("third reply"),
+        turn("fourth reply"),
+    ]);
+    let requests = provider.requests();
+    let root = temporary_directory("rebuild-hot-reload");
+    let config = root.join("config.json");
+    write(&config, "{}").expect("config");
+    super::session::compose_session_with_provider_for_test(
+        InteractiveOptions {
+            workspace_root: Some(&root),
+            config_path: Some(&config),
+            ..Default::default()
+        },
+        provider,
+        |mut session| {
+            WorkerSession::send_prompt(&mut session, "first").expect("prompt");
+            while WorkerSession::poll_event(&mut session).is_some() {}
+            assert_eq!(session.application.history().len(), 2);
+            assert!(
+                !session
+                    .tool_definitions
+                    .iter()
+                    .any(|info| info.definition.name == "reload.alpha")
+            );
+            session
+                .rebuild_with(|_, _, _| {
+                    Ok(loaded(vec!["reload.alpha"], "ONE"))
+                })
+                .expect("first rebuild");
+            assert!(
+                session
+                    .tool_definitions
+                    .iter()
+                    .any(|info| info.definition.name == "reload.alpha")
+            );
+            assert_eq!(session.application.history().len(), 2);
+            WorkerSession::send_prompt(&mut session, "second")
+                .expect("prompt");
+            while WorkerSession::poll_event(&mut session).is_some() {}
+            session
+                .rebuild_with(|_, _, _| Ok(loaded(vec!["reload.beta"], "TWO")))
+                .expect("second rebuild");
+            let names: Vec<&str> = session
+                .tool_definitions
+                .iter()
+                .map(|info| info.definition.name.as_str())
+                .collect();
+            assert!(names.contains(&"reload.beta"));
+            assert!(!names.contains(&"reload.alpha"));
+            WorkerSession::send_prompt(&mut session, "third").expect("prompt");
+            while WorkerSession::poll_event(&mut session).is_some() {}
+            let failed = session.rebuild_with(|_, _, _| {
+                Ok(loaded(vec!["reload.beta", "reload.beta"], "BAD"))
+            });
+            assert!(failed.is_err(), "duplicate tools must refuse rebuild");
+            let names: Vec<&str> = session
+                .tool_definitions
+                .iter()
+                .map(|info| info.definition.name.as_str())
+                .collect();
+            assert!(names.contains(&"reload.beta"));
+            assert!(!names.contains(&"reload.alpha"));
+            WorkerSession::send_prompt(&mut session, "fourth")
+                .expect("prompt");
+            while WorkerSession::poll_event(&mut session).is_some() {}
+            assert_eq!(session.application.history().len(), 8);
+
+            let requests = requests.borrow();
+            assert_eq!(requests.len(), 4);
+            let names = |request: &siralos_core::provider::ModelRequest| {
+                request
+                    .tools
+                    .iter()
+                    .map(|tool| tool.name.clone())
+                    .collect::<Vec<_>>()
+            };
+            assert!(
+                !names(&requests[0]).iter().any(|name| name == "reload.alpha")
+            );
+            assert!(
+                names(&requests[1]).iter().any(|name| name == "reload.alpha")
+            );
+            assert!(
+                !names(&requests[1]).iter().any(|name| name == "reload.beta")
+            );
+            assert!(
+                names(&requests[2]).iter().any(|name| name == "reload.beta")
+            );
+            assert!(
+                !names(&requests[2]).iter().any(|name| name == "reload.alpha")
+            );
+            assert!(
+                names(&requests[3]).iter().any(|name| name == "reload.beta")
+            );
+            let system = |request: &siralos_core::provider::ModelRequest| {
+                request.system.clone().unwrap_or_default()
+            };
+            assert!(system(&requests[1]).contains("GUIDANCE-ONE"));
+            assert!(system(&requests[1]).contains("CONTEXT-ONE"));
+            assert!(!system(&requests[2]).contains("GUIDANCE-ONE"));
+            assert!(system(&requests[2]).contains("GUIDANCE-TWO"));
+            assert!(system(&requests[2]).contains("CONTEXT-TWO"));
+            assert!(!system(&requests[3]).contains("GUIDANCE-BAD"));
+            assert!(system(&requests[3]).contains("GUIDANCE-TWO"));
+        },
+    )
+    .expect("compose");
+    let _ = remove_dir_all(root);
+}
 #[test]
 fn rebuild_revalidates_plugin_modules_all_or_nothing() {
     use crate::session_worker::WorkerSession;

@@ -763,6 +763,7 @@ impl HostToolExecutor<'_> {
             }
         }
         let capability = tool.capability();
+        let tool_ref = tool.as_ref();
         let hook_decision = match &self.pre_tool_use {
             Some(hooks) => catch_unwind(AssertUnwindSafe(|| {
                 hooks.decide(call.tool_name, call.input, cancellation)
@@ -782,10 +783,15 @@ impl HostToolExecutor<'_> {
             PreToolUseDecision::Deny => unreachable!(),
             PreToolUseDecision::Ask => {
                 if tool.requires_approval() {
-                    self.approval_gate(tool, capability, call, cancellation)
+                    self.approval_gate(
+                        tool_ref,
+                        capability,
+                        call,
+                        cancellation,
+                    )
                 } else {
                     self.approval_gate_with_fallback(
-                        tool,
+                        tool_ref,
                         capability,
                         call,
                         cancellation,
@@ -797,14 +803,19 @@ impl HostToolExecutor<'_> {
                 if self.approval_mode == ApprovalMode::Auto {
                     self.auto_approval_gate(capability, call, cancellation)
                 } else {
-                    self.approval_gate(tool, capability, call, cancellation)
+                    self.approval_gate(
+                        tool_ref,
+                        capability,
+                        call,
+                        cancellation,
+                    )
                 }
             }
             PreToolUseDecision::Allow => ApprovalGate::Execute,
         };
         let result = match gate {
             ApprovalGate::Execute => {
-                execute_guarded(tool, call.input, cancellation)
+                execute_guarded(tool_ref, call.input, cancellation)
             }
             ApprovalGate::AutoPrepared(prepared) => {
                 execute_prepared_guarded(prepared, cancellation)
@@ -1617,6 +1628,22 @@ impl<'a, P: ModelProvider> Conversation<'a, P> {
     ) -> Self {
         self.host.pre_tool_use = Some(hooks);
         self
+    }
+
+    /// Replace the Host-owned PreToolUse hook chain while idle.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PromptStartError::AlreadyResponding`] during a response.
+    pub fn set_pre_tool_use_hooks(
+        &mut self,
+        hooks: SharedPreToolUseHooks,
+    ) -> Result<(), PromptStartError> {
+        if self.responding {
+            return Err(PromptStartError::AlreadyResponding);
+        }
+        self.host.pre_tool_use = Some(hooks);
+        Ok(())
     }
 
     /// Install the host-owned approval audit sink.

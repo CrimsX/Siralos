@@ -41,15 +41,14 @@ use siralos_core::workspace::path::WorkspaceRelativePath;
 /// application, profile/context wiring, and the
 /// replay-store flush inputs are all composed once here.
 ///
-/// Ownership note: `ToolRegistry` holds `Box<dyn Tool>`, is not `Clone`, and
-/// `Conversation::new` borrows it — so the application cannot own it and
-/// the bundle cannot clone it. The bundle therefore carries that borrow
-/// (`application: Conversation<'a, _>`), the composed registry's
-/// immutable OBSERVABLE state — the registration-ordered definitions snapshot
-/// (`definitions()` returns freshly cloned owned values) — and the `/tools`
-/// render uses the shared [`render_tools_segment`] helper both loops call.
-/// Both owners are locals of the [`compose_session`] frame, so the borrow is
-/// bounded by the composition's own scope rather than leaked to `'static`.
+/// Ownership note: `ToolRegistry` is shared and mutable through its interior
+/// plugin-tail replacement, and `Conversation::new` borrows it. The bundle
+/// carries that borrow (`application: Conversation<'a, _>`), a registry
+/// handle, and a registration-ordered definitions snapshot refreshed by
+/// `/rebuild`; the `/tools` render uses the shared
+/// [`render_tools_segment`] helper both loops call. Both owners are locals of
+/// the [`compose_session`] frame, so the borrow is bounded by the
+/// composition's own scope rather than leaked to `'static`.
 pub(crate) struct SessionComposition<'a> {
     /// Canonical workspace root.
     pub(super) workspace_root: std::path::PathBuf,
@@ -65,8 +64,17 @@ pub(crate) struct SessionComposition<'a> {
     pub(super) permission_mode: PermissionMode,
     /// Shared positive workspace read/write whitelist.
     pub(super) workspace_access: WorkspaceAccess,
-    /// Registration-ordered tool definitions snapshot (same content as
-    /// `registry.definitions()` — immutable, so byte-equal forever).
+    /// Shared tool registry used by the live conversation and hot reload.
+    pub(super) registry: &'a ToolRegistry,
+    /// Built-in tool names retained when plugin tools are replaced.
+    retained_tool_names: Vec<String>,
+    /// Trusted configured hooks combined with plugin hooks.
+    configured_hooks: siralos_adapters::config::UserHooks,
+    /// Keeps current module processes and their services alive.
+    plugin_runtime: siralos_adapters::plugin::PluginRuntime,
+    /// Live module provider handle refreshed by rebuild when selected.
+    active_plugin_provider: Option<siralos_adapters::plugin::PluginProvider>,
+    /// Registration-ordered tool definitions snapshot, refreshed on reload.
     pub(super) tool_definitions:
         Vec<siralos_core::tool::registry::RegisteredToolInfo>,
     /// Display-ready module catalog snapshot for `/modules`.
@@ -112,7 +120,7 @@ pub(crate) struct SessionComposition<'a> {
     pub(super) applied_protocol_str: String,
     /// Digest of non-route workspace-document state (context).
     /// Reload compares this before deciding whether live authority must be
-    /// revoked. Plugin module folders are loaded at composition and revalidated
+    /// revoked. Plugin module folders are loaded at composition and reloaded
     /// by `/rebuild`, not applied by `/reload`; route/replay flags left the
     /// profile in S3.1.
     pub(super) applied_non_live_digest: Option<String>,
@@ -125,8 +133,8 @@ pub(crate) struct SessionComposition<'a> {
     /// renders them too; the batch evaluation path has no terminal and
     /// ignores them.
     pub(crate) startup_notices: Vec<String>,
-    /// Local modules explicitly enabled for this session; `/rebuild` revalidates
-    /// the same selection and global catalog.
+    /// Local modules explicitly enabled for this session; `/rebuild` loads the
+    /// same selection and current global catalog into the live session.
     enabled_local_modules: Vec<String>,
     /// Durable conversation-thread writer when this session participates in
     /// the unscoped TUI/stdio thread slice. `None` for scoped, desktop,
@@ -330,6 +338,152 @@ impl<'a> SessionComposition<'a> {
         }
         self.workspace_access.reset();
         Ok(self.permission_report())
+    }
+
+    pub(super) fn rebuild_with<F>(
+        &mut self,
+        load_plugins: F,
+    ) -> Result<String, String>
+    where
+        F: FnOnce(
+            &std::path::Path,
+            &std::path::Path,
+            &[String],
+        ) -> Result<
+            siralos_adapters::plugin::LoadedPlugins,
+            siralos_adapters::plugin::PluginHostError,
+        >,
+    {
+        if self.authority_revoked {
+            return Err(
+                "session authority was revoked by reload; restart required"
+                    .to_owned(),
+            );
+        }
+        if self.application.is_responding() {
+            return Err(
+                "cannot rebuild while Siralos is responding".to_owned()
+            );
+        }
+        // Load and validate the workspace, skills, and modules before changing
+        // any live state. One malformed input fails the whole rebuild; the
+        // previous state stays.
+        let document = load_workspace_document(&self.workspace_root);
+        let context_control = match &document {
+            WorkspaceDocumentLoad::Loaded(document) => {
+                document.context.clone()
+            }
+            WorkspaceDocumentLoad::Absent => None,
+            WorkspaceDocumentLoad::Invalid { diagnostic } => {
+                return Err(format!(
+                    "workspace document refused: {}",
+                    safe_profile_diagnostic(diagnostic)
+                ));
+            }
+        };
+        let non_live_digest = non_live_state_digest(&document);
+        let skills = validated_skills(&self.config_path, &self.workspace_root)
+            .map_err(|reason| format!("skills refused: {reason}"))?;
+        let global_modules_root = self
+            .config_path
+            .parent()
+            .map(|parent| parent.join("modules"))
+            .ok_or_else(|| {
+                "modules refused: trusted module directory could not be resolved"
+                    .to_owned()
+            })?;
+        let loaded_plugins = load_plugins(
+            &global_modules_root,
+            &self.workspace_root.join("modules"),
+            &self.enabled_local_modules,
+        )
+        .map_err(|error| format!("modules refused: {error}"))?;
+        let siralos_adapters::plugin::LoadedPlugins {
+            tools: plugin_tools,
+            report: modules_report,
+            guidance: plugin_guidance,
+            context: plugin_context,
+            hooks: plugin_hooks,
+            providers: plugin_providers,
+            runtime: plugin_runtime,
+            ..
+        } = loaded_plugins;
+        let mut base_segments: Vec<SegmentInput> = self
+            .base_segments
+            .iter()
+            .filter(|segment| {
+                !segment.id.starts_with("siralos-project-plugin/")
+                    && !segment.id.starts_with("siralos-context-plugin/")
+            })
+            .cloned()
+            .collect();
+        base_segments.extend(plugin_guidance_segments(plugin_guidance));
+        base_segments.extend(plugin_context_segments(plugin_context));
+        let new_hooks: Rc<dyn siralos_core::tool::PreToolUseHooks> = Rc::new(
+            WorkspacePreToolUse::new(
+                self.workspace_access.clone(),
+                &self.configured_hooks,
+                &self.workspace_root,
+            )
+            .with_plugins(plugin_hooks),
+        );
+        let selected_model = self
+            .active_plugin_provider
+            .as_ref()
+            .and_then(|provider| provider.selected_model());
+        let provider_replacement = if let Some(provider) =
+            &self.active_plugin_provider
+        {
+            let provider_id = provider.provider_id();
+            let replacement = plugin_providers
+                .iter()
+                .find(|candidate| candidate.provider_id() == provider_id)
+                .cloned()
+                .ok_or_else(|| {
+                    format!(
+                        "modules refused: module provider '{provider_id}' is no longer available"
+                    )
+                })?;
+            if let Some(model) = selected_model.as_deref()
+                && !replacement.models().iter().any(|known| known == model)
+            {
+                return Err(format!(
+                    "modules refused: module provider '{provider_id}' does not advertise the selected model"
+                ));
+            }
+            Some(replacement)
+        } else {
+            None
+        };
+        self.registry
+            .replace_retaining(&self.retained_tool_names, plugin_tools)
+            .map_err(|error| format!("modules refused: {error}"))?;
+        self.application
+            .set_pre_tool_use_hooks(new_hooks)
+            .expect("conversation is idle during rebuild");
+        self.application
+            .set_projection_segments(base_segments.clone())
+            .expect("conversation is idle during rebuild");
+        if let (Some(provider), Some(replacement)) =
+            (&self.active_plugin_provider, provider_replacement)
+        {
+            if !provider.refresh_from(&replacement, selected_model.as_deref())
+            {
+                return Err(
+                    "modules refused: module provider could not be refreshed"
+                        .to_owned(),
+                );
+            }
+        }
+        self.plugin_runtime = plugin_runtime;
+        self.base_segments = base_segments;
+        self.skill_turn_active = false;
+        self.context_control = context_control;
+        self.applied_non_live_digest = non_live_digest;
+        self.skills = skills;
+        self.tool_definitions = self.registry.definitions();
+        self.modules_report = modules_report;
+        Ok("Rebuild complete.\n".to_owned())
     }
 }
 
@@ -579,50 +733,9 @@ impl crate::session_worker::WorkerSession for SessionComposition<'_> {
     }
 
     fn rebuild(&mut self) -> Result<String, String> {
-        if self.authority_revoked {
-            return Err(
-                "session authority was revoked by reload; restart required"
-                    .to_owned(),
-            );
-        }
-        // Revalidate the workspace declaration, every folder skill, and every
-        // plugin module catalog before changing any live state. One malformed
-        // input fails the whole rebuild; the previous state stays.
-        let document = load_workspace_document(&self.workspace_root);
-        let context_control = match &document {
-            WorkspaceDocumentLoad::Loaded(document) => {
-                document.context.clone()
-            }
-            WorkspaceDocumentLoad::Absent => None,
-            WorkspaceDocumentLoad::Invalid { diagnostic } => {
-                return Err(format!(
-                    "workspace document refused: {}",
-                    safe_profile_diagnostic(diagnostic)
-                ));
-            }
-        };
-        let non_live_digest = non_live_state_digest(&document);
-        let skills = validated_skills(&self.config_path, &self.workspace_root)
-            .map_err(|reason| format!("skills refused: {reason}"))?;
-        let global_modules_root = self
-            .config_path
-            .parent()
-            .map(|parent| parent.join("modules"))
-            .ok_or_else(|| {
-                "modules refused: trusted module directory could not be resolved"
-                    .to_owned()
-            })?;
-        siralos_adapters::plugin::validate_plugins(
-            &global_modules_root,
-            &self.workspace_root.join("modules"),
-            &self.enabled_local_modules,
-        )
-        .map_err(|error| format!("modules refused: {error}"))?;
-        self.settle_skill_turn();
-        self.context_control = context_control;
-        self.applied_non_live_digest = non_live_digest;
-        self.skills = skills;
-        Ok("Rebuild complete.\n".to_owned())
+        self.rebuild_with(|global, local, enabled| {
+            siralos_adapters::plugin::load_plugins(global, local, enabled)
+        })
     }
 
     fn status(&self) -> crate::session_worker::SessionStatus {
@@ -1176,6 +1289,7 @@ fn compose_session_inner<R>(
     )
     .map_err(|error| InteractiveError::Modules(error.to_string()))?;
     let route = &composed.config.provider;
+    let configured_hooks = composed.config.hooks.clone();
     let (provider_name_owned, model_opt, credential_opt, endpoint_opt) = {
         let cred = match route.credential.as_deref() {
             Some(c) => {
@@ -1233,12 +1347,14 @@ fn compose_session_inner<R>(
             .find(|provider| provider.provider_id() == provider_id)
             .cloned()
     });
-    let live_host_provider = if let Some(provider) = plugin_route {
+    let (live_host_provider, active_plugin_provider) = if let Some(provider) =
+        plugin_route
+    {
         if route.credential.is_some() || route.endpoint.is_some() {
             return Err(InteractiveError::Provider(
-                "module provider routes do not accept credential or endpoint settings"
-                    .to_owned(),
-            ));
+                    "module provider routes do not accept credential or endpoint settings"
+                        .to_owned(),
+                ));
         }
         if let Some(model) = route.model.as_deref()
             && !provider.set_model(model)
@@ -1248,7 +1364,8 @@ fn compose_session_inner<R>(
                     .to_owned(),
             ));
         }
-        HostProvider::plugin(provider)
+        let active = provider.clone();
+        (HostProvider::plugin(provider), Some(active))
     } else {
         match HostProvider::from_provider_str_with_protocol(
             &provider_name_owned,
@@ -1257,7 +1374,7 @@ fn compose_session_inner<R>(
             endpoint_opt,
             applied_protocol,
         ) {
-            Ok(p) => p,
+            Ok(p) => (p, None),
             Err(err) => {
                 return Err(InteractiveError::Provider(format!(
                     "provider composition refused: {err}"
@@ -1274,11 +1391,18 @@ fn compose_session_inner<R>(
         WorkspaceDocumentLoad::Absent
         | WorkspaceDocumentLoad::Invalid { .. } => None,
     };
-    let plugin_guidance = loaded_plugins.guidance;
-    let plugin_context = loaded_plugins.context;
-    let plugin_hooks = loaded_plugins.hooks;
-    tools.extend(loaded_plugins.tools);
-    let modules_report = loaded_plugins.report;
+    let siralos_adapters::plugin::LoadedPlugins {
+        tools: plugin_tools,
+        report: modules_report,
+        guidance: plugin_guidance,
+        context: plugin_context,
+        hooks: plugin_hooks,
+        runtime: plugin_runtime,
+        ..
+    } = loaded_plugins;
+    let retained_tool_names: Vec<String> =
+        tools.iter().map(|tool| tool.definition().name).collect();
+    tools.extend(plugin_tools);
     let registry = ToolRegistry::new(tools)?;
     let mut segments = vec![SegmentInput {
         id: "siralos-core-instructions".to_owned(),
@@ -1339,7 +1463,7 @@ fn compose_session_inner<R>(
     application = application.with_pre_tool_use_hooks(Rc::new(
         WorkspacePreToolUse::new(
             workspace_access.clone(),
-            &composed.config.hooks,
+            &configured_hooks,
             &workspace_root,
         )
         .with_plugins(plugin_hooks),
@@ -1409,6 +1533,11 @@ fn compose_session_inner<R>(
         approval_mode: options.approval_mode,
         permission_mode: options.permission_mode,
         workspace_access,
+        registry: &registry,
+        retained_tool_names,
+        configured_hooks,
+        plugin_runtime,
+        active_plugin_provider,
         tool_definitions,
         modules_report,
         application,
