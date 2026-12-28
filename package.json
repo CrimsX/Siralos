@@ -1,28 +1,12 @@
 {
   "name": "siralos",
-  "version": "0.0.0",
   "private": true,
   "type": "module",
-  "engines": {
-    "node": ">=24.0.0"
-  },
-  "packageManager": "npm@11.13.0",
   "scripts": {
-    "format": "prettier --write .",
-    "format:check": "prettier --check .",
-    "lint": "eslint .",
-    "check:secrets": "node scripts/check-secret-hygiene.mjs",
     "check:docs": "node scripts/check-doc-links.mjs",
+    "check:secrets": "node scripts/check-secret-hygiene.mjs",
     "check:rust-format": "cargo fmt --all --check",
     "check:rust-clippy": "cargo clippy --workspace --all-targets --all-features --locked -- -D warnings",
-    "test:rust": "cargo test --workspace --all-targets --all-features --locked",
-    "siralos": "cargo run --locked --bin siralos --",
-    "siralos:release": "cargo run --release --locked --bin siralos --"
-  },
-  "devDependencies": {
-    "@eslint/js": "^10.0.1",
-    "eslint": "^10.8.1",
-    "globals": "^17.9.0",
-    "prettier": "^3.9.6"
+    "test:rust": "cargo test --workspace --all-targets --all-features --locked"
   }
 }

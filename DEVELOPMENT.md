@@ -1,7 +1,7 @@
 # Development
 
 Requirements: a current Rust toolchain (see `rust-toolchain.toml`) and Node.js
-only for the optional repository hygiene scripts.
+only for the optional dependency-free repository hygiene scripts.
 
 ## Build and check
 
