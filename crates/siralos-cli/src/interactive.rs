@@ -134,11 +134,7 @@ use model::SessionProvider;
 use modules::apply_declared_modules;
 use modules::modules_report;
 use modules::render_modules;
-#[cfg(test)]
-use profile::apply_model_switch;
 use profile::observe_config_for_write;
-pub use profile::persist_switched_model;
-pub use profile::persist_switched_model_at;
 pub use profile::remove_provider_config;
 pub use profile::remove_provider_config_at;
 #[cfg(test)]
@@ -175,7 +171,6 @@ use worker::drain_pending_worker;
 use worker::pump_worker;
 use worker::relay_suspended_turn;
 use worker::spawn_tui_worker;
-use worker::switch_model_via_worker;
 
 #[cfg(test)]
 mod tests;

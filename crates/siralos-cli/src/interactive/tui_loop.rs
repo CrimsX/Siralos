@@ -12,8 +12,7 @@ use super::{
     render_cost_segment, render_model_line, render_modules,
     render_provider_line_display, resolve_workspace_root,
     safe_alias_for_display, sanitize_for_display, slash_command_catalog,
-    spawn_tui_worker, switch_model_via_worker, transient_status,
-    write_provider_config_at,
+    spawn_tui_worker, transient_status, write_provider_config_at,
 };
 
 /// Whether the running turn is suspended on approval.
@@ -305,34 +304,47 @@ pub(super) fn dispatch_tui_command(
                 }
             }
         }
-        SlashCommand::Model(argument) => {
-            // Bare `/model` is intercepted in-loop (it opens the switch
-            // picker), so the display fallback here is for direct callers.
-            // `Some(id)` is the same switch-and-persist as the stdio form,
-            // split across the boundary by decision 167 D3.
-            match argument {
-                None => {
-                    let model = state.borrow().model.clone();
-                    let rendered = sanitize_for_display(&render_model_line(
-                        model.as_deref(),
-                        None,
-                    ));
+        SlashCommand::Model(argument) => match argument {
+            None => {
+                let model = state.borrow().model.clone();
+                let rendered = sanitize_for_display(&render_model_line(
+                    model.as_deref(),
+                    None,
+                ));
+                let _ = sink.write_all(rendered.as_bytes());
+            }
+            Some(id) => {
+                if !state.borrow().live_model_switchable {
+                    let rendered = sanitize_for_display(
+                        "model switch unavailable for this provider mode; restart required\n",
+                    );
                     let _ = sink.write_all(rendered.as_bytes());
-                }
-                Some(id) => {
-                    switch_model_via_worker(
-                        config_path,
+                } else {
+                    let answer = ask_worker(
+                        worker,
                         sink,
                         state,
-                        worker,
                         pane,
                         progress,
                         reasoning,
-                        id,
+                        WorkerCommand::SetModel((*id).to_owned()),
+                        Until::Status,
                     )?;
+                    match answer {
+                        Some(WorkerEvent::Failed(_)) => {
+                            render_answer(answer, sink)?;
+                        }
+                        _ => {
+                            let model = state.borrow().model.clone();
+                            let rendered = sanitize_for_display(
+                                &render_model_line(model.as_deref(), None),
+                            );
+                            let _ = sink.write_all(rendered.as_bytes());
+                        }
+                    }
                 }
             }
-        }
+        },
         SlashCommand::Models => {
             let answer = ask_worker(
                 worker,

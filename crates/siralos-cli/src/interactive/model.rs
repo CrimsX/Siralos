@@ -171,9 +171,7 @@ impl SessionProvider {
 
     /// The model id the NEXT provider request will use (`None` for the
     /// model-less deterministic fake). Read by the switch tests as the
-    /// observable proof that the live value changed (production display
-    /// reads the holders updated in the same breath by
-    /// `apply_model_switch`).
+    /// observable proof that the in-memory live value changed.
     #[must_use]
     pub(super) fn live_model(&self) -> Option<String> {
         match self {

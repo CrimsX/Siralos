@@ -3,8 +3,8 @@
 
 use super::{
     EventSource, InteractiveError, Path, Rc, RefCell, TuiState, WorkerCommand,
-    WorkerEvent, WorkerSource, WorkerWait, Write, persist_switched_model,
-    safe_profile_diagnostic, sanitize_for_display,
+    WorkerEvent, WorkerSource, WorkerWait, Write, safe_profile_diagnostic,
+    sanitize_for_display,
 };
 #[cfg(test)]
 use super::{TerminalSanitizer, ToolLoopEvent};
@@ -455,84 +455,6 @@ pub(super) fn relay_suspended_turn(
         reasoning,
         Until::TurnFinished,
     )?)
-}
-
-/// `/model <id>` and the model picker's Enter: persist on the frontend, apply
-/// in the worker (decision 167 D3).
-///
-/// The frontend owns the profile write, so a refused switch changes neither
-/// disk nor session, and the message the user reads is the persist's own --
-/// one definition, both frontends. Only once it succeeded does the worker learn
-/// about it, and the header it re-announces is the proof the live cells moved.
-#[allow(clippy::too_many_arguments)]
-pub(super) fn switch_model_via_worker(
-    config_path: &Path,
-    sink: &mut crate::tui::TuiSink,
-    state: &Rc<RefCell<TuiState>>,
-    worker: &mut WorkerSource,
-    pane: &Rc<RefCell<Option<crate::tui::ContextPaneData>>>,
-    progress: &mut dyn FnMut() -> bool,
-    reasoning: &mut dyn FnMut(&str),
-    new_model: &str,
-) -> Result<(), InteractiveError> {
-    let provider = state.borrow().provider.clone();
-    // Gate BEFORE the persist, exactly as the stdio frontend does. The worker
-    // answers `SetModel` with one `Ready` or one `Failed`; persisting first
-    // would leave the file claiming a model this composition cannot adopt, and
-    // the next `/reload` would then read that as drift.
-    if !state.borrow().live_model_switchable {
-        let rendered = sanitize_for_display(
-            "model switch unavailable for this provider mode; restart required\n",
-        );
-        sink.write_all(rendered.as_bytes()).map_err(InteractiveError::Io)?;
-        return Ok(());
-    }
-    match persist_switched_model(config_path, provider.as_deref(), new_model) {
-        Ok(message) => {
-            // Apply it where the session lives. Do not claim success until the
-            // worker acknowledges the live switch; a dead worker is a partial
-            // state, not a successful model switch.
-            let answer = ask_worker(
-                worker,
-                sink,
-                state,
-                pane,
-                progress,
-                reasoning,
-                WorkerCommand::SetModel(new_model.to_owned()),
-                Until::Status,
-            )?;
-            match answer {
-                Some(WorkerEvent::Ready(_)) => {
-                    let rendered = sanitize_for_display(&message);
-                    sink.write_all(rendered.as_bytes())
-                        .map_err(InteractiveError::Io)?;
-                }
-                Some(WorkerEvent::Failed(error)) => {
-                    let rendered = sanitize_for_display(&format!(
-                        "model persisted but live switch failed: {error}\n"
-                    ));
-                    sink.write_all(rendered.as_bytes())
-                        .map_err(InteractiveError::Io)?;
-                }
-                _ => {
-                    sink.write_all(
-                        sanitize_for_display(
-                            "model persisted but worker did not acknowledge the live switch\n",
-                        )
-                        .as_bytes(),
-                    )
-                    .map_err(InteractiveError::Io)?;
-                }
-            }
-        }
-        Err(reason) => {
-            let rendered = sanitize_for_display(&reason);
-            sink.write_all(rendered.as_bytes())
-                .map_err(InteractiveError::Io)?;
-        }
-    }
-    Ok(())
 }
 
 #[cfg(test)]

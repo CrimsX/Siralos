@@ -1,8 +1,7 @@
 use super::{
     ConfigWriteErrorKind, InteractiveOptions, SessionProvider, SlashCommand,
-    ToolLoopEvent, TuiState, apply_model_switch,
-    compose_session_without_audit, is_unknown_slash_command,
-    parse_slash_command, persist_switched_model, remove_provider_config,
+    ToolLoopEvent, TuiState, compose_session_without_audit,
+    is_unknown_slash_command, parse_slash_command, remove_provider_config,
     render_model_line, render_provider_line,
     run_interactive_session_with_options, slash_command_catalog,
     write_provider_config,
@@ -612,15 +611,13 @@ fn a_models_fetch_crosses_to_the_worker_and_back() {
 }
 
 #[test]
-fn a_model_switch_persists_first_and_then_commands_the_worker() {
-    // Decision 167 D3: persist-before-live by ORDERING. The profile write is
-    // the frontend's (it owns the file); the live apply is the worker's, and
-    // it answers with the header that proves the composition moved.
+fn a_model_switch_commands_the_worker_without_writing_config() {
     let root = temporary_directory("worker-model-switch");
     route_config(
         &root,
         "\"provider\":\"example-vendor\",\"model\":\"example/model-a\",\"endpoint\":\"https://api.example.com/v1\",\"protocol\":\"openai-completions\"",
     );
+    let original = read(test_config(&root)).expect("read config");
     let mut tui = ScriptedTui::new();
     {
         let mut state = tui.state.borrow_mut();
@@ -651,23 +648,19 @@ fn a_model_switch_persists_first_and_then_commands_the_worker() {
         tui.command(),
         Some(crate::session_worker::WorkerCommand::SetModel(
             "example/model-b".to_owned()
-        )),
-        "the worker applies the switch it did not persist"
+        ))
     );
     let written = read(test_config(&root)).expect("read config");
-    let written = String::from_utf8(written).expect("utf8");
-    assert!(
-        written.contains("\"model\": \"example/model-b\""),
-        "the persist happened FIRST, on the frontend, got: {written}"
+    assert_eq!(
+        written, original,
+        "a session model switch must not write config"
     );
     assert_eq!(
         tui.state.borrow().model.as_deref(),
         Some("example/model-b"),
-        "the header comes from the worker's Ready, so the display name cannot lie"
+        "the header comes from the worker's Ready"
     );
 
-    // A worker refusal is terminal for SetModel too: the profile is already
-    // persisted, and the user must not wait forever for a nonexistent `Ready`.
     let mut rejected = ScriptedTui::new();
     {
         let mut state = rejected.state.borrow_mut();
@@ -690,36 +683,15 @@ fn a_model_switch_persists_first_and_then_commands_the_worker() {
     assert!(
         rejected
             .transcript()
-            .contains("model persisted but live switch failed"),
+            .contains("Worker failed: model switch is unavailable"),
         "got {:?}",
         rejected.transcript()
-    );
-
-    // A refused persist changes NOTHING and sends NOTHING: no provider means
-    // no profile to write (decision 167 D3).
-    let mut refused = ScriptedTui::new();
-    refused.dispatch(
-        &SlashCommand::Model(Some("example/model-d")),
-        &root,
-        &mut ticks,
-    );
-    assert_eq!(
-        refused.command(),
-        None,
-        "a refused switch must not reach the session"
-    );
-    let written = read(test_config(&root)).expect("read config");
-    let written = String::from_utf8(written).expect("utf8");
-    assert!(
-        !written.contains("example/model-d"),
-        "a refused switch must not touch the disk"
     );
     let _ = remove_dir_all(root);
 }
 
 #[test]
-fn a_model_switch_is_refused_before_it_is_persisted_when_the_session_cannot_move()
- {
+fn a_model_switch_is_refused_when_the_session_cannot_move() {
     // The TUI owns the profile write and the worker owns the live switch, so
     // a composition that cannot move its model must be refused BEFORE the
     // write. Persisting first would leave the file claiming a model the
@@ -4119,9 +4091,9 @@ fn approval_y_is_disabled_until_the_decision_fits() {
     let _ = remove_dir_all(root);
 }
 
-/// Build a live [`SessionProvider`] over the generic path for switch
-/// tests (provider/endpoint placeholders only — no network is touched:
-/// the switch writes the file and mutates the in-memory cell).
+/// Build a live [`SessionProvider`] over the generic path for switch tests
+/// (provider/endpoint placeholders only — no network is touched; the switch
+/// mutates only the in-memory cell).
 fn switch_test_provider(initial_model: &str) -> SessionProvider {
     let host =
         siralos_adapters::provider::HostProvider::from_provider_str_with_protocol(
@@ -4135,8 +4107,8 @@ fn switch_test_provider(initial_model: &str) -> SessionProvider {
     SessionProvider::Host(host)
 }
 
-/// Fixture trusted configuration with a model display name (the switch must
-/// clear it) plus a second section the writer must preserve.
+/// Fixture trusted configuration with a model display name that a session-only
+/// switch must leave untouched.
 fn switch_test_profile(root: &std::path::Path) {
     write(
         test_config(root),
@@ -4146,144 +4118,9 @@ fn switch_test_profile(root: &std::path::Path) {
 }
 
 #[test]
-fn model_switch_explicit_id_updates_live_and_persisted_config() {
-    // Explicit `/model <id>`: the live value AND the persisted route change,
-    // round-tripped through the loader.
-    let root = temporary_directory("model-switch-live");
-    switch_test_profile(&root);
-    let config = test_config(&root);
-    let session = switch_test_provider("example/model-a");
-    let mut model = Some("example/model-a".to_owned());
-    let mut display = Some("Old Display".to_owned());
-    let message = apply_model_switch(
-        &config,
-        &session,
-        Some("example-vendor"),
-        &mut model,
-        &mut display,
-        "example/model-b",
-    )
-    .expect("switch");
-    assert!(
-        message.contains("model switched to example/model-b"),
-        "must name the new model, got: {message:?}"
-    );
-    assert!(
-        message.contains("model display name cleared"),
-        "must say the display name was cleared, got: {message:?}"
-    );
-    assert_eq!(model.as_deref(), Some("example/model-b"));
-    assert_eq!(display, None);
-    // The switched id is what the NEXT provider request reads.
-    assert_eq!(session.live_model().as_deref(), Some("example/model-b"));
-    // The persisted route round-trips through the loader with the provider and
-    // endpoint preserved and the display name gone.
-    let stored =
-        siralos_adapters::config::load_user_config(&config).expect("config");
-    assert_eq!(stored.provider.model.as_deref(), Some("example/model-b"));
-    assert!(stored.provider.model_display_name.is_none());
-    assert_eq!(stored.provider.provider.as_deref(), Some("example-vendor"));
-    assert_eq!(
-        stored.provider.endpoint.as_deref(),
-        Some("https://api.example.com/v1")
-    );
-    assert!(mutation_temps(&root).is_empty());
-    // The switching message is sanitizer-clean.
-    assert_eq!(
-        crate::sanitize::sanitize_for_display(&message),
-        message,
-        "switch message must survive the sanitizer unchanged"
-    );
-    let _ = remove_dir_all(root);
-}
-
-#[test]
-fn model_switch_refuses_without_configured_provider() {
-    // No provider route: refuse truthfully, writing nothing and touching
-    // neither the holders nor the live provider.
-    let root = temporary_directory("model-switch-absent");
-    let config = test_config(&root);
-    let session = switch_test_provider("example/model-a");
-    let mut model: Option<String> = None;
-    let mut display: Option<String> = None;
-    let error = apply_model_switch(
-        &config,
-        &session,
-        None,
-        &mut model,
-        &mut display,
-        "example/model-b",
-    )
-    .expect_err("must refuse without a route");
-    assert!(
-        error.contains("no provider configured"),
-        "refusal must be truthful, got: {error:?}"
-    );
-    assert_eq!(model, None);
-    assert_eq!(display, None);
-    assert_eq!(
-        session.live_model().as_deref(),
-        Some("example/model-a"),
-        "live value must be untouched by a refused switch"
-    );
-    assert!(!config.exists(), "refusal must not create a file");
-    assert_eq!(
-        crate::sanitize::sanitize_for_display(&error),
-        error,
-        "refusal must be sanitizer-clean"
-    );
-    let _ = remove_dir_all(root);
-}
-
-#[test]
-fn model_switch_refuses_invalid_id_and_leaves_bytes_untouched() {
-    // Invalid ids are refused with the existing honest message; the file, the
-    // holders, and the live provider are untouched.
-    let root = temporary_directory("model-switch-invalid");
-    switch_test_profile(&root);
-    let config = test_config(&root);
-    let session = switch_test_provider("example/model-a");
-    let bad: Vec<String> = vec![
-        String::new(),
-        "has space".to_owned(),
-        "bad!id".to_owned(),
-        "a".repeat(siralos_core::composition::MAX_PROFILE_MODEL_BYTES + 1),
-        "ab\0cd".to_owned(),
-    ];
-    for id in &bad {
-        let before = std::fs::read(&config).expect("read back");
-        let mut model = Some("example/model-a".to_owned());
-        let mut display = Some("Old Display".to_owned());
-        let error = apply_model_switch(
-            &config,
-            &session,
-            Some("example-vendor"),
-            &mut model,
-            &mut display,
-            id,
-        )
-        .expect_err("invalid id must be refused");
-        assert!(
-            error.contains("A model must match"),
-            "refusal must use the honest message, got: {error:?}"
-        );
-        assert_eq!(
-            std::fs::read(&config).expect("read back"),
-            before,
-            "refused switch must not touch bytes"
-        );
-        assert_eq!(model.as_deref(), Some("example/model-a"));
-        assert_eq!(display.as_deref(), Some("Old Display"));
-        assert_eq!(session.live_model().as_deref(), Some("example/model-a"));
-        assert!(mutation_temps(&root).is_empty());
-    }
-    let _ = remove_dir_all(root);
-}
-
-#[test]
-fn model_switch_stdio_end_to_end_updates_display_and_persists() {
-    // Full stdio loop: `/model <id>` switches, and a following bare `/model`
-    // shows the live value.
+fn model_switch_stdio_end_to_end_updates_display_without_persisting() {
+    // Full stdio loop: `/model <id>` switches live, a following bare `/model`
+    // shows the live value, and the trusted config stays byte-identical.
     let root = temporary_directory("model-switch-stdio");
     switch_test_profile(&root);
     let output = run("/model example/model-b\n/model\n/exit\n", &root, None);
@@ -4292,18 +4129,17 @@ fn model_switch_stdio_end_to_end_updates_display_and_persists() {
         "must report the switch, got: {output:?}"
     );
     assert!(
-        output.contains("model display name cleared"),
-        "must report the cleared display name, got: {output:?}"
-    );
-    assert!(
         output.contains("model: example/model-b"),
         "bare /model must show the live value, got: {output:?}"
     );
     let stored =
         siralos_adapters::config::load_user_config(&test_config(&root))
             .expect("config");
-    assert_eq!(stored.provider.model.as_deref(), Some("example/model-b"));
-    assert!(stored.provider.model_display_name.is_none());
+    assert_eq!(stored.provider.model.as_deref(), Some("example/model-a"));
+    assert_eq!(
+        stored.provider.model_display_name.as_deref(),
+        Some("Old Display")
+    );
     let _ = remove_dir_all(root);
 }
 
@@ -4342,45 +4178,6 @@ fn model_switch_stdio_refuses_without_route() {
         !stored.contains("\"provider\""),
         "refusal must not write a provider section, got: {stored}"
     );
-    let _ = remove_dir_all(root);
-}
-
-#[test]
-fn persist_switched_model_clears_display_name_only() {
-    // The persist sibling updates ONLY the model: provider, credential,
-    // endpoint, and protocol survive verbatim; the display name is removed.
-    let root = temporary_directory("model-persist-only");
-    let config = test_config(&root);
-    write(
-        &config,
-        "{\"provider\":{\"provider\":\"example-vendor\",\"model\":\"example/model-a\",\"modelDisplayName\":\"Example A\",\"credential\":\"env:EXAMPLE_API_KEY\",\"endpoint\":\"https://api.example.com/v1\",\"protocol\":\"anthropic-messages\"}}",
-    )
-    .expect("fixture");
-    let message = persist_switched_model(
-        &config,
-        Some("example-vendor"),
-        "example/model-b",
-    )
-    .expect("persist");
-    assert!(message.contains("example/model-b"));
-    let stored =
-        siralos_adapters::config::load_user_config(&config).expect("config");
-    assert_eq!(stored.provider.model.as_deref(), Some("example/model-b"));
-    assert!(stored.provider.model_display_name.is_none());
-    assert_eq!(stored.provider.provider.as_deref(), Some("example-vendor"));
-    assert_eq!(
-        stored.provider.credential.as_deref(),
-        Some("env:EXAMPLE_API_KEY")
-    );
-    assert_eq!(
-        stored.provider.endpoint.as_deref(),
-        Some("https://api.example.com/v1")
-    );
-    assert_eq!(
-        stored.provider.protocol,
-        siralos_core::composition::Protocol::AnthropicMessages
-    );
-    assert!(mutation_temps(&root).is_empty());
     let _ = remove_dir_all(root);
 }
 
@@ -4934,34 +4731,6 @@ fn profile_diagnostics_do_not_echo_credentials_or_endpoints() {
 }
 
 #[test]
-fn model_switch_refuses_a_configuration_observed_before_drift() {
-    let root = temporary_directory("model-switch-writer-drift");
-    let original = "{\"provider\":{\"provider\":\"openai\",\"model\":\"old-model\",\"credential\":\"env:OPENAI_API_KEY\",\"endpoint\":\"https://old.example/v1\"}}";
-    let drifted = "{\"provider\":{\"provider\":\"openai\",\"model\":\"intervening-model\",\"credential\":\"env:OPENAI_API_KEY\",\"endpoint\":\"https://new.example/v1\"}}";
-    let config = test_config(&root);
-    write(&config, original).expect("config");
-    let observed =
-        super::observe_config_for_write(&config).expect("observation");
-    write(&config, drifted).expect("concurrent edit");
-    let error = super::persist_switched_model_at(
-        &config,
-        &observed,
-        Some("openai"),
-        "new-model",
-    )
-    .expect_err("stale model switch must refuse");
-    assert_eq!(error.kind, ConfigWriteErrorKind::StaleConcurrent);
-    assert!(!error.message.contains("OPENAI_API_KEY"));
-    assert!(!error.message.contains("new.example"));
-    assert_eq!(
-        read(&config).expect("read drifted config"),
-        drifted.as_bytes()
-    );
-    assert!(mutation_temps(&root).is_empty());
-    let _ = remove_dir_all(root);
-}
-
-#[test]
 fn observation_bound_removal_token_is_one_shot() {
     let root = temporary_directory("profile-remove-one-shot");
     let config = test_config(&root);
@@ -4975,38 +4744,6 @@ fn observation_bound_removal_token_is_one_shot() {
     assert_eq!(error.kind, ConfigWriteErrorKind::OneShotConsumed);
     assert!(!error.message.contains("siralos.toml"));
     assert_eq!(read(&config).expect("read empty config"), b"{}");
-    let _ = remove_dir_all(root);
-}
-
-#[test]
-fn model_switch_rejects_aba_after_exact_observation() {
-    let root = temporary_directory("model-switch-aba");
-    let original = "{\"provider\":{\"provider\":\"openai\",\"model\":\"old-model\",\"credential\":\"env:OPENAI_API_KEY\"}}";
-    let intervening = "{\"provider\":{\"provider\":\"openai\",\"model\":\"intervening-model\",\"credential\":\"env:OPENAI_API_KEY\"}}";
-    let config = test_config(&root);
-    write(&config, original).expect("config");
-    let observed =
-        super::observe_config_for_write(&config).expect("observation");
-
-    // The bytes return to A, but the path identity records the intervening
-    // replacement. A stale model-switch authority must not resurrect.
-    write(&config, intervening).expect("intervening edit");
-    remove_file(&config).expect("remove intervening file");
-    write(&config, original).expect("restore A");
-    let error = super::persist_switched_model_at(
-        &config,
-        &observed,
-        Some("openai"),
-        "new-model",
-    )
-    .expect_err("ABA must refuse");
-    assert_eq!(error.kind, ConfigWriteErrorKind::StaleConcurrent);
-    assert!(!error.message.contains("OPENAI_API_KEY"));
-    assert_eq!(
-        read(&config).expect("read restored config"),
-        original.as_bytes()
-    );
-    assert!(mutation_temps(&root).is_empty());
     let _ = remove_dir_all(root);
 }
 

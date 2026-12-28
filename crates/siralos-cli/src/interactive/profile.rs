@@ -6,14 +6,11 @@
 //! validates, stages, and commits the user configuration — never a workspace
 //! file.
 
-#[cfg(test)]
-use super::SessionProvider;
-use super::{Path, display_field_redacted};
+use super::Path;
 use siralos_adapters::atomic::ObservedWriteToken;
 use siralos_adapters::user_config::{
     ProviderRouteWrite, UserConfigWriteError, UserConfigWriteErrorKind,
-    observe_user_config, remove_provider_route_at, switch_provider_model_at,
-    write_provider_route_at,
+    observe_user_config, remove_provider_route_at, write_provider_route_at,
 };
 use siralos_core::composition::Protocol;
 
@@ -209,129 +206,6 @@ pub fn write_provider_config_at(
         },
     )
     .map_err(map_user_config_error)
-}
-
-/// Validate a candidate live model id with the core predicate
-/// (`siralos_core::composition::is_model_id`).
-fn validate_live_model_id(id: &str) -> Result<(), String> {
-    if !siralos_core::composition::is_model_id(id) {
-        return Err(
-            "A model must match [a-zA-Z0-9._/:@-]{1,256} with no NUL."
-                .to_owned(),
-        );
-    }
-    Ok(())
-}
-
-/// Persist a live `/model` switch after observing the trusted configuration.
-///
-/// # Errors
-///
-/// Returns the bounded reason when the switch is refused; a refused switch
-/// changes neither disk nor the live session.
-pub fn persist_switched_model(
-    config_path: &Path,
-    applied_provider: Option<&str>,
-    new_model: &str,
-) -> Result<String, String> {
-    validate_live_model_id(new_model)
-        .map_err(|reason| format!("{reason}\n"))?;
-    let observed = observe_config_for_write(config_path).ok_or_else(|| {
-        "model switch refused: configuration snapshot is unavailable; reload before switching\n"
-            .to_owned()
-    })?;
-    persist_switched_model_at(
-        config_path,
-        &observed,
-        applied_provider,
-        new_model,
-    )
-    .map_err(|error| error.message)
-}
-
-/// Persist a live `/model` switch against the exact configuration revision the
-/// caller observed. Only `provider.model` changes; the previous display name
-/// is cleared. The bounded writer is reused for validation, staging, and the
-/// final compare-and-swap.
-///
-/// # Errors
-///
-/// Same classes as [`write_provider_config_at`], plus a refusal when the
-/// configured provider moved or none is configured.
-pub fn persist_switched_model_at(
-    config_path: &Path,
-    observed: &ObservedWriteToken,
-    applied_provider: Option<&str>,
-    new_model: &str,
-) -> Result<String, ConfigWriteError> {
-    validate_live_model_id(new_model).map_err(|reason| {
-        config_error(
-            ConfigWriteErrorKind::InvalidConfig,
-            format!("{reason}\n"),
-        )
-    })?;
-    if applied_provider.is_none_or(|provider| provider.is_empty()) {
-        return Err(config_error(
-            ConfigWriteErrorKind::InvalidConfig,
-            "no provider configured; cannot switch model without an applied provider route\n",
-        ));
-    }
-    switch_provider_model_at(
-        config_path,
-        observed,
-        applied_provider,
-        new_model,
-    )
-    .map_err(|error| {
-        map_user_config_error(UserConfigWriteError {
-            kind: error.kind,
-            message: format!("model switch failed: {}\n", error.message),
-        })
-    })?;
-    // The display redactor uses the credential the file NOW declares, so a
-    // literal key cannot be echoed back through the switch confirmation.
-    let credential_raw =
-        siralos_adapters::config::load_user_config(config_path)
-            .ok()
-            .and_then(|config| config.provider.credential);
-    let safe_model =
-        display_field_redacted(Some(new_model), credential_raw.as_deref());
-    Ok(format!(
-        "model switched to {safe_model} — model display name cleared\n"
-    ))
-}
-
-/// Perform the full live switch: validate + persist through
-/// [`persist_switched_model`], then update the live provider cell (so the NEXT
-/// provider request uses the new id) and the session display holders in place.
-/// The provider cell is only touched after the persist succeeds, so a refused
-/// switch changes neither disk nor the live session.
-#[cfg(test)]
-pub(super) fn apply_model_switch(
-    config_path: &Path,
-    live_provider: &SessionProvider,
-    applied_provider: Option<&str>,
-    applied_model: &mut Option<String>,
-    applied_model_display_name: &mut Option<String>,
-    new_model: &str,
-) -> Result<String, String> {
-    if !live_provider.supports_live_model() {
-        return Err(
-            "model switch unavailable for this provider mode; restart required\n"
-                .to_owned(),
-        );
-    }
-    let message =
-        persist_switched_model(config_path, applied_provider, new_model)?;
-    if !live_provider.set_live_model(new_model) {
-        return Err(
-            "model switch was not applied; disk changed but live route did not\n"
-                .to_owned(),
-        );
-    }
-    *applied_model = Some(new_model.to_owned());
-    *applied_model_display_name = None;
-    Ok(message)
 }
 
 /// Remove the provider route after observing the trusted configuration.
@@ -540,22 +414,6 @@ mod tests {
         )
         .expect("add");
         assert!(config.exists(), "the user configuration is written");
-        // model switch
-        let observed =
-            observe_config_for_write(&config).expect("configuration token");
-        super::persist_switched_model_at(
-            &config,
-            &observed,
-            Some("openai"),
-            "gpt-4.1",
-        )
-        .expect("model switch");
-        assert!(
-            std::fs::read_to_string(&config)
-                .expect("read")
-                .contains("gpt-4.1"),
-            "the switch is persisted"
-        );
         // remove
         remove_provider_config(&config).expect("remove");
         assert!(

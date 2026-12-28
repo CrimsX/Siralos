@@ -5,13 +5,12 @@ use super::{
     BTreeMap, BufRead, ContextPolicy, HostCredential, InteractiveError,
     InteractiveOptions, ModuleHost, ModuleLifecycle, ModuleManifest, Path,
     PermissionPolicy, Rc, RefCell, SessionProvider, SiralosApplication,
-    SlashCommand, StdioApprovalPrompter, Write, apply_model_switch,
-    compose_session_with_threads, drain_events, io, is_unknown_slash_command,
-    parse_slash_command, read_approval_via_input_queue,
-    render_context_segment, render_cost_segment, render_model_line,
-    render_modules, render_provider_line, render_startup_notices,
-    render_tools_segment, safe_alias_for_display, sanitize_for_display,
-    slash_command_catalog,
+    SlashCommand, StdioApprovalPrompter, Write, compose_session_with_threads,
+    drain_events, io, is_unknown_slash_command, parse_slash_command,
+    read_approval_via_input_queue, render_context_segment,
+    render_cost_segment, render_model_line, render_modules,
+    render_provider_line, render_startup_notices, render_tools_segment,
+    safe_alias_for_display, sanitize_for_display, slash_command_catalog,
 };
 /// Maximum bytes accepted for one stdio input line.
 const MAX_STDIO_INPUT_BYTES: usize = 64 * 1024;
@@ -353,7 +352,7 @@ where
 pub(super) fn dispatch_stdio_command<P, W, R>(
     command: &SlashCommand<'_>,
     workspace_root: &Path,
-    config_path: &Path,
+    _config_path: &Path,
     tool_definitions: &[siralos_core::tool::registry::RegisteredToolInfo],
     _policy: &PermissionPolicy,
     application: &mut SiralosApplication<'_, P>,
@@ -487,9 +486,7 @@ where
                         applied_model.as_deref(),
                         applied_credential.as_ref(),
                     );
-                    out.push_str(
-                        "pass /model <id> to switch, or use the TUI picker\n",
-                    );
+                    out.push_str("pass /model <id> to switch\n");
                     let rendered = sanitize_for_display(&out);
                     writer
                         .borrow_mut()
@@ -505,30 +502,28 @@ where
                             .map_err(InteractiveError::Io)?;
                         return Ok(false);
                     }
-                    // Explicit switch: validate + persist, then update
-                    // the live provider cell and the display holders.
-                    match apply_model_switch(
-                        config_path,
-                        live_provider,
-                        provider,
-                        applied_model,
-                        applied_model_display_name,
-                        id,
-                    ) {
-                        Ok(message) => {
-                            let rendered = sanitize_for_display(&message);
-                            writer
-                                .borrow_mut()
-                                .write_all(rendered.as_bytes())
-                                .map_err(InteractiveError::Io)?;
-                        }
-                        Err(reason) => {
-                            let rendered = sanitize_for_display(&reason);
-                            writer
-                                .borrow_mut()
-                                .write_all(rendered.as_bytes())
-                                .map_err(InteractiveError::Io)?;
-                        }
+                    if !siralos_core::composition::is_model_id(id) {
+                        writer
+                            .borrow_mut()
+                            .write_all(b"model id is invalid\n")
+                            .map_err(InteractiveError::Io)?;
+                    } else if live_provider.set_live_model(id) {
+                        *applied_model = Some((*id).to_owned());
+                        *applied_model_display_name = None;
+                        let rendered = sanitize_for_display(&format!(
+                            "model switched to {id}\n"
+                        ));
+                        writer
+                            .borrow_mut()
+                            .write_all(rendered.as_bytes())
+                            .map_err(InteractiveError::Io)?;
+                    } else {
+                        writer
+                            .borrow_mut()
+                            .write_all(
+                                b"model switch unavailable for this provider mode; restart required\n",
+                            )
+                            .map_err(InteractiveError::Io)?;
                     }
                 }
             }
