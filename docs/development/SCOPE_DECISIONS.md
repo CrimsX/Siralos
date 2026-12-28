@@ -118,3 +118,39 @@ Completed on `refactor` (most recent last):
 - 03df172 refactor: remove lock, build identity, and rust_outline
 - c9b2c40 refactor: remove module build declarations
 - 404803a refactor: remove the evaluation suite
+- 1aeaef9 docs: refresh refactor progress log
+- 44057c2 refactor: prune unused core modules
+- 58a7c2c refactor: remove replay configuration and session wiring
+- 1bfc4b8 refactor: remove the recorded replay provider
+- 35312a6 refactor: remove provider recording and core replay types
+- 4852656 refactor: remove replay flush seam
+- 0b795a2 refactor: remove the UI panel host
+- 1c90818 refactor: simplify the /tools registry output
+- 206608c refactor: remove the interactive --stdio entry
+- be7e74b refactor: remove the outside-read subsystem
+- 50ea0e2 refactor: remove scoped edit and handle mutation machinery
+- 2472173 refactor: remove the Windows permissions picker and scoped tools
+- 5573bc1 refactor: retire legacy skill invocation
+- 80631ac refactor: remove the strict bounded-turn collector
+- 92e52c9 refactor: remove the OpenAI Responses protocol
+- 423cefc refactor: collapse the provider HTTP stacks
+- c6c8db0 refactor: remove the model listing gate
+- 72d5efc refactor: add guided provider setup and clear commands
+- d8273dc refactor: remove legacy provider and model form UI
+- c603786 refactor: simplify the read, list, and search tools
+- 07c38f2 refactor: make /model switches session-only
+- 33465ea refactor: remove legacy skill selection and catalog
+- ecf86cc refactor: collapse command execution to one permission-only runner
+- 8ba8bc5 refactor: remove unused configuration diagnostics and writers
+- c07c190 refactor: simplify undo command to restore latest
+- f367ce9 test: make Windows timeout markers deterministic
+- da5b66b refactor: remove legacy workspace models and read modes
+- 2db180a refactor: add /help and workspace AGENTS.md guidance
+- 4a1c172 refactor: remove conversation thread claim locking
+- 2e2731e refactor: simplify thread saves to last-writer-wins
+- cbc2885 refactor: remove conversation thread fingerprints
+- bf39428 refactor: add confirmed /clear command
+- cbe3b25 refactor: collapse named providers onto shared adapter
+- 7d2af23 refactor: fail startup on invalid workspace documents
+
+The scope is not yet fully implemented; the decisions above remain the target.
