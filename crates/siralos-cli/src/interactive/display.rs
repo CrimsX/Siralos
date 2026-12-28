@@ -2,10 +2,9 @@
 //! redaction helpers, segment rendering, and transient status text.
 
 use super::{
-    ContextPolicy, HostCredential, InteractiveError, Path, SegmentInput,
-    SiralosApplication, Stability, TerminalSanitizer, TuiState, WorkerEvent,
-    WorkspaceDocumentLoad, decide_context_control, format_context_status,
-    format_tools, sanitize_for_display,
+    ContextPolicy, HostCredential, InteractiveError, SiralosApplication,
+    TerminalSanitizer, TuiState, WorkerEvent, decide_context_control,
+    format_context_status, format_tools, sanitize_for_display,
 };
 use crate::output::{format_context_reduction, format_context_sources};
 
@@ -98,24 +97,6 @@ pub(super) fn redacted_credential_display(raw: Option<&str>) -> String {
         Some(s) if s.starts_with("env:") => safe_alias_for_display(s),
         Some(s) => safe_alias_for_display(&format!("env:{s}")),
     }
-}
-
-fn safe_report_identifier(value: &str) -> String {
-    let projected: String = value
-        .chars()
-        .map(|character| {
-            if character.is_ascii_alphanumeric()
-                || character == '_'
-                || character == '-'
-            {
-                character
-            } else {
-                '_'
-            }
-        })
-        .collect();
-    let bounded = siralos_core::text::truncate_utf8_bytes(&projected, 96);
-    if bounded.is_empty() { "[empty]".to_owned() } else { bounded }
 }
 
 pub(super) fn safe_report_text(value: &str, maximum: usize) -> String {
@@ -475,146 +456,6 @@ fn render_context_claim(
         }
     }
 }
-/// Stable id of the names-only skill catalog segment.
-pub(super) const SKILL_CATALOG_SEGMENT_ID: &str = "workspace-skill-catalog";
-
-/// The ordinary-session skill advertisement and the raw identifiers needed
-/// for a live credential refresh.
-pub(super) struct ComposedSkills {
-    /// Names-only guidance segment, when at least one selected skill is
-    /// declared. No body is read for this segment.
-    pub segment: Option<SegmentInput>,
-    /// Raw selected names that the workspace catalog actually declares, in
-    /// advertisement order. Retained so a live credential change can
-    /// re-render the catalog from the same identifiers without rescanning
-    /// the workspace.
-    pub eligible: Vec<String>,
-}
-
-impl ComposedSkills {
-    fn none() -> Self {
-        Self { segment: None, eligible: Vec::new() }
-    }
-}
-
-/// Redact the active credential from a final display string. Lookup
-/// identifiers stay raw; only the text the model or terminal sees is
-/// redacted.
-pub(super) fn redact_skill_text(
-    text: String,
-    active_credential: Option<&HostCredential>,
-) -> String {
-    match active_credential {
-        Some(credential) => credential.redact_text(&text),
-        None => text,
-    }
-}
-
-/// Advertise the workspace document's eligible selected skill names.
-///
-/// S3.2: the skill selection is a top-level document key, so there is no
-/// applied-profile gate left to consult — a document that validates
-/// selects, and a refused document selects nothing.
-///
-/// Guidance only: names are bound from the workspace catalog's directory
-/// stems, never from a body. With no selection the catalog is not read at
-/// all.
-///
-/// The name-level decision is [`siralos_core::skills::resolve_skill_names`]:
-/// the same rule `resolve_skill_selection` wraps with content digests for the
-/// pinned `composition-skills` scenarios. Calling that digest-bound function
-/// here would require reading every selected body at composition time, which
-/// is exactly what the names-only advertisement avoids.
-pub(super) fn compose_skills_segment(
-    workspace_root: &Path,
-    loaded_document: &WorkspaceDocumentLoad,
-    active_credential: Option<&HostCredential>,
-) -> ComposedSkills {
-    let selected = match loaded_document {
-        WorkspaceDocumentLoad::Loaded(document) => document.skills.clone(),
-        WorkspaceDocumentLoad::Absent
-        | WorkspaceDocumentLoad::Invalid { .. } => None,
-    };
-    let Some(selected) = selected else {
-        return ComposedSkills::none();
-    };
-    if selected.is_empty() {
-        return ComposedSkills::none();
-    }
-    let declared =
-        match siralos_adapters::skills_loader::load_workspace_skill_names(
-            workspace_root,
-        ) {
-            Ok(
-                siralos_adapters::skills_loader::SkillNameCatalogLoad::Names(
-                    names,
-                ),
-            ) => names.into_iter().collect(),
-            Ok(
-                siralos_adapters::skills_loader::SkillNameCatalogLoad::Absent,
-            ) => std::collections::BTreeSet::new(),
-            Err(failure) => {
-                eprintln!(
-                    "siralos: skill catalog not trusted: {}",
-                    failure.message
-                );
-                std::collections::BTreeSet::new()
-            }
-        };
-    let selection =
-        siralos_core::skills::resolve_skill_names(&declared, Some(&selected));
-    let eligible = selection.declared;
-    let unknown: Vec<String> = selection
-        .unknown
-        .iter()
-        .map(|name| safe_report_identifier(name))
-        .collect();
-    if !unknown.is_empty() {
-        let diagnostic = redact_skill_text(
-            format!(
-                "siralos: skills not in the workspace catalog: {}",
-                unknown.join(", ")
-            ),
-            active_credential,
-        );
-        eprintln!("{diagnostic}");
-    }
-    let segment = skill_catalog_segment(&eligible, active_credential);
-    ComposedSkills { segment, eligible }
-}
-
-/// Render the names-only catalog from retained raw identifiers.
-///
-/// The identifiers stay raw for lookup; only this rendered text and its
-/// title pass through the active credential redactor. A live credential
-/// change re-runs this function over the retained names, so the cached
-/// catalog can never keep the previous credential's redaction.
-pub(super) fn skill_catalog_segment(
-    eligible: &[String],
-    active_credential: Option<&HostCredential>,
-) -> Option<SegmentInput> {
-    if eligible.is_empty() {
-        return None;
-    }
-    let names = eligible
-        .iter()
-        .map(|name| safe_report_identifier(name))
-        .collect::<Vec<_>>()
-        .join(", ");
-    Some(SegmentInput {
-        id: SKILL_CATALOG_SEGMENT_ID.to_owned(),
-        stability: Stability::Stable,
-        title: redact_skill_text(
-            "Selected skills".to_owned(),
-            active_credential,
-        ),
-        content: redact_skill_text(
-            format!("Selected skills: {names}\n"),
-            active_credential,
-        ),
-    })
-}
-
 /// The base status text for a transient row (owner 2026-10-17).
 ///
 /// The row's provider/model block and usage metrics are composed at render

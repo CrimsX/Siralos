@@ -595,14 +595,10 @@ pub(super) fn non_live_state_digest(
         WorkspaceDocumentLoad::Absent => Some("absent".to_owned()),
         WorkspaceDocumentLoad::Loaded(document) => {
             // The document carries no authority any more (S3.3): the profile
-            // overlay is gone, so only the document-level control and
-            // selection can change non-live state. A live reload that changes
-            // either revokes live authority; that is change detection, not an
-            // authority identity.
-            let payload = format!(
-                "context={:?};skills={:?}",
-                document.context, document.skills,
-            );
+            // overlay is gone, so only the document-level context control can
+            // change non-live state. A live reload that changes it revokes live
+            // authority; that is change detection, not an authority identity.
+            let payload = format!("context={:?}", document.context);
             Some(siralos_core::identity::sha256_hex(payload.as_bytes()))
         }
     }

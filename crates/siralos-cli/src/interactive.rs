@@ -122,10 +122,6 @@ pub(crate) use display::safe_alias_for_display;
 use display::safe_profile_diagnostic;
 use display::safe_report_text;
 use display::transient_status;
-use display::{
-    ComposedSkills, SKILL_CATALOG_SEGMENT_ID, compose_skills_segment,
-    skill_catalog_segment,
-};
 use display::{ContextClaimDecision, evaluate_context_claim};
 pub use model::InteractiveError;
 pub use model::InteractiveOptions;

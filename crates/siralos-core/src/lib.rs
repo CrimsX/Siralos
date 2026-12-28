@@ -22,7 +22,6 @@ pub mod projection;
 pub mod provider;
 pub mod runtime;
 pub mod security;
-pub mod skills;
 pub mod text;
 pub mod tool;
 pub mod version;

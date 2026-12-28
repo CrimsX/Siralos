@@ -19,7 +19,6 @@ fn guidance_source(id: &str) -> &'static str {
     match id {
         "siralos-core-instructions" => "built-in",
         "siralos-personal-prompt" => "prompt.md",
-        "workspace-skill-catalog" => "skills",
         "self-build-failure" => "self build failure",
         _ => "stable",
     }

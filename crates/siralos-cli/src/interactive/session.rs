@@ -4,21 +4,20 @@
 
 use super::apply_declared_modules;
 use super::{
-    ApplicationProjectionConfig, BTreeMap, BashTool, ComposedSkills,
-    ContextCapacity, ContextClaimDecision, ContextPolicy, EditTool,
-    HostCredential, HostProvider, InteractiveError, InteractiveOptions,
-    ModuleHost, ModuleLifecycle, ModuleManifest, PermissionPolicy,
-    ProjectionService, Rc, ReadTool, SIRALOS_SYSTEM_INSTRUCTIONS,
-    SKILL_CATALOG_SEGMENT_ID, SegmentInput, SessionProvider,
+    ApplicationProjectionConfig, BTreeMap, BashTool, ContextCapacity,
+    ContextClaimDecision, ContextPolicy, EditTool, HostCredential,
+    HostProvider, InteractiveError, InteractiveOptions, ModuleHost,
+    ModuleLifecycle, ModuleManifest, PermissionPolicy, ProjectionService, Rc,
+    ReadTool, SIRALOS_SYSTEM_INSTRUCTIONS, SegmentInput, SessionProvider,
     SiralosApplication, Stability, ToolLoopEvent, ToolRegistry,
     WorkspaceDocumentLoad, WorkspaceListTool, WorkspaceSearchTool, WriteTool,
-    apply_reloaded_config, compose_skills_segment, effective_profile_protocol,
-    evaluate_context_claim, load_user_configuration, load_workspace_document,
+    apply_reloaded_config, effective_profile_protocol, evaluate_context_claim,
+    load_user_configuration, load_workspace_document,
     load_workspace_document_snapshot, non_live_state_digest,
     redacted_credential_display, reload_config_is_revalidated,
     reload_report_from, render_context_segment, render_tools_segment,
     resolve_workspace_root, safe_alias_for_display, safe_profile_diagnostic,
-    safe_report_text, session_host_rules, skill_catalog_segment,
+    safe_report_text, session_host_rules,
 };
 
 #[cfg(test)]
@@ -27,66 +26,6 @@ use super::model::ScriptedProvider;
 use std::path::PathBuf;
 
 use crate::configuration::{UserPromptLoad, load_user_prompt};
-
-/// Selected-skill catalog state for one session.
-///
-/// Only eligible selected names are projected; skill bodies are not loaded by
-/// the session.
-pub(super) struct SessionSkills {
-    /// Raw eligible selected names, retained for a live credential refresh.
-    eligible: Vec<String>,
-    base_segments: Vec<SegmentInput>,
-}
-
-impl SessionSkills {
-    fn new(
-        composed: ComposedSkills,
-        base_segments: Vec<SegmentInput>,
-    ) -> Self {
-        Self { eligible: composed.eligible, base_segments }
-    }
-
-    /// Re-render the cached names-only catalog with the active redactor.
-    ///
-    /// The raw eligible identifiers are the retained lookup keys; only the
-    /// rendered segment changes. A live credential change must not leave a
-    /// catalog rendered with the previous credential's redactor.
-    pub(super) fn refresh_catalog<P>(
-        &mut self,
-        application: &mut SiralosApplication<'_, P>,
-        credential: Option<&HostCredential>,
-    ) -> Result<(), String>
-    where
-        P: siralos_core::provider::ModelProvider,
-    {
-        let Some(segment) = skill_catalog_segment(&self.eligible, credential)
-        else {
-            return Ok(());
-        };
-        let Some(existing) = self
-            .base_segments
-            .iter_mut()
-            .find(|candidate| candidate.id == SKILL_CATALOG_SEGMENT_ID)
-        else {
-            return Err(
-                "the cached skill catalog segment is missing".to_owned()
-            );
-        };
-        *existing = segment;
-        application
-            .set_projection_segments(self.base_segments.clone())
-            .map_err(|error| error.to_string())
-    }
-
-    /// The cached names-only catalog segment, for regression tests that must
-    /// observe a live credential refresh without a provider request.
-    #[cfg(test)]
-    pub(super) fn catalog_segment(&self) -> Option<&SegmentInput> {
-        self.base_segments
-            .iter()
-            .find(|segment| segment.id == SKILL_CATALOG_SEGMENT_ID)
-    }
-}
 
 /// One composed session: every host-owned handle both frontends need.
 ///
@@ -107,8 +46,6 @@ impl SessionSkills {
 /// Both owners are locals of the [`compose_session`] frame, so the borrow is
 /// bounded by the composition's own scope rather than leaked to `'static`.
 pub(crate) struct SessionComposition<'a> {
-    /// On-demand selected-skill state for this session.
-    pub(super) skills: SessionSkills,
     /// Canonical workspace root.
     pub(super) workspace_root: std::path::PathBuf,
     /// Registration-ordered tool definitions snapshot (same content as
@@ -164,7 +101,7 @@ pub(crate) struct SessionComposition<'a> {
     /// Protocol string the session's provider was built with (snapshot of
     /// `applied_protocol.as_str()` at composition; `/reload` diffs this).
     pub(super) applied_protocol_str: String,
-    /// Digest of non-route workspace-document state (overlay/context/skills).
+    /// Digest of non-route workspace-document state (context).
     /// Reload compares this before deciding whether live authority must be
     /// revoked. Module declarations are applied by `/rebuild`, not by
     /// `/reload`, and the route/replay flags left the profile in S3.1.
@@ -597,12 +534,6 @@ impl crate::session_worker::WorkerSession for SessionComposition<'_> {
         let provider_would_change = reload_authorized
             && recomposed.as_ref().and_then(|value| value.provider.as_deref())
                 != self.applied_provider.as_deref();
-        // A live credential change must re-render the cached skill catalog
-        // with the new redactor. Compare the resolved secret and the raw
-        // reference before the live cells move; a changed env reference can
-        // resolve to the same secret and still be a display change.
-        let credential_before = self.applied_credential.clone();
-        let credential_raw_before = self.applied_credential_raw.clone();
         let route_applied = reload_authorized
             && apply_reloaded_config(
                 live_provider,
@@ -617,13 +548,6 @@ impl crate::session_worker::WorkerSession for SessionComposition<'_> {
                 recomposed,
                 &mut report,
             );
-        let credential_changed = credential_raw_before
-            != self.applied_credential_raw
-            || match (&credential_before, &self.applied_credential) {
-                (Some(before), Some(after)) => !before.same_credential(after),
-                (None, None) => false,
-                _ => true,
-            };
         let revoke_authority = !reload_authorized
             || !route_applied
             || provider_would_change
@@ -643,22 +567,6 @@ impl crate::session_worker::WorkerSession for SessionComposition<'_> {
             report.push_str(
                 "reload invalidated live authority; further turns are refused until restart\n",
             );
-        } else if credential_changed {
-            // Rendering the base segments from the retained raw identifiers
-            // keeps the catalog consistent with the credential the next request
-            // will carry.
-            let refreshed = {
-                let Self { skills, application, applied_credential, .. } =
-                    self;
-                skills
-                    .refresh_catalog(application, applied_credential.as_ref())
-            };
-            if refreshed.is_err() {
-                self.invalidate_live_authority();
-                report.push_str(
-                    "restart required: the skill catalog could not be refreshed with the new credential\n",
-                );
-            }
         }
         self.credential_present = self.applied_credential.is_some();
         if let Some(threads) = self.threads.as_mut() {
@@ -738,10 +646,9 @@ impl SessionComposition<'_> {
 /// Compose one session — the SINGLE definition both loops call (T4).
 ///
 /// This is the verbatim T1 composition block both loops duplicated:
-/// configuration gate, workspace root, workspace tools, host rules,
-/// profile declare/compose, replay wiring, provider choice, module/context
-/// selection, context-system build, registry, skills segment, projection
-/// config, application, hosts/manifests. The ONLY
+/// configuration gate, workspace root, workspace tools, host rules, provider
+/// choice, module/context composition, registry, projection config,
+/// application, hosts/manifests. The ONLY
 /// per-frontend residual is the terminal I/O each loop owns after this
 /// returns (stdio: `reader`/`writer`; TUI: guard/terminal/state/sink).
 ///
@@ -999,13 +906,12 @@ fn compose_session_inner<R>(
     // workspace inspection is allowed and its decision is still checked
     // per call; workspace mutation defaults to ask (per-action approval
     // through the host ledger, ADR 0038). A refused workspace document is
-    // reported truthfully below and contributes no context control or
-    // skill selection.
+    // reported truthfully below and contributes no context control.
     let host_rules = session_host_rules();
     // S3.1: the route is the trusted user configuration's business, so a
     // workspace can no longer declare one.
-    // S3.2: the context control and skill selection are document-level keys,
-    // read from this same observation.
+    // S3.2: the context control is a document-level key, read from this same
+    // observation.
     // S3.3: the workspace document carries no authority at all. The session
     // composes the Host's own rules directly; a document that is refused
     // (a retired `[profile]` table, an unknown top-level key) contributes
@@ -1013,7 +919,7 @@ fn compose_session_inner<R>(
     let loaded_document = load_workspace_document(&workspace_root);
     if let WorkspaceDocumentLoad::Invalid { diagnostic } = &loaded_document {
         // Host-side startup diagnostic (never model output): the document
-        // was refused, so no context control and no skill selection compose.
+        // was refused, so no context control composes.
         eprintln!(
             "siralos: workspace document not applied: {}",
             safe_profile_diagnostic(diagnostic)
@@ -1110,14 +1016,6 @@ fn compose_session_inner<R>(
         &mut manifests,
     );
     startup_notices.extend(module_outcome.failures.iter().cloned());
-    // Stage 5.10 (decision 56), S3.2 (ADR 0045): an ordinary session
-    // advertises the document's eligible selected skill names whenever the
-    // document validates.
-    let composed_skills = compose_skills_segment(
-        &workspace_root,
-        &loaded_document,
-        resolved_profile_credential.as_ref(),
-    );
     let mut segments = vec![SegmentInput {
         id: "siralos-core-instructions".to_owned(),
         stability: Stability::Stable,
@@ -1132,10 +1030,6 @@ fn compose_session_inner<R>(
             content: content.clone(),
         });
     }
-    if let Some(segment) = composed_skills.segment.clone() {
-        segments.push(segment);
-    }
-    let skills = SessionSkills::new(composed_skills, segments.clone());
     let policy = PermissionPolicy::from_rules(policy_rules);
     let projection_config = ApplicationProjectionConfig {
         capacity: Some(ContextCapacity::default()),
@@ -1239,7 +1133,6 @@ fn compose_session_inner<R>(
         (None, Vec::new())
     };
     Ok(run(SessionComposition {
-        skills,
         workspace_root,
         tool_definitions,
         #[cfg(test)]

@@ -2,16 +2,16 @@
 //! S3.2 and S3.3).
 //!
 //! Owns the portable `siralos.toml` workspace declaration shape. Since S3.3
-//! the top-level key set is **closed**: exactly `modules`, `context` and
-//! `skills` are workspace-document keys. Any other top-level key is refused
-//! as unknown, and the retired `[profile]` table is refused with one typed
-//! migration message rather than ignored. Parsing is pure, bounded, and
-//! deterministic: the document is size-capped, the context control and the
-//! skill selection are validated at the boundary, and no filesystem, network,
-//! or process access happens here - callers hand in the bytes they hold.
+//! the top-level key set is **closed**: exactly `modules` and `context` are
+//! workspace-document keys. Any other top-level key is refused as unknown,
+//! and the retired `[profile]` table is refused with one typed migration
+//! message rather than ignored. Parsing is pure, bounded, and deterministic:
+//! the document is size-capped, the context control is validated at the
+//! boundary, and no filesystem, network, or process access happens here -
+//! callers hand in the bytes they hold.
 //!
-//! **S3.2 (ADR 0045):** the context control and the skill selection are
-//! top-level keys and apply whenever the document validates.
+//! **S3.2 (ADR 0045):** the context control is a top-level key and applies
+//! whenever the document validates.
 //!
 //! **S3.1 (ADR 0045):** a workspace cannot express a provider route; the route
 //! lives in the trusted user configuration (`~/.siralos/config.json`).
@@ -28,10 +28,6 @@ use crate::workspace::fs::capture_file_identity;
 /// Maximum complete workspace-document size in UTF-8 bytes.
 pub const MAX_WORKSPACE_DOCUMENT_BYTES: usize =
     crate::module::manifest::MAX_SIRALOS_TOML_BYTES;
-/// Maximum number of skill names selected by one workspace document.
-pub const MAX_WORKSPACE_SKILL_ENTRIES: usize = 128;
-/// Maximum UTF-8 bytes in one selected skill name.
-pub const MAX_WORKSPACE_SKILL_NAME_BYTES: usize = 128;
 
 /// The hard refusal for the retired `[profile]` table (S3.3).
 ///
@@ -43,14 +39,14 @@ pub const MAX_WORKSPACE_SKILL_NAME_BYTES: usize = 128;
 /// silence. A workspace that narrowed `workspace.write` to `deny` would
 /// otherwise run under the Host's Ask rule while its own file claimed to be
 /// locked down.
-pub const RETIRED_PROFILE_TABLE_MESSAGE: &str = "The [profile] table is retired: a workspace cannot declare a profile, and Host workspace authority is fixed. Modules stay under [modules.<id>], the context control under [context], and the skill selection under [skills]. Remove the [profile] table from siralos.toml.";
+pub const RETIRED_PROFILE_TABLE_MESSAGE: &str = "The [profile] table is retired: a workspace cannot declare a profile, and Host workspace authority is fixed. Modules stay under [modules.<id>] and the context control under [context]. Remove the [profile] table from siralos.toml.";
 
 /// The hard refusal for any other top-level key (S3.3).
 ///
 /// The offending key is never echoed: a hand-written document can put anything,
 /// including a pasted secret, in a quoted key, and this diagnostic travels to
 /// report-safe output.
-pub const UNKNOWN_TOP_LEVEL_KEY_MESSAGE: &str = "The workspace document declares a top-level key this product does not define: siralos.toml accepts exactly [modules], [context] and [skills]. Remove the unknown key.";
+pub const UNKNOWN_TOP_LEVEL_KEY_MESSAGE: &str = "The workspace document declares a top-level key this product does not define: siralos.toml accepts exactly [modules] and [context]. Remove the unknown key.";
 
 /// A typed workspace-document parse failure.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -65,16 +61,14 @@ fn error(message: impl Into<String>) -> WorkspaceDocumentError {
 
 /// The validated workspace document.
 ///
-/// S3.2 moved the context control and the skill selection to the document
-/// level: they apply whenever the document validates. S3.3 removed the
-/// `[profile]` table, so this document carries no authority at all; `modules`
-/// is a valid top-level key parsed by the module-declaration loader.
+/// The context control moved to the document level and applies whenever the
+/// document validates. S3.3 removed the `[profile]` table, so this document
+/// carries no authority at all; `modules` is a valid top-level key parsed by
+/// the module-declaration loader.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkspaceDocument {
     /// The top-level context control, when the document declares one.
     pub context: Option<ContextPolicy>,
-    /// The top-level skill selection, when the document declares one.
-    pub skills: Option<Vec<String>>,
 }
 
 /// The bounded workspace-document load outcome (Stage 5.2, decision 48): the
@@ -86,10 +80,9 @@ pub struct WorkspaceDocument {
 #[allow(clippy::large_enum_variant)]
 pub enum WorkspaceDocumentLoad {
     /// No workspace document, or one that declares none of the recognised
-    /// keys (`context`, `skills`).
+    /// keys.
     Absent,
-    /// A document that validated. Either key may be absent: the context
-    /// control and the skill selection are both optional.
+    /// A document that validated. The context control is optional.
     Loaded(WorkspaceDocument),
     /// The document exists but did not validate; the diagnostic records why
     /// (unreadable, oversize, non-UTF-8, syntax, or shape violation).
@@ -310,7 +303,7 @@ fn load_workspace_document_text(text: &str) -> WorkspaceDocumentLoad {
     }
     match parse_workspace_document(text) {
         Ok(document) => {
-            if document.context.is_none() && document.skills.is_none() {
+            if document.context.is_none() {
                 // A document that carries only `[modules]` declares none of
                 // the keys this reader owns, so it is absent to this reader.
                 WorkspaceDocumentLoad::Absent
@@ -326,15 +319,15 @@ fn load_workspace_document_text(text: &str) -> WorkspaceDocumentLoad {
 
 /// Parse exact already-read workspace-document text.
 ///
-/// The recognized top-level key set is closed: `modules`, `context`, and
-/// `skills`. Every other key is refused as unknown; the retired `[profile]`
-/// table is refused with [`RETIRED_PROFILE_TABLE_MESSAGE`].
+/// The recognized top-level key set is closed: `modules` and `context`.
+/// Every other key is refused as unknown; the retired `[profile]` table is
+/// refused with [`RETIRED_PROFILE_TABLE_MESSAGE`].
 ///
 /// # Errors
 ///
 /// Returns [`WorkspaceDocumentError`] for oversize documents, TOML syntax
-/// errors, an unknown top-level key, the retired `[profile]` table, a
-/// malformed control, a malformed selection, and entry overflow.
+/// errors, an unknown top-level key, the retired `[profile]` table, and a
+/// malformed control.
 pub fn parse_workspace_document(
     raw: &str,
 ) -> Result<WorkspaceDocument, WorkspaceDocumentError> {
@@ -360,7 +353,7 @@ fn document_from_value(
     // class only - never by a key or a value it carried.
     for key in root.keys() {
         match key.as_str() {
-            "modules" | "context" | "skills" => {}
+            "modules" | "context" => {}
             "profile" => return Err(error(RETIRED_PROFILE_TABLE_MESSAGE)),
             _ => return Err(error(UNKNOWN_TOP_LEVEL_KEY_MESSAGE)),
         }
@@ -369,11 +362,7 @@ fn document_from_value(
         Some(control) => Some(parse_context_control(control)?),
         None => None,
     };
-    let skills = match root.get("skills") {
-        Some(selection) => Some(parse_skill_selection(selection)?),
-        None => None,
-    };
-    Ok(WorkspaceDocument { context, skills })
+    Ok(WorkspaceDocument { context })
 }
 
 /// Parse the top-level `context` control (Stage 5.8, decision 54; S3.2):
@@ -418,39 +407,6 @@ fn parse_context_control(
         ));
     }
     ContextPolicy::new(kind, digest).map_err(|err| error(err.message))
-}
-
-/// Parse the top-level `skills` selection (Stage 5.10, decision 56; S3.2):
-/// a bounded array of unique, printable skill names.
-fn parse_skill_selection(
-    selection: &toml::Value,
-) -> Result<Vec<String>, WorkspaceDocumentError> {
-    let Some(list) = selection.as_array() else {
-        return Err(error("The [skills] entry must be an array."));
-    };
-    let mut names = Vec::new();
-    if list.len() > MAX_WORKSPACE_SKILL_ENTRIES {
-        return Err(error(
-            "The [skills] selection exceeds its entry bound.".to_owned(),
-        ));
-    }
-    let mut seen = std::collections::BTreeSet::new();
-    for skill_name in list {
-        let Some(text) = skill_name.as_str() else {
-            return Err(error("Each skill name must be a string.".to_owned()));
-        };
-        if text.is_empty()
-            || text.len() > MAX_WORKSPACE_SKILL_NAME_BYTES
-            || text.chars().any(char::is_control)
-            || !seen.insert(text)
-        {
-            return Err(error(
-                "Each skill name must be a unique printable name.".to_owned(),
-            ));
-        }
-        names.push(text.to_owned());
-    }
-    Ok(names)
 }
 
 #[cfg(test)]
@@ -498,8 +454,7 @@ mod tests {
             panic!("a declared profile must be refused, got {snapshot:?}");
         };
         assert_eq!(diagnostic, RETIRED_PROFILE_TABLE_MESSAGE);
-        for expected in
-            ["[profile]", "[modules.<id>]", "[context]", "[skills]", "retired"]
+        for expected in ["[profile]", "[modules.<id>]", "[context]", "retired"]
         {
             assert!(diagnostic.contains(expected), "{diagnostic}");
         }
@@ -517,14 +472,14 @@ mod tests {
         let _ = std::fs::remove_dir_all(root);
     }
 
-    /// S3.3 ACCEPTANCE (b): a top-level provider or model key is refused as
-    /// unknown, and the refusal names no key and no value.
+    /// S3.3 ACCEPTANCE (b): a top-level provider, model, or removed skills
+    /// key is refused as unknown, and the refusal names no key and no value.
     #[test]
-    fn a_top_level_route_key_is_refused_as_unknown() {
+    fn unknown_top_level_keys_are_refused_without_echoing_values() {
         for document in [
             "provider = \"openai\"\n",
             "model = \"gpt-4o\"\n",
-            "provider = \"openai\"\nskills = [\"alpha\"]\n",
+            "skills = [\"alpha\"]\n",
         ] {
             let error = parse_workspace_document(document)
                 .expect_err("a route key is refused");
@@ -534,35 +489,33 @@ mod tests {
         }
     }
 
-    /// S3.3 ACCEPTANCE (c): the surviving top-level keys parse and surface.
+    /// The surviving top-level context key parses and surfaces; the removed
+    /// skills key is now an unknown key.
     #[test]
-    fn top_level_context_and_skills_parse_and_surface() {
-        let document = parse_workspace_document(
-            "context = \"live\"\nskills = [\"alpha\", \"guest\"]\n",
-        )
-        .expect("valid document");
+    fn top_level_context_parses_and_surface() {
+        let document = parse_workspace_document("context = \"live\"\n")
+            .expect("valid document");
         assert_eq!(document.context, Some(ContextPolicy::Live));
-        assert_eq!(
-            document.skills,
-            Some(vec!["alpha".to_owned(), "guest".to_owned()])
-        );
         let bound = "a".repeat(64);
         let document = parse_workspace_document(&format!(
-            "skills = [\"alpha\"]\n\n[context]\nkind = \"pinned\"\ndigest = \"{bound}\"\n",
+            "[context]\nkind = \"pinned\"\ndigest = \"{bound}\"\n",
         ))
         .expect("valid document");
         assert_eq!(
             document.context,
             Some(ContextPolicy::Pinned { digest: bound })
         );
-        // A modules-only document (the module loader's namespace) is not an
-        // error here; it declares none of this reader's values.
         let empty = parse_workspace_document(
             "[modules.example]\npath = \"example.wasm\"\n",
         )
         .expect("modules are a valid top-level key");
         assert_eq!(empty.context, None);
-        assert_eq!(empty.skills, None);
+        assert_eq!(
+            parse_workspace_document("skills = [\"alpha\"]\n")
+                .expect_err("skills selection is removed")
+                .message,
+            UNKNOWN_TOP_LEVEL_KEY_MESSAGE
+        );
     }
 
     /// S3.3 ACCEPTANCE (d): an unknown top-level table refuses, while a
@@ -594,9 +547,6 @@ mod tests {
                 "must not carry a digest",
             ),
             ("[context]\nkind = \"pinned\"\n", "Unknown context control kind"),
-            ("skills = \"alpha\"\n", "must be an array"),
-            ("skills = [1]\n", "must be a string"),
-            ("skills = [\"a\", \"a\"]\n", "unique printable name"),
         ] {
             let error = parse_workspace_document(document)
                 .expect_err("malformed value refused");
