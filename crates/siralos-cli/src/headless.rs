@@ -460,7 +460,7 @@ mod tests {
     }
 
     #[test]
-    fn a_malformed_workspace_document_does_not_block_the_turn() {
+    fn a_malformed_workspace_document_blocks_the_turn() {
         let root = workspace("malformed-document");
         std::fs::write(
             root.join("siralos.toml"),
@@ -468,12 +468,11 @@ mod tests {
         )
         .expect("malformed document");
         let (result, out) = run(&root, "hello", false);
-        assert!(result.is_ok(), "{result:?}");
-        assert!(
-            out.contains("module declarations rejected"),
-            "the malformed module pass is reported: {out}"
-        );
-        assert!(out.contains("Siralos received: hello"), "{out}");
+        let error = result
+            .expect_err("malformed document must fail startup")
+            .to_string();
+        assert!(error.contains("workspace document refused"), "{error}");
+        assert!(out.is_empty(), "no turn output after startup refusal: {out}");
         let _ = std::fs::remove_dir_all(root);
     }
 

@@ -119,13 +119,10 @@ pub(super) fn safe_report_text(value: &str, maximum: usize) -> String {
 pub(super) fn safe_profile_diagnostic(value: &str) -> String {
     let projected = safe_report_text(value, 512);
     let lower = projected.to_ascii_lowercase();
-    // S3.3's two fixed refusals name the retired table, the closed key set,
-    // and the replacements - never a key or a value - so they survive the
-    // credential filter (the user needs them to know what to remove).
+    // The closed-key-set refusal names no key or value, so it survives the
+    // credential filter (the user needs it to know what to fix).
     if projected
-        == siralos_adapters::workspace_config::RETIRED_PROFILE_TABLE_MESSAGE
-        || projected
-            == siralos_adapters::workspace_config::UNKNOWN_TOP_LEVEL_KEY_MESSAGE
+        == siralos_adapters::workspace_config::UNKNOWN_TOP_LEVEL_KEY_MESSAGE
     {
         return projected;
     }
@@ -480,22 +477,15 @@ mod tests {
     use siralos_core::provider::{ConversationItem, ToolExecutionResult};
     use siralos_core::tool::PermissionPolicy;
 
-    /// S3.3: both fixed refusals name the retired table and the closed key
-    /// set and never a value, so the credential filter passes them through
-    /// verbatim (the user needs them to know what to remove).
+    /// The closed-key-set refusal names no key or value, so the credential
+    /// filter passes it through verbatim.
     #[test]
-    fn the_workspace_document_refusals_survive_the_projection() {
-        for message in [
-            siralos_adapters::workspace_config::RETIRED_PROFILE_TABLE_MESSAGE,
-            siralos_adapters::workspace_config::UNKNOWN_TOP_LEVEL_KEY_MESSAGE,
-        ] {
-            assert_eq!(safe_profile_diagnostic(message), message);
-        }
-        let retired = safe_profile_diagnostic(
-            siralos_adapters::workspace_config::RETIRED_PROFILE_TABLE_MESSAGE,
-        );
-        assert!(retired.contains("[profile]"), "{retired}");
-        assert!(retired.contains("[modules.<id>]"), "{retired}");
+    fn the_workspace_document_refusal_survives_the_projection() {
+        let message =
+            siralos_adapters::workspace_config::UNKNOWN_TOP_LEVEL_KEY_MESSAGE;
+        assert_eq!(safe_profile_diagnostic(message), message);
+        assert!(message.contains("[modules]"), "{message}");
+        assert!(message.contains("[context]"), "{message}");
         // A diagnostic that really does carry source text is still hidden.
         assert_eq!(
             safe_profile_diagnostic("credential = key:literal-secret"),

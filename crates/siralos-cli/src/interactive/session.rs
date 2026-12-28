@@ -901,12 +901,11 @@ fn compose_session_inner<R>(
     // nothing and is reported truthfully below.
     let loaded_document = load_workspace_document(&workspace_root);
     if let WorkspaceDocumentLoad::Invalid { diagnostic } = &loaded_document {
-        // Host-side startup diagnostic (never model output): the document
-        // was refused, so no context control composes.
-        eprintln!(
-            "siralos: workspace document not applied: {}",
-            safe_profile_diagnostic(diagnostic)
-        );
+        // All-or-nothing startup: an invalid workspace declaration applies
+        // nothing and fails before any session is composed.
+        return Err(InteractiveError::WorkspaceDocument(
+            safe_profile_diagnostic(diagnostic),
+        ));
     }
     let policy_rules = host_rules.clone();
     let route = &composed.config.provider;

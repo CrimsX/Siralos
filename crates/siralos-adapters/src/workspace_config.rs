@@ -3,9 +3,8 @@
 //!
 //! Owns the portable `siralos.toml` workspace declaration shape. Since S3.3
 //! the top-level key set is **closed**: exactly `modules` and `context` are
-//! workspace-document keys. Any other top-level key is refused as unknown,
-//! and the retired `[profile]` table is refused with one typed migration
-//! message rather than ignored. Parsing is pure, bounded, and deterministic:
+//! workspace-document keys. Every other top-level key, including the retired
+//! `[profile]` table, is refused as unknown. Parsing is pure, bounded, and deterministic:
 //! the document is size-capped, the context control is validated at the
 //! boundary, and no filesystem, network, or process access happens here -
 //! callers hand in the bytes they hold.
@@ -28,18 +27,6 @@ use crate::workspace::fs::capture_file_identity;
 /// Maximum complete workspace-document size in UTF-8 bytes.
 pub const MAX_WORKSPACE_DOCUMENT_BYTES: usize =
     crate::module::manifest::MAX_SIRALOS_TOML_BYTES;
-
-/// The hard refusal for the retired `[profile]` table (S3.3).
-///
-/// Public because the CLI's report projection special-cases exactly these
-/// bytes: the message names the retired table and its replacements but never
-/// a value, so a generic credential filter must not swallow it.
-///
-/// The refusal is hard for a reason: ignoring the table would be unsafe by
-/// silence. A workspace that narrowed `workspace.write` to `deny` would
-/// otherwise run under the Host's Ask rule while its own file claimed to be
-/// locked down.
-pub const RETIRED_PROFILE_TABLE_MESSAGE: &str = "The [profile] table is retired: a workspace cannot declare a profile, and Host workspace authority is fixed. Modules stay under [modules.<id>] and the context control under [context]. Remove the [profile] table from siralos.toml.";
 
 /// The hard refusal for any other top-level key (S3.3).
 ///
@@ -320,14 +307,13 @@ fn load_workspace_document_text(text: &str) -> WorkspaceDocumentLoad {
 /// Parse exact already-read workspace-document text.
 ///
 /// The recognized top-level key set is closed: `modules` and `context`.
-/// Every other key is refused as unknown; the retired `[profile]` table is
-/// refused with [`RETIRED_PROFILE_TABLE_MESSAGE`].
+/// Every other key, including the retired `[profile]` table, is refused as
+/// unknown.
 ///
 /// # Errors
 ///
 /// Returns [`WorkspaceDocumentError`] for oversize documents, TOML syntax
-/// errors, an unknown top-level key, the retired `[profile]` table, and a
-/// malformed control.
+/// errors, an unknown top-level key, and a malformed control.
 pub fn parse_workspace_document(
     raw: &str,
 ) -> Result<WorkspaceDocument, WorkspaceDocumentError> {
@@ -354,7 +340,6 @@ fn document_from_value(
     for key in root.keys() {
         match key.as_str() {
             "modules" | "context" => {}
-            "profile" => return Err(error(RETIRED_PROFILE_TABLE_MESSAGE)),
             _ => return Err(error(UNKNOWN_TOP_LEVEL_KEY_MESSAGE)),
         }
     }
@@ -412,10 +397,10 @@ fn parse_context_control(
 #[cfg(test)]
 mod tests {
     use super::{
-        MAX_WORKSPACE_DOCUMENT_BYTES, RETIRED_PROFILE_TABLE_MESSAGE,
-        SIRALOS_TOML_FILE_NAME, UNKNOWN_TOP_LEVEL_KEY_MESSAGE,
-        WorkspaceDocumentLoad, load_workspace_document,
-        load_workspace_document_snapshot, parse_workspace_document,
+        MAX_WORKSPACE_DOCUMENT_BYTES, SIRALOS_TOML_FILE_NAME,
+        UNKNOWN_TOP_LEVEL_KEY_MESSAGE, WorkspaceDocumentLoad,
+        load_workspace_document, load_workspace_document_snapshot,
+        parse_workspace_document,
     };
     use siralos_core::context::ContextPolicy;
 
@@ -438,11 +423,11 @@ mod tests {
         path
     }
 
-    /// S3.3 ACCEPTANCE (a): a workspace that still declares a profile fails
-    /// closed with the migration message, and the message names the retired
-    /// table and every replacement while echoing no value.
+    /// A workspace that still declares `[profile]` is refused as an unknown
+    /// top-level table, without a typed migration path and without echoing
+    /// any value from the document.
     #[test]
-    fn a_declared_profile_table_is_refused_with_the_migration_message() {
+    fn a_declared_profile_table_is_refused_as_unknown() {
         let root = workspace();
         let document = "[profile]\nname = \"dev\"\n\n[profile.permissions]\n\"workspace.write\" = \"deny\"\n";
         std::fs::write(root.join(SIRALOS_TOML_FILE_NAME), document)
@@ -453,20 +438,18 @@ mod tests {
         else {
             panic!("a declared profile must be refused, got {snapshot:?}");
         };
-        assert_eq!(diagnostic, RETIRED_PROFILE_TABLE_MESSAGE);
-        for expected in ["[profile]", "[modules.<id>]", "[context]", "retired"]
-        {
+        assert_eq!(diagnostic, UNKNOWN_TOP_LEVEL_KEY_MESSAGE);
+        for expected in ["[modules]", "[context]"] {
             assert!(diagnostic.contains(expected), "{diagnostic}");
         }
         for rendered in [snapshot_debug, diagnostic.clone()] {
             assert!(!rendered.contains("dev"), "{rendered}");
             assert!(!rendered.contains("deny"), "{rendered}");
         }
-        // The same refusal reaches the plain loader as a typed invalid state.
         assert_eq!(
             load_workspace_document(&root),
             WorkspaceDocumentLoad::Invalid {
-                diagnostic: RETIRED_PROFILE_TABLE_MESSAGE.to_owned(),
+                diagnostic: UNKNOWN_TOP_LEVEL_KEY_MESSAGE.to_owned(),
             },
         );
         let _ = std::fs::remove_dir_all(root);

@@ -1062,7 +1062,7 @@ fn a_symlinked_configuration_is_not_a_reload_authority() {
 }
 
 #[test]
-fn rebuild_applies_modules_but_not_profile_changes() {
+fn rebuild_applies_new_module_declarations_without_rewriting_the_document() {
     use crate::session_worker::WorkerSession;
     let root = temporary_directory("rebuild-scope");
     write_spec_module(&root, "example");
@@ -1070,8 +1070,8 @@ fn rebuild_applies_modules_but_not_profile_changes() {
         &root,
         "\"provider\":\"deterministic-fake\",\"model\":\"echo\"",
     );
-    let first = "[profile]\nname = \"default\"\n\n[modules.example]\npath = \"modules/example\"\n";
-    write(root.join("siralos.toml"), first).expect("profile + module");
+    let first = "[modules.example]\npath = \"modules/example\"\n";
+    write(root.join("siralos.toml"), first).expect("module declaration");
     compose_session_without_audit(
         InteractiveOptions {
             workspace_root: Some(&root),
@@ -1080,15 +1080,15 @@ fn rebuild_applies_modules_but_not_profile_changes() {
         |mut session| {
     assert_eq!(session.applied_model.as_deref(), Some("echo"));
 
-    let second = "[profile]\nname = \"default\"\n\n[modules.example]\npath = \"modules/example\"\n\n[modules.second]\npath = \"modules/second\"\n";
-    write(root.join("siralos.toml"), second).expect("profile edit");
+    let second = "[modules.example]\npath = \"modules/example\"\n\n[modules.second]\npath = \"modules/second\"\n";
+    write(root.join("siralos.toml"), second).expect("module edit");
     write_spec_module(&root, "second");
     let report = session.rebuild().expect("rebuild");
     assert!(report.contains("applied second (spec-only)"), "{report}");
     assert_eq!(
         session.applied_model.as_deref(),
         Some("echo"),
-        "/rebuild must not apply [profile] changes"
+        "/rebuild must not apply user-config changes"
     );
     assert_eq!(
         read(root.join("siralos.toml")).expect("config bytes"),
@@ -1686,11 +1686,14 @@ fn run(
     root: &std::path::Path,
     config: Option<&std::path::Path>,
 ) -> String {
-    // Tests exercise the historical profile-composition behavior by default.
-    // Dangerous workspace fields now require a trusted user-config digest, so
-    // materialize that test-only trust in a temporary config when the caller
-    // did not provide one. Production composition still refuses an absent or
-    // mismatched approval.
+    run_result(lines, root, config).expect("interactive session")
+}
+
+fn run_result(
+    lines: &str,
+    root: &std::path::Path,
+    config: Option<&std::path::Path>,
+) -> Result<String, super::InteractiveError> {
     let migrated = migrate_legacy_profile_route(root);
     let generated_config;
     let effective_config = if let Some(path) = config {
@@ -1699,9 +1702,6 @@ fn run(
         generated_config = path;
         Some(generated_config.as_path())
     } else {
-        // Hermetic: a fixture with no route still names an explicit (empty)
-        // trusted configuration, so the suite never reads the developer's
-        // real ~/.siralos/config.json.
         let path = test_config(root);
         if !path.exists() {
             write(&path, b"{}").expect("write empty test config");
@@ -1718,9 +1718,8 @@ fn run(
             workspace_root: Some(root),
         },
         Some(root.join(".test-approval-audit")),
-    )
-    .expect("interactive session");
-    String::from_utf8(output.bytes()).expect("utf8 output")
+    )?;
+    Ok(String::from_utf8(output.bytes()).expect("utf8 output"))
 }
 
 #[test]
@@ -1942,12 +1941,8 @@ fn modules_startup_reports_broken_declaration_and_continues() {
 }
 
 #[test]
-fn a_retired_profile_table_is_refused_and_modules_still_apply() {
-    // S3.3: the `[profile]` table (including its old `modules` filter) is
-    // refused whole, and the declared `[modules.<id>]` set is the entire
-    // module surface. The refusal is a startup diagnostic; modules still
-    // apply, because they are a different namespace in the same file.
-    let root = temporary_directory("modules-profile-retired");
+fn an_invalid_profile_document_fails_startup_before_modules_apply() {
+    let root = temporary_directory("modules-profile-refused");
     create_dir_all(root.join("modules/example")).expect("folder");
     write(
         root.join("modules/example/module-manifest.toml"),
@@ -1962,12 +1957,12 @@ fn a_retired_profile_table_is_refused_and_modules_still_apply() {
         "[profile]\nname = \"dev\"\nmodules = [\"other\"]\n\n[modules.example]\npath = \"modules/example\"\n",
     )
     .expect("declaration");
-    let output = run("/modules\n/rebuild\n/exit\n", &root, None);
-    assert!(
-        !output.contains("[profile] modules is ignored"),
-        "the retired field has no compatibility notice any more: {output}"
-    );
-    assert!(output.contains("1 declared, 1 applied, 0 failed"), "{output}");
+    let error = run_result("/modules\n/rebuild\n/exit\n", &root, None)
+        .expect_err("an invalid document must fail startup");
+    let error = error.to_string();
+    assert!(error.contains("workspace document refused:"), "{error}");
+    assert!(error.contains("[modules]"), "{error}");
+    assert!(!error.contains("dev"), "{error}");
     let _ = remove_dir_all(root);
 }
 
@@ -2047,41 +2042,26 @@ fn profile_context_control_gates_context_claims() {
     assert!(output.contains(
         "Context projection refused: the frozen content changed: expected "
     ));
-    // The control applies whenever the document validates: there is no
-    // profile gate left to remove, because there is no profile at all.
-    // A retired `[profile]` table refuses the WHOLE document, so a control
-    // declared beside it does not apply either - the loud failure is the
-    // point, not a partially honoured document.
-    write(
-        root.join("siralos.toml"),
-        format!(
-            "[context]\nkind = \"pinned\"\ndigest = \"{bound}\"\n\n[profile]\nname = \"dev\"\n\n[profile.permissions]\n\"workspace.write\" = \"allow\"\n",
-        ),
-    )
-    .expect("document");
-    let output = run("/context\n/exit\n", &root, None);
-    assert!(output.contains("Context projection: not yet computed"));
-    assert!(!output.contains("Context control:"), "{output}");
-    // Invalid control: the document is not applied, gate transparent.
-    write(root.join("siralos.toml"), "[context]\nkind = \"pinned\"\n")
-        .expect("document");
-    let output = run("/context\n/exit\n", &root, None);
-    assert!(output.contains("Context projection: not yet computed"));
-    assert!(!output.contains("Context control:"));
-    // The retired nested spelling cannot silently keep a control: the document
-    // is refused whole, so the gate stays transparent.
-    write(
-        root.join("siralos.toml"),
-        format!(
-            "[profile]\nname = \"dev\"\n\n[profile.context]\nkind = \"pinned\"\ndigest = \"{bound}\"\n",
-        ),
-    )
-    .expect("document");
-    let output = run("/context\n/exit\n", &root, None);
-    assert!(output.contains("Context projection: not yet computed"));
-    assert!(!output.contains("Context control:"));
     let _ = remove_dir_all(root);
 }
+#[test]
+fn invalid_workspace_documents_fail_startup_all_or_nothing() {
+    let root = temporary_directory("invalid-workspace-startup");
+    for (document, expected) in [
+        ("[profile]\nname = \"dev\"\n", "[modules]"),
+        ("[context]\nkind = \"pinned\"\n", "Unknown context control kind"),
+        ("unknown_key = 1\n", "accepts exactly [modules] and [context]"),
+    ] {
+        write(root.join("siralos.toml"), document).expect("document");
+        let error = run_result("/context\n/exit\n", &root, None)
+            .expect_err("an invalid workspace document must fail startup");
+        let error = error.to_string();
+        assert!(error.contains("workspace document refused:"), "{error}");
+        assert!(error.contains(expected), "{error}");
+    }
+    let _ = remove_dir_all(root);
+}
+
 #[test]
 fn t4_dispatch_same_parse_both_loops_call() {
     // T4 B1 proof: the slash-command vocabulary is ONE parser both
@@ -2724,7 +2704,7 @@ fn a_workspace_cannot_express_authority_and_reload_cannot_widen_it() {
     // recomposes the PROVIDER snapshot only; authority never moves.
     use super::{apply_reloaded_config, reload_report, session_host_rules};
     use siralos_adapters::workspace_config::{
-        RETIRED_PROFILE_TABLE_MESSAGE, WorkspaceDocumentLoad,
+        UNKNOWN_TOP_LEVEL_KEY_MESSAGE, WorkspaceDocumentLoad,
         load_workspace_document,
     };
     let root = temporary_directory("reload-no-widen");
@@ -2738,7 +2718,7 @@ fn a_workspace_cannot_express_authority_and_reload_cannot_widen_it() {
     assert_eq!(
         load_workspace_document(&root),
         WorkspaceDocumentLoad::Invalid {
-            diagnostic: RETIRED_PROFILE_TABLE_MESSAGE.to_owned(),
+            diagnostic: UNKNOWN_TOP_LEVEL_KEY_MESSAGE.to_owned(),
         },
         "a workspace that declares authority is refused whole"
     );
