@@ -559,6 +559,11 @@ mod tests {
         )
         .expect("intervening");
         std::fs::remove_file(&path).expect("remove");
+        // Windows file identity relies on std created/modified timestamps.
+        // A rapid remove and recreate can land inside one system-clock tick;
+        // advance past it so the restored path is a distinct revision.
+        #[cfg(not(unix))]
+        std::thread::sleep(std::time::Duration::from_millis(50));
         std::fs::write(&path, br#"{}"#).expect("restore");
         let error = write_provider_route_at(&path, &observed, &route())
             .expect_err("ABA must be refused");
