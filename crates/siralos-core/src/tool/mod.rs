@@ -26,7 +26,6 @@ pub mod failure;
 pub mod hook;
 pub mod permission;
 pub mod registry;
-pub mod round;
 pub mod session;
 
 #[cfg(test)]
@@ -64,11 +63,6 @@ pub use permission::{
 pub use registry::{
     ApprovedToolSurface, RegisteredToolInfo, Tool, ToolRegistry,
     ToolRegistryError,
-};
-pub use round::{
-    CANCELLED_BEFORE_EXECUTION_MESSAGE, ExecutableToolCall, ToolCallExecution,
-    ToolCallExecutor, ToolRoundKind, ToolRoundOutcome, ToolRoundRunner,
-    ToolRoundStep,
 };
 pub use session::{
     HistorySeedError, PromptStartError, SiralosApplication,

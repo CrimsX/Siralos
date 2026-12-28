@@ -12,8 +12,8 @@ use std::rc::Rc;
 use serde_json::{Value, json};
 
 use crate::provider::{
-    CancellationSignal, ConversationItem, ModelEvent, ModelProvider,
-    ModelRequest, ProviderEvent, ToolCallInput, ToolDefinition,
+    AssistantToolCallInput, CancellationSignal, ConversationItem, ModelEvent,
+    ModelProvider, ModelRequest, ProviderEvent, ToolCallInput, ToolDefinition,
     ToolExecutionResult,
 };
 use crate::tool::approval::{
@@ -438,6 +438,70 @@ fn invalid_input_enters_tool_boundary_but_not_substantive_work() {
         Some(ToolExecutionResult::InvalidInput { message })
             if message == "Input must be an object."
     ));
+}
+
+#[test]
+fn sequential_tool_calls_pair_results_in_emission_order() {
+    let first = FixedTool::new("a.tool", success_result());
+    let second = FixedTool::new("b.tool", success_result());
+    let provider = TurnScriptProvider::new(vec![
+        vec![
+            tool_call("c1", "a.tool", json!({"n": 1})),
+            tool_call("c2", "b.tool", json!({"n": 2})),
+            completed(),
+        ],
+        vec![text("done"), completed()],
+    ]);
+    let registry = registry(vec![boxed(first), boxed(second)]);
+    let mut app = SiralosApplication::new(&provider, &registry, None, None);
+    app.send_prompt("hello".to_owned()).unwrap();
+    let events = run_to_end(&mut app);
+    let history = app.history();
+    assert_eq!(history.len(), 6);
+    assert!(matches!(
+        &history[1],
+        ConversationItem::AssistantToolCall { call_id, tool_name, .. }
+            if call_id == "c1" && tool_name == "a.tool"
+    ));
+    assert!(matches!(
+        &history[2],
+        ConversationItem::AssistantToolCall { call_id, tool_name, .. }
+            if call_id == "c2" && tool_name == "b.tool"
+    ));
+    assert!(matches!(
+        &history[3],
+        ConversationItem::ToolResult { call_id, tool_name, .. }
+            if call_id == "c1" && tool_name == "a.tool"
+    ));
+    assert!(matches!(
+        &history[4],
+        ConversationItem::ToolResult { call_id, tool_name, .. }
+            if call_id == "c2" && tool_name == "b.tool"
+    ));
+    assert!(matches!(
+        &history[5],
+        ConversationItem::AssistantMessage { content } if content == "done"
+    ));
+    let started: Vec<&str> = events
+        .iter()
+        .filter_map(|event| match event {
+            ToolLoopEvent::ToolStarted { call_id, .. } => {
+                Some(call_id.as_str())
+            }
+            _ => None,
+        })
+        .collect();
+    let completed_calls: Vec<&str> = events
+        .iter()
+        .filter_map(|event| match event {
+            ToolLoopEvent::ToolCompleted { call_id, .. } => {
+                Some(call_id.as_str())
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(started, ["c1", "c2"]);
+    assert_eq!(completed_calls, ["c1", "c2"]);
 }
 
 #[test]
@@ -1703,6 +1767,29 @@ fn an_invalid_retained_call_records_the_stable_invalid_input_status() {
         record.detail(),
         "Provider emitted a tool call with an empty call id or tool name."
     );
+    assert_eq!(app.history().len(), 4);
+    assert!(matches!(
+        &app.history()[1],
+        ConversationItem::AssistantToolCall { call_id, tool_name, input }
+            if call_id == "invalid-call-1"
+                && tool_name == "<empty>"
+                && matches!(input, AssistantToolCallInput::Omitted)
+    ));
+    assert!(matches!(
+        &app.history()[2],
+        ConversationItem::ToolResult { call_id, tool_name, result }
+            if call_id == "invalid-call-1"
+                && tool_name == "<empty>"
+                && matches!(
+                    result,
+                    ToolExecutionResult::Failed { message }
+                        if message == "Provider emitted a tool call with an empty call id or tool name."
+                )
+    ));
+    assert!(matches!(
+        &app.history()[3],
+        ConversationItem::AssistantMessage { content } if content == "recovered"
+    ));
 }
 
 #[test]

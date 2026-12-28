@@ -38,4 +38,5 @@ removed. Manual approvals resolve through the Host resolver for each dispatch.
 Host-wide full-access permissions are implemented for the file tools. The
 out-of-process JSON-RPC plugin host and `siralos-plugin-sdk` implement the tool, stable
 prompt-guidance, context-contribution, PreToolUse hook, service, and provider
-extension phases; UI and apps remain future phases.
+extension phases; UI and apps remain future phases. The generic tool-round
+runner is folded into the core response loop.

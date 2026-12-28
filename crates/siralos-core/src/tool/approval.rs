@@ -12,9 +12,9 @@
 //! calls: a replay, a mutated input, or a later task revision is resolved
 //! again. Without a resolver, approval-gated calls are denied.
 //!
-//! The shared resolver handle lets the round runner's executor ask the
-//! application's frontend mid-round without borrowing across pull steps.
-//! No thread, lock, or cross-thread synchronization is introduced.
+//! The shared resolver handle lets the response loop's tool executor ask
+//! the application's frontend mid-round without borrowing across pull
+//! steps. No thread, lock, or cross-thread synchronization is introduced.
 
 use std::cell::RefCell;
 use std::rc::Rc;

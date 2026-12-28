@@ -22,9 +22,10 @@ use crate::projection::{
     visibility::ProjectionMode,
 };
 use crate::provider::{
-    CancellationToken, ConversationItem, ModelProvider, ProviderEvent,
-    ToolDefinition, ToolExecutionResult, TranscriptFailure, TurnOutcome,
-    TurnStep, open_provider_turn, validate_conversation_items,
+    AssistantToolCallInput, CancellationToken, ConversationItem,
+    ModelProvider, ProviderEvent, ToolDefinition, ToolExecutionResult,
+    TranscriptFailure, TurnOutcome, TurnStep, TurnToolCall,
+    open_provider_turn, validate_conversation_items,
 };
 use crate::tool::approval::{
     ApprovalPreparation, ApprovalPreview, ApprovalRequest, ApprovalVerdict,
@@ -36,15 +37,12 @@ use crate::tool::audit::{
 };
 use crate::tool::budget::RoundBudget;
 use crate::tool::capability::CapabilityId;
+use crate::tool::display_input::{DisplayInput, to_display_input};
 use crate::tool::events::ToolLoopEvent;
 use crate::tool::failure::{FailureLedger, FailureObservation, FailureRecord};
 use crate::tool::hook::{PreToolUseDecision, SharedPreToolUseHooks};
 use crate::tool::permission::ApprovalMode;
 use crate::tool::registry::{ApprovedToolSurface, Tool, ToolRegistry};
-use crate::tool::round::{
-    ExecutableToolCall, ToolCallExecution, ToolCallExecutor, ToolRoundKind,
-    ToolRoundRunner, ToolRoundStep,
-};
 
 /// Maximum bytes accepted for one user prompt.
 pub const MAX_PROMPT_BYTES: usize = 64 * 1024;
@@ -52,6 +50,36 @@ pub const MAX_PROMPT_BYTES: usize = 64 * 1024;
 pub const MAX_HISTORY_ITEMS: usize = 256;
 /// Maximum aggregate serialized bytes retained at idle.
 pub const MAX_HISTORY_BYTES: usize = 1024 * 1024;
+
+/// Deterministic skipped-call cancellation message.
+const CANCELLED_BEFORE_EXECUTION_MESSAGE: &str =
+    "The tool call was cancelled before it executed.";
+
+/// View of one executable tool call supplied by the model.
+#[derive(Debug, Clone, Copy)]
+struct ToolCallView<'a> {
+    call_id: &'a str,
+    tool_name: &'a str,
+    input: &'a serde_json::Value,
+    ordered_json: Option<&'a str>,
+}
+
+impl ToolCallView<'_> {
+    fn display_input(&self) -> DisplayInput {
+        let serialized = match self.ordered_json {
+            Some(json) => json.to_owned(),
+            None => serde_json::to_string(self.input)
+                .expect("serde_json::Value is always serializable"),
+        };
+        to_display_input(&serialized)
+    }
+}
+
+/// Events plus the owned result of one executable call.
+struct ToolCallExecution {
+    events: Vec<ToolLoopEvent>,
+    result: ToolExecutionResult,
+}
 
 /// Why a prompt could not be started.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -347,7 +375,7 @@ impl HostToolExecutor<'_> {
         &mut self,
         tool: &dyn Tool,
         capability: &CapabilityId,
-        call: ExecutableToolCall<'_>,
+        call: ToolCallView<'_>,
         cancellation: crate::provider::CancellationSignal<'_>,
     ) -> ApprovalGate {
         self.approval_gate_with_fallback(
@@ -363,7 +391,7 @@ impl HostToolExecutor<'_> {
         &mut self,
         tool: &dyn Tool,
         capability: &CapabilityId,
-        call: ExecutableToolCall<'_>,
+        call: ToolCallView<'_>,
         cancellation: crate::provider::CancellationSignal<'_>,
         allow_generic_preview: bool,
     ) -> ApprovalGate {
@@ -399,7 +427,7 @@ impl HostToolExecutor<'_> {
     fn auto_approval_gate(
         &mut self,
         capability: &CapabilityId,
-        call: ExecutableToolCall<'_>,
+        call: ToolCallView<'_>,
         cancellation: crate::provider::CancellationSignal<'_>,
     ) -> ApprovalGate {
         let preparation = match catch_unwind(AssertUnwindSafe(|| {
@@ -476,7 +504,7 @@ impl HostToolExecutor<'_> {
         &mut self,
         tool: &dyn Tool,
         capability: &CapabilityId,
-        call: ExecutableToolCall<'_>,
+        call: ToolCallView<'_>,
         allow_generic_preview: bool,
     ) -> ApprovalGate {
         let preview = tool.approval_preview(call.input).or_else(|| {
@@ -593,7 +621,7 @@ impl HostToolExecutor<'_> {
     fn prepared_approval_gate(
         &mut self,
         capability: &CapabilityId,
-        call: ExecutableToolCall<'_>,
+        call: ToolCallView<'_>,
         prepared: Box<dyn PreparedAction>,
         cancellation: crate::provider::CancellationSignal<'_>,
     ) -> ApprovalGate {
@@ -701,10 +729,10 @@ impl HostToolExecutor<'_> {
     }
 }
 
-impl ToolCallExecutor for HostToolExecutor<'_> {
+impl HostToolExecutor<'_> {
     fn execute_call(
         &mut self,
-        call: ExecutableToolCall<'_>,
+        call: ToolCallView<'_>,
         cancellation: crate::provider::CancellationSignal<'_>,
     ) -> ToolCallExecution {
         let mut events = vec![ToolLoopEvent::ToolStarted {
@@ -1001,7 +1029,7 @@ fn mark_audit_failure(result: ToolExecutionResult) -> ToolExecutionResult {
 struct CollectedTurn {
     assistant_text: String,
     text_deltas: VecDeque<String>,
-    tool_calls: Vec<crate::provider::TurnToolCall>,
+    tool_calls: Vec<TurnToolCall>,
 }
 
 enum Phase<'a> {
@@ -1022,10 +1050,9 @@ enum Phase<'a> {
     /// keeps validating to the same outcome as the whole-turn path.
     StreamTurn {
         stream: Box<dyn Iterator<Item = ProviderEvent> + 'a>,
-        collector: crate::provider::ProviderTurnCollector,
+        collector: Box<crate::provider::ProviderTurnCollector>,
     },
     RunningRound {
-        runner: ToolRoundRunner<HostToolExecutor<'a>>,
         assistant_text: String,
     },
     Terminal {
@@ -1055,6 +1082,17 @@ struct ResponseMachine<'a, P: ModelProvider> {
     /// every unit test -- stay byte-identical; a frontend that can repaint
     /// turns it on.
     progress_ticks: bool,
+    /// Retained tool calls still to execute in the active round.
+    round_calls: VecDeque<TurnToolCall>,
+    /// Assistant calls and tool results accumulated for the active round.
+    round_transcript: Vec<ConversationItem>,
+    /// Events produced by the current call, drained before the next call.
+    round_pending_events: VecDeque<ToolLoopEvent>,
+    /// Failures observed by the active round, drained by the application.
+    round_pending_failures: Vec<FailureObservation>,
+    /// Whether a tool returned cancelled and the remaining calls must be
+    /// paired as skipped after the current events drain.
+    round_finish_cancelled_after_events: bool,
     phase: Phase<'a>,
 }
 
@@ -1079,6 +1117,11 @@ impl<'a, P: ModelProvider> ResponseMachine<'a, P> {
             completed_tool_rounds: 0,
             provider_turns: 0,
             progress_ticks: false,
+            round_calls: VecDeque::new(),
+            round_transcript: Vec::new(),
+            round_pending_events: VecDeque::new(),
+            round_pending_failures: Vec::new(),
+            round_finish_cancelled_after_events: false,
             phase: Phase::Start,
         }
     }
@@ -1092,10 +1135,7 @@ impl<'a, P: ModelProvider> ResponseMachine<'a, P> {
     /// The typed status exists only inside the round; the application
     /// ledger owns the sequence number and the byte bounds.
     fn take_failures(&mut self) -> Vec<FailureObservation> {
-        match &mut self.phase {
-            Phase::RunningRound { runner, .. } => runner.take_failures(),
-            _ => Vec::new(),
-        }
+        std::mem::take(&mut self.round_pending_failures)
     }
 
     fn next_event(
@@ -1208,9 +1248,10 @@ impl<'a, P: ModelProvider> ResponseMachine<'a, P> {
                         }
                     };
                     self.phase = match opened {
-                        Ok((stream, collector)) => {
-                            Phase::StreamTurn { stream, collector }
-                        }
+                        Ok((stream, collector)) => Phase::StreamTurn {
+                            stream,
+                            collector: Box::new(collector),
+                        },
                         Err(outcome) => self.handle_provider_outcome(outcome),
                     };
                     // S2 chunk 4b: one keep-alive tick BEFORE the first
@@ -1303,24 +1344,99 @@ impl<'a, P: ModelProvider> ResponseMachine<'a, P> {
                         }
                     }
                 }
-                Phase::RunningRound { mut runner, assistant_text } => {
-                    match runner.next(&self.token) {
-                        Some(ToolRoundStep::Event(event)) => {
-                            self.phase =
-                                Phase::RunningRound { runner, assistant_text };
-                            return Some(event);
+                Phase::RunningRound { assistant_text } => {
+                    if let Some(event) = self.round_pending_events.pop_front()
+                    {
+                        self.phase = Phase::RunningRound { assistant_text };
+                        return Some(event);
+                    }
+                    if self.round_finish_cancelled_after_events {
+                        self.phase = self.finish_cancelled_round();
+                        continue;
+                    }
+                    if self.round_calls.is_empty() {
+                        self.phase =
+                            self.finish_completed_round(assistant_text);
+                        continue;
+                    }
+                    if self.token.is_cancelled() {
+                        self.phase = self.finish_cancelled_round();
+                        continue;
+                    }
+                    let call = self
+                        .round_calls
+                        .pop_front()
+                        .expect("checked non-empty");
+                    match call {
+                        TurnToolCall::Invalid {
+                            call_id,
+                            tool_name,
+                            message,
+                        } => {
+                            self.round_pending_events.push_back(
+                                ToolLoopEvent::ToolFailed {
+                                    call_id: call_id.clone(),
+                                    tool_name: tool_name.clone(),
+                                    message: message.clone(),
+                                },
+                            );
+                            self.round_pending_failures.push(
+                                FailureObservation::invalid_input(
+                                    &call_id, &tool_name, &message,
+                                ),
+                            );
+                            self.round_transcript.push(
+                                ConversationItem::ToolResult {
+                                    call_id,
+                                    tool_name,
+                                    result: ToolExecutionResult::Failed {
+                                        message,
+                                    },
+                                },
+                            );
                         }
-                        Some(ToolRoundStep::Finished(outcome)) => {
-                            self.phase =
-                                self.finish_round(assistant_text, outcome);
-                        }
-                        None => {
-                            // A finished runner is always consumed by the
-                            // Finished step above; reaching this branch
-                            // would indicate an internal state error.
-                            self.phase = Phase::Done;
+                        TurnToolCall::Execute {
+                            call_id,
+                            tool_name,
+                            input,
+                        } => {
+                            let ordered_json =
+                                input.ordered_json().map(str::to_owned);
+                            let view = ToolCallView {
+                                call_id: &call_id,
+                                tool_name: &tool_name,
+                                input: input.value(),
+                                ordered_json: ordered_json.as_deref(),
+                            };
+                            let cancellation = self.token.signal();
+                            let execution =
+                                self.host.execute_call(view, cancellation);
+                            self.round_pending_events.extend(execution.events);
+                            if let Some(failure) =
+                                FailureObservation::from_result(
+                                    &call_id,
+                                    &tool_name,
+                                    &execution.result,
+                                )
+                            {
+                                self.round_pending_failures.push(failure);
+                            }
+                            let cancelled =
+                                execution.result.status_str() == "cancelled";
+                            self.round_transcript.push(
+                                ConversationItem::ToolResult {
+                                    call_id,
+                                    tool_name,
+                                    result: execution.result,
+                                },
+                            );
+                            if cancelled {
+                                self.round_finish_cancelled_after_events =
+                                    true;
+                            }
                         }
                     }
+                    self.phase = Phase::RunningRound { assistant_text };
                 }
                 Phase::Terminal { event } => {
                     self.phase = Phase::Done;
@@ -1421,38 +1537,78 @@ impl<'a, P: ModelProvider> ResponseMachine<'a, P> {
             };
         }
         self.attempted_tool_rounds += 1;
-        let runner = ToolRoundRunner::new(turn.tool_calls, self.host.clone());
-        Phase::RunningRound { runner, assistant_text: turn.assistant_text }
+        self.round_transcript = seed_round_transcript(&turn.tool_calls);
+        self.round_calls = turn.tool_calls.into_iter().collect();
+        self.round_pending_events.clear();
+        self.round_pending_failures.clear();
+        self.round_finish_cancelled_after_events = false;
+        Phase::RunningRound { assistant_text: turn.assistant_text }
     }
 
-    fn finish_round(
-        &mut self,
-        assistant_text: String,
-        outcome: crate::tool::round::ToolRoundOutcome,
-    ) -> Phase<'a> {
-        match outcome.kind {
-            ToolRoundKind::Completed => {
-                self.completed_tool_rounds += 1;
-                if !assistant_text.is_empty() {
-                    self.history.push(ConversationItem::AssistantMessage {
-                        content: assistant_text,
-                    });
-                }
-                self.history.extend(outcome.transcript);
-                Phase::CollectTurn
-            }
-            ToolRoundKind::Cancelled => {
-                // A cancelled mixed turn commits the full paired round
-                // transcript but never the assistant text.
-                self.history.extend(outcome.transcript);
-                Phase::Terminal { event: ToolLoopEvent::ResponseCancelled }
-            }
+    fn finish_completed_round(&mut self, assistant_text: String) -> Phase<'a> {
+        self.completed_tool_rounds += 1;
+        if !assistant_text.is_empty() {
+            self.history.push(ConversationItem::AssistantMessage {
+                content: assistant_text,
+            });
         }
+        let transcript = std::mem::take(&mut self.round_transcript);
+        self.history.extend(transcript);
+        Phase::CollectTurn
+    }
+
+    fn finish_cancelled_round(&mut self) -> Phase<'a> {
+        self.round_finish_cancelled_after_events = false;
+        for call in std::mem::take(&mut self.round_calls) {
+            let (call_id, tool_name) = match call {
+                TurnToolCall::Execute { call_id, tool_name, .. }
+                | TurnToolCall::Invalid { call_id, tool_name, .. } => {
+                    (call_id, tool_name)
+                }
+            };
+            self.round_transcript.push(ConversationItem::ToolResult {
+                call_id,
+                tool_name,
+                result: ToolExecutionResult::Cancelled {
+                    message: CANCELLED_BEFORE_EXECUTION_MESSAGE.to_owned(),
+                },
+            });
+        }
+        // A cancelled mixed turn commits the full paired round transcript
+        // but never the assistant text.
+        let transcript = std::mem::take(&mut self.round_transcript);
+        self.history.extend(transcript);
+        Phase::Terminal { event: ToolLoopEvent::ResponseCancelled }
     }
 
     fn provider_turn_count(&self) -> u32 {
         self.provider_turns
     }
+}
+
+/// Seed one assistant tool-call item per retained call in provider order.
+fn seed_round_transcript(calls: &[TurnToolCall]) -> Vec<ConversationItem> {
+    calls
+        .iter()
+        .map(|call| match call {
+            TurnToolCall::Execute { call_id, tool_name, input } => {
+                ConversationItem::AssistantToolCall {
+                    call_id: call_id.clone(),
+                    tool_name: tool_name.clone(),
+                    input: AssistantToolCallInput::Present(
+                        input.value().clone(),
+                    ),
+                }
+            }
+            TurnToolCall::Invalid { call_id, tool_name, .. } => {
+                ConversationItem::AssistantToolCall {
+                    call_id: call_id.clone(),
+                    tool_name: tool_name.clone(),
+                    input: AssistantToolCallInput::Omitted,
+                }
+            }
+        })
+        .collect()
 }
 
 enum AppState<'a, P: ModelProvider> {
