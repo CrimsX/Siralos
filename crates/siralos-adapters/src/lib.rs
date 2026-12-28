@@ -12,9 +12,7 @@
 pub mod atomic;
 pub mod config;
 mod credential_shape;
-pub mod language;
 pub mod module;
-pub mod observed_write;
 pub mod paths;
 pub mod process;
 pub mod provider;

@@ -13,9 +13,7 @@
 
 pub mod composition;
 pub mod context;
-mod identifier;
 pub mod identity;
-pub mod instructions;
 mod js_string;
 pub mod module;
 pub mod projection;
@@ -27,5 +25,4 @@ pub mod tool;
 pub mod version;
 pub mod workspace;
 
-pub use identifier::is_element_id;
 pub use version::Version;

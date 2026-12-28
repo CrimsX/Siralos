@@ -823,27 +823,6 @@ impl std::fmt::Debug for ObservedWriteToken {
 }
 
 impl ObservedWriteToken {
-    /// Mint the authority for one observation a reader just completed.
-    ///
-    /// The caller owns the observation: a token is only as honest as the bytes
-    /// and identity it is handed, and `matches_path` is what refuses a target
-    /// that moved after this call.
-    #[must_use]
-    pub(crate) fn from_observation(
-        raw_sha256: String,
-        raw_len: usize,
-        present: bool,
-        file_identity: Option<FileIdentity>,
-    ) -> Self {
-        Self {
-            raw_sha256,
-            raw_len,
-            present,
-            file_identity,
-            consumed: Arc::new(AtomicBool::new(false)),
-        }
-    }
-
     /// Return whether `bytes` are the exact content represented by this token.
     ///
     /// `None` means the target was absent when observed; an empty file is not
