@@ -572,11 +572,6 @@ impl crate::session_worker::WorkerSession for SessionComposition<'_> {
             );
         }
         self.credential_present = self.applied_credential.is_some();
-        if let Some(threads) = self.threads.as_mut() {
-            let _ = threads.update_provider_route(&thread_provider_route(
-                self.live_provider,
-            ));
-        }
         Ok(report)
     }
 
@@ -801,32 +796,6 @@ pub(crate) fn compose_session_with_provider_and_state_for_test<R>(
         options,
         CompositionControls {
             test_provider: Some(SessionProvider::Test(provider)),
-            approval_audit: false,
-            approval_audit_root: Some(state_root),
-            threads_enabled: true,
-        },
-        run,
-    )
-}
-
-/// Test-only unscoped composition with a real host provider and an explicit
-/// trusted state root, so `/reload` can exercise live endpoint rebinding.
-#[cfg(test)]
-pub(crate) fn compose_session_with_host_provider_and_state_for_test<R>(
-    options: InteractiveOptions<'_>,
-    provider: siralos_adapters::provider::HostProvider,
-    state_root: std::path::PathBuf,
-    run: impl for<'s> FnOnce(SessionComposition<'s>) -> R,
-) -> Result<R, InteractiveError> {
-    let empty = options.config_path.is_none().then(test_empty_config_path);
-    let options = InteractiveOptions {
-        workspace_root: options.workspace_root,
-        config_path: options.config_path.or(empty.as_deref()),
-    };
-    compose_session_inner(
-        options,
-        CompositionControls {
-            test_provider: Some(SessionProvider::Host(provider)),
             approval_audit: false,
             approval_audit_root: Some(state_root),
             threads_enabled: true,
@@ -1093,25 +1062,12 @@ fn compose_session_inner<R>(
     // the only resume source; seeding restores provider-visible history and
     // read-only UI lines, never events, approvals, grants, or checkpoints.
     let (thread_session, restored_transcript) = if threads_enabled {
-        let effective_read_policy =
-            siralos_core::tool::permission::ReadPolicy::allow_all();
-        let effective_edit_grant =
-            siralos_core::tool::permission::PathGrant::none();
-        let authority = siralos_adapters::threads::authority_fingerprint(
-            false,
-            &policy,
-            &effective_read_policy,
-            &effective_edit_grant,
-        );
-        let provider_route = thread_provider_route(&session_provider);
         match approval_audit_root.as_deref() {
             Some(state_root) => {
                 let (session, notices) =
                     siralos_adapters::threads::open_and_resume(
                         state_root,
                         &workspace_root,
-                        &authority,
-                        &provider_route,
                     );
                 startup_notices.extend(notices);
                 let mut restored = Vec::new();
@@ -1231,14 +1187,4 @@ fn thread_clock_millis() -> u64 {
             u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
         })
         .unwrap_or(0)
-}
-
-/// The provider-route binding of the live route: provider id and effective
-/// endpoint only (never credentials or the model). Recomputed after `/reload`
-/// so a live endpoint change cannot stamp old-route metadata on new snapshots.
-fn thread_provider_route(provider: &SessionProvider) -> String {
-    siralos_adapters::threads::provider_route_fingerprint(
-        siralos_core::provider::ModelProvider::id(provider),
-        provider.effective_endpoint().as_deref(),
-    )
 }

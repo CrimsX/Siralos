@@ -6,19 +6,13 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use serde_json::{Value, json};
-use siralos_adapters::threads::{
-    ThreadSession, ThreadStore, authority_fingerprint,
-    provider_route_fingerprint,
-};
-use siralos_adapters::workspace::checkpoint::fingerprint_of;
+use siralos_adapters::threads::{ThreadSession, ThreadStore};
 use siralos_core::provider::{
     AssistantToolCallInput, ConversationItem, ModelEvent, ModelRequest,
     ProviderEvent, ToolCallInput, ToolExecutionResult,
 };
-use siralos_core::tool::permission::{
-    PathGrant, PermissionPolicy, PermissionRule, PolicyRule, ReadPolicy,
-};
-use siralos_core::tool::{CapabilityId, ToolLoopEvent};
+use siralos_core::tool::ToolLoopEvent;
+use siralos_core::tool::permission::PermissionRule;
 
 use super::model::ScriptedProvider;
 use super::session::SessionComposition;
@@ -66,21 +60,11 @@ fn text_provider(
     (provider, requests)
 }
 
-fn host_policy() -> PermissionPolicy {
-    PermissionPolicy::from_rules(super::config::session_host_rules())
-}
-
 fn authority_dir(scratch: &Scratch) -> PathBuf {
-    let authority = authority_fingerprint(
-        false,
-        &host_policy(),
-        &ReadPolicy::allow_all(),
-        &PathGrant::none(),
-    );
-    let canonical =
-        fs::canonicalize(&scratch.workspace).expect("canonical workspace");
-    let workspace = fingerprint_of(&canonical);
-    scratch.state.join("threads").join("v1").join(workspace).join(authority)
+    ThreadStore::open(&scratch.state, &scratch.workspace)
+        .expect("thread store")
+        .store_directory()
+        .to_path_buf()
 }
 
 fn compose_unscoped<R>(
@@ -308,20 +292,8 @@ fn self_rebuild_flush_saves_the_thread_without_creating_a_claim() {
 #[test]
 fn resumed_tool_history_is_provider_data_and_is_never_reexecuted() {
     let scratch = Scratch::new("tool-history");
-    let authority = authority_fingerprint(
-        false,
-        &host_policy(),
-        &ReadPolicy::allow_all(),
-        &PathGrant::none(),
-    );
-    let route = provider_route_fingerprint("scripted", None);
-    let store = ThreadStore::open(
-        &scratch.state,
-        &scratch.workspace,
-        &authority,
-        &route,
-    )
-    .expect("store");
+    let store =
+        ThreadStore::open(&scratch.state, &scratch.workspace).expect("store");
     let (mut thread, notices) = ThreadSession::resume(store);
     assert!(notices.is_empty());
     let seeded = vec![
@@ -382,20 +354,8 @@ fn resumed_tool_history_is_provider_data_and_is_never_reexecuted() {
 #[test]
 fn resumed_session_has_empty_approvals_and_denies_an_approval_gated_tool() {
     let scratch = Scratch::new("approvals");
-    let authority = authority_fingerprint(
-        false,
-        &host_policy(),
-        &ReadPolicy::allow_all(),
-        &PathGrant::none(),
-    );
-    let route = provider_route_fingerprint("scripted", None);
-    let store = ThreadStore::open(
-        &scratch.state,
-        &scratch.workspace,
-        &authority,
-        &route,
-    )
-    .expect("store");
+    let store =
+        ThreadStore::open(&scratch.state, &scratch.workspace).expect("store");
     let (mut thread, _) = ThreadSession::resume(store);
     assert!(
         thread
@@ -589,24 +549,11 @@ fn headless_never_reads_or_saves_threads() {
 
 #[test]
 fn thread_response_survives_restart_and_no_credentials_enter_store() {
-    // The provider route fingerprint is endpoint-hashed; no raw endpoint or
-    // credential appears in the store's metadata or file names.
+    // No raw endpoint or credential appears in the store's files.
     let scratch = Scratch::new("metadata");
     let endpoint = "https://thread.example.invalid/v1";
-    let route = provider_route_fingerprint("generic", Some(endpoint));
-    let authority = authority_fingerprint(
-        false,
-        &host_policy(),
-        &ReadPolicy::allow_all(),
-        &PathGrant::none(),
-    );
-    let store = ThreadStore::open(
-        &scratch.state,
-        &scratch.workspace,
-        &authority,
-        &route,
-    )
-    .expect("store");
+    let store =
+        ThreadStore::open(&scratch.state, &scratch.workspace).expect("store");
     let (mut thread, _) = ThreadSession::resume(store);
     assert!(
         thread
@@ -643,197 +590,6 @@ fn thread_response_survives_restart_and_no_credentials_enter_store() {
     );
 }
 
-#[test]
-fn reload_endpoint_change_rebinds_the_thread_provider_route() {
-    use siralos_adapters::provider::HostProvider;
-    use siralos_core::composition::Protocol;
-    let scratch = Scratch::new("reload-route");
-    let config = scratch.root.join("user-config.json");
-    let write_config = |endpoint: &str| {
-        fs::write(
-            &config,
-            serde_json::to_vec(&json!({
-                "provider": {
-                    "provider": "generic",
-                    "model": "example/model",
-                    "endpoint": endpoint,
-                    "protocol": "openai-completions",
-                },
-            }))
-            .expect("config json"),
-        )
-        .expect("config write");
-    };
-    write_config("https://a.example/v1");
-    let host = HostProvider::from_provider_str_with_protocol(
-        "generic",
-        Some("example/model".to_owned()),
-        None,
-        Some("https://a.example/v1".to_owned()),
-        Protocol::OpenAiCompletions,
-    )
-    .expect("host provider");
-    let authority = authority_fingerprint(
-        false,
-        &host_policy(),
-        &ReadPolicy::allow_all(),
-        &PathGrant::none(),
-    );
-    let id =
-        super::session::compose_session_with_host_provider_and_state_for_test(
-            InteractiveOptions {
-                workspace_root: Some(&scratch.workspace),
-                config_path: Some(&config),
-            },
-            host,
-            scratch.state.clone(),
-            |mut session| {
-                assert!(session.threads.is_some());
-                let first =
-                    session.threads.as_mut().expect("threads").save_snapshot(
-                        &[ConversationItem::UserMessage {
-                            content: "first".to_owned(),
-                        }],
-                        100,
-                    );
-                assert!(first.saved, "{:?}", first.notices);
-                let id = session
-                    .threads
-                    .as_ref()
-                    .expect("threads")
-                    .thread_id()
-                    .to_owned();
-                write_config("https://b.example/v1");
-                let report = WorkerSession::reload(&mut session)
-                    .expect("reload applies");
-                assert!(
-                    report.contains(
-                        "applied: endpoint changed (live, no restart)"
-                    ),
-                    "{report}"
-                );
-                let second =
-                    session.threads.as_mut().expect("threads").save_snapshot(
-                        &[ConversationItem::UserMessage {
-                            content: "second".to_owned(),
-                        }],
-                        200,
-                    );
-                assert!(second.saved, "{:?}", second.notices);
-                let value: Value = serde_json::from_slice(
-                    &fs::read(
-                        authority_dir(&scratch).join(format!("{id}.json")),
-                    )
-                    .expect("thread file"),
-                )
-                .expect("thread json");
-                assert_eq!(
-                    value["provider_route_fingerprint"],
-                    Value::from(provider_route_fingerprint(
-                        "generic",
-                        Some("https://b.example/v1")
-                    )),
-                );
-                id
-            },
-        )
-        .expect("host composition");
-    let old_route =
-        provider_route_fingerprint("generic", Some("https://a.example/v1"));
-    let old_store = ThreadStore::open(
-        &scratch.state,
-        &scratch.workspace,
-        &authority,
-        &old_route,
-    )
-    .expect("old route store");
-    let (old_session, notices) = ThreadSession::resume(old_store);
-    assert!(old_session.resumed_history().is_none());
-    assert!(
-        notices
-            .iter()
-            .any(|notice| notice.contains("different provider route"))
-    );
-    drop(old_session);
-    let new_route =
-        provider_route_fingerprint("generic", Some("https://b.example/v1"));
-    let new_store = ThreadStore::open(
-        &scratch.state,
-        &scratch.workspace,
-        &authority,
-        &new_route,
-    )
-    .expect("new route store");
-    let (new_session, _) = ThreadSession::resume(new_store);
-    assert_eq!(
-        new_session.resumed_history(),
-        Some(
-            &[ConversationItem::UserMessage { content: "second".to_owned() }]
-                [..]
-        )
-    );
-    drop(new_session);
-    assert!(authority_dir(&scratch).join(format!("{id}.json")).exists());
-}
-
-#[test]
-fn scope_rule_sensitive_authority_fingerprint_blocks_loading_other_authority()
-{
-    // A thread saved under one capability policy is not resumed under a
-    // different one: its authority directory and fingerprint differ.
-    let scratch = Scratch::new("authority");
-    let route = provider_route_fingerprint("scripted", None);
-    let allow_policy = PermissionPolicy::from_rules([PolicyRule {
-        capability: CapabilityId::parse("workspace.read").expect("capability"),
-        rule: PermissionRule::Allow,
-    }]);
-    let deny_policy = PermissionPolicy::from_rules([PolicyRule {
-        capability: CapabilityId::parse("workspace.read").expect("capability"),
-        rule: PermissionRule::Deny,
-    }]);
-    let allow_authority = authority_fingerprint(
-        false,
-        &allow_policy,
-        &ReadPolicy::allow_all(),
-        &PathGrant::none(),
-    );
-    let deny_authority = authority_fingerprint(
-        false,
-        &deny_policy,
-        &ReadPolicy::allow_all(),
-        &PathGrant::none(),
-    );
-    assert_ne!(allow_authority, deny_authority);
-    let store = ThreadStore::open(
-        &scratch.state,
-        &scratch.workspace,
-        &allow_authority,
-        &route,
-    )
-    .expect("allow store");
-    let (mut thread, _) = ThreadSession::resume(store);
-    assert!(
-        thread
-            .save_snapshot(
-                &[ConversationItem::UserMessage {
-                    content: "restricted".to_owned()
-                }],
-                100
-            )
-            .saved
-    );
-    drop(thread);
-    let other = ThreadStore::open(
-        &scratch.state,
-        &scratch.workspace,
-        &deny_authority,
-        &route,
-    )
-    .expect("deny store");
-    let (resumed, _) = ThreadSession::resume(other);
-    assert!(resumed.resumed_history().is_none());
-}
-
 #[derive(Clone, Default)]
 struct SharedOutput(Rc<RefCell<Vec<u8>>>);
 
@@ -859,20 +615,8 @@ fn fake_config(scratch: &Scratch) -> PathBuf {
 fn read_thread_history(
     scratch: &Scratch,
 ) -> (Option<Vec<ConversationItem>>, String) {
-    let route = provider_route_fingerprint("deterministic-fake", None);
-    let authority = authority_fingerprint(
-        false,
-        &host_policy(),
-        &ReadPolicy::allow_all(),
-        &PathGrant::none(),
-    );
-    let store = ThreadStore::open(
-        &scratch.state,
-        &scratch.workspace,
-        &authority,
-        &route,
-    )
-    .expect("store opens");
+    let store = ThreadStore::open(&scratch.state, &scratch.workspace)
+        .expect("store opens");
     let (session, _) = ThreadSession::resume(store);
     (
         session.resumed_history().map(|items| items.to_vec()),

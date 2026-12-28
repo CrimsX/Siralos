@@ -1366,33 +1366,15 @@ mod tests {
             assert!(directory.is_dir());
         }
 
-        let authority = "a".repeat(64);
-        let route = "b".repeat(64);
-        let first_threads = crate::threads::ThreadStore::open(
-            &store_root,
-            &first_workspace,
-            &authority,
-            &route,
-        )
-        .expect("first thread store opens");
-        let second_threads = crate::threads::ThreadStore::open(
-            &store_root,
-            &second_workspace,
-            &authority,
-            &route,
-        )
-        .expect("second thread store opens");
-        assert_eq!(
-            first_threads.workspace_fingerprint(),
-            first_store.workspace_fingerprint()
-        );
-        assert_eq!(
-            second_threads.workspace_fingerprint(),
-            second_store.workspace_fingerprint()
-        );
+        let first_threads =
+            crate::threads::ThreadStore::open(&store_root, &first_workspace)
+                .expect("first thread store opens");
+        let second_threads =
+            crate::threads::ThreadStore::open(&store_root, &second_workspace)
+                .expect("second thread store opens");
         assert_ne!(
-            first_threads.authority_directory(),
-            second_threads.authority_directory()
+            first_threads.store_directory(),
+            second_threads.store_directory()
         );
 
         let _ = std::fs::remove_dir_all(&base);

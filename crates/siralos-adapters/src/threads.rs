@@ -8,20 +8,14 @@
 //! metrics, streaming chunks, raw provider bodies, hidden reasoning, provider
 //! errors, approvals, checkpoints, UI notices, credentials, endpoints, and raw
 //! paths are never part of a snapshot. A thread file carries only the thread
-//! id, timestamps, opaque binding fingerprints, and the conversation items.
+//! id, timestamps, schema metadata, and the conversation items.
 //!
 //! Storage lives under the trusted state root at
-//! `<state>/threads/v1/<workspace-fingerprint>/<authority-fingerprint>/`:
-//! `active.json` and `<thread-id>.json`. The workspace fingerprint is the
-//! store's canonical-workspace binding: Unix hashes exact path bytes with
-//! the existing SHA-256; Windows keeps that existing text SHA-256 for a
-//! valid-Unicode path and uses a domain-separated SHA-256 over exact
-//! UTF-16 code units for a path that is not valid Unicode. The authority
-//! fingerprint is a domain-tagged SHA-256 over the effective session
-//! authority (scoped vs unscoped, capability rules, Read policy, edit grant);
-//! the provider-route fingerprint is a domain-tagged SHA-256 over the provider
-//! id and effective endpoint. Neither raw authority values nor raw endpoints
-//! are stored. A model change does not change the provider-route binding.
+//! `<state>/threads/v1/<workspace-key>/`: `active.json` and
+//! `<thread-id>.json`. The workspace key only chooses a per-workspace
+//! directory; it is not stored in thread files and does not gate resume.
+//! Authority, provider route, and model changes do not affect which saved
+//! conversation resumes.
 //!
 //! Snapshots are files, not OS locks. No claim file, in-use check, quarantine
 //! directory, or compare-and-swap state is kept. Invalid files stay untouched
@@ -50,14 +44,11 @@ use siralos_core::identity::sha256_hex;
 use siralos_core::provider::{
     AssistantToolCallInput, ConversationItem, ToolExecutionResult,
 };
-use siralos_core::tool::permission::{
-    PathGrant, PermissionPolicy, ReadPolicy, ReadRuleScope,
-};
 use siralos_core::tool::{HistorySeedError, validate_history_seed};
 
 use crate::atomic::stage_atomic;
 use crate::credential_shape::body_credential_shape;
-use crate::workspace::checkpoint::fingerprint_of;
+use crate::workspace::checkpoint::fingerprint_of as workspace_key_for;
 use crate::workspace::fs::{
     BoundedFileRead, is_link_or_reparse, read_complete_file_bounded,
 };
@@ -88,8 +79,6 @@ const NOTICE_THREAD_MISSING: &str = "siralos: the saved conversation thread is m
 const NOTICE_THREAD_INVALID: &str = "siralos: the saved conversation thread is unreadable and was left untouched; starting a new conversation";
 const NOTICE_THREAD_UNSUPPORTED: &str = "siralos: the saved conversation thread uses an unsupported format and was left untouched; starting a new conversation";
 const NOTICE_THREAD_TOO_LARGE: &str = "siralos: the saved conversation thread exceeds its size limit and was left untouched; starting a new conversation";
-const NOTICE_THREAD_MISMATCH: &str = "siralos: the saved conversation belongs to a different workspace or authority; starting a new conversation";
-const NOTICE_ROUTE_MISMATCH: &str = "siralos: the saved conversation belongs to a different provider route; starting a new conversation";
 const NOTICE_POINTER_UNSUPPORTED: &str = "siralos: the saved conversation pointer uses an unsupported format and was left untouched; starting a new conversation";
 const NOTICE_POINTER_INVALID: &str = "siralos: the saved conversation pointer is unreadable and was left untouched; starting a new conversation";
 const NOTICE_SAVE_FAILED: &str =
@@ -113,8 +102,6 @@ pub enum ThreadStoreError {
     RootInsideWorkspace,
     /// A path component is a symbolic link, junction, or reparse point.
     RootIsLink,
-    /// An authority or provider-route fingerprint is not a lowercase SHA-256.
-    InvalidFingerprint,
 }
 
 impl fmt::Display for ThreadStoreError {
@@ -128,9 +115,6 @@ impl fmt::Display for ThreadStoreError {
             ),
             Self::RootIsLink => formatter.write_str(
                 "the conversation thread store must be a real directory, not a link or reparse point",
-            ),
-            Self::InvalidFingerprint => formatter.write_str(
-                "a conversation thread binding fingerprint is invalid",
             ),
         }
     }
@@ -154,101 +138,6 @@ pub struct ThreadNewOutcome {
     pub started: bool,
     /// Path-free notices for the owning frontend, if any.
     pub notices: Vec<String>,
-}
-
-fn domain_digest(domain: &str, payload: &[u8]) -> String {
-    let mut preimage = Vec::with_capacity(domain.len() + 1 + payload.len());
-    preimage.extend_from_slice(domain.as_bytes());
-    preimage.push(b'\n');
-    preimage.extend_from_slice(payload);
-    sha256_hex(&preimage)
-}
-
-/// Domain-tagged SHA-256 over the effective session authority.
-///
-/// Binding only: this value is never interpreted as a grant. The preimage
-/// includes the scoped/unscoped shape, the capability rule table, the Read
-/// policy root and explicit rules, and the exact-file edit grant. Raw paths
-/// in the preimage are workspace-relative rules; the digest output never
-/// exposes them.
-pub fn authority_fingerprint(
-    scoped: bool,
-    policy: &PermissionPolicy,
-    read_policy: &ReadPolicy,
-    edit_grant: &PathGrant,
-) -> String {
-    let capability_rules: Vec<Value> = policy
-        .entries()
-        .into_iter()
-        .map(|(capability, rule)| {
-            serde_json::json!({
-                "capability": capability.as_str(),
-                "rule": rule.as_str(),
-            })
-        })
-        .collect();
-    let read_rules: Vec<Value> = read_policy
-        .rules()
-        .iter()
-        .map(|rule| {
-            let scope = match rule.scope {
-                ReadRuleScope::File => "file",
-                ReadRuleScope::Folder => "folder",
-            };
-            serde_json::json!({
-                "path": rule.path.as_str(),
-                "scope": scope,
-                "rule": rule.rule.as_str(),
-            })
-        })
-        .collect();
-    let edit_rules: Vec<Value> = edit_grant
-        .rules()
-        .iter()
-        .map(|rule| {
-            serde_json::json!({
-                "path": rule.path.as_str(),
-                "scope": "file",
-            })
-        })
-        .collect();
-    let body = serde_json::json!({
-        "scoped": scoped,
-        "capability_rules": capability_rules,
-        "read_policy": {
-            "root": read_policy.root_rule().as_str(),
-            "rules": read_rules,
-        },
-        "edit_grant": edit_rules,
-    });
-    let bytes = serde_json::to_vec(&body)
-        .expect("the authority preimage is always serializable");
-    domain_digest("siralos.thread.authority.v1", &bytes)
-}
-
-/// Domain-tagged SHA-256 over the provider route binding.
-///
-/// The preimage carries only the provider id and the effective endpoint;
-/// credentials and the model are never included. The raw endpoint never
-/// appears in stored metadata or file names.
-pub fn provider_route_fingerprint(
-    provider_id: &str,
-    endpoint: Option<&str>,
-) -> String {
-    let body = serde_json::json!({
-        "provider_id": provider_id,
-        "endpoint": endpoint,
-    });
-    let bytes = serde_json::to_vec(&body)
-        .expect("the provider route preimage is always serializable");
-    domain_digest("siralos.thread.provider-route.v1", &bytes)
-}
-
-fn is_lower_hex64(value: &str) -> bool {
-    value.len() == 64
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
 fn is_valid_thread_id(value: &str) -> bool {
@@ -724,9 +613,6 @@ fn encode_conversation_item(item: &ConversationItem) -> Value {
 
 struct ThreadHeader<'a> {
     thread_id: &'a str,
-    workspace_fingerprint: &'a str,
-    authority_fingerprint: &'a str,
-    provider_route_fingerprint: &'a str,
     created_at_ms: u64,
     updated_at_ms: u64,
 }
@@ -743,18 +629,6 @@ fn encode_thread(
         .insert("created_at_ms".to_owned(), Value::from(header.created_at_ms));
     object
         .insert("updated_at_ms".to_owned(), Value::from(header.updated_at_ms));
-    object.insert(
-        "workspace_fingerprint".to_owned(),
-        Value::from(header.workspace_fingerprint),
-    );
-    object.insert(
-        "authority_fingerprint".to_owned(),
-        Value::from(header.authority_fingerprint),
-    );
-    object.insert(
-        "provider_route_fingerprint".to_owned(),
-        Value::from(header.provider_route_fingerprint),
-    );
     let encoded_items: Vec<Value> =
         items.iter().map(encode_conversation_item).collect();
     object.insert("items".to_owned(), Value::Array(encoded_items));
@@ -764,9 +638,6 @@ fn encode_thread(
 
 struct ValidThread {
     created_at_ms: u64,
-    workspace_fingerprint: String,
-    authority_fingerprint: String,
-    provider_route_fingerprint: String,
     items: Vec<ConversationItem>,
 }
 
@@ -802,9 +673,6 @@ fn parse_thread(raw: &[u8], expected_id: &str) -> ParsedThread {
             "thread_id",
             "created_at_ms",
             "updated_at_ms",
-            "workspace_fingerprint",
-            "authority_fingerprint",
-            "provider_route_fingerprint",
             "items",
         ],
     ) {
@@ -831,27 +699,6 @@ fn parse_thread(raw: &[u8], expected_id: &str) -> ParsedThread {
     if object.get("updated_at_ms").and_then(Value::as_u64).is_none() {
         return ParsedThread::Corrupt;
     }
-    let Some(workspace_fingerprint) =
-        object.get("workspace_fingerprint").and_then(Value::as_str)
-    else {
-        return ParsedThread::Corrupt;
-    };
-    let Some(authority_fingerprint) =
-        object.get("authority_fingerprint").and_then(Value::as_str)
-    else {
-        return ParsedThread::Corrupt;
-    };
-    let Some(provider_route_fingerprint) =
-        object.get("provider_route_fingerprint").and_then(Value::as_str)
-    else {
-        return ParsedThread::Corrupt;
-    };
-    if !is_lower_hex64(workspace_fingerprint)
-        || !is_lower_hex64(authority_fingerprint)
-        || !is_lower_hex64(provider_route_fingerprint)
-    {
-        return ParsedThread::Corrupt;
-    }
     let Some(item_values) = object.get("items").and_then(Value::as_array)
     else {
         return ParsedThread::Corrupt;
@@ -874,13 +721,7 @@ fn parse_thread(raw: &[u8], expected_id: &str) -> ParsedThread {
             return ParsedThread::Corrupt;
         }
     }
-    ParsedThread::Valid(ValidThread {
-        created_at_ms,
-        workspace_fingerprint: workspace_fingerprint.to_owned(),
-        authority_fingerprint: authority_fingerprint.to_owned(),
-        provider_route_fingerprint: provider_route_fingerprint.to_owned(),
-        items,
-    })
+    ParsedThread::Valid(ValidThread { created_at_ms, items })
 }
 
 fn encode_active_pointer(thread_id: &str) -> Vec<u8> {
@@ -941,14 +782,11 @@ fn parse_active_pointer(raw: &[u8]) -> ParsedActive {
     ParsedActive::Valid(ActivePointer { thread_id: thread_id.to_owned() })
 }
 
-/// One open thread store bound to a workspace, authority, and provider route.
+/// One open thread store bound to a workspace under the trusted state root.
 #[derive(Clone)]
 pub struct ThreadStore {
     state_root: PathBuf,
-    authority_dir: PathBuf,
-    workspace_fingerprint: String,
-    authority_fingerprint: String,
-    provider_route_fingerprint: String,
+    store_dir: PathBuf,
     max_thread_files: usize,
     max_thread_bytes: u64,
 }
@@ -959,10 +797,7 @@ impl fmt::Debug for ThreadStore {
             .debug_struct("ThreadStore")
             .field("state_root", &"[ABSOLUTE]")
             .field("canonical_workspace", &"[ABSOLUTE]")
-            .field("authority_dir", &"[ABSOLUTE]")
-            .field("workspace_fingerprint", &"[HASH]")
-            .field("authority_fingerprint", &"[HASH]")
-            .field("provider_route_fingerprint", &"[HASH]")
+            .field("store_dir", &"[ABSOLUTE]")
             .finish_non_exhaustive()
     }
 }
@@ -979,19 +814,12 @@ impl ThreadStore {
     /// # Errors
     ///
     /// Returns [`ThreadStoreError`] when a path cannot be resolved or verified,
-    /// a link or reparse point is present, the store resolves inside the
-    /// workspace, or a binding fingerprint is malformed.
+    /// a link or reparse point is present, or the store resolves inside the
+    /// workspace.
     pub fn open(
         state_root: &Path,
         workspace_root: &Path,
-        authority_fingerprint: &str,
-        provider_route_fingerprint: &str,
     ) -> Result<Self, ThreadStoreError> {
-        if !is_lower_hex64(authority_fingerprint)
-            || !is_lower_hex64(provider_route_fingerprint)
-        {
-            return Err(ThreadStoreError::InvalidFingerprint);
-        }
         let canonical_workspace =
             fs::canonicalize(workspace_root).map_err(|_| {
                 ThreadStoreError::Unavailable(
@@ -999,51 +827,30 @@ impl ThreadStore {
                 )
             })?;
         let state = resolve_real_path(state_root)?;
-        let workspace_fingerprint = fingerprint_of(&canonical_workspace);
-        let candidate = state
-            .join(THREADS_DIR)
-            .join(VERSION_DIR)
-            .join(&workspace_fingerprint)
-            .join(authority_fingerprint);
-        let authority_dir = resolve_real_path(&candidate)?;
+        let workspace_key = workspace_key_for(&canonical_workspace);
+        let candidate =
+            state.join(THREADS_DIR).join(VERSION_DIR).join(&workspace_key);
+        let store_dir = resolve_real_path(&candidate)?;
         if state == canonical_workspace
             || state.starts_with(&canonical_workspace)
-            || authority_dir == canonical_workspace
-            || authority_dir.starts_with(&canonical_workspace)
+            || store_dir == canonical_workspace
+            || store_dir.starts_with(&canonical_workspace)
         {
             return Err(ThreadStoreError::RootInsideWorkspace);
         }
         Ok(Self {
             state_root: state,
-            authority_dir,
-            workspace_fingerprint,
-            authority_fingerprint: authority_fingerprint.to_owned(),
-            provider_route_fingerprint: provider_route_fingerprint.to_owned(),
+            store_dir,
             max_thread_files: MAX_THREAD_FILES,
             max_thread_bytes: MAX_THREAD_STORE_BYTES,
         })
     }
 
-    /// The canonical workspace fingerprint this store binds thread files to.
-    pub fn workspace_fingerprint(&self) -> &str {
-        &self.workspace_fingerprint
-    }
-
-    /// The effective authority fingerprint this store is scoped to.
-    pub fn authority_fingerprint(&self) -> &str {
-        &self.authority_fingerprint
-    }
-
-    /// The provider-route fingerprint this store binds new snapshots to.
-    pub fn provider_route_fingerprint(&self) -> &str {
-        &self.provider_route_fingerprint
-    }
-
-    /// The resolved authority directory (host-only absolute path).
+    /// The resolved store directory (host-only absolute path).
     ///
     /// Report-safe output must never include this value.
-    pub fn authority_directory(&self) -> &Path {
-        &self.authority_dir
+    pub fn store_directory(&self) -> &Path {
+        &self.store_dir
     }
 
     fn threads_root(&self) -> PathBuf {
@@ -1051,21 +858,21 @@ impl ThreadStore {
     }
 
     fn ensure_directories(&self) -> Result<(), ThreadStoreError> {
-        ensure_directory_chain(&self.authority_dir, &self.threads_root())
+        ensure_directory_chain(&self.store_dir, &self.threads_root())
     }
 
     fn thread_path(&self, thread_id: &str) -> PathBuf {
-        self.authority_dir.join(format!("{thread_id}{THREAD_SUFFIX}"))
+        self.store_dir.join(format!("{thread_id}{THREAD_SUFFIX}"))
     }
 
     fn active_path(&self) -> PathBuf {
-        self.authority_dir.join(ACTIVE_FILE)
+        self.store_dir.join(ACTIVE_FILE)
     }
 
     fn write_active_pointer(&self, thread_id: &str) -> Result<(), ()> {
         let bytes = encode_active_pointer(thread_id);
         let staged = stage_atomic(
-            &self.authority_dir,
+            &self.store_dir,
             ACTIVE_FILE,
             ".thread-active",
             &bytes,
@@ -1122,7 +929,7 @@ impl ThreadStore {
     }
 
     fn plan_capacity(&self, current_id: &str, new_bytes: u64) -> CapacityPlan {
-        let Ok(entries) = fs::read_dir(&self.authority_dir) else {
+        let Ok(entries) = fs::read_dir(&self.store_dir) else {
             return CapacityPlan::Refuse;
         };
         let mut slots: Vec<(String, PathBuf, u64)> = Vec::new();
@@ -1166,11 +973,6 @@ impl ThreadStore {
             let ParsedThread::Valid(valid) = parse_thread(&raw, id) else {
                 continue;
             };
-            if valid.workspace_fingerprint != self.workspace_fingerprint
-                || valid.authority_fingerprint != self.authority_fingerprint
-            {
-                continue;
-            }
             candidates.push((
                 valid.created_at_ms,
                 id.to_owned(),
@@ -1232,38 +1034,25 @@ impl ThreadSession {
     /// Resume the active thread when it is compatible and readable.
     ///
     /// Returns the session (which starts fresh when nothing can be resumed)
-    /// and path-free startup notices explaining any corrupt, unsupported, or
-    /// mismatched state. A compatible resumed thread returns its
-    /// validated provider-visible items through
-    /// [`ThreadSession::resumed_history`].
+    /// and path-free startup notices explaining any corrupt or unsupported
+    /// state. A resumed thread returns its validated provider-visible items
+    /// through [`ThreadSession::resumed_history`].
     pub fn resume(store: ThreadStore) -> (Self, Vec<String>) {
         let mut notices = Vec::new();
         let active_id = store.observe_active_pointer(&mut notices);
         if let Some(thread_id) = active_id {
             match store.load_thread(&thread_id) {
                 LoadedThread::Valid(valid) => {
-                    if valid.workspace_fingerprint
-                        != store.workspace_fingerprint
-                        || valid.authority_fingerprint
-                            != store.authority_fingerprint
-                    {
-                        notices.push(NOTICE_THREAD_MISMATCH.to_owned());
-                    } else if valid.provider_route_fingerprint
-                        != store.provider_route_fingerprint
-                    {
-                        notices.push(NOTICE_ROUTE_MISMATCH.to_owned());
-                    } else {
-                        let history = valid.items;
-                        let session = Self {
-                            store,
-                            current: CurrentThread {
-                                id: thread_id,
-                                created_at_ms: Some(valid.created_at_ms),
-                            },
-                            resumed_history: Some(history),
-                        };
-                        return (session, notices);
-                    }
+                    let history = valid.items;
+                    let session = Self {
+                        store,
+                        current: CurrentThread {
+                            id: thread_id,
+                            created_at_ms: Some(valid.created_at_ms),
+                        },
+                        resumed_history: Some(history),
+                    };
+                    return (session, notices);
                 }
                 LoadedThread::Missing => {
                     notices.push(NOTICE_THREAD_MISSING.to_owned());
@@ -1303,25 +1092,6 @@ impl ThreadSession {
         &self.current.id
     }
 
-    /// Rebind future snapshots to the live provider-route fingerprint.
-    ///
-    /// `/reload` can change the effective endpoint without restarting the
-    /// session. The next save then stamps the live route instead of the
-    /// startup route, so a snapshot generated on the new endpoint can never
-    /// later resume under the old endpoint and the new endpoint can resume its
-    /// own saved thread. Returns whether a well-formed fingerprint was applied.
-    pub fn update_provider_route(
-        &mut self,
-        provider_route_fingerprint: &str,
-    ) -> bool {
-        if !is_lower_hex64(provider_route_fingerprint) {
-            return false;
-        }
-        self.store.provider_route_fingerprint =
-            provider_route_fingerprint.to_owned();
-        true
-    }
-
     /// Save one settled turn's provider-visible history.
     ///
     /// The snapshot is validated, serialized, credential-scanned, checked
@@ -1343,9 +1113,6 @@ impl ThreadSession {
         let updated_at_ms = now_ms.max(created_at_ms);
         let header = ThreadHeader {
             thread_id: &self.current.id,
-            workspace_fingerprint: &self.store.workspace_fingerprint,
-            authority_fingerprint: &self.store.authority_fingerprint,
-            provider_route_fingerprint: &self.store.provider_route_fingerprint,
             created_at_ms,
             updated_at_ms,
         };
@@ -1380,7 +1147,7 @@ impl ThreadSession {
         let file_name = format!("{}.json", self.current.id);
         let temp_stem = format!(".thread-{}", self.current.id);
         let staged = match stage_atomic(
-            &self.store.authority_dir,
+            &self.store.store_dir,
             &file_name,
             &temp_stem,
             &bytes,
@@ -1450,15 +1217,8 @@ impl ThreadSession {
 pub fn open_and_resume(
     state_root: &Path,
     workspace_root: &Path,
-    authority_fingerprint: &str,
-    provider_route_fingerprint: &str,
 ) -> (Option<ThreadSession>, Vec<String>) {
-    match ThreadStore::open(
-        state_root,
-        workspace_root,
-        authority_fingerprint,
-        provider_route_fingerprint,
-    ) {
+    match ThreadStore::open(state_root, workspace_root) {
         Ok(store) => {
             let (session, notices) = ThreadSession::resume(store);
             (Some(session), notices)
@@ -1470,12 +1230,6 @@ pub fn open_and_resume(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use siralos_core::tool::CapabilityId;
-    use siralos_core::tool::permission::{
-        PathGrant, PermissionPolicy, PermissionRule, PolicyRule, ReadPolicy,
-        ReadRule, ReadRuleScope,
-    };
-    use siralos_core::workspace::path::WorkspaceRelativePath;
 
     struct Scratch {
         root: PathBuf,
@@ -1503,13 +1257,8 @@ mod tests {
         }
 
         fn store(&self) -> ThreadStore {
-            ThreadStore::open(
-                &self.state,
-                &self.workspace,
-                &"a".repeat(64),
-                &"b".repeat(64),
-            )
-            .expect("store opens")
+            ThreadStore::open(&self.state, &self.workspace)
+                .expect("store opens")
         }
     }
 
@@ -1527,7 +1276,7 @@ mod tests {
     }
 
     fn thread_bytes(
-        store: &ThreadStore,
+        _store: &ThreadStore,
         id: &str,
         created_at_ms: u64,
         items: &[ConversationItem],
@@ -1535,9 +1284,6 @@ mod tests {
         encode_thread(
             &ThreadHeader {
                 thread_id: id,
-                workspace_fingerprint: &store.workspace_fingerprint,
-                authority_fingerprint: &store.authority_fingerprint,
-                provider_route_fingerprint: &store.provider_route_fingerprint,
                 created_at_ms,
                 updated_at_ms: created_at_ms,
             },
@@ -1647,18 +1393,6 @@ mod tests {
             ParsedThread::Valid(valid) => {
                 assert_eq!(valid.items, items);
                 assert_eq!(valid.created_at_ms, 100);
-                assert_eq!(
-                    valid.workspace_fingerprint,
-                    store.workspace_fingerprint
-                );
-                assert_eq!(
-                    valid.authority_fingerprint,
-                    store.authority_fingerprint
-                );
-                assert_eq!(
-                    valid.provider_route_fingerprint,
-                    store.provider_route_fingerprint
-                );
             }
             ParsedThread::Unsupported => {
                 panic!("valid thread was unsupported")
@@ -1827,7 +1561,7 @@ mod tests {
         );
         assert!(store.active_path().exists());
         assert!(notices.iter().any(|notice| notice.contains("unreadable")));
-        assert!(!store.authority_directory().join("quarantine").exists());
+        assert!(!store.store_directory().join("quarantine").exists());
         drop(session);
 
         // A corrupt active pointer is left untouched; no fallback to an older thread.
@@ -1889,9 +1623,6 @@ mod tests {
         let expected_latest = encode_thread(
             &ThreadHeader {
                 thread_id: &id,
-                workspace_fingerprint: &store.workspace_fingerprint,
-                authority_fingerprint: &store.authority_fingerprint,
-                provider_route_fingerprint: &store.provider_route_fingerprint,
                 created_at_ms: 100,
                 updated_at_ms: 200,
             },
@@ -1900,7 +1631,7 @@ mod tests {
         assert_eq!(fs::read(&path).expect("latest snapshot"), expected_latest);
         drop(session);
 
-        // A write failure (the authority directory is replaced by a regular
+        // A write failure (the store directory is replaced by a regular
         // file) refuses the save and leaves the previous snapshot bytes intact
         // in the moved snapshot directory.
         let scratch = Scratch::new("write-failure");
@@ -1909,8 +1640,8 @@ mod tests {
         assert!(session.save_snapshot(&simple_items(), 100).saved);
         let id = session.thread_id().to_owned();
         let previous = fs::read(store.thread_path(&id)).expect("snapshot");
-        let authority = store.authority_directory().to_path_buf();
-        let moved = scratch.root.join("moved-authority");
+        let authority = store.store_directory().to_path_buf();
+        let moved = scratch.root.join("moved-store");
         fs::rename(&authority, &moved).expect("move authority");
         fs::write(&authority, b"not a directory").expect("block authority");
         let failed = session.save_snapshot(&simple_items(), 200);
@@ -1940,8 +1671,8 @@ mod tests {
         let (second, notices) = ThreadSession::resume(store.clone());
         assert_eq!(second.resumed_history(), Some(simple_items().as_slice()));
         assert!(notices.is_empty(), "{notices:?}");
-        let claim_files = fs::read_dir(store.authority_directory())
-            .expect("authority directory")
+        let claim_files = fs::read_dir(store.store_directory())
+            .expect("store directory")
             .flatten()
             .filter(|entry| {
                 entry.file_name().to_string_lossy().ends_with(".claim")
@@ -2044,35 +1775,16 @@ mod tests {
     fn store_rejects_workspace_containment_and_path_links() {
         let scratch = Scratch::new("paths");
         let inside = scratch.workspace.join("state-inside");
-        let err = ThreadStore::open(
-            &inside,
-            &scratch.workspace,
-            &"a".repeat(64),
-            &"b".repeat(64),
-        )
-        .expect_err("inside workspace refused");
+        let err = ThreadStore::open(&inside, &scratch.workspace)
+            .expect_err("inside workspace refused");
         assert!(matches!(err, ThreadStoreError::RootInsideWorkspace));
-        assert!(matches!(
-            ThreadStore::open(
-                &scratch.state,
-                &scratch.workspace,
-                "not-a-fingerprint",
-                &"b".repeat(64)
-            ),
-            Err(ThreadStoreError::InvalidFingerprint)
-        ));
         #[cfg(unix)]
         {
             let link = scratch.root.join("linked-state");
             std::os::unix::fs::symlink(&scratch.state, &link)
                 .expect("symlink");
-            let err = ThreadStore::open(
-                &link,
-                &scratch.workspace,
-                &"a".repeat(64),
-                &"b".repeat(64),
-            )
-            .expect_err("link refused");
+            let err = ThreadStore::open(&link, &scratch.workspace)
+                .expect_err("link refused");
             assert!(matches!(err, ThreadStoreError::RootIsLink));
         }
     }
@@ -2086,16 +1798,10 @@ mod tests {
         let (mut session, _) = ThreadSession::resume(store.clone());
         assert!(session.save_snapshot(&simple_items(), 100).saved);
         let id = session.thread_id().to_owned();
-        let authority = store.authority_directory();
         let expected_dirs = [
             scratch.state.join("threads"),
             scratch.state.join("threads").join("v1"),
-            scratch
-                .state
-                .join("threads")
-                .join("v1")
-                .join(&store.workspace_fingerprint),
-            authority.to_path_buf(),
+            store.store_directory().to_path_buf(),
         ];
         for directory in expected_dirs {
             let mode = fs::metadata(&directory)
@@ -2147,53 +1853,10 @@ mod tests {
     }
 
     #[test]
-    fn metadata_has_no_raw_paths_endpoint_credential_or_workspace_path() {
+    fn metadata_has_no_raw_paths_or_credentials() {
         let scratch = Scratch::new("metadata");
-        let authority = authority_fingerprint(
-            false,
-            &PermissionPolicy::from_rules([PolicyRule {
-                capability: CapabilityId::parse("workspace.read")
-                    .expect("cap"),
-                rule: PermissionRule::Allow,
-            }]),
-            &ReadPolicy::new(
-                PermissionRule::Allow,
-                [ReadRule {
-                    path: WorkspaceRelativePath::parse("private/notes.txt")
-                        .expect("path"),
-                    scope: ReadRuleScope::File,
-                    rule: PermissionRule::Deny,
-                }],
-            ),
-            &PathGrant::none(),
-        );
-        let route = provider_route_fingerprint(
-            "generic",
-            Some("https://secret.example/v1"),
-        );
-        assert_eq!(route.len(), 64);
-        assert!(!route.contains("secret.example"));
-        assert_ne!(
-            route,
-            provider_route_fingerprint(
-                "generic",
-                Some("https://other.example/v1")
-            )
-        );
-        assert_ne!(
-            route,
-            provider_route_fingerprint(
-                "other",
-                Some("https://secret.example/v1")
-            )
-        );
-        let store = ThreadStore::open(
-            &scratch.state,
-            &scratch.workspace,
-            &authority,
-            &route,
-        )
-        .expect("store opens");
+        let store = ThreadStore::open(&scratch.state, &scratch.workspace)
+            .expect("store opens");
         let (mut session, _) = ThreadSession::resume(store.clone());
         assert!(session.save_snapshot(&simple_items(), 100).saved);
         let id = session.thread_id().to_owned();
@@ -2207,48 +1870,33 @@ mod tests {
                 "workspace path in {path:?}"
             );
             assert!(!text.contains(&state_text), "state path in {path:?}");
-            assert!(!text.contains("secret.example"), "endpoint in {path:?}");
             assert!(!text.contains(secret), "credential in {path:?}");
-            assert!(
-                !text.contains("private/notes.txt"),
-                "read rule path in {path:?}"
-            );
         }
         drop(session);
     }
 
     #[test]
-    fn demand_only_resume_creates_nothing_and_route_mismatch_starts_fresh() {
+    fn demand_only_resume_creates_nothing_and_reload_resumes_thread() {
         let scratch = Scratch::new("demand-only");
         let store = scratch.store();
-        let authority_dir = store.authority_directory().to_path_buf();
+        let store_dir = store.store_directory().to_path_buf();
         let (session, notices) = ThreadSession::resume(store.clone());
         assert!(notices.is_empty());
         assert!(session.resumed_history().is_none());
         drop(session);
         assert!(
-            !authority_dir.exists(),
+            !store_dir.exists(),
             "opening and quitting with no saved turn creates no store or empty thread"
         );
 
-        write_thread(&store, "route-thread", 100, &simple_items());
-        write_active(&store, "route-thread");
-        let other_route = ThreadStore::open(
-            &scratch.state,
-            &scratch.workspace,
-            &store.authority_fingerprint,
-            &"c".repeat(64),
-        )
-        .expect("other route store");
-        let (session, notices) = ThreadSession::resume(other_route);
-        assert!(session.resumed_history().is_none());
-        assert!(
-            notices
-                .iter()
-                .any(|notice| notice.contains("different provider route"))
-        );
-        assert!(store.thread_path("route-thread").exists());
-        assert!(store.active_path().exists());
+        write_thread(&store, "saved-thread", 100, &simple_items());
+        write_active(&store, "saved-thread");
+        let reopened = ThreadStore::open(&scratch.state, &scratch.workspace)
+            .expect("reopened store");
+        let (session, notices) = ThreadSession::resume(reopened);
+        assert_eq!(session.resumed_history(), Some(simple_items().as_slice()));
+        assert!(notices.is_empty(), "{notices:?}");
+        assert!(store.thread_path("saved-thread").exists());
         drop(session);
     }
 
@@ -2258,48 +1906,5 @@ mod tests {
         assert!(is_valid_thread_id("th_0123456789abcdef0123456789abcdef"));
         assert!(!is_valid_thread_id("../escape"));
         assert!(!is_valid_thread_id("a/b"));
-    }
-
-    #[test]
-    fn authority_fingerprint_binds_scope_policy_read_rules_and_edit_grant() {
-        let policy = PermissionPolicy::from_rules([PolicyRule {
-            capability: CapabilityId::parse("workspace.read").expect("cap"),
-            rule: PermissionRule::Allow,
-        }]);
-        let read_all = ReadPolicy::allow_all();
-        let no_edit = PathGrant::none();
-        let base = authority_fingerprint(false, &policy, &read_all, &no_edit);
-        assert_ne!(
-            base,
-            authority_fingerprint(true, &policy, &read_all, &no_edit)
-        );
-        let denied_policy = PermissionPolicy::from_rules([PolicyRule {
-            capability: CapabilityId::parse("workspace.read").expect("cap"),
-            rule: PermissionRule::Deny,
-        }]);
-        assert_ne!(
-            base,
-            authority_fingerprint(false, &denied_policy, &read_all, &no_edit)
-        );
-        let narrowed_read = ReadPolicy::new(
-            PermissionRule::Deny,
-            [ReadRule {
-                path: WorkspaceRelativePath::parse("public").expect("path"),
-                scope: ReadRuleScope::Folder,
-                rule: PermissionRule::Allow,
-            }],
-        );
-        assert_ne!(
-            base,
-            authority_fingerprint(false, &policy, &narrowed_read, &no_edit)
-        );
-        let edit =
-            PathGrant::from_files([
-                WorkspaceRelativePath::parse("one.txt").expect("path")
-            ]);
-        assert_ne!(
-            base,
-            authority_fingerprint(false, &policy, &read_all, &edit)
-        );
     }
 }
