@@ -204,7 +204,6 @@ fn auto_resume_sends_prior_typed_history_with_fresh_system_tools_and_policy() {
                 .startup_notices
                 .iter()
                 .all(|notice| !notice.contains("unavailable")
-                    && !notice.contains("quarantined")
                     && !notice.contains("different provider route")),
             "unexpected notices: {:?}",
             session.startup_notices

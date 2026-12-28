@@ -12,7 +12,7 @@
 //!
 //! Storage lives under the trusted state root at
 //! `<state>/threads/v1/<workspace-fingerprint>/<authority-fingerprint>/`:
-//! `active.json`, `<thread-id>.json`, and a private `quarantine/` directory. The workspace fingerprint is the checkpoint
+//! `active.json` and `<thread-id>.json`. The workspace fingerprint is the
 //! store's canonical-workspace binding: Unix hashes exact path bytes with
 //! the existing SHA-256; Windows keeps that existing text SHA-256 for a
 //! valid-Unicode path and uses a domain-separated SHA-256 over exact
@@ -23,13 +23,12 @@
 //! id and effective endpoint. Neither raw authority values nor raw endpoints
 //! are stored. A model change does not change the provider-route binding.
 //!
-//! Snapshots are files, not OS locks. No claim file or in-use check is kept,
-//! so two sessions may resume the same saved conversation. Saves use the
-//! existing staged atomic compare-and-swap (`commit_if_digest`
-//! against the observed previous bytes, or `commit_if_absent` for a new
-//! thread): a conflict refuses without overwriting the previous snapshot.
-//! The staged-write residual (a same-user substitution between the final
-//! digest check and rename) is unchanged and disclosed.
+//! Snapshots are files, not OS locks. No claim file, in-use check, quarantine
+//! directory, or compare-and-swap state is kept. Invalid files stay untouched
+//! with non-blocking warnings. Thread snapshots and the active pointer are
+//! committed as staged atomic overwrites, so the last writer wins. The
+//! staged-write residual (a same-user substitution before rename) is unchanged
+//! and disclosed.
 //!
 //! This slice is consumed only by ordinary unscoped TUI and stdio sessions.
 //! Scoped sessions, `/permissions`, desktop, headless, evaluation, harness,
@@ -37,8 +36,8 @@
 
 use std::collections::HashSet;
 use std::fmt;
-use std::fs::{self, File};
-use std::io::{ErrorKind, Read};
+use std::fs;
+use std::io::ErrorKind;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -56,7 +55,7 @@ use siralos_core::tool::permission::{
 };
 use siralos_core::tool::{HistorySeedError, validate_history_seed};
 
-use crate::atomic::{AtomicWriteFailure, stage_atomic};
+use crate::atomic::stage_atomic;
 use crate::credential_shape::body_credential_shape;
 use crate::workspace::checkpoint::fingerprint_of;
 use crate::workspace::fs::{
@@ -83,21 +82,16 @@ pub const MAX_THREAD_STORE_BYTES: u64 = 64 * 1024 * 1024;
 const THREADS_DIR: &str = "threads";
 const VERSION_DIR: &str = "v1";
 const ACTIVE_FILE: &str = "active.json";
-const QUARANTINE_DIR: &str = "quarantine";
 const THREAD_SUFFIX: &str = ".json";
-const MAX_SCHEMA_PROBE_BYTES: u64 = 64 * 1024 * 1024;
 
 const NOTICE_THREAD_MISSING: &str = "siralos: the saved conversation thread is missing; starting a new conversation";
 const NOTICE_THREAD_INVALID: &str = "siralos: the saved conversation thread is unreadable and was left untouched; starting a new conversation";
 const NOTICE_THREAD_UNSUPPORTED: &str = "siralos: the saved conversation thread uses an unsupported format and was left untouched; starting a new conversation";
-const NOTICE_THREAD_QUARANTINED: &str = "siralos: the saved conversation thread was invalid; it was quarantined and a new conversation was started";
-const NOTICE_THREAD_QUARANTINE_FAILED: &str = "siralos: the saved conversation thread was invalid and could not be quarantined; starting a new conversation";
+const NOTICE_THREAD_TOO_LARGE: &str = "siralos: the saved conversation thread exceeds its size limit and was left untouched; starting a new conversation";
+const NOTICE_THREAD_MISMATCH: &str = "siralos: the saved conversation belongs to a different workspace or authority; starting a new conversation";
 const NOTICE_ROUTE_MISMATCH: &str = "siralos: the saved conversation belongs to a different provider route; starting a new conversation";
 const NOTICE_POINTER_UNSUPPORTED: &str = "siralos: the saved conversation pointer uses an unsupported format and was left untouched; starting a new conversation";
 const NOTICE_POINTER_INVALID: &str = "siralos: the saved conversation pointer is unreadable and was left untouched; starting a new conversation";
-const NOTICE_POINTER_QUARANTINED: &str = "siralos: the saved conversation pointer was invalid; it was quarantined and a new conversation was started";
-const NOTICE_POINTER_QUARANTINE_FAILED: &str = "siralos: the saved conversation pointer was invalid and could not be quarantined; starting a new conversation";
-const NOTICE_SAVE_CONFLICT: &str = "siralos: the saved conversation changed on disk; this snapshot was not saved";
 const NOTICE_SAVE_FAILED: &str =
     "siralos: the conversation thread could not be saved (details hidden)";
 const NOTICE_SAVE_CREDENTIAL: &str = "siralos: the conversation thread was not saved: credential-shaped content was detected";
@@ -106,9 +100,7 @@ const NOTICE_SAVE_INVALID: &str = "siralos: the conversation thread was not save
 const NOTICE_QUOTA: &str =
     "siralos: the conversation thread was not saved: thread storage is full";
 const NOTICE_EVICTION_FAILED: &str = "siralos: some old conversation threads could not be evicted; thread storage may exceed its quota";
-const NOTICE_POINTER_CONFLICT: &str = "siralos: the saved conversation pointer changed on disk; it was not replaced";
 const NOTICE_POINTER_FAILED: &str = "siralos: the saved conversation pointer could not be updated (details hidden)";
-const NOTICE_POINTER_BLOCKED_START: &str = "siralos: the saved conversation pointer could not be replaced; the new conversation will not resume automatically";
 const NOTICE_STORE_UNAVAILABLE: &str =
     "siralos: conversation threads are unavailable (details hidden)";
 
@@ -578,103 +570,6 @@ fn classify_schema_kind(value: &Value, expected_kind: &str) -> SchemaClass {
     }
 }
 
-fn classify_probe(
-    schema: Option<&Value>,
-    kind: Option<&Value>,
-    expected_kind: &str,
-) -> SchemaClass {
-    match schema.and_then(Value::as_u64) {
-        Some(1) => match kind.and_then(Value::as_str) {
-            Some(found) if found == expected_kind => SchemaClass::Known,
-            Some(_) => SchemaClass::Unsupported,
-            None => SchemaClass::Corrupt,
-        },
-        Some(_) => SchemaClass::Unsupported,
-        None => SchemaClass::Corrupt,
-    }
-}
-
-struct SchemaProbeVisitor<'a> {
-    expected_kind: &'a str,
-    result: &'a std::cell::Cell<Option<SchemaClass>>,
-}
-
-impl<'de> Visitor<'de> for SchemaProbeVisitor<'_> {
-    type Value = SchemaClass;
-    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("a strict bounded JSON object")
-    }
-    fn visit_map<A: MapAccess<'de>>(
-        self,
-        mut mapping: A,
-    ) -> Result<SchemaClass, A::Error> {
-        let mut schema: Option<Value> = None;
-        let mut kind: Option<Value> = None;
-        let mut duplicate = false;
-        while let Some(key) = mapping.next_key::<String>()? {
-            match key.as_str() {
-                "schema" => {
-                    let value: Value = mapping.next_value()?;
-                    if schema.is_some() {
-                        duplicate = true;
-                    } else {
-                        schema = Some(value);
-                    }
-                }
-                "kind" => {
-                    let value: Value = mapping.next_value()?;
-                    if kind.is_some() {
-                        duplicate = true;
-                    } else {
-                        kind = Some(value);
-                    }
-                }
-                _ => {
-                    mapping.next_value::<serde::de::IgnoredAny>()?;
-                }
-            }
-            if !duplicate && schema.is_some() && kind.is_some() {
-                let class = classify_probe(
-                    schema.as_ref(),
-                    kind.as_ref(),
-                    self.expected_kind,
-                );
-                self.result.set(Some(class));
-                // A huge newer-schema file must be classified before the
-                // bounded probe reads unrelated large fields.
-                return Err(de::Error::custom("schema probe complete"));
-            }
-        }
-        let class = if duplicate {
-            SchemaClass::Corrupt
-        } else {
-            classify_probe(schema.as_ref(), kind.as_ref(), self.expected_kind)
-        };
-        self.result.set(Some(class));
-        Ok(class)
-    }
-}
-
-fn probe_schema_stream(
-    path: &Path,
-    expected_kind: &str,
-) -> Option<SchemaClass> {
-    let Ok(file) = File::open(path) else {
-        return None;
-    };
-    let reader = std::io::BufReader::new(file.take(MAX_SCHEMA_PROBE_BYTES));
-    let mut deserializer = serde_json::Deserializer::from_reader(reader);
-    let result = std::cell::Cell::new(None);
-    let outcome = deserializer.deserialize_map(SchemaProbeVisitor {
-        expected_kind,
-        result: &result,
-    });
-    match result.get() {
-        Some(class) => Some(class),
-        None => outcome.ok(),
-    }
-}
-
 fn object_has_exact_keys(object: &Map<String, Value>, keys: &[&str]) -> bool {
     object.len() == keys.len()
         && keys.iter().all(|key| object.contains_key(*key))
@@ -1079,7 +974,7 @@ impl ThreadStore {
     /// existing store component must be real directories, never links or
     /// reparse points, and the store must not resolve inside the canonical
     /// workspace. Directory creation and private modes are established lazily
-    /// on the first write or quarantine.
+    /// on the first write.
     ///
     /// # Errors
     ///
@@ -1167,40 +1062,7 @@ impl ThreadStore {
         self.authority_dir.join(ACTIVE_FILE)
     }
 
-    fn quarantine(&self, source: &Path, base_name: &str) -> bool {
-        let directory = self.authority_dir.join(QUARANTINE_DIR);
-        if ensure_directory_chain(&directory, &self.threads_root()).is_err() {
-            return false;
-        }
-        for _ in 0..3 {
-            let target = directory
-                .join(format!("{base_name}.{}.quarantined", fresh_nonce()));
-            if fs::symlink_metadata(&target).is_ok() {
-                continue;
-            }
-            if fs::rename(source, &target).is_ok() {
-                return true;
-            }
-        }
-        false
-    }
-
-    fn quarantine_file(&self, thread_id: &str) -> bool {
-        self.quarantine(
-            &self.thread_path(thread_id),
-            &format!("{thread_id}.json"),
-        )
-    }
-
-    fn quarantine_active(&self) -> bool {
-        self.quarantine(&self.active_path(), ACTIVE_FILE)
-    }
-
-    fn write_active_pointer(
-        &self,
-        active: &ActiveObservation,
-        thread_id: &str,
-    ) -> Result<String, PointerError> {
+    fn write_active_pointer(&self, thread_id: &str) -> Result<(), ()> {
         let bytes = encode_active_pointer(thread_id);
         let staged = stage_atomic(
             &self.authority_dir,
@@ -1209,74 +1071,35 @@ impl ThreadStore {
             &bytes,
             Some(0o600),
         )
-        .map_err(|_| PointerError::Failed)?;
-        let result = match active {
-            ActiveObservation::Absent => staged.commit_if_absent(),
-            ActiveObservation::Digest(digest) => {
-                staged.commit_if_digest(digest)
-            }
-            ActiveObservation::Blocked => return Err(PointerError::Blocked),
-        };
-        result.map_err(|failure| match failure {
-            AtomicWriteFailure::TargetChanged { .. } => PointerError::Conflict,
-            _ => PointerError::Failed,
-        })?;
-        Ok(sha256_hex(&bytes))
+        .map_err(|_| ())?;
+        staged.commit().map_err(|_| ())
     }
 
     fn observe_active_pointer(
         &self,
         notices: &mut Vec<String>,
-    ) -> (ActiveObservation, Option<String>) {
+    ) -> Option<String> {
         let path = self.active_path();
         match read_file_bounded(&path, MAX_ACTIVE_POINTER_BYTES) {
-            BoundedFile::Missing => (ActiveObservation::Absent, None),
+            BoundedFile::Missing => None,
             BoundedFile::Bytes(bytes) => match parse_active_pointer(&bytes) {
-                ParsedActive::Valid(pointer) => {
-                    let digest = sha256_hex(&bytes);
-                    (
-                        ActiveObservation::Digest(digest),
-                        Some(pointer.thread_id),
-                    )
-                }
+                ParsedActive::Valid(pointer) => Some(pointer.thread_id),
                 ParsedActive::Unsupported => {
                     notices.push(NOTICE_POINTER_UNSUPPORTED.to_owned());
-                    (ActiveObservation::Blocked, None)
+                    None
                 }
                 ParsedActive::Corrupt => {
-                    if self.quarantine_active() {
-                        notices.push(NOTICE_POINTER_QUARANTINED.to_owned());
-                        (ActiveObservation::Absent, None)
-                    } else {
-                        notices
-                            .push(NOTICE_POINTER_QUARANTINE_FAILED.to_owned());
-                        (ActiveObservation::Blocked, None)
-                    }
+                    notices.push(NOTICE_POINTER_INVALID.to_owned());
+                    None
                 }
             },
             BoundedFile::TooLarge => {
-                match probe_schema_stream(&path, ACTIVE_POINTER_KIND) {
-                    Some(SchemaClass::Unsupported) | None => {
-                        notices.push(NOTICE_POINTER_UNSUPPORTED.to_owned());
-                        (ActiveObservation::Blocked, None)
-                    }
-                    Some(SchemaClass::Known | SchemaClass::Corrupt) => {
-                        if self.quarantine_active() {
-                            notices
-                                .push(NOTICE_POINTER_QUARANTINED.to_owned());
-                            (ActiveObservation::Absent, None)
-                        } else {
-                            notices.push(
-                                NOTICE_POINTER_QUARANTINE_FAILED.to_owned(),
-                            );
-                            (ActiveObservation::Blocked, None)
-                        }
-                    }
-                }
+                notices.push(NOTICE_POINTER_UNSUPPORTED.to_owned());
+                None
             }
             BoundedFile::Invalid | BoundedFile::Unreadable => {
                 notices.push(NOTICE_POINTER_INVALID.to_owned());
-                (ActiveObservation::Blocked, None)
+                None
             }
         }
     }
@@ -1288,29 +1111,13 @@ impl ThreadStore {
             BoundedFile::Invalid | BoundedFile::Unreadable => {
                 LoadedThread::Invalid
             }
-            BoundedFile::TooLarge => {
-                match probe_schema_stream(&path, THREAD_KIND) {
-                    Some(SchemaClass::Unsupported) | None => {
-                        LoadedThread::Unsupported
-                    }
-                    Some(SchemaClass::Known | SchemaClass::Corrupt) => {
-                        LoadedThread::Corrupt
-                    }
-                }
-            }
-            BoundedFile::Bytes(bytes) => {
-                let digest = sha256_hex(&bytes);
-                match parse_thread(&bytes, thread_id) {
-                    ParsedThread::Valid(valid) => {
-                        LoadedThread::Valid(LoadedThreadData {
-                            valid,
-                            raw_digest: digest,
-                        })
-                    }
-                    ParsedThread::Unsupported => LoadedThread::Unsupported,
-                    ParsedThread::Corrupt => LoadedThread::Corrupt,
-                }
-            }
+            BoundedFile::TooLarge => LoadedThread::TooLarge,
+            BoundedFile::Bytes(bytes) => match parse_thread(&bytes, thread_id)
+            {
+                ParsedThread::Valid(valid) => LoadedThread::Valid(valid),
+                ParsedThread::Unsupported => LoadedThread::Unsupported,
+                ParsedThread::Corrupt => LoadedThread::Corrupt,
+            },
         }
     }
 
@@ -1397,38 +1204,18 @@ enum CapacityPlan {
     Refuse,
 }
 
-struct LoadedThreadData {
-    valid: ValidThread,
-    raw_digest: String,
-}
-
 enum LoadedThread {
     Missing,
     Invalid,
     Unsupported,
+    TooLarge,
     Corrupt,
-    Valid(LoadedThreadData),
-}
-
-#[derive(Clone, PartialEq, Eq)]
-enum ActiveObservation {
-    Absent,
-    Digest(String),
-    Blocked,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum PointerError {
-    Blocked,
-    Conflict,
-    Failed,
+    Valid(ValidThread),
 }
 
 struct CurrentThread {
     id: String,
-    saved_digest: Option<String>,
     created_at_ms: Option<u64>,
-    active_points_current: bool,
 }
 
 /// One live thread writer bound to a store.
@@ -1438,7 +1225,6 @@ struct CurrentThread {
 pub struct ThreadSession {
     store: ThreadStore,
     current: CurrentThread,
-    active: ActiveObservation,
     resumed_history: Option<Vec<ConversationItem>>,
 }
 
@@ -1446,29 +1232,22 @@ impl ThreadSession {
     /// Resume the active thread when it is compatible and readable.
     ///
     /// Returns the session (which starts fresh when nothing can be resumed)
-    /// and path-free startup notices explaining any corrupt, unsupported,
-    /// mismatched, or in-use state. A compatible resumed thread returns its
+    /// and path-free startup notices explaining any corrupt, unsupported, or
+    /// mismatched state. A compatible resumed thread returns its
     /// validated provider-visible items through
     /// [`ThreadSession::resumed_history`].
     pub fn resume(store: ThreadStore) -> (Self, Vec<String>) {
         let mut notices = Vec::new();
-        let (active, active_id) = store.observe_active_pointer(&mut notices);
+        let active_id = store.observe_active_pointer(&mut notices);
         if let Some(thread_id) = active_id {
             match store.load_thread(&thread_id) {
-                LoadedThread::Valid(data) => {
-                    let valid = data.valid;
+                LoadedThread::Valid(valid) => {
                     if valid.workspace_fingerprint
                         != store.workspace_fingerprint
                         || valid.authority_fingerprint
                             != store.authority_fingerprint
                     {
-                        if store.quarantine_file(&thread_id) {
-                            notices.push(NOTICE_THREAD_QUARANTINED.to_owned());
-                        } else {
-                            notices.push(
-                                NOTICE_THREAD_QUARANTINE_FAILED.to_owned(),
-                            );
-                        }
+                        notices.push(NOTICE_THREAD_MISMATCH.to_owned());
                     } else if valid.provider_route_fingerprint
                         != store.provider_route_fingerprint
                     {
@@ -1479,11 +1258,8 @@ impl ThreadSession {
                             store,
                             current: CurrentThread {
                                 id: thread_id,
-                                saved_digest: Some(data.raw_digest),
                                 created_at_ms: Some(valid.created_at_ms),
-                                active_points_current: true,
                             },
-                            active,
                             resumed_history: Some(history),
                         };
                         return (session, notices);
@@ -1498,13 +1274,11 @@ impl ThreadSession {
                 LoadedThread::Unsupported => {
                     notices.push(NOTICE_THREAD_UNSUPPORTED.to_owned());
                 }
+                LoadedThread::TooLarge => {
+                    notices.push(NOTICE_THREAD_TOO_LARGE.to_owned());
+                }
                 LoadedThread::Corrupt => {
-                    if store.quarantine_file(&thread_id) {
-                        notices.push(NOTICE_THREAD_QUARANTINED.to_owned());
-                    } else {
-                        notices
-                            .push(NOTICE_THREAD_QUARANTINE_FAILED.to_owned());
-                    }
+                    notices.push(NOTICE_THREAD_INVALID.to_owned());
                 }
             }
         }
@@ -1512,11 +1286,8 @@ impl ThreadSession {
             store,
             current: CurrentThread {
                 id: fresh_thread_id(),
-                saved_digest: None,
                 created_at_ms: None,
-                active_points_current: false,
             },
-            active,
             resumed_history: None,
         };
         (session, notices)
@@ -1554,10 +1325,10 @@ impl ThreadSession {
     /// Save one settled turn's provider-visible history.
     ///
     /// The snapshot is validated, serialized, credential-scanned, checked
-    /// against the retention quota, staged with mode 0600, and committed with
-    /// the observed-digest compare-and-swap (or absence check for a new
-    /// thread). Any refusal keeps the previous snapshot and returns path-free
-    /// notices; the in-memory conversation is unaffected.
+    /// against the retention quota, staged with mode 0600, and committed as an
+    /// atomic overwrite (last writer wins). A refusal keeps the previous
+    /// snapshot and returns path-free notices; the in-memory conversation is
+    /// unaffected.
     pub fn save_snapshot(
         &mut self,
         items: &[ConversationItem],
@@ -1606,7 +1377,6 @@ impl ThreadSession {
                 return ThreadSaveOutcome { saved: false, notices };
             }
         };
-        let is_new = self.current.saved_digest.is_none();
         let file_name = format!("{}.json", self.current.id);
         let temp_stem = format!(".thread-{}", self.current.id);
         let staged = match stage_atomic(
@@ -1622,23 +1392,12 @@ impl ThreadSession {
                 return ThreadSaveOutcome { saved: false, notices };
             }
         };
-        let committed = match (&self.current.saved_digest, is_new) {
-            (Some(digest), false) => staged.commit_if_digest(digest),
-            _ => staged.commit_if_absent(),
-        };
-        match committed {
-            Ok(()) => {}
-            Err(AtomicWriteFailure::TargetChanged { .. }) => {
-                notices.push(NOTICE_SAVE_CONFLICT.to_owned());
-                return ThreadSaveOutcome { saved: false, notices };
-            }
-            Err(_) => {
-                notices.push(NOTICE_SAVE_FAILED.to_owned());
-                return ThreadSaveOutcome { saved: false, notices };
-            }
+        if staged.commit().is_err() {
+            notices.push(NOTICE_SAVE_FAILED.to_owned());
+            return ThreadSaveOutcome { saved: false, notices };
         }
         // Evictions are planned before staging but performed only after the
-        // replacement is committed: a staging or CAS failure must not destroy
+        // replacement is committed: a staging failure must not destroy
         // unrelated conversations.
         let mut eviction_failed = false;
         for (path, _) in evictions {
@@ -1651,28 +1410,9 @@ impl ThreadSession {
         if eviction_failed {
             notices.push(NOTICE_EVICTION_FAILED.to_owned());
         }
-        self.current.saved_digest = Some(sha256_hex(&bytes));
         self.current.created_at_ms = Some(created_at_ms);
-        if !self.current.active_points_current {
-            match self.active.clone() {
-                ActiveObservation::Blocked => {}
-                observation => match self
-                    .store
-                    .write_active_pointer(&observation, &self.current.id)
-                {
-                    Ok(digest) => {
-                        self.active = ActiveObservation::Digest(digest);
-                        self.current.active_points_current = true;
-                    }
-                    Err(PointerError::Conflict) => {
-                        notices.push(NOTICE_POINTER_CONFLICT.to_owned());
-                    }
-                    Err(PointerError::Failed) => {
-                        notices.push(NOTICE_POINTER_FAILED.to_owned());
-                    }
-                    Err(PointerError::Blocked) => {}
-                },
-            }
+        if self.store.write_active_pointer(&self.current.id).is_err() {
+            notices.push(NOTICE_POINTER_FAILED.to_owned());
         }
         ThreadSaveOutcome { saved: true, notices }
     }
@@ -1680,47 +1420,22 @@ impl ThreadSession {
     /// Switch to a new thread for `/new`, moving the active pointer first.
     ///
     /// On success the active pointer already names the new thread, and an
-    /// empty snapshot is attempted so quitting does not
-    /// resurrect the old conversation. If the pointer cannot be moved (for
-    /// example a compare-and-swap conflict), `started` is false and the caller
-    /// must keep the existing conversation. A pointer in an unsupported or
-    /// unreadable state is left untouched and never overwritten; the switch is
-    /// still allowed because that pointer cannot resume an older thread.
+    /// empty snapshot is attempted so quitting does not resurrect the old
+    /// conversation. The pointer is an atomic overwrite. If it cannot be
+    /// written, `started` is false and the caller must keep the existing
+    /// conversation.
     pub fn start_new_thread(&mut self, now_ms: u64) -> ThreadNewOutcome {
         let mut notices = Vec::new();
         let new_id = fresh_thread_id();
-        let pointer_written = match self.active.clone() {
-            ActiveObservation::Blocked => {
-                notices.push(NOTICE_POINTER_BLOCKED_START.to_owned());
-                false
-            }
-            observation => {
-                if self.store.ensure_directories().is_err() {
-                    notices.push(NOTICE_POINTER_FAILED.to_owned());
-                    return ThreadNewOutcome { started: false, notices };
-                }
-                match self.store.write_active_pointer(&observation, &new_id) {
-                    Ok(digest) => {
-                        self.active = ActiveObservation::Digest(digest);
-                        true
-                    }
-                    Err(PointerError::Conflict) => {
-                        notices.push(NOTICE_POINTER_CONFLICT.to_owned());
-                        return ThreadNewOutcome { started: false, notices };
-                    }
-                    Err(PointerError::Failed) | Err(PointerError::Blocked) => {
-                        notices.push(NOTICE_POINTER_FAILED.to_owned());
-                        return ThreadNewOutcome { started: false, notices };
-                    }
-                }
-            }
-        };
-        self.current = CurrentThread {
-            id: new_id,
-            saved_digest: None,
-            created_at_ms: None,
-            active_points_current: pointer_written,
-        };
+        if self.store.ensure_directories().is_err() {
+            notices.push(NOTICE_POINTER_FAILED.to_owned());
+            return ThreadNewOutcome { started: false, notices };
+        }
+        if self.store.write_active_pointer(&new_id).is_err() {
+            notices.push(NOTICE_POINTER_FAILED.to_owned());
+            return ThreadNewOutcome { started: false, notices };
+        }
+        self.current = CurrentThread { id: new_id, created_at_ms: None };
         let save = self.save_snapshot(&[], now_ms);
         notices.extend(save.notices);
         ThreadNewOutcome { started: true, notices }
@@ -1761,7 +1476,6 @@ mod tests {
         ReadRule, ReadRuleScope,
     };
     use siralos_core::workspace::path::WorkspaceRelativePath;
-    use std::io::Write;
 
     struct Scratch {
         root: PathBuf,
@@ -2072,8 +1786,7 @@ mod tests {
     }
 
     #[test]
-    fn corrupt_and_oversized_known_threads_are_quarantined_unknown_is_left_in_place()
-     {
+    fn corrupt_and_oversized_threads_are_left_in_place_with_warnings() {
         // Unknown/newer schema stays in place and is never resumed.
         let scratch = Scratch::new("unsupported");
         let store = scratch.store();
@@ -2098,8 +1811,8 @@ mod tests {
         assert!(notices.iter().any(|notice| notice.contains("unsupported")));
         drop(session);
 
-        // A corrupt known-schema thread is quarantined, never deleted.
-        let scratch = Scratch::new("quarantine");
+        // A corrupt known-schema thread is left untouched and warned about.
+        let scratch = Scratch::new("corrupt-thread");
         let store = scratch.store();
         store.ensure_directories().expect("dirs");
         let corrupt = b"{\"schema\":1,\"kind\":\"siralos-conversation-thread\",\"thread_id\":\"broken\"}";
@@ -2108,22 +1821,16 @@ mod tests {
         write_active(&store, "broken");
         let (session, notices) = ThreadSession::resume(store.clone());
         assert!(session.resumed_history().is_none());
-        assert!(!store.thread_path("broken").exists());
-        let quarantine_dir = store.authority_directory().join(QUARANTINE_DIR);
-        let quarantined: Vec<_> = fs::read_dir(&quarantine_dir)
-            .expect("quarantine directory")
-            .flatten()
-            .collect();
-        assert_eq!(quarantined.len(), 1);
         assert_eq!(
-            fs::read(quarantined[0].path()).expect("quarantine bytes"),
+            fs::read(store.thread_path("broken")).expect("corrupt kept"),
             corrupt
         );
         assert!(store.active_path().exists());
-        assert!(notices.iter().any(|notice| notice.contains("quarantined")));
+        assert!(notices.iter().any(|notice| notice.contains("unreadable")));
+        assert!(!store.authority_directory().join("quarantine").exists());
         drop(session);
 
-        // A corrupt active pointer is quarantined too; no fallback to an older thread.
+        // A corrupt active pointer is left untouched; no fallback to an older thread.
         let scratch = Scratch::new("active-corrupt");
         let store = scratch.store();
         write_thread(&store, "older", 100, &simple_items());
@@ -2131,11 +1838,15 @@ mod tests {
         fs::write(store.active_path(), b"not json").expect("corrupt pointer");
         let (session, notices) = ThreadSession::resume(store.clone());
         assert!(session.resumed_history().is_none());
-        assert!(!store.active_path().exists());
+        assert_eq!(
+            fs::read(store.active_path()).expect("corrupt pointer kept"),
+            b"not json"
+        );
+        assert!(store.thread_path("older").exists());
         assert!(notices.iter().any(|notice| notice.contains("pointer")));
         drop(session);
 
-        // An oversized known-schema thread is quarantined.
+        // An oversized thread is left in place and reported as a warning.
         let scratch = Scratch::new("oversized");
         let store = scratch.store();
         let huge = vec![ConversationItem::UserMessage {
@@ -2154,79 +1865,40 @@ mod tests {
         write_active(&store, "huge1");
         let (session, notices) = ThreadSession::resume(store.clone());
         assert!(session.resumed_history().is_none());
-        assert!(!store.thread_path("huge1").exists());
-        assert!(notices.iter().any(|notice| notice.contains("quarantined")));
-        drop(session);
-
-        // A >64 MiB newer-schema file is classified before the probe cap is
-        // consumed and is left in place, not quarantined.
-        let scratch = Scratch::new("oversized-newer");
-        let store = scratch.store();
-        store.ensure_directories().expect("dirs");
-        let mut file = File::create(store.thread_path("newer-huge"))
-            .expect("create newer-huge");
-        file.write_all(
-            b"{\"schema\":2,\"kind\":\"siralos-conversation-thread\",\"items\":\"",
-        )
-        .expect("prefix");
-        file.set_len(MAX_SCHEMA_PROBE_BYTES + 1024).expect("sparse size");
-        drop(file);
-        write_active(&store, "newer-huge");
-        let (session, notices) = ThreadSession::resume(store.clone());
-        assert!(session.resumed_history().is_none());
-        assert!(store.thread_path("newer-huge").exists());
-        assert!(!store.authority_directory().join(QUARANTINE_DIR).exists());
-        assert!(notices.iter().any(|notice| notice.contains("unsupported")));
-        drop(session);
-
-        // A >64 MiB file whose schema cannot be determined by the bounded
-        // probe is also left in place rather than quarantined.
-        let scratch = Scratch::new("oversized-indeterminate");
-        let store = scratch.store();
-        store.ensure_directories().expect("dirs");
-        let mut file = File::create(store.thread_path("unknown-huge"))
-            .expect("create unknown-huge");
-        file.write_all(b"{\"padding\":\"").expect("prefix");
-        file.set_len(MAX_SCHEMA_PROBE_BYTES + 1024).expect("sparse size");
-        drop(file);
-        write_active(&store, "unknown-huge");
-        let (session, notices) = ThreadSession::resume(store.clone());
-        assert!(session.resumed_history().is_none());
-        assert!(store.thread_path("unknown-huge").exists());
-        assert!(!store.authority_directory().join(QUARANTINE_DIR).exists());
-        assert!(notices.iter().any(|notice| notice.contains("unsupported")));
+        assert!(store.thread_path("huge1").exists());
+        assert!(
+            notices
+                .iter()
+                .any(|notice| notice.contains("exceeds its size limit"))
+        );
         drop(session);
     }
 
     #[test]
-    fn cas_conflict_and_write_failure_leave_previous_snapshot() {
-        let scratch = Scratch::new("cas");
+    fn last_writer_wins_and_write_failure_keeps_previous_snapshot() {
+        let scratch = Scratch::new("last-writer-wins");
         let store = scratch.store();
         let (mut session, notices) = ThreadSession::resume(store.clone());
         assert!(notices.is_empty());
-        let first = session.save_snapshot(&simple_items(), 100);
-        assert!(first.saved);
+        assert!(session.save_snapshot(&simple_items(), 100).saved);
         let id = session.thread_id().to_owned();
         let path = store.thread_path(&id);
-        let previous = fs::read(&path).expect("first snapshot");
-        let previous_active =
-            fs::read(store.active_path()).expect("active pointer");
         fs::write(&path, b"someone else").expect("external write");
-        let conflict = session.save_snapshot(&simple_items(), 200);
-        assert!(!conflict.saved);
-        assert!(
-            conflict
-                .notices
-                .iter()
-                .any(|notice| notice.contains("changed on disk"))
+        let latest = session.save_snapshot(&simple_items(), 200);
+        assert!(latest.saved, "last writer wins: {:?}", latest.notices);
+        let expected_latest = encode_thread(
+            &ThreadHeader {
+                thread_id: &id,
+                workspace_fingerprint: &store.workspace_fingerprint,
+                authority_fingerprint: &store.authority_fingerprint,
+                provider_route_fingerprint: &store.provider_route_fingerprint,
+                created_at_ms: 100,
+                updated_at_ms: 200,
+            },
+            &simple_items(),
         );
-        assert_eq!(fs::read(&path).expect("external kept"), b"someone else");
-        assert_eq!(
-            fs::read(store.active_path()).expect("active kept"),
-            previous_active
-        );
+        assert_eq!(fs::read(&path).expect("latest snapshot"), expected_latest);
         drop(session);
-        assert_eq!(previous, thread_bytes(&store, &id, 100, &simple_items()));
 
         // A write failure (the authority directory is replaced by a regular
         // file) refuses the save and leaves the previous snapshot bytes intact
@@ -2365,47 +2037,6 @@ mod tests {
         assert!(outcome.saved);
         assert!(!store.thread_path("t1").exists());
         assert_eq!(fs::read(store.thread_path("t2")).expect("t2 kept"), t2);
-        drop(session);
-    }
-
-    #[test]
-    fn a_failed_cas_does_not_evict_retention_candidates() {
-        let scratch = Scratch::new("retention-cas");
-        let mut store = scratch.store();
-        store.max_thread_files = 2;
-        store.max_thread_bytes = 1_000_000;
-        let (mut session, _) = ThreadSession::resume(store.clone());
-        let id = session.thread_id().to_owned();
-        assert!(session.save_snapshot(&simple_items(), 100).saved);
-        write_thread(&store, "t2", 50, &simple_items());
-        let t2 = fs::read(store.thread_path("t2")).expect("t2");
-        let current_bytes = fs::metadata(store.thread_path(&id))
-            .expect("current snapshot")
-            .len();
-        session.store.max_thread_bytes =
-            current_bytes.saturating_add(t2.len() as u64).saturating_add(1);
-        // A larger replacement needs the older t2 evicted, but the current
-        // thread changed on disk and its compare-and-swap must fail.
-        fs::write(store.thread_path(&id), b"external")
-            .expect("external change");
-        let larger = vec![
-            ConversationItem::UserMessage { content: "x".repeat(200) },
-            ConversationItem::AssistantMessage { content: "y".repeat(200) },
-        ];
-        let outcome = session.save_snapshot(&larger, 200);
-        assert!(!outcome.saved);
-        assert!(
-            outcome
-                .notices
-                .iter()
-                .any(|notice| notice.contains("changed on disk")),
-            "{:?}",
-            outcome.notices
-        );
-        assert_eq!(
-            fs::read(store.thread_path("t2")).expect("t2 must survive"),
-            t2
-        );
         drop(session);
     }
 
@@ -2587,8 +2218,7 @@ mod tests {
     }
 
     #[test]
-    fn demand_only_resume_creates_nothing_and_route_mismatch_is_not_quarantined()
-     {
+    fn demand_only_resume_creates_nothing_and_route_mismatch_starts_fresh() {
         let scratch = Scratch::new("demand-only");
         let store = scratch.store();
         let authority_dir = store.authority_directory().to_path_buf();
@@ -2618,7 +2248,7 @@ mod tests {
                 .any(|notice| notice.contains("different provider route"))
         );
         assert!(store.thread_path("route-thread").exists());
-        assert!(!authority_dir.join(QUARANTINE_DIR).exists());
+        assert!(store.active_path().exists());
         drop(session);
     }
 
