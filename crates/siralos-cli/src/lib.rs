@@ -36,6 +36,8 @@ pub struct SessionStartup {
     pub read_whitelist: Vec<String>,
     /// Initial positive write whitelist entries.
     pub write_whitelist: Vec<String>,
+    /// Local workspace module folder names explicitly enabled for this run.
+    pub enabled_local_modules: Vec<String>,
 }
 
 /// Outcome of parsing the command line.
@@ -192,6 +194,19 @@ where
             "--write" => {
                 startup.write_whitelist.push(flag_value(&mut args, text)?);
             }
+            "--enable-module" => {
+                let name = flag_value(&mut args, text)?;
+                if startup
+                    .enabled_local_modules
+                    .iter()
+                    .any(|existing| existing == &name)
+                {
+                    return Err(UsageError::new(
+                        "`--enable-module` was given the same module more than once",
+                    ));
+                }
+                startup.enabled_local_modules.push(name);
+            }
             _ => {
                 return Err(UsageError::new("unknown argument"));
             }
@@ -201,7 +216,8 @@ where
     let has_startup_options = approval_flag_seen
         || full_access_flag_seen
         || !startup.read_whitelist.is_empty()
-        || !startup.write_whitelist.is_empty();
+        || !startup.write_whitelist.is_empty()
+        || !startup.enabled_local_modules.is_empty();
     if inspection.is_some()
         && (prompt.is_some()
             || json
@@ -505,6 +521,7 @@ mod tests {
             permission_mode: PermissionMode::FullAccess,
             read_whitelist: vec!["src".to_owned()],
             write_whitelist: vec!["src/lib.rs".to_owned()],
+            enabled_local_modules: vec!["alpha".to_owned()],
         };
         assert_eq!(
             parse_args(args(&[
@@ -514,6 +531,8 @@ mod tests {
                 "src",
                 "--write",
                 "src/lib.rs",
+                "--enable-module",
+                "alpha",
             ]))
             .expect("interactive startup flags"),
             Command::Interactive(expected.clone())
@@ -539,6 +558,8 @@ mod tests {
             vec!["--full-access", "--full-access"],
             vec!["--read"],
             vec!["--write"],
+            vec!["--enable-module"],
+            vec!["--enable-module", "alpha", "--enable-module", "alpha"],
         ] {
             assert!(
                 parse_args(args(&input)).is_err(),

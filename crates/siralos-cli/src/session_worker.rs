@@ -1581,6 +1581,7 @@ pub fn spawn_worker_with_threads(
             permission_mode: startup.permission_mode,
             read_whitelist: &startup.read_whitelist,
             write_whitelist: &startup.write_whitelist,
+            enabled_local_modules: &startup.enabled_local_modules,
         };
         // The worker thread owns its session for the whole loop: composition
         // runs the callback here, so the provider and registry live exactly as

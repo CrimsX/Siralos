@@ -62,6 +62,28 @@ Permissions and approvals are separate gates:
 - Approval grants are one-use and bound to the exact action digest. Path-free
   audit records are append-only under the user state directory.
 
+## Plugin modules
+
+The plugin host implements the tool phase of the approved extension model.
+Standalone module folders contain a strict `module.toml` (`format = 1`,
+bounded `version`, and a `command` executable inside that folder) and a
+Rust-SDK-built executable. Global folders under `~/.siralos/modules` auto-load;
+workspace folders under `<workspace>/modules` are listed but require the
+per-run `--enable-module <name>` selection.
+
+The host starts each module executable in its folder with an allowlisted child
+environment and speaks bounded newline-delimited JSON-RPC 2.0 over standard
+I/O: `initialize`, `tools/list`, and `tools/call`. The catalog is strict and
+bounded; valid tools register as `<module>.<tool>` and opt into reviewable
+manual approval. Startup failures refuse the session, process calls have a
+bounded timeout, and cancellation or protocol failure terminates the module
+process. The standalone `siralos-plugin-sdk` crate owns the wire types, serve
+loop, and reference echo executable.
+
+Only tools are exposed in this phase. Guidance/context, hooks, services,
+providers, UI, and app extension points remain future phases, and modules are
+trusted local code rather than sandboxed plugins.
+
 ## Guidance and skills
 
 System guidance is built-in text followed by optional `~/.siralos/prompt.md`,
@@ -89,12 +111,12 @@ updates. Secrets are redacted from diagnostics and displays.
 
 User state is private under the platform state directory
 (`~/.siralos`): trusted configuration, prompt, skills, approval audit, undo
-entries, and conversation threads. Threads persist provider-visible history only
-and restore no authority.
+entries, conversation threads, and user-installed plugin modules. Threads
+persist provider-visible history only and restore no authority.
 
 ## Planned extensions
 
-The approved target replaces the retired Wasm module platform with standalone
-out-of-process JSON-RPC plugin folders and a Rust SDK executable. Full-access
-host-wide file permissions are implemented; the plugin host and SDK are not yet
-available.
+The retired Wasm module platform is replaced by trusted out-of-process JSON-RPC
+plugin folders and the Rust SDK. The tool phase is implemented; the remaining
+approved plugin phases are guidance/context, hooks, services, providers, UI,
+and app/thing kinds.

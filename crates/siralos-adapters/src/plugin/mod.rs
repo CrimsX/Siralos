@@ -1,0 +1,537 @@
+//! Trusted out-of-process plugin modules (tool phase).
+//!
+//! Global module folders live beside the trusted user configuration under
+//! `modules/`; each valid folder is auto-loaded. Workspace-local folders under
+//! `<cwd>/modules/` are listed but loaded only when explicitly enabled by name.
+//! Each loaded module is a standalone folder with a strict `module.toml` and
+//! a module-owned executable that speaks the newline-delimited JSON-RPC 2.0
+//! protocol from `siralos-plugin-sdk`.
+
+mod manifest;
+mod process;
+mod tool;
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+use std::sync::Arc;
+use std::time::Duration;
+
+use serde_json::{Value, json};
+use siralos_core::provider::CancellationToken;
+use siralos_core::tool::Tool;
+use siralos_plugin_sdk::{
+    MAX_TOOLS, PROTOCOL_VERSION, ToolSpec, valid_tool_name,
+};
+
+use manifest::{ModuleManifest, module_directories, read_manifest};
+use process::{ModuleProcess, ModuleTransport};
+use tool::PluginTool;
+
+/// Maximum module folders discovered under one root.
+pub(crate) const MAX_MODULES: usize = 32;
+/// Maximum directory entries inspected under one modules root.
+const MAX_MODULE_DIRECTORY_ENTRIES: usize = MAX_MODULES * 2 + 32;
+/// How long the host waits for a module's startup handshake.
+const STARTUP_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long the host waits for one plugin tool call.
+const CALL_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// One refused module catalog, manifest, or process operation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PluginHostError {
+    message: String,
+}
+
+impl PluginHostError {
+    pub(crate) fn new(message: impl Into<String>) -> Self {
+        Self { message: message.into() }
+    }
+
+    /// Stable safe display text.
+    #[must_use]
+    pub fn message(&self) -> &str {
+        &self.message
+    }
+}
+
+impl std::fmt::Display for PluginHostError {
+    fn fmt(
+        &self,
+        formatter: &mut std::fmt::Formatter<'_>,
+    ) -> std::fmt::Result {
+        formatter.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for PluginHostError {}
+
+/// Loaded module tools plus the deterministic `/modules` report.
+pub struct LoadedPlugins {
+    /// Tool adapters ready for the session Tool registry.
+    pub tools: Vec<Box<dyn Tool>>,
+    /// Display-ready module report; ends with a newline.
+    pub report: String,
+}
+
+/// Discover and load the global modules and the explicitly enabled local modules.
+///
+/// # Errors
+///
+/// Returns [`PluginHostError`] when a modules root is malformed, a global or
+/// enabled-local manifest is invalid, an enabled local module is missing, a
+/// module name is duplicated, or a module process fails its bounded startup
+/// handshake. Error text never includes host paths.
+pub fn load_plugins(
+    global_root: &Path,
+    local_root: &Path,
+    enabled_local: &[String],
+) -> Result<LoadedPlugins, PluginHostError> {
+    load_plugins_with(
+        global_root,
+        local_root,
+        enabled_local,
+        &|name, folder, manifest| {
+            ModuleProcess::spawn(name, folder, manifest)
+                .map(|process| Arc::new(process) as Arc<dyn ModuleTransport>)
+        },
+    )
+}
+
+type TransportFactory<'a> = dyn Fn(
+        &str,
+        &Path,
+        &ModuleManifest,
+    ) -> Result<Arc<dyn ModuleTransport>, PluginHostError>
+    + 'a;
+
+fn load_plugins_with(
+    global_root: &Path,
+    local_root: &Path,
+    enabled_local: &[String],
+    factory: &TransportFactory<'_>,
+) -> Result<LoadedPlugins, PluginHostError> {
+    let global_dirs = module_directories(global_root)?;
+    let local_dirs = module_directories(local_root)?;
+    let local_map: BTreeMap<&str, &Path> = local_dirs
+        .iter()
+        .map(|(name, path)| (name.as_str(), path.as_path()))
+        .collect();
+    let global_names: BTreeSet<&str> =
+        global_dirs.iter().map(|(name, _)| name.as_str()).collect();
+    let mut enabled = BTreeSet::new();
+    for name in enabled_local {
+        if !manifest::valid_module_name(name) {
+            return Err(PluginHostError::new(
+                "enabled local module name is invalid",
+            ));
+        }
+        if !enabled.insert(name.as_str()) {
+            return Err(PluginHostError::new(format!(
+                "enabled local module '{name}' was listed more than once"
+            )));
+        }
+        if !local_map.contains_key(name.as_str()) {
+            return Err(PluginHostError::new(format!(
+                "enabled local module '{name}' was not found"
+            )));
+        }
+        if global_names.contains(name.as_str()) {
+            return Err(PluginHostError::new(format!(
+                "module '{name}' exists in both global and local modules"
+            )));
+        }
+    }
+    let mut tools: Vec<Box<dyn Tool>> = Vec::new();
+    let mut full_names = BTreeSet::new();
+    let mut report_lines: Vec<(String, String)> = Vec::new();
+    for (name, folder) in &global_dirs {
+        let manifest = read_manifest(name, folder)?;
+        let started =
+            start_module(name, folder, &manifest, factory, &mut full_names)?;
+        tools.extend(started.tools);
+        report_lines.push((
+            name.clone(),
+            format!(
+                "{name} {} [global] tools: {}",
+                manifest.version,
+                joined_tools(&started.names)
+            ),
+        ));
+    }
+    for name in &enabled {
+        let folder = local_map[name];
+        let manifest = read_manifest(name, folder)?;
+        let started =
+            start_module(name, folder, &manifest, factory, &mut full_names)?;
+        tools.extend(started.tools);
+        report_lines.push((
+            (*name).to_owned(),
+            format!(
+                "{name} {} [local, enabled] tools: {}",
+                manifest.version,
+                joined_tools(&started.names)
+            ),
+        ));
+    }
+    for (name, _) in &local_dirs {
+        if !enabled.contains(name.as_str()) {
+            report_lines.push((
+                name.clone(),
+                format!(
+                    "{name} [local, disabled; enable with --enable-module {name}]"
+                ),
+            ));
+        }
+    }
+    report_lines.sort_by(|left, right| left.0.cmp(&right.0));
+    let report = if report_lines.is_empty() {
+        "No modules installed.\n".to_owned()
+    } else {
+        let mut text = String::from("Modules:\n");
+        for (_, line) in report_lines {
+            text.push_str("  ");
+            text.push_str(&line);
+            text.push('\n');
+        }
+        text
+    };
+    Ok(LoadedPlugins { tools, report })
+}
+
+fn joined_tools(names: &[String]) -> String {
+    if names.is_empty() { "(none)".to_owned() } else { names.join(", ") }
+}
+
+fn module_error(name: &str, message: &str) -> PluginHostError {
+    PluginHostError::new(format!("module '{name}': {message}"))
+}
+
+struct StartedModule {
+    tools: Vec<Box<dyn Tool>>,
+    names: Vec<String>,
+}
+
+fn start_module(
+    name: &str,
+    folder: &Path,
+    manifest: &ModuleManifest,
+    factory: &TransportFactory<'_>,
+    full_names: &mut BTreeSet<String>,
+) -> Result<StartedModule, PluginHostError> {
+    let transport = factory(name, folder, manifest)
+        .map_err(|_| module_error(name, "process could not be started"))?;
+    let token = CancellationToken::new();
+    let initialized = transport
+        .request(
+            "initialize",
+            json!({"protocol": PROTOCOL_VERSION}),
+            token.signal(),
+            STARTUP_TIMEOUT,
+        )
+        .map_err(|_| module_error(name, "initialize handshake failed"))?;
+    if initialized.get("protocol").and_then(Value::as_u64)
+        != Some(u64::from(PROTOCOL_VERSION))
+    {
+        return Err(module_error(name, "initialize protocol mismatch"));
+    }
+    let listed = transport
+        .request("tools/list", json!({}), token.signal(), STARTUP_TIMEOUT)
+        .map_err(|_| module_error(name, "tool listing failed"))?;
+    let items = listed
+        .get("tools")
+        .and_then(Value::as_array)
+        .ok_or_else(|| module_error(name, "tool listing is invalid"))?;
+    if items.len() > MAX_TOOLS {
+        return Err(module_error(name, "tool listing exceeds the bound"));
+    }
+    let mut specs: Vec<ToolSpec> = Vec::with_capacity(items.len());
+    let mut seen = BTreeSet::new();
+    for item in items {
+        let spec: ToolSpec = serde_json::from_value(item.clone())
+            .map_err(|_| module_error(name, "tool listing is invalid"))?;
+        if !valid_tool_name(&spec.name)
+            || spec.description.len()
+                > siralos_plugin_sdk::MAX_TOOL_DESCRIPTION_BYTES
+            || !spec.input_schema.is_object()
+            || !seen.insert(spec.name.clone())
+        {
+            return Err(module_error(name, "tool listing is invalid"));
+        }
+        specs.push(spec);
+    }
+    specs.sort_by(|left, right| left.name.cmp(&right.name));
+    let mut module_tools: Vec<Box<dyn Tool>> = Vec::new();
+    let mut names = Vec::new();
+    for spec in specs {
+        let full_name = format!("{name}.{}", spec.name);
+        if !full_names.insert(full_name.clone()) {
+            return Err(module_error(name, "duplicate tool name"));
+        }
+        let tool = PluginTool::new(
+            full_name.clone(),
+            name.to_owned(),
+            manifest.version.clone(),
+            spec,
+            Arc::clone(&transport),
+        )
+        .ok_or_else(|| module_error(name, "tool capability is invalid"))?;
+        module_tools.push(Box::new(tool));
+        names.push(full_name);
+    }
+    Ok(StartedModule { tools: module_tools, names })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::{Path, PathBuf};
+    use std::sync::{Arc, Mutex};
+
+    use serde_json::{Value, json};
+    use siralos_core::provider::{CancellationToken, ToolExecutionResult};
+    use siralos_core::tool::Tool;
+    use siralos_plugin_sdk::ToolSpec;
+
+    use super::process::{ModuleTransport, TransportError};
+    use super::{PluginHostError, load_plugins_with};
+    use crate::plugin::tool::PluginTool;
+    use crate::test_support::unique;
+
+    #[derive(Clone)]
+    enum Behavior {
+        Echo,
+        RpcError,
+        Timeout,
+        TooLarge,
+        Unavailable,
+    }
+
+    struct MockTransport {
+        module: String,
+        behavior: Behavior,
+        calls: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl ModuleTransport for MockTransport {
+        fn request(
+            &self,
+            method: &str,
+            params: Value,
+            _cancellation: siralos_core::provider::CancellationSignal<'_>,
+            _timeout: std::time::Duration,
+        ) -> Result<Value, TransportError> {
+            self.calls
+                .lock()
+                .unwrap()
+                .push(format!("{}.{method}", self.module));
+            match method {
+                "initialize" => Ok(json!({"protocol": 1})),
+                "tools/list" => Ok(json!({"tools": [{
+                    "name": "echo",
+                    "description": "echo the input",
+                    "inputSchema": {"type": "object"}
+                }]})),
+                "tools/call" => match self.behavior {
+                    Behavior::Echo => Ok(json!({
+                        "output": params.get("input").cloned().unwrap_or(Value::Null),
+                        "summary": "echoed"
+                    })),
+                    Behavior::RpcError => Err(TransportError::Rpc {
+                        message: "mock failure".to_owned(),
+                    }),
+                    Behavior::Timeout => Err(TransportError::Timeout),
+                    Behavior::TooLarge => Err(TransportError::TooLarge),
+                    Behavior::Unavailable => Err(TransportError::Unavailable),
+                },
+                _ => Err(TransportError::Protocol),
+            }
+        }
+    }
+
+    fn scratch(label: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!(
+            "siralos-plugin-test-{}-{}-{label}",
+            std::process::id(),
+            unique()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        root
+    }
+
+    fn add_module(root: &Path, name: &str) -> PathBuf {
+        let folder = root.join(name);
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(
+            folder.join("module.toml"),
+            "format = 1\nversion = \"0.1.0\"\ncommand = \"run\"\n",
+        )
+        .unwrap();
+        std::fs::write(folder.join("run"), b"fixture").unwrap();
+        folder
+    }
+
+    fn factory(
+        behavior: Behavior,
+        calls: Arc<Mutex<Vec<String>>>,
+    ) -> impl Fn(
+        &str,
+        &Path,
+        &super::ModuleManifest,
+    ) -> Result<Arc<dyn ModuleTransport>, PluginHostError> {
+        move |name, _folder, _manifest| {
+            Ok(Arc::new(MockTransport {
+                module: name.to_owned(),
+                behavior: behavior.clone(),
+                calls: Arc::clone(&calls),
+            }) as Arc<dyn ModuleTransport>)
+        }
+    }
+
+    #[test]
+    fn global_modules_auto_load_and_local_requires_enablement() {
+        let scratch = scratch("catalog");
+        let global = scratch.join("global");
+        let local = scratch.join("local");
+        std::fs::create_dir_all(&global).unwrap();
+        std::fs::create_dir_all(&local).unwrap();
+        add_module(&global, "alpha");
+        add_module(&local, "beta");
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let f = factory(Behavior::Echo, Arc::clone(&calls));
+        let disabled = load_plugins_with(&global, &local, &[], &f).unwrap();
+        assert_eq!(disabled.tools.len(), 1);
+        assert_eq!(disabled.tools[0].definition().name, "alpha.echo");
+        assert!(
+            disabled.report.contains("alpha 0.1.0 [global] tools: alpha.echo")
+        );
+        assert!(disabled.report.contains(
+            "beta [local, disabled; enable with --enable-module beta]"
+        ));
+        assert!(disabled.report.starts_with("Modules:\n"));
+        assert_eq!(
+            *calls.lock().unwrap(),
+            vec!["alpha.initialize", "alpha.tools/list"]
+        );
+        let tool = &disabled.tools[0];
+        assert!(tool.requires_approval());
+        let preview =
+            tool.approval_preview(&json!({"message": "hi"})).expect("preview");
+        assert_eq!(preview.title, "alpha echo");
+        assert!(preview.lines.iter().any(|line| line.contains("hi")));
+        let token = CancellationToken::new();
+        let result = tool.execute(&json!({"message": "hi"}), token.signal());
+        let ToolExecutionResult::Success { output, summary } = result else {
+            panic!("echo failed: {result:?}");
+        };
+        assert_eq!(output, json!({"message": "hi"}));
+        assert_eq!(summary, "echoed");
+        assert_eq!(calls.lock().unwrap().len(), 3);
+
+        let enabled =
+            load_plugins_with(&global, &local, &["beta".to_owned()], &f)
+                .unwrap();
+        let names: Vec<String> =
+            enabled.tools.iter().map(|tool| tool.definition().name).collect();
+        assert_eq!(names, vec!["alpha.echo", "beta.echo"]);
+        assert!(
+            enabled
+                .report
+                .contains("beta 0.1.0 [local, enabled] tools: beta.echo")
+        );
+        assert!(!enabled.report.contains("disabled"));
+        let _ = std::fs::remove_dir_all(scratch);
+    }
+
+    #[test]
+    fn catalog_and_manifest_refusals_are_bounded_and_path_free() {
+        let scratch = scratch("errors");
+        let global = scratch.join("global");
+        let local = scratch.join("local");
+        std::fs::create_dir_all(&global).unwrap();
+        std::fs::create_dir_all(&local).unwrap();
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let f = factory(Behavior::Echo, Arc::clone(&calls));
+        let missing =
+            load_plugins_with(&global, &local, &["missing".to_owned()], &f)
+                .err()
+                .expect("missing enabled module");
+        assert!(missing.message().contains("was not found"));
+        add_module(&global, "same");
+        add_module(&local, "same");
+        let duplicate =
+            load_plugins_with(&global, &local, &["same".to_owned()], &f)
+                .err()
+                .expect("duplicate module");
+        assert!(duplicate.message().contains("both global and local"));
+        let invalid = scratch.join("invalid");
+        let folder = invalid.join("bad");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("module.toml"), "format = 1\nversion = \"0.1.0\"\ncommand = \"run\"\nextra = true\n").unwrap();
+        std::fs::write(folder.join("run"), b"x").unwrap();
+        let error = load_plugins_with(&invalid, &local, &[], &f)
+            .err()
+            .expect("invalid manifest");
+        assert!(error.message().contains("manifest is invalid"), "{error}");
+        assert!(!error.message().contains(scratch.to_string_lossy().as_ref()));
+        let bad_command = scratch.join("bad-command");
+        let folder = bad_command.join("escape");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(
+            folder.join("module.toml"),
+            "format = 1\nversion = \"0.1.0\"\ncommand = \"../run\"\n",
+        )
+        .unwrap();
+        let error = load_plugins_with(&bad_command, &local, &[], &f)
+            .err()
+            .expect("bad command");
+        assert!(
+            error.message().contains("manifest command is invalid"),
+            "{error}"
+        );
+        let _ = std::fs::remove_dir_all(scratch);
+        let _ = std::fs::remove_dir_all(invalid);
+        let _ = std::fs::remove_dir_all(bad_command);
+    }
+
+    #[test]
+    fn tool_call_failures_map_to_typed_results() {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let spec = ToolSpec {
+            name: "echo".to_owned(),
+            description: "echo".to_owned(),
+            input_schema: json!({"type": "object"}),
+        };
+        for (behavior, check) in [
+            (Behavior::RpcError, "mock failure"),
+            (Behavior::Timeout, "did not respond in time"),
+            (Behavior::Unavailable, "process is unavailable"),
+            (Behavior::TooLarge, "exceeds the protocol bound"),
+        ] {
+            let transport: Arc<dyn ModuleTransport> =
+                Arc::new(MockTransport {
+                    module: "alpha".to_owned(),
+                    behavior,
+                    calls: Arc::clone(&calls),
+                });
+            let tool = PluginTool::new(
+                "alpha.echo".to_owned(),
+                "alpha".to_owned(),
+                "0.1.0".to_owned(),
+                spec.clone(),
+                transport,
+            )
+            .expect("tool");
+            let token = CancellationToken::new();
+            let result = tool.execute(&json!({}), token.signal());
+            match result {
+                ToolExecutionResult::Failed { message } => {
+                    assert!(message.contains(check), "{message}");
+                }
+                ToolExecutionResult::InvalidInput { message } => {
+                    assert!(check.contains("protocol bound"), "{message}");
+                }
+                other => panic!("unexpected result for {check}: {other:?}"),
+            }
+        }
+    }
+}

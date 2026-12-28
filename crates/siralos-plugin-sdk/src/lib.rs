@@ -1,0 +1,470 @@
+//! SDK for trusted out-of-process Siralos plugin modules.
+//!
+//! The host speaks newline-delimited JSON-RPC 2.0 over a module process's
+//! standard input and output: one UTF-8 JSON object per line. Standard output
+//! is protocol-only; diagnostics belong on standard error (the host discards
+//! it). Supported methods are:
+//!
+//! - `initialize` with `{"protocol":1}` -> `{"protocol":1}`
+//! - `tools/list` -> `{"tools":[{"name","description","inputSchema"}]}`
+//! - `tools/call` with `{"name","input"}` -> `{"output","summary"}`
+//!
+//! A plugin implements [`Plugin`] and hands it to [`run_plugin`]. The host
+//! launches the module executable, owns approval and permissions, and never
+//! passes provider credentials in the child environment.
+
+use std::fmt;
+use std::io::{self, BufRead, Read, Write};
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+/// Current wire protocol version.
+pub const PROTOCOL_VERSION: u32 = 1;
+/// Maximum JSON bytes accepted on one protocol line, excluding the newline.
+pub const MAX_LINE_BYTES: usize = 1024 * 1024;
+/// Maximum tools one plugin may publish.
+pub const MAX_TOOLS: usize = 32;
+/// Maximum bytes in one plugin tool name.
+pub const MAX_TOOL_NAME_BYTES: usize = 64;
+/// Maximum bytes in one plugin tool description.
+pub const MAX_TOOL_DESCRIPTION_BYTES: usize = 4096;
+/// Maximum bytes in a plugin tool summary.
+pub const MAX_TOOL_SUMMARY_BYTES: usize = 4096;
+/// Maximum bytes in a plugin error message forwarded by the host.
+pub const MAX_TOOL_ERROR_BYTES: usize = 2048;
+
+/// One tool advertised by a plugin.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ToolSpec {
+    /// Tool name, unique within the plugin and using the lowercase identifier grammar.
+    pub name: String,
+    /// Human-readable tool description.
+    pub description: String,
+    /// JSON Schema for the tool input object.
+    #[serde(rename = "inputSchema")]
+    pub input_schema: Value,
+}
+
+/// One successful tool result.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ToolResult {
+    /// Structured JSON output returned to the model.
+    pub output: Value,
+    /// Short human-readable summary.
+    pub summary: String,
+}
+
+/// A plugin-side tool error returned as a JSON-RPC error response.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PluginError {
+    /// Diagnostic text. The host bounds and sanitizes it before display.
+    pub message: String,
+}
+
+impl PluginError {
+    /// Build a plugin error with any display message.
+    #[must_use]
+    pub fn new(message: impl Into<String>) -> Self {
+        Self { message: message.into() }
+    }
+}
+
+impl fmt::Display for PluginError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for PluginError {}
+
+/// The server-side plugin contract implemented by module executables.
+pub trait Plugin {
+    /// Return this plugin's tool catalog. The host validates the catalog too.
+    fn tools(&self) -> Vec<ToolSpec>;
+    /// Invoke one tool. Unknown names must return an error.
+    fn call_tool(
+        &mut self,
+        name: &str,
+        input: &Value,
+    ) -> Result<ToolResult, PluginError>;
+}
+
+/// Why the serve loop stopped.
+#[derive(Debug)]
+pub enum ServeError {
+    /// Reading standard input or writing standard output failed.
+    Io(io::Error),
+}
+
+impl fmt::Display for ServeError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Io(error) => {
+                write!(formatter, "plugin protocol I/O failed: {error}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for ServeError {}
+
+/// Whether a tool name uses the bounded lowercase identifier grammar.
+#[must_use]
+pub fn valid_tool_name(value: &str) -> bool {
+    if value.is_empty() || value.len() > MAX_TOOL_NAME_BYTES {
+        return false;
+    }
+    let mut separator = false;
+    for (index, byte) in value.bytes().enumerate() {
+        let is_separator = matches!(byte, b'.' | b'_' | b'-');
+        let ok =
+            byte.is_ascii_lowercase() || byte.is_ascii_digit() || is_separator;
+        if !ok || (is_separator && (index == 0 || separator)) {
+            return false;
+        }
+        separator = is_separator;
+    }
+    !separator
+}
+
+fn valid_catalog(tools: &[ToolSpec]) -> bool {
+    if tools.len() > MAX_TOOLS {
+        return false;
+    }
+    let mut names = std::collections::BTreeSet::new();
+    tools.iter().all(|tool| {
+        valid_tool_name(&tool.name)
+            && tool.description.len() <= MAX_TOOL_DESCRIPTION_BYTES
+            && tool.input_schema.is_object()
+            && names.insert(tool.name.as_str())
+    })
+}
+
+fn truncate_utf8(text: &str, max: usize) -> &str {
+    if text.len() <= max {
+        return text;
+    }
+    let mut end = max;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
+}
+
+/// Read one bounded line from a buffered stream.
+///
+/// Returns `Ok(None)` at EOF with no bytes, `Ok(Some(line))` with the trailing
+/// `\n`/`\r\n` removed, or an `InvalidData` I/O error when more than `max`
+/// content bytes arrive without a newline. Allocation is bounded by `max`.
+///
+/// # Errors
+///
+/// Returns the underlying I/O error, or `InvalidData` when the line exceeds
+/// `max` bytes.
+pub fn read_bounded_line<R: BufRead>(
+    reader: &mut R,
+    max: usize,
+) -> io::Result<Option<Vec<u8>>> {
+    let mut line = Vec::new();
+    loop {
+        let available = reader.fill_buf()?;
+        if available.is_empty() {
+            if line.len() > max {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "JSON-RPC line exceeds the bound",
+                ));
+            }
+            return Ok((!line.is_empty()).then_some(line));
+        }
+        let newline = available.iter().position(|byte| *byte == b'\n');
+        let take = newline.map_or(available.len(), |index| index + 1);
+        if line.len() + take > max + 1 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "JSON-RPC line exceeds the bound",
+            ));
+        }
+        line.extend_from_slice(&available[..take]);
+        reader.consume(take);
+        if newline.is_some() {
+            if line.last() == Some(&b'\n') {
+                line.pop();
+            }
+            if line.last() == Some(&b'\r') {
+                line.pop();
+            }
+            return Ok(Some(line));
+        }
+    }
+}
+
+fn rpc_result(id: Value, result: Value) -> Value {
+    json!({"jsonrpc": "2.0", "id": id, "result": result})
+}
+
+fn rpc_error(id: Value, code: i64, message: &str) -> Value {
+    json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}})
+}
+
+fn write_response<W: Write>(
+    writer: &mut W,
+    response: &Value,
+) -> io::Result<()> {
+    let mut bytes = serde_json::to_vec(response).map_err(|_| {
+        io::Error::new(io::ErrorKind::InvalidData, "response encoding failed")
+    })?;
+    bytes.push(b'\n');
+    writer.write_all(&bytes)?;
+    writer.flush()
+}
+
+fn handle_request<P: Plugin>(plugin: &mut P, text: &[u8]) -> Value {
+    let Ok(request) = serde_json::from_slice::<Value>(text) else {
+        return rpc_error(Value::Null, -32700, "invalid JSON request");
+    };
+    let Some(object) = request.as_object() else {
+        return rpc_error(Value::Null, -32600, "invalid request");
+    };
+    let id = object.get("id").cloned().unwrap_or(Value::Null);
+    if object.get("jsonrpc").and_then(Value::as_str) != Some("2.0") {
+        return rpc_error(id, -32600, "invalid request");
+    }
+    let Some(method) = object.get("method").and_then(Value::as_str) else {
+        return rpc_error(id, -32600, "invalid request");
+    };
+    let params = object.get("params").cloned().unwrap_or(Value::Null);
+    match method {
+        "initialize" => {
+            let protocol = params.get("protocol").and_then(Value::as_u64);
+            if protocol == Some(u64::from(PROTOCOL_VERSION)) {
+                rpc_result(id, json!({"protocol": PROTOCOL_VERSION}))
+            } else {
+                rpc_error(id, -32602, "unsupported protocol version")
+            }
+        }
+        "tools/list" => {
+            let tools = plugin.tools();
+            if !valid_catalog(&tools) {
+                return rpc_error(
+                    id,
+                    -32603,
+                    "plugin tool catalog is invalid",
+                );
+            }
+            rpc_result(id, json!({"tools": tools}))
+        }
+        "tools/call" => {
+            let name = params.get("name").and_then(Value::as_str);
+            let input = params.get("input");
+            let (Some(name), Some(input)) = (name, input) else {
+                return rpc_error(id, -32602, "invalid tool call parameters");
+            };
+            if !valid_tool_name(name) {
+                return rpc_error(id, -32602, "invalid tool call parameters");
+            }
+            match plugin.call_tool(name, input) {
+                Ok(result) => {
+                    let summary =
+                        truncate_utf8(&result.summary, MAX_TOOL_SUMMARY_BYTES);
+                    rpc_result(
+                        id,
+                        json!({"output": result.output, "summary": summary}),
+                    )
+                }
+                Err(error) => {
+                    let message =
+                        truncate_utf8(&error.message, MAX_TOOL_ERROR_BYTES);
+                    rpc_error(id, -32000, message)
+                }
+            }
+        }
+        _ => rpc_error(id, -32601, "method not found"),
+    }
+}
+
+/// Serve one plugin over the given streams until input reaches EOF.
+///
+/// Each input line produces exactly one response line. Invalid UTF-8 or JSON
+/// is reported as a JSON-RPC error with a null id; the loop continues.
+///
+/// # Errors
+///
+/// Returns [`ServeError::Io`] when the input line bound is exceeded or an I/O
+/// operation fails. A response larger than [`MAX_LINE_BYTES`] stops the loop
+/// with an I/O error rather than emitting a truncated protocol line.
+pub fn serve<P: Plugin, R: BufRead, W: Write>(
+    plugin: &mut P,
+    reader: &mut R,
+    writer: &mut W,
+) -> Result<(), ServeError> {
+    loop {
+        let line = match read_bounded_line(reader, MAX_LINE_BYTES) {
+            Ok(Some(line)) => line,
+            Ok(None) => return Ok(()),
+            Err(error) => return Err(ServeError::Io(error)),
+        };
+        let response = handle_request(plugin, &line);
+        let encoded = serde_json::to_vec(&response).map_err(|_| {
+            ServeError::Io(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "response encoding failed",
+            ))
+        })?;
+        if encoded.len() > MAX_LINE_BYTES {
+            return Err(ServeError::Io(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "plugin response exceeds the line bound",
+            )));
+        }
+        write_response(writer, &response).map_err(ServeError::Io)?;
+    }
+}
+
+/// Run a plugin on the process's standard input and output.
+///
+/// # Errors
+///
+/// Returns [`ServeError::Io`] when the protocol stream fails or a line exceeds
+/// the bound.
+pub fn run_plugin<P: Plugin>(plugin: &mut P) -> Result<(), ServeError> {
+    let stdin = io::stdin();
+    let stdout = io::stdout();
+    let mut reader = stdin.lock();
+    let mut writer = stdout.lock();
+    serve(plugin, &mut reader, &mut writer)
+}
+
+/// Read all bytes from a reader with a hard cap. Returns `None` when the
+/// stream exceeds `max` bytes.
+///
+/// # Errors
+///
+/// Returns the underlying I/O error.
+pub fn read_bounded<R: Read>(
+    reader: &mut R,
+    max: usize,
+) -> io::Result<Option<Vec<u8>>> {
+    let mut bytes = Vec::new();
+    let mut limited = reader.take((max as u64).saturating_add(1));
+    limited.read_to_end(&mut bytes)?;
+    Ok((bytes.len() <= max).then_some(bytes))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Cursor;
+
+    struct Echo;
+    impl Plugin for Echo {
+        fn tools(&self) -> Vec<ToolSpec> {
+            vec![ToolSpec {
+                name: "echo".to_owned(),
+                description: "echo an input".to_owned(),
+                input_schema: json!({"type": "object"}),
+            }]
+        }
+        fn call_tool(
+            &mut self,
+            name: &str,
+            input: &Value,
+        ) -> Result<ToolResult, PluginError> {
+            if name == "echo" {
+                Ok(ToolResult {
+                    output: input.clone(),
+                    summary: "echoed".to_owned(),
+                })
+            } else {
+                Err(PluginError::new("unknown tool"))
+            }
+        }
+    }
+
+    fn serve_lines(input: &str) -> String {
+        let mut plugin = Echo;
+        let mut reader = Cursor::new(input.as_bytes().to_vec());
+        let mut writer = Vec::new();
+        serve(&mut plugin, &mut reader, &mut writer).expect("serve");
+        String::from_utf8(writer).expect("utf8")
+    }
+
+    #[test]
+    fn serves_initialize_list_and_call() {
+        let output = serve_lines(concat!(
+            "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocol\":1}}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\"}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"echo\",\"input\":{\"a\":1}}}\n"
+        ));
+        let lines: Vec<Value> = output
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(lines.len(), 3);
+        assert_eq!(lines[0]["result"]["protocol"], 1);
+        assert_eq!(lines[1]["result"]["tools"][0]["name"], "echo");
+        assert_eq!(lines[2]["result"]["output"]["a"], 1);
+        assert_eq!(lines[2]["result"]["summary"], "echoed");
+    }
+
+    #[test]
+    fn returns_typed_errors_without_echoing_input() {
+        let output = serve_lines(concat!(
+            "not-json\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"unknown\"}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"echo\",\"input\":null}}\n"
+        ));
+        let lines: Vec<Value> = output
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(lines[0]["error"]["code"], -32700);
+        assert!(!output.contains("not-json"));
+        assert_eq!(lines[1]["error"]["code"], -32601);
+        assert_eq!(lines[2]["id"], 3);
+    }
+
+    #[test]
+    fn rejects_invalid_catalogs_and_oversized_lines() {
+        struct Bad;
+        impl Plugin for Bad {
+            fn tools(&self) -> Vec<ToolSpec> {
+                vec![ToolSpec {
+                    name: "Bad Name".to_owned(),
+                    description: String::new(),
+                    input_schema: json!({}),
+                }]
+            }
+            fn call_tool(
+                &mut self,
+                _name: &str,
+                _input: &Value,
+            ) -> Result<ToolResult, PluginError> {
+                Err(PluginError::new("unused"))
+            }
+        }
+        let mut plugin = Bad;
+        let mut reader = Cursor::new(
+            b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}\n"
+                .to_vec(),
+        );
+        let mut writer = Vec::new();
+        serve(&mut plugin, &mut reader, &mut writer).unwrap();
+        let response: Value = serde_json::from_slice(&writer).unwrap();
+        assert_eq!(response["error"]["code"], -32603);
+        let mut reader = Cursor::new(vec![b'x'; 8]);
+        assert!(read_bounded_line(&mut reader, 4).is_err());
+    }
+
+    #[test]
+    fn validates_tool_names() {
+        for name in ["echo", "a.b", "a_b-c", "x1"] {
+            assert!(valid_tool_name(name), "{name}");
+        }
+        for name in ["", "Echo", ".x", "x.", "a..b", "a b", "a/b"] {
+            assert!(!valid_tool_name(name), "{name}");
+        }
+    }
+}

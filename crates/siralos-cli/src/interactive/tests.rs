@@ -997,6 +997,7 @@ fn the_worker_adapter_applies_a_reload_and_returns_the_report() {
             permission_mode: siralos_core::tool::PermissionMode::Default,
             read_whitelist: &[],
             write_whitelist: &[],
+        enabled_local_modules: &[],
         },
         |mut session| {
             assert_eq!(
@@ -1041,6 +1042,7 @@ fn a_concurrently_changed_configuration_blocks_the_reload() {
             permission_mode: siralos_core::tool::PermissionMode::Default,
             read_whitelist: &[],
             write_whitelist: &[],
+            enabled_local_modules: &[],
         },
         |mut session| {
             reload_fixture(&root, "model-b");
@@ -1075,6 +1077,7 @@ fn a_symlinked_configuration_is_not_a_reload_authority() {
             permission_mode: siralos_core::tool::PermissionMode::Default,
             read_whitelist: &[],
             write_whitelist: &[],
+            enabled_local_modules: &[],
         },
         |mut session| {
             reload_fixture(&root, "model-b");
@@ -1284,6 +1287,7 @@ fn the_status_snapshot_never_carries_the_credential() {
             permission_mode: siralos_core::tool::PermissionMode::Default,
             read_whitelist: &[],
             write_whitelist: &[],
+            enabled_local_modules: &[],
         },
         |session| {
             let status = session.status();
@@ -1329,6 +1333,7 @@ fn the_worker_adapter_reports_the_header_the_frontend_showed() {
             permission_mode: siralos_core::tool::PermissionMode::Default,
             read_whitelist: &[],
             write_whitelist: &[],
+        enabled_local_modules: &[],
         },
         |mut session| {
     let status = session.status();
@@ -1716,6 +1721,7 @@ fn run_result(
             permission_mode: siralos_core::tool::PermissionMode::Default,
             read_whitelist: &[],
             write_whitelist: &[],
+            enabled_local_modules: &[],
         },
         Some(root.join(".test-approval-audit")),
     )?;
@@ -1817,12 +1823,13 @@ fn project_guidance_reaches_context_and_invalid_is_reported() {
 #[test]
 fn pre_prompt_context_digest_stays_fresh_and_a_loaded_prompt_is_visible() {
     // The no-prompt inspector claim is pinned to the digest observed after
-    // the capability-policy plumbing was removed and the built-in prompt
-    // facts were corrected. The inspector claim binds the tool-projection
-    // fingerprint. The guidance section remains an addition for a loaded
-    // prompt, so a saved binding must stay fresh.
+    // the capability-policy plumbing was removed, the built-in prompt facts
+    // were corrected, and plugin tools joined the registry surface. The
+    // inspector claim binds the tool-projection fingerprint. The guidance
+    // section remains an addition for a loaded prompt, so a saved binding
+    // must stay fresh.
     const PRE_PROMPT_CLAIM: &str =
-        "edf28325bec5ad171ff878c2f470a20f92c8d95a6c78d8ff99ce2e6252980192";
+        "8b5d7484e7ee50917d059f8853aeb69910323bf57522de380aed082a52c1e381";
     let root = temporary_directory("personal-prompt-claim-compat");
     write(
         root.join("siralos.toml"),
@@ -2056,6 +2063,7 @@ fn t4_compose_session_is_the_single_shared_definition() {
             permission_mode: siralos_core::tool::PermissionMode::Default,
             read_whitelist: &[],
             write_whitelist: &[],
+        enabled_local_modules: &[],
         },
         |session| {
     // The composed tool definitions carry the six default tools in
@@ -3009,6 +3017,7 @@ fn a_reload_that_cannot_read_the_configuration_revokes_authority() {
             permission_mode: siralos_core::tool::PermissionMode::Default,
             read_whitelist: &[],
             write_whitelist: &[],
+            enabled_local_modules: &[],
         },
         |mut session| {
             // A configuration that now carries the retired approval key is an
@@ -3398,6 +3407,7 @@ fn compose_session_before_guard_no_terminal_needed() {
         permission_mode: siralos_core::tool::PermissionMode::Default,
         read_whitelist: &[],
         write_whitelist: &[],
+        enabled_local_modules: &[],
     };
     let composed = compose_session_without_audit(opts, |_session| ());
     assert!(composed.is_ok(), "compose_session should not need a terminal");
@@ -3476,6 +3486,7 @@ fn a_composed_session_exposes_its_typed_failure_ledger_to_the_worker() {
             permission_mode: siralos_core::tool::PermissionMode::Default,
             read_whitelist: &[],
             write_whitelist: &[],
+            enabled_local_modules: &[],
         },
         provider,
         |mut session| {
@@ -4191,6 +4202,7 @@ fn dispatch_prompt(
         // The Prompt arm never renders tool definitions; an empty
         // slice keeps the test honest about what it exercises.
         &[],
+        crate::session_worker::NO_MODULES_REPORT,
         application,
         writer,
         reader,
@@ -5886,6 +5898,7 @@ fn manual_approval_is_default_and_toggles_to_auto() {
             permission_mode: siralos_core::tool::PermissionMode::Default,
             read_whitelist: &[],
             write_whitelist: &[],
+            enabled_local_modules: &[],
         },
         |mut session| {
             use crate::session_worker::WorkerSession;
@@ -6609,6 +6622,7 @@ fn skill_guidance_is_appended_last_for_one_turn_only() {
             permission_mode: siralos_core::tool::PermissionMode::Default,
             read_whitelist: &[],
             write_whitelist: &[],
+            enabled_local_modules: &[],
         },
         provider,
         |mut session| {
@@ -6693,6 +6707,7 @@ fn invalid_or_reserved_skills_refuse_session_startup() {
             permission_mode: siralos_core::tool::PermissionMode::Default,
             read_whitelist: &[],
             write_whitelist: &[],
+            enabled_local_modules: &[],
         },
         |_session| (),
     );
@@ -6713,6 +6728,7 @@ fn invalid_or_reserved_skills_refuse_session_startup() {
             permission_mode: siralos_core::tool::PermissionMode::Default,
             read_whitelist: &[],
             write_whitelist: &[],
+            enabled_local_modules: &[],
         },
         |_session| (),
     );
@@ -6743,6 +6759,7 @@ fn rebuild_revalidates_skills_all_or_nothing() {
             permission_mode: siralos_core::tool::PermissionMode::Default,
             read_whitelist: &[],
             write_whitelist: &[],
+            enabled_local_modules: &[],
         },
         |mut session| {
             assert_eq!(session.skill_names(), vec!["alpha".to_owned()]);
@@ -6811,6 +6828,7 @@ fn rebuild_revalidates_the_workspace_document_all_or_nothing() {
             permission_mode: siralos_core::tool::PermissionMode::Default,
             read_whitelist: &[],
             write_whitelist: &[],
+            enabled_local_modules: &[],
         },
         |mut session| {
             assert_eq!(session.context_control, Some(ContextPolicy::Live));
@@ -6918,6 +6936,7 @@ fn configured_pre_tool_use_hook_denies_before_tool_execution() {
             permission_mode: siralos_core::tool::PermissionMode::Default,
             read_whitelist: &[],
             write_whitelist: &[],
+            enabled_local_modules: &[],
         },
         provider,
         |mut session| {
@@ -6963,6 +6982,7 @@ fn permissions_commands_narrow_the_shared_whitelist_and_reset() {
             permission_mode: siralos_core::tool::PermissionMode::Default,
             read_whitelist: &[],
             write_whitelist: &[],
+            enabled_local_modules: &[],
         },
         |mut session| {
             let initial = session.permission_report();
@@ -7110,4 +7130,70 @@ fn startup_options_apply_including_full_access() {
     )
     .expect("compose with startup full-access mode");
     let _ = remove_dir_all(root);
+}
+
+#[test]
+fn modules_report_lists_local_modules_and_enabled_unknown_fails() {
+    let root = temporary_directory("modules-report");
+    let state = temporary_directory("modules-state");
+    write(state.join("config.json"), "{}").expect("config");
+    create_dir_all(root.join("modules").join("localmod"))
+        .expect("local module folder");
+    compose_session_without_audit(
+        InteractiveOptions {
+            config_path: Some(&state.join("config.json")),
+            workspace_root: Some(&root),
+            ..Default::default()
+        },
+        |session| {
+            use crate::session_worker::WorkerSession;
+            let report = session.modules_report();
+            assert!(
+                report.contains(
+                    "localmod [local, disabled; enable with --enable-module localmod]"
+                ),
+                "{report}"
+            );
+        },
+    )
+    .expect("compose with disabled local module");
+    let unknown = vec!["missing".to_owned()];
+    let refused = compose_session_without_audit(
+        InteractiveOptions {
+            config_path: Some(&state.join("config.json")),
+            workspace_root: Some(&root),
+            enabled_local_modules: &unknown,
+            ..Default::default()
+        },
+        |_session| (),
+    );
+    assert!(matches!(
+        refused,
+        Err(super::InteractiveError::Modules(message))
+            if message.contains("was not found")
+    ));
+    create_dir_all(state.join("modules").join("broken"))
+        .expect("global module folder");
+    write(
+        state.join("modules").join("broken").join("module.toml"),
+        "format = 1\nversion = \"0.1.0\"\ncommand = \"run\"\nextra = true\n",
+    )
+    .expect("invalid manifest");
+    write(state.join("modules").join("broken").join("run"), "x")
+        .expect("command");
+    let invalid = compose_session_without_audit(
+        InteractiveOptions {
+            config_path: Some(&state.join("config.json")),
+            workspace_root: Some(&root),
+            ..Default::default()
+        },
+        |_session| (),
+    );
+    assert!(matches!(
+        invalid,
+        Err(super::InteractiveError::Modules(message))
+            if message.contains("manifest is invalid")
+    ));
+    let _ = remove_dir_all(root);
+    let _ = remove_dir_all(state);
 }

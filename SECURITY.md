@@ -10,6 +10,8 @@ During this refactor the host supports workspace tools plus the permission-only
 an executed shell command: an approved command (or an Auto-mode command) runs
 with the launching account's access. The runner bounds output, applies a
 wall-clock timeout, and kills the direct shell child on timeout or cancellation.
+The plugin host likewise starts trusted local module executables as child
+processes with the launching account's access; they are not sandboxed.
 
 In the default permission mode the workspace tools enforce canonical-root
 containment, bounded reads and listings, and protected write targets.
@@ -55,6 +57,27 @@ undo entries; `/undo` may restore a recorded full-access target when its exact
 after digest still matches, even after returning to default mode. Treat
 full-access mode as granting the model the launching account's file access.
 
+## Plugin modules
+
+Plugin modules are trusted local code, not a sandbox boundary. Global module
+folders under `~/.siralos/modules` auto-load at session startup. Workspace
+folders under `<workspace>/modules` are listed by `/modules` but load only when
+the user explicitly passes `--enable-module <name>`; there is no automatic
+download or remote installation. Each folder has a strict bounded
+`module.toml` and an executable that must stay inside that folder; symlink
+entries and links are refused.
+
+The host launches the module executable in its folder with the same
+credential-free child environment allowlist used for commands (no provider
+credentials), discards its stderr, and speaks newline-delimited JSON-RPC 2.0 on
+stdin/stdout. Lines are bounded to 1 MiB, startup handshakes to 5 seconds, and
+tool calls to 30 seconds. A timeout, cancellation, spawn failure, protocol
+violation, or oversized reply terminates the module process. Module
+descriptions, outputs, summaries, and errors are bounded before display; module
+tool calls are reviewable actions and require approval like other mutating
+tools. Tool stdout is untrusted data subject to the same terminal sanitizer and
+evidence projection as other tool output.
+
 ## PreToolUse hooks
 
 Hooks come only from trusted user configuration. Each command is an executable
@@ -67,7 +90,7 @@ and oversize streams fail closed as deny. Hooks cannot rewrite tool input.
 
 - Provider credentials live only in trusted user configuration and are redacted
   from display and diagnostics. A child command does not receive them from
-  Siralos.
+  Siralos, and neither does a plugin module.
 - Default-mode workspace reads exclude protected credential and control paths,
   and default-mode writes refuse protected behavioral configuration and secret
   paths. Full-access mode bypasses these protections by design, including for
@@ -90,5 +113,5 @@ and oversize streams fail closed as deny. Hooks cannot rewrite tool input.
   act as the user.
 - Full-access mode has no containment or protected-path boundary; grant it only
   when host-wide model file access is intended.
-- The out-of-process JSON-RPC plugin host remains an approved target not yet
-  implemented.
+- The plugin host implements the tool phase only. Guidance/context, hooks,
+  services, providers, UI, and app extension phases remain unimplemented.

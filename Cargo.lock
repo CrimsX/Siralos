@@ -1931,6 +1931,7 @@ dependencies = [
  "serde",
  "serde_json",
  "siralos-core",
+ "siralos-plugin-sdk",
  "tokio",
  "toml",
 ]
@@ -1953,6 +1954,14 @@ name = "siralos-core"
 version = "0.0.0"
 dependencies = [
  "proptest",
+ "serde_json",
+]
+
+[[package]]
+name = "siralos-plugin-sdk"
+version = "0.0.0"
+dependencies = [
+ "serde",
  "serde_json",
 ]
 

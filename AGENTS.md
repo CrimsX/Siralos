@@ -1,14 +1,16 @@
 # AGENTS.md
 
 Siralos is a Rust workspace (`crates/siralos-core`, `crates/siralos-adapters`,
-`crates/siralos-cli`) implementing a lean local coding harness. Read
+`crates/siralos-cli`, `crates/siralos-plugin-sdk`) implementing a lean local
+coding harness. Read
 [README.md](README.md), [DESIGN.md](DESIGN.md), [SECURITY.md](SECURITY.md), and
 [DEVELOPMENT.md](DEVELOPMENT.md) before changing behavior.
 
 ## Rules
 
 - Dependencies point one way: `siralos-cli -> siralos-adapters -> siralos-core`.
-  Core stays domain-neutral and infrastructure-free.
+  The standalone plugin SDK depends only on serialization libraries and is
+  consumed by adapters. Core stays domain-neutral and infrastructure-free.
 - The host owns conversation state, tools, permissions, approvals, undo entries,
   and credentials. Model output and external content are untrusted data.
 - Keep workspace containment and protected-path checks independent from approval
@@ -20,6 +22,9 @@ Siralos is a Rust workspace (`crates/siralos-core`, `crates/siralos-adapters`,
   and absolute paths for targets outside the workspace.
 - Commands run permission-only with the launching account's access; no OS
   sandbox is claimed. Treat approvals and Auto mode accordingly.
+- Plugin modules are trusted out-of-process code, not sandboxed extensions.
+  Keep manifests, protocol bounds, child environment isolation, and module tool
+  approval gates strict.
 - Do not push without owner approval. Work stays on the current branch.
 - Keep changes focused, add tests for failure and boundary behavior, and verify
   with `cargo fmt --all --check`, `cargo check --workspace --all-targets`,
@@ -29,5 +34,6 @@ Siralos is a Rust workspace (`crates/siralos-core`, `crates/siralos-adapters`,
 
 The Wasm module platform and capability-policy engine are removed. Host-wide
 full-access permissions are implemented for the file tools. The out-of-process
-JSON-RPC plugin host and Rust SDK remain an approved target not yet implemented;
-`/modules` reports no installed modules.
+JSON-RPC plugin host and `siralos-plugin-sdk` implement the tool extension
+phase; guidance/context, hooks, services, providers, UI, and apps remain future
+phases.

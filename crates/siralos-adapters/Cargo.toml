@@ -9,6 +9,7 @@ publish = false
 
 [dependencies]
 siralos-core = { workspace = true }
+siralos-plugin-sdk = { workspace = true }
 # `dirs` provides the OS user-database home fallback (Windows
 # FOLDERID_Profile, POSIX getpwuid) behind a safe wrapper; the standard
 # library has no equivalent and hand-rolling it would require unsafe FFI.
@@ -47,6 +48,13 @@ libc = "=0.2.189"
 # (`from_bytes_for_test` with `#[cfg(any(test, feature = "differential-harness"))]`).
 # No production code is gated by this feature.
 differential-harness = []
+# Builds the test-only module executable used by the plugin process test.
+plugin-test-fixture = []
+
+[[bin]]
+name = "siralos-plugin-fixture"
+path = "tests/fixtures/plugin_fixture.rs"
+required-features = ["plugin-test-fixture"]
 
 [lints]
 workspace = true

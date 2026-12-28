@@ -1,0 +1,121 @@
+//! Process-level tests for the out-of-process plugin host.
+
+#![cfg(feature = "plugin-test-fixture")]
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use serde_json::json;
+use siralos_adapters::plugin::load_plugins;
+use siralos_core::provider::{CancellationToken, ToolExecutionResult};
+use siralos_core::tool::Tool;
+
+fn scratch() -> PathBuf {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("clock")
+        .as_nanos();
+    let root = std::env::temp_dir().join(format!(
+        "siralos-plugin-process-{}-{nanos}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(&root).unwrap();
+    root
+}
+
+fn install_fixture(root: &Path, name: &str) -> PathBuf {
+    let folder = root.join(name);
+    fs::create_dir_all(&folder).unwrap();
+    let command = if cfg!(windows) { "fixture.exe" } else { "fixture" };
+    let destination = folder.join(command);
+    fs::copy(env!("CARGO_BIN_EXE_siralos-plugin-fixture"), &destination)
+        .expect("copy fixture");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&destination, fs::Permissions::from_mode(0o755))
+            .expect("executable bit");
+    }
+    fs::write(
+        folder.join("module.toml"),
+        format!("format = 1\nversion = \"0.1.0\"\ncommand = \"{command}\"\n"),
+    )
+    .unwrap();
+    folder
+}
+
+fn tool_by_name<'a>(tools: &'a [Box<dyn Tool>], name: &str) -> &'a dyn Tool {
+    tools
+        .iter()
+        .find(|tool| tool.definition().name == name)
+        .map(|tool| tool.as_ref())
+        .expect("tool present")
+}
+
+#[test]
+fn real_module_process_initializes_lists_calls_fails_and_dies() {
+    let root = scratch();
+    let global_market = root.join("state").join("modules");
+    let workspace = root.join("workspace");
+    let local_market = workspace.join("modules");
+    fs::create_dir_all(&global_market).unwrap();
+    fs::create_dir_all(&local_market).unwrap();
+    install_fixture(&global_market, "echo");
+    install_fixture(&local_market, "localmod");
+
+    let loaded =
+        load_plugins(&global_market, &local_market, &[]).expect("global load");
+    let names: Vec<String> =
+        loaded.tools.iter().map(|tool| tool.definition().name).collect();
+    assert_eq!(names, vec!["echo.die", "echo.echo", "echo.fail"]);
+    assert!(loaded.report.contains(
+        "echo 0.1.0 [global] tools: echo.die, echo.echo, echo.fail"
+    ));
+    assert!(loaded.report.contains(
+        "localmod [local, disabled; enable with --enable-module localmod]"
+    ));
+    let token = CancellationToken::new();
+    let echo = tool_by_name(&loaded.tools, "echo.echo");
+    let ToolExecutionResult::Success { output, summary } =
+        echo.execute(&json!({"message": "hello"}), token.signal())
+    else {
+        panic!("echo failed");
+    };
+    assert_eq!(output["message"], "hello");
+    assert_eq!(summary, "echoed");
+    let fail = tool_by_name(&loaded.tools, "echo.fail");
+    match fail.execute(&json!({}), token.signal()) {
+        ToolExecutionResult::Failed { message } => {
+            assert!(
+                message.contains("echo.fail: fixture tool failed"),
+                "{message}"
+            );
+        }
+        other => panic!("unexpected failure: {other:?}"),
+    }
+    let die = tool_by_name(&loaded.tools, "echo.die");
+    match die.execute(&json!({}), token.signal()) {
+        ToolExecutionResult::Failed { message } => {
+            assert!(message.contains("process is unavailable"), "{message}");
+        }
+        other => panic!("unexpected death result: {other:?}"),
+    }
+    drop(loaded);
+
+    let enabled =
+        load_plugins(&global_market, &local_market, &["localmod".to_owned()])
+            .expect("local load");
+    assert_eq!(enabled.tools.len(), 6);
+    assert!(enabled.report.contains("localmod 0.1.0 [local, enabled] tools: localmod.die, localmod.echo, localmod.fail"));
+    let local_echo = tool_by_name(&enabled.tools, "localmod.echo");
+    let ToolExecutionResult::Success { output, .. } =
+        local_echo.execute(&json!({"local": true}), token.signal())
+    else {
+        panic!("local echo failed");
+    };
+    assert_eq!(output["local"], true);
+    drop(enabled);
+    let _ = fs::remove_dir_all(root);
+}

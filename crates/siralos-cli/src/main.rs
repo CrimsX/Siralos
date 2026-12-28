@@ -31,6 +31,7 @@ fn main() -> ExitCode {
                 permission_mode: startup.permission_mode,
                 read_whitelist: &startup.read_whitelist,
                 write_whitelist: &startup.write_whitelist,
+                enabled_local_modules: &startup.enabled_local_modules,
                 ..Default::default()
             };
             match siralos_cli::interactive::run_interactive_tui_with_options(
@@ -130,6 +131,7 @@ fn print_usage() -> ExitCode {
          \x20       --read <path>  Narrow the workspace read whitelist (repeatable)\n\
          \x20       --write <path> Narrow the workspace write whitelist (repeatable; implies read)\n\
          \x20       --full-access  Request host-wide full access\n\
+         \x20       --enable-module <name>  Enable a local workspace module (repeatable)\n\
          \n\
          With no arguments, start the interactive terminal session (requires a terminal; use --print when stdout is not a terminal).\n\
          Interactive command: /new clears the current conversation and starts a new thread (unscoped TUI; processed only while idle).\n\

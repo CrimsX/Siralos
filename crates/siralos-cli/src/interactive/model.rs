@@ -404,10 +404,9 @@ Task discipline
 - If a step is blocked, report the blocker precisely instead of repeating the same failed action.
 
 Workspace work
-- Inspect the workspace before proposing changes. Propose exact change sets through the provided mutation tool; manual approval mode requires one host approval per change set, and every applied change records an undo entry.
-- After a change is applied, validation and an independent review run host-side; incorporate their findings into focused repairs.
-- Stay within the workspace; never attempt network access, application execution, or unrestricted commands.
-- Optional module intelligence is installed explicitly and never assumed. When a module is active, its own guidance appears in this prompt; without one, work generically."#;
+- Inspect the workspace before proposing changes. Propose exact changes through the supplied file tools; manual approval mode requires host approval for reviewable actions, and applied file changes record undo entries.
+- In default permission mode, stay within the workspace and respect protected-path rules. Full-access mode is host-wide only when enabled by the user. Bash and active plugin module tools run with the launching account's access and remain subject to approval and hooks.
+- Optional plugin modules are installed by the user. Active module tools appear in the tool list; module guidance appears here only when the host includes it."#;
 
 /// Options used by the testable and stdio session entry points.
 #[derive(Debug, Clone, Copy)]
@@ -424,6 +423,8 @@ pub struct InteractiveOptions<'a> {
     pub read_whitelist: &'a [String],
     /// Initial positive write whitelist entries.
     pub write_whitelist: &'a [String],
+    /// Local workspace module folders explicitly enabled for this run.
+    pub enabled_local_modules: &'a [String],
 }
 
 impl<'a> Default for InteractiveOptions<'a> {
@@ -435,6 +436,7 @@ impl<'a> Default for InteractiveOptions<'a> {
             permission_mode: PermissionMode::Default,
             read_whitelist: &[],
             write_whitelist: &[],
+            enabled_local_modules: &[],
         }
     }
 }
@@ -454,6 +456,8 @@ pub enum InteractiveError {
     Permission(String),
     /// A folder skill or skills root is invalid; startup applies nothing.
     Skills(String),
+    /// The plugin module catalog or process startup refused.
+    Modules(String),
     /// The immutable Tool Registry could not be constructed.
     ToolRegistry(ToolRegistryError),
     /// Terminal input or output failed.
@@ -488,6 +492,9 @@ impl fmt::Display for InteractiveError {
             }
             Self::Skills(message) => {
                 write!(formatter, "skills refused: {message}")
+            }
+            Self::Modules(message) => {
+                write!(formatter, "modules refused: {message}")
             }
             Self::ToolRegistry(error) => write!(formatter, "{error}"),
             Self::Provider(message) => {

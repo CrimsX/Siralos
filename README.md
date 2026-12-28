@@ -19,6 +19,8 @@ Startup session flags work for interactive and headless runs:
 - `--read <path>` / `--write <path>` — narrow the positive workspace whitelist (repeatable)
 - `--full-access` — select host-wide access; the workspace whitelist,
   containment, exclusion, and protected-path guards do not apply
+- `--enable-module <name>` — enable one workspace-local plugin module
+  (repeatable; global modules auto-load)
 
 ## What is implemented
 
@@ -43,6 +45,27 @@ Startup session flags work for interactive and headless runs:
 - Durable conversation threads containing only provider-visible history.
 - Trusted user configuration at `~/.siralos/config.json` with `provider` and
   `hooks` sections; workspace `siralos.toml` accepts only `[context]`.
+- Out-of-process JSON-RPC plugin modules for the tool extension phase, with the
+  `siralos-plugin-sdk` crate and a reference echo executable.
+
+## Plugin modules
+
+Global module folders under `~/.siralos/modules/<name>/` auto-load. Local
+folders under `<workspace>/modules/<name>/` are listed by `/modules` but stay
+disabled until enabled with `--enable-module <name>`. A module folder contains
+a strict manifest and a module-owned executable:
+
+```toml
+format = 1
+version = "0.1.0"
+command = "my-module"
+```
+
+The executable implements `siralos_plugin_sdk::Plugin` and calls
+`run_plugin`, speaking newline-delimited JSON-RPC 2.0 on standard input and
+output. Tools appear as `<module>.<tool>`, require approval, and are reported
+by `/modules`. Build the reference executable with
+`cargo build -p siralos-plugin-sdk --bin siralos-plugin-echo`.
 
 ## Current limits
 
@@ -52,8 +75,11 @@ Startup session flags work for interactive and headless runs:
   normalized absolute host paths for targets outside the workspace. Approval
   and PreToolUse hook gates still apply. Workspace-contained defaults remain
   active without this mode.
-- The out-of-process JSON-RPC plugin host and Rust plugin SDK are approved but
-  not implemented yet; `/modules` reports no installed modules.
+- The plugin host currently implements the tool phase only. Module-provided
+  guidance/context, hooks, services, providers, UI, and app extension phases are
+  not implemented. Modules are trusted local executables, not sandboxed code,
+  and there is no remote installation. Module folders are loaded at session
+  startup, so module changes take effect on the next session.
 - `bash` is permission-only: an approved or Auto-mode command runs with the
   launching account's filesystem and network access. No OS sandbox is claimed.
 

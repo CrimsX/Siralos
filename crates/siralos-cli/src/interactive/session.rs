@@ -69,6 +69,8 @@ pub(crate) struct SessionComposition<'a> {
     /// `registry.definitions()` — immutable, so byte-equal forever).
     pub(super) tool_definitions:
         Vec<siralos_core::tool::registry::RegisteredToolInfo>,
+    /// Display-ready module catalog snapshot for `/modules`.
+    pub(super) modules_report: String,
     /// Host application over the session provider.
     pub(super) application: SiralosApplication<'a, SessionProvider>,
     /// The live session provider behind the application borrow. A `/model`
@@ -527,6 +529,10 @@ impl crate::session_worker::WorkerSession for SessionComposition<'_> {
         render_tools_segment(&self.tool_definitions)
     }
 
+    fn modules_report(&self) -> String {
+        self.modules_report.clone()
+    }
+
     fn set_model(&mut self, model: &str) -> Result<(), String> {
         if self.authority_revoked {
             return Err(
@@ -940,10 +946,10 @@ fn test_empty_config_path() -> PathBuf {
     use std::sync::OnceLock;
     static ONCE: OnceLock<PathBuf> = OnceLock::new();
     ONCE.get_or_init(|| {
-        let path = std::env::temp_dir().join(format!(
-            "siralos-test-empty-config-{}.json",
-            std::process::id()
-        ));
+        let directory = std::env::temp_dir()
+            .join(format!("siralos-test-empty-config-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&directory);
+        let path = directory.join("config.json");
         let _ = std::fs::write(&path, b"{}");
         path
     })
@@ -1126,10 +1132,9 @@ fn compose_session_inner<R>(
     // workspace can no longer declare one.
     // S3.2: the context control is a document-level key, read from this same
     // observation.
-    // S3.3: the workspace document carries no authority at all. The session
-    // composes the Host's own rules directly; a document that is refused
-    // (a retired `[profile]` table, an unknown top-level key) contributes
-    // nothing and is reported truthfully below.
+    // S3.3: the workspace document carries no authority at all. A document
+    // that is refused (a retired `[profile]` table, an unknown top-level
+    // key) contributes nothing and is reported truthfully below.
     let loaded_document = load_workspace_document(&workspace_root);
     if let WorkspaceDocumentLoad::Invalid { diagnostic } = &loaded_document {
         // All-or-nothing startup: an invalid workspace declaration applies
@@ -1213,6 +1218,23 @@ fn compose_session_inner<R>(
         WorkspaceDocumentLoad::Absent
         | WorkspaceDocumentLoad::Invalid { .. } => None,
     };
+    let global_modules_root = composed
+        .path
+        .parent()
+        .map(|parent| parent.join("modules"))
+        .ok_or_else(|| {
+            InteractiveError::Modules(
+                "trusted module directory could not be resolved".to_owned(),
+            )
+        })?;
+    let loaded_plugins = siralos_adapters::plugin::load_plugins(
+        &global_modules_root,
+        &workspace_root.join("modules"),
+        options.enabled_local_modules,
+    )
+    .map_err(|error| InteractiveError::Modules(error.to_string()))?;
+    tools.extend(loaded_plugins.tools);
+    let modules_report = loaded_plugins.report;
     let registry = ToolRegistry::new(tools)?;
     let mut segments = vec![SegmentInput {
         id: "siralos-core-instructions".to_owned(),
@@ -1341,6 +1363,7 @@ fn compose_session_inner<R>(
         permission_mode: options.permission_mode,
         workspace_access,
         tool_definitions,
+        modules_report,
         application,
         live_provider: &session_provider,
         context_control,

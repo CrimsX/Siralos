@@ -200,6 +200,7 @@ fn run_headless_with_config_and_startup<W: Write>(
             permission_mode: startup.permission_mode,
             read_whitelist: &startup.read_whitelist,
             write_whitelist: &startup.write_whitelist,
+            enabled_local_modules: &startup.enabled_local_modules,
         },
         approval_audit_root,
         |mut session| {

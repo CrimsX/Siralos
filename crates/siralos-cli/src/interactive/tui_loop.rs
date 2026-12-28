@@ -677,6 +677,7 @@ fn run_interactive_tui_inner(
         permission_mode: options.permission_mode,
         read_whitelist: options.read_whitelist.to_vec(),
         write_whitelist: options.write_whitelist.to_vec(),
+        enabled_local_modules: options.enabled_local_modules.to_vec(),
     };
     let worker = await_worker_ready(
         WorkerSource::new(spawn_tui_worker(
