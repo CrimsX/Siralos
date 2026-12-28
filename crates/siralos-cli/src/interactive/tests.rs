@@ -586,47 +586,13 @@ fn model_alias_projection_masks_embedded_credentials_and_bounds_length() {
 }
 
 #[test]
-fn a_models_fetch_crosses_to_the_picker_and_back() {
-    // A bare `/model` (the loop's picker path) and `/models` both ask the
-    // worker, because only the worker holds the endpoint and the credential.
+fn a_models_fetch_crosses_to_the_worker_and_back() {
     let root = temporary_directory("worker-models");
-    let mut tui = ScriptedTui::new();
-    {
-        let mut state = tui.state.borrow_mut();
-        state.provider = Some("example-vendor".to_owned());
-        state.endpoint = Some("https://api.example.com/v1".to_owned());
-        state.credential_resolved = true;
-    }
-    tui.answer(vec![crate::session_worker::WorkerEvent::Models(vec![
-        "example/model-b".to_owned(),
-    ])]);
-    super::open_model_picker_via_worker(
-        &mut tui.sink,
-        &tui.state,
-        &mut tui.worker.source,
-        &tui.pane,
-        &mut || false,
-        &mut |_text: &str| {},
-    )
-    .expect("picker");
-    assert_eq!(
-        tui.command(),
-        Some(crate::session_worker::WorkerCommand::ModelsFetch),
-        "the fetch is a command now"
-    );
-    assert!(
-        tui.state.borrow().model_switch_picker.is_some(),
-        "the ids open the switch picker"
-    );
-
-    // `/models` prints the same ids through the dispatcher.
     let mut listed = ScriptedTui::new();
     {
         let mut state = listed.state.borrow_mut();
         state.provider = Some("example-vendor".to_owned());
         state.endpoint = Some("https://api.example.com/v1".to_owned());
-        // Generic endpoints may be public: no declared credential is valid.
-        state.credential_resolved = false;
     }
     listed.answer(vec![crate::session_worker::WorkerEvent::Models(vec![
         "example/model-b".to_owned(),
@@ -642,31 +608,6 @@ fn a_models_fetch_crosses_to_the_picker_and_back() {
         "got {:?}",
         listed.transcript()
     );
-
-    // Bare `/model` also asks the worker for the model list.
-    let mut public_picker = ScriptedTui::new();
-    {
-        let mut state = public_picker.state.borrow_mut();
-        state.provider = Some("example-vendor".to_owned());
-        state.endpoint = Some("https://api.example.com/v1".to_owned());
-    }
-    public_picker.answer(vec![crate::session_worker::WorkerEvent::Models(
-        vec!["example/model-public".to_owned()],
-    )]);
-    super::open_model_picker_via_worker(
-        &mut public_picker.sink,
-        &public_picker.state,
-        &mut public_picker.worker.source,
-        &public_picker.pane,
-        &mut || false,
-        &mut |_text: &str| {},
-    )
-    .expect("public picker");
-    assert_eq!(
-        public_picker.command(),
-        Some(crate::session_worker::WorkerCommand::ModelsFetch)
-    );
-
     let _ = remove_dir_all(root);
 }
 
@@ -2644,6 +2585,8 @@ fn slash_command_catalog_lists_provider_model_evolve() {
     let catalog = slash_command_catalog();
     let names: Vec<&str> = catalog.iter().map(|(n, _)| *n).collect();
     assert!(names.contains(&"/provider"));
+    assert!(names.contains(&"/provider setup"));
+    assert!(names.contains(&"/provider clear"));
     assert!(names.contains(&"/model"));
     assert!(names.contains(&"/model <id>"));
     assert!(names.contains(&"/models"));
@@ -2653,7 +2596,7 @@ fn slash_command_catalog_lists_provider_model_evolve() {
     assert!(names.contains(&"/undo <id>"));
     assert!(names.contains(&"/undo --last"));
     assert!(names.contains(&"/cost"));
-    assert_eq!(names.len(), 14);
+    assert_eq!(names.len(), 16);
 }
 
 #[test]
@@ -2661,6 +2604,14 @@ fn parse_slash_recognizes_provider_model_evolve() {
     assert!(matches!(
         parse_slash_command("/provider"),
         SlashCommand::Provider
+    ));
+    assert!(matches!(
+        parse_slash_command("/provider setup"),
+        SlashCommand::ProviderSetup
+    ));
+    assert!(matches!(
+        parse_slash_command("/provider clear"),
+        SlashCommand::ProviderClear
     ));
     assert!(matches!(
         parse_slash_command("/model"),

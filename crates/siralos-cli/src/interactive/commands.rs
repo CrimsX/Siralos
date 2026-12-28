@@ -25,6 +25,10 @@ pub(super) enum SlashCommand<'a> {
     Exit,
     /// `/provider` - display-only (U7).
     Provider,
+    /// `/provider setup` — guided line-by-line route setup.
+    ProviderSetup,
+    /// `/provider clear` — remove the configured provider route.
+    ProviderClear,
     /// `/model` with optional model id (`None` = bare command).
     /// Bare `/model` shows the applied model (U7); `/model <id>` switches
     /// the live session model and persists it to the trusted user configuration.
@@ -54,6 +58,8 @@ pub fn slash_command_catalog() -> Vec<(&'static str, &'static str)> {
         ("/rebuild", "Apply declared modules"),
         ("/new", "Start a new conversation"),
         ("/provider", "Show applied provider"),
+        ("/provider setup", "Configure a provider route"),
+        ("/provider clear", "Clear the provider route"),
         ("/model", "Show applied model"),
         ("/model <id>", "Switch applied model"),
         ("/models", "List available models"),
@@ -78,6 +84,8 @@ pub(super) fn parse_slash_command(input: &str) -> SlashCommand<'_> {
         "/rebuild" => SlashCommand::Rebuild,
         "/new" => SlashCommand::New,
         "/provider" => SlashCommand::Provider,
+        "/provider setup" => SlashCommand::ProviderSetup,
+        "/provider clear" => SlashCommand::ProviderClear,
         "/undo" => SlashCommand::Undo(None),
         "/undo --last" => SlashCommand::UndoLast,
         "/model" => SlashCommand::Model(None),

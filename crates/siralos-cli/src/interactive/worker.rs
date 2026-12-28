@@ -457,58 +457,6 @@ pub(super) fn relay_suspended_turn(
     )?)
 }
 
-/// Bare `/model`: ask the worker for the provider's models and open the
-/// switch picker over them (C2 step 3).
-///
-/// The fetch reads the endpoint AND the credential, so it belongs where they
-/// live (decision 168 R2) and only the ids come back. The picker itself is the
-/// same `ModelPicker` + sliding viewport the add-flow uses; a missing
-/// provider/endpoint, or a failed or empty fetch, is reported truthfully with
-/// the explicit-id hint instead of opening an empty picker.
-#[allow(clippy::too_many_arguments)]
-pub(super) fn open_model_picker_via_worker(
-    sink: &mut crate::tui::TuiSink,
-    state: &Rc<RefCell<TuiState>>,
-    worker: &mut WorkerSource,
-    pane: &Rc<RefCell<Option<crate::tui::ContextPaneData>>>,
-    progress: &mut dyn FnMut() -> bool,
-    reasoning: &mut dyn FnMut(&str),
-) -> Result<(), InteractiveError> {
-    let answer = ask_worker(
-        worker,
-        sink,
-        state,
-        pane,
-        progress,
-        reasoning,
-        WorkerCommand::ModelsFetch,
-        Until::Answer,
-    )?;
-    match answer {
-        Some(WorkerEvent::Models(models)) if !models.is_empty() => {
-            let opened = {
-                let mut state = state.borrow_mut();
-                crate::tui::open_model_switch_picker(&mut state, models);
-                state.model_switch_picker.is_some()
-            };
-            if !opened {
-                let msg = sanitize_for_display(
-                    "model list unavailable: returned model ids were invalid — pass /model <id> to switch\n",
-                );
-                sink.write_all(msg.as_bytes())
-                    .map_err(InteractiveError::Io)?;
-            }
-        }
-        _ => {
-            let msg = sanitize_for_display(
-                "model list unavailable — pass /model <id> to switch\n",
-            );
-            sink.write_all(msg.as_bytes()).map_err(InteractiveError::Io)?;
-        }
-    }
-    Ok(())
-}
-
 /// `/model <id>` and the model picker's Enter: persist on the frontend, apply
 /// in the worker (decision 167 D3).
 ///

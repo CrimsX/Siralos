@@ -72,6 +72,7 @@ mod display;
 mod model;
 mod modules;
 mod profile;
+mod provider_setup;
 mod session;
 #[cfg(test)]
 mod stdio;
@@ -174,7 +175,6 @@ use worker::await_worker_ready;
 #[cfg(test)]
 use worker::drain_events;
 use worker::drain_pending_worker;
-use worker::open_model_picker_via_worker;
 #[cfg(test)]
 use worker::pump_worker;
 use worker::relay_suspended_turn;

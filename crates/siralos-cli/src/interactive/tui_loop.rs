@@ -1,14 +1,15 @@
 //! The TUI event loop: the TUI slash-command dispatch and the
 //! terminal-loop runner that drives the shared worker session.
 
+use super::provider_setup::{ProviderSetup, SetupOutcome};
 use super::{
     InteractiveError, InteractiveOptions, Path, Rc, RefCell, SlashCommand,
     TuiState, Until, VecDeque, WorkerCommand, WorkerEvent, WorkerGuard,
     WorkerSource, Write, ask_worker, ask_worker_effects, await_worker_ready,
     drain_pending_worker, handle_pending_approval_key_outcome, io,
-    is_unknown_slash_command, observe_config_for_write,
-    open_model_picker_via_worker, parse_slash_command, relay_suspended_turn,
-    render_answer, render_cost_segment, render_model_line, render_modules,
+    is_unknown_slash_command, observe_config_for_write, parse_slash_command,
+    relay_suspended_turn, remove_provider_config, render_answer,
+    render_cost_segment, render_model_line, render_modules,
     render_provider_line_display, resolve_workspace_root,
     safe_alias_for_display, sanitize_for_display, slash_command_catalog,
     spawn_tui_worker, switch_model_via_worker, transient_status,
@@ -274,6 +275,35 @@ pub(super) fn dispatch_tui_command(
                     credential.unwrap_or_else(|| "absent".to_owned()),
                 ));
             let _ = sink.write_all(rendered.as_bytes());
+        }
+        SlashCommand::ProviderSetup => {
+            let rendered = sanitize_for_display(
+                "provider setup requires the interactive TUI input loop\n",
+            );
+            let _ = sink.write_all(rendered.as_bytes());
+        }
+        SlashCommand::ProviderClear => {
+            match remove_provider_config(config_path) {
+                Ok(()) => {
+                    let effects = ask_worker_effects(
+                        worker,
+                        sink,
+                        state,
+                        pane,
+                        progress,
+                        reasoning,
+                        WorkerCommand::Reload,
+                        Until::Applied,
+                    )?;
+                    render_answer(effects.answer, sink)?;
+                }
+                Err(message) => {
+                    let rendered = sanitize_for_display(&format!(
+                        "provider config failed: {message}\n"
+                    ));
+                    let _ = sink.write_all(rendered.as_bytes());
+                }
+            }
         }
         SlashCommand::Model(argument) => {
             // Bare `/model` is intercepted in-loop (it opens the switch
@@ -726,6 +756,7 @@ fn run_interactive_tui_inner(
         // earlier accepted prompt. Each turn consumes one entry; excess entries
         // are rejected visibly rather than silently dropped.
         let mut pending_submits: VecDeque<String> = VecDeque::new();
+        let mut provider_setup: Option<ProviderSetup> = None;
         loop {
             let mut should_exit_outer = false;
             let mut handled_key = false;
@@ -758,6 +789,92 @@ fn run_interactive_tui_inner(
                             {
                                 should_exit_outer = true;
                                 break;
+                            } else if provider_setup.is_some() {
+                                match key.code {
+                                    crossterm::event::KeyCode::Esc => {
+                                        provider_setup = None;
+                                        tui_state.borrow_mut().input.clear();
+                                        let _ = sink.write_all(
+                                            sanitize_for_display(
+                                                "provider setup cancelled\n",
+                                            )
+                                            .as_bytes(),
+                                        );
+                                    }
+                                    crossterm::event::KeyCode::Enter => {
+                                        let answer = std::mem::take(
+                                            &mut tui_state.borrow_mut().input,
+                                        );
+                                        let outcome = provider_setup
+                                            .as_mut()
+                                            .expect("setup active")
+                                            .advance(&answer);
+                                        match outcome {
+                                            SetupOutcome::Continue(prompt)
+                                            | SetupOutcome::Invalid(prompt) => {
+                                                let rendered =
+                                                    sanitize_for_display(&prompt);
+                                                let _ = sink.write_all(
+                                                    rendered.as_bytes(),
+                                                );
+                                            }
+                                            SetupOutcome::Complete(draft) => {
+                                                provider_setup = None;
+                                                let write_result =
+                                                    match observe_config_for_write(
+                                                        &config_path,
+                                                    ) {
+                                                        Some(observed) =>
+                                                            write_provider_config_at(
+                                                                &config_path,
+                                                                &observed,
+                                                                &draft.provider,
+                                                                &draft.model,
+                                                                draft.credential.as_deref(),
+                                                                draft.endpoint.as_deref(),
+                                                                draft.protocol.as_deref(),
+                                                                draft.model_display_name.as_deref(),
+                                                            )
+                                                            .map_err(|error| error.message),
+                                                        None => Err(
+                                                            "configuration snapshot is unavailable; reload before retrying"
+                                                                .to_owned(),
+                                                        ),
+                                                    };
+                                                let message = match write_result {
+                                                    Ok(()) => "provider saved to ~/.siralos/config.json - restart the session to apply\n".to_owned(),
+                                                    Err(error) => format!(
+                                                        "provider config failed: {error}\n"
+                                                    ),
+                                                };
+                                                let _ = sink.write_all(
+                                                    sanitize_for_display(&message)
+                                                        .as_bytes(),
+                                                );
+                                            }
+                                        }
+                                    }
+                                    crossterm::event::KeyCode::Backspace => {
+                                        tui_state.borrow_mut().input.pop();
+                                    }
+                                    crossterm::event::KeyCode::Char(ch)
+                                        if !key.modifiers.intersects(
+                                            crossterm::event::KeyModifiers::CONTROL
+                                                | crossterm::event::KeyModifiers::ALT,
+                                        ) =>
+                                    {
+                                        if !ch.is_control() {
+                                            let mut state =
+                                                tui_state.borrow_mut();
+                                            if state.input.len() + ch.len_utf8()
+                                                <= crate::tui::MAX_INPUT_BYTES
+                                            {
+                                                state.input.push(ch);
+                                            }
+                                        }
+                                    }
+                                    _ => {}
+                                }
                             } else if tui_state
                                 .borrow()
                                 .pending_approval
@@ -1079,43 +1196,18 @@ fn run_interactive_tui_inner(
                     );
                     let sanitized = sanitize_for_display(&msg);
                     let _ = sink.write_all(sanitized.as_bytes());
-                } else if let SlashCommand::Provider = command {
-                    // C1: /provider with no configured provider OR the "add" entry opens the sequential add-flow form.
-                    // The values come from the cached `Ready` snapshot (R3).
-                    let (provider, model, endpoint) = {
-                        let state = tui_state.borrow();
-                        (
-                            state.provider.clone(),
-                            state.model.clone(),
-                            state.endpoint.clone(),
-                        )
-                    };
-                    let entries = crate::tui::provider_entries_from_session(
-                        provider.as_deref(),
-                        model.as_deref(),
-                        endpoint.as_deref(),
-                    );
-                    let observed = observe_config_for_write(&config_path);
-                    let mut state = tui_state.borrow_mut();
-                    state.pending_approval = Some(
-                        crate::tui::PendingApproval::ProviderRemovalArmed {
-                            token: observed,
-                        },
-                    );
-                    if entries.is_empty() {
-                        crate::tui::open_provider_add_form(&mut state);
-                    } else {
-                        crate::tui::open_provider_picker(&mut state, entries);
+                } else if let SlashCommand::ProviderSetup = command {
+                    let setup = ProviderSetup::new();
+                    let prompt = setup.prompt();
+                    {
+                        let mut state = tui_state.borrow_mut();
+                        state.input.clear();
+                        state.palette = None;
+                        state.palette_selected = None;
                     }
-                } else if let SlashCommand::Model(None) = command {
-                    open_model_picker_via_worker(
-                        &mut sink,
-                        &tui_state,
-                        worker.source(),
-                        &pane_cache,
-                        &mut progress,
-                        &mut reasoning_sink,
-                    )?;
+                    let _ = sink
+                        .write_all(sanitize_for_display(&prompt).as_bytes());
+                    provider_setup = Some(setup);
                 } else {
                     let should_exit = dispatch_tui_command(
                         &command,
@@ -1140,25 +1232,6 @@ fn run_interactive_tui_inner(
                 finish_turn_if_settled(&tui_state);
                 if command_exit {
                     break;
-                }
-                // Model-switch picker selection: the picker's Enter arms
-                // `pending_model_switch`; resolve it through the same
-                // switch-and-persist as the explicit-argument form. The header and
-                // the displayed model follow from the worker's `Ready` -- the
-                // frontend no longer guesses them (decision 168 R3).
-                let pending_model =
-                    tui_state.borrow_mut().pending_model_switch.take();
-                if let Some(selected) = pending_model {
-                    switch_model_via_worker(
-                        &config_path,
-                        &mut sink,
-                        &tui_state,
-                        worker.source(),
-                        &pane_cache,
-                        &mut progress,
-                        &mut reasoning_sink,
-                        &selected,
-                    )?;
                 }
             }
             // C3: every frame drains the channel first. Anything the worker has

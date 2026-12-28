@@ -571,6 +571,20 @@ where
                 .write_all(b"cost requires the session loop\n")
                 .map_err(InteractiveError::Io)?;
         }
+        SlashCommand::ProviderSetup => {
+            writer
+                .borrow_mut()
+                .write_all(
+                    b"provider setup requires the interactive TUI input loop\n",
+                )
+                .map_err(InteractiveError::Io)?;
+        }
+        SlashCommand::ProviderClear => {
+            writer
+                .borrow_mut()
+                .write_all(b"provider clear requires the session loop\n")
+                .map_err(InteractiveError::Io)?;
+        }
         SlashCommand::New => {
             writer
                 .borrow_mut()
