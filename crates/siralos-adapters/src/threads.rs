@@ -1207,6 +1207,44 @@ impl ThreadSession {
         notices.extend(save.notices);
         ThreadNewOutcome { started: true, notices }
     }
+
+    /// Clear one saved conversation: remove the current thread file, and the
+    /// active pointer when it names that thread, then reset to a fresh id.
+    /// In-memory history is owned by the session and cleared there as well.
+    ///
+    /// # Errors
+    ///
+    /// Returns a path-free message when a file that must be removed cannot be.
+    pub fn clear_current_thread(&mut self) -> Result<(), String> {
+        let active_points_current =
+            self.store.observe_active_pointer(&mut Vec::new()).as_deref()
+                == Some(self.current.id.as_str());
+        if active_points_current {
+            match fs::remove_file(self.store.active_path()) {
+                Ok(()) => {}
+                Err(error) if error.kind() == ErrorKind::NotFound => {}
+                Err(_) => {
+                    return Err(
+                        "the saved conversation pointer could not be cleared"
+                            .to_owned(),
+                    );
+                }
+            }
+        }
+        match fs::remove_file(self.store.thread_path(&self.current.id)) {
+            Ok(()) => {}
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            Err(_) => {
+                return Err(
+                    "the saved conversation could not be cleared".to_owned()
+                );
+            }
+        }
+        self.current =
+            CurrentThread { id: fresh_thread_id(), created_at_ms: None };
+        self.resumed_history = None;
+        Ok(())
+    }
 }
 
 /// Open and resume a thread store for one unscoped session.
@@ -1898,6 +1936,25 @@ mod tests {
         assert!(notices.is_empty(), "{notices:?}");
         assert!(store.thread_path("saved-thread").exists());
         drop(session);
+    }
+
+    #[test]
+    fn clear_current_thread_removes_saved_thread_and_active_pointer() {
+        let scratch = Scratch::new("clear");
+        let store = scratch.store();
+        let (mut session, _) = ThreadSession::resume(store.clone());
+        assert!(session.save_snapshot(&simple_items(), 100).saved);
+        let id = session.thread_id().to_owned();
+        assert!(store.thread_path(&id).exists());
+        assert!(store.active_path().exists());
+        session.clear_current_thread().expect("clear");
+        assert!(!store.thread_path(&id).exists());
+        assert!(!store.active_path().exists());
+        assert_ne!(session.thread_id(), id);
+        assert!(session.resumed_history().is_none());
+        assert!(session.save_snapshot(&simple_items(), 200).saved);
+        assert!(store.active_path().exists());
+        assert!(store.thread_path(session.thread_id()).exists());
     }
 
     #[test]

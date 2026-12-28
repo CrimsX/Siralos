@@ -69,6 +69,12 @@ pub enum PendingApproval {
         /// Checkpoint id to restore on approval.
         checkpoint_id: String,
     },
+    /// `/clear` confirmation modal. Approval asks the worker to clear the
+    /// current saved thread; denial changes nothing.
+    ClearThread {
+        /// The open y/N modal.
+        modal: ApprovalModal,
+    },
 }
 
 impl PendingApproval {
@@ -77,7 +83,8 @@ impl PendingApproval {
     pub fn modal(&self) -> Option<&ApprovalModal> {
         match self {
             Self::ToolApproval { modal, .. }
-            | Self::UndoRestore { modal, .. } => Some(modal),
+            | Self::UndoRestore { modal, .. }
+            | Self::ClearThread { modal } => Some(modal),
             Self::ToolApprovalDecided { .. } => None,
         }
     }
@@ -90,7 +97,7 @@ impl PendingApproval {
         match self {
             Self::ToolApproval { exchange_id, .. }
             | Self::ToolApprovalDecided { exchange_id } => Some(*exchange_id),
-            Self::UndoRestore { .. } => None,
+            Self::UndoRestore { .. } | Self::ClearThread { .. } => None,
         }
     }
 }

@@ -222,6 +222,41 @@ where
                             .map_err(InteractiveError::Io)?;
                         continue;
                     }
+                    if matches!(command, SlashCommand::Clear) {
+                        let prompt = sanitize_for_display(
+                            "Clear the current saved conversation? (y/N)\n",
+                        );
+                        writer
+                            .borrow_mut()
+                            .write_all(prompt.as_bytes())
+                            .map_err(InteractiveError::Io)?;
+                        writer
+                            .borrow_mut()
+                            .flush()
+                            .map_err(InteractiveError::Io)?;
+                        let decision = read_approval_via_input_queue(
+                            &mut *reader.borrow_mut(),
+                        )?;
+                        if decision == crate::tui::ApprovalDecision::Approve {
+                            let text = match crate::session_worker::WorkerSession::clear_current_thread(
+                                &mut session,
+                            ) {
+                                Ok(message) | Err(message) => message,
+                            };
+                            let rendered =
+                                sanitize_for_display(&format!("{text}\n"));
+                            writer
+                                .borrow_mut()
+                                .write_all(rendered.as_bytes())
+                                .map_err(InteractiveError::Io)?;
+                        } else {
+                            writer
+                                .borrow_mut()
+                                .write_all(b"Conversation not cleared.\n")
+                                .map_err(InteractiveError::Io)?;
+                        }
+                        continue;
+                    }
                     if matches!(command, SlashCommand::Cost) {
                         // The accumulated accounting lives on the session — the
                         // same `SessionMetrics` the TUI footer renders — so this
@@ -572,6 +607,12 @@ where
             writer
                 .borrow_mut()
                 .write_all(b"new conversation requires the session loop\n")
+                .map_err(InteractiveError::Io)?;
+        }
+        SlashCommand::Clear => {
+            writer
+                .borrow_mut()
+                .write_all(b"clear conversation requires the session loop\n")
                 .map_err(InteractiveError::Io)?;
         }
         SlashCommand::Prompt(prompt) => {

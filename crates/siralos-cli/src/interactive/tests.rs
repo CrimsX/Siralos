@@ -2413,14 +2413,22 @@ fn slash_command_catalog_lists_provider_model_evolve() {
     assert!(names.contains(&"/models"));
     assert!(names.contains(&"/context"));
     assert!(names.contains(&"/new"));
+    assert!(names.contains(&"/clear"));
     assert!(names.contains(&"/undo"));
     assert!(names.contains(&"/cost"));
-    assert_eq!(names.len(), 15);
+    assert_eq!(names.len(), 16);
 }
 
 #[test]
 fn parse_slash_recognizes_provider_model_evolve() {
     assert!(matches!(parse_slash_command("/help"), SlashCommand::Help));
+    assert!(matches!(parse_slash_command("/clear"), SlashCommand::Clear));
+    assert!(!is_unknown_slash_command("/clear"));
+    assert!(matches!(
+        parse_slash_command("/clear extra"),
+        SlashCommand::Prompt("/clear extra")
+    ));
+    assert!(is_unknown_slash_command("/clear extra"));
     assert!(!is_unknown_slash_command("/help"));
     assert!(matches!(
         parse_slash_command("/help extra"),
@@ -2501,6 +2509,34 @@ fn help_lists_the_shared_command_catalog() {
         "{output}"
     );
     assert!(!output.contains("/undo --last"), "{output}");
+    let _ = remove_dir_all(root);
+}
+
+#[test]
+fn clear_requires_confirmation_before_removing_the_saved_thread() {
+    let root = temporary_directory("clear-confirm");
+    let denied = run("hello\n/clear\nn\n/exit\n", &root, None);
+    assert!(
+        denied.contains("Clear the current saved conversation?"),
+        "{denied}"
+    );
+    assert!(denied.contains("Conversation not cleared."), "{denied}");
+    assert!(!denied.contains("Cleared the current conversation."), "{denied}");
+
+    let approved = run("/clear\ny\n/exit\n", &root, None);
+    assert!(
+        approved.contains("Clear the current saved conversation?"),
+        "{approved}"
+    );
+    assert!(
+        approved.contains("Cleared the current conversation."),
+        "{approved}"
+    );
+    let next = run("/exit\n", &root, None);
+    assert!(
+        !next.contains("You: hello"),
+        "cleared thread must not resume: {next}"
+    );
     let _ = remove_dir_all(root);
 }
 

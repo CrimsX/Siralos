@@ -23,6 +23,8 @@ pub(super) enum SlashCommand<'a> {
     /// `/new` — clear the current conversation and switch to a new thread
     /// (unscoped TUI/stdio sessions).
     New,
+    /// `/clear` — clear the current saved conversation after confirmation.
+    Clear,
     /// `/exit` - no arguments.
     Exit,
     /// `/provider` - display-only (U7).
@@ -57,6 +59,7 @@ pub fn slash_command_catalog() -> Vec<(&'static str, &'static str)> {
         ("/modules", "List declared modules"),
         ("/rebuild", "Apply declared modules"),
         ("/new", "Start a new conversation"),
+        ("/clear", "Clear the current saved conversation"),
         ("/provider", "Show applied provider"),
         ("/provider setup", "Configure a provider route"),
         ("/provider clear", "Clear the provider route"),
@@ -92,6 +95,7 @@ pub(super) fn parse_slash_command(input: &str) -> SlashCommand<'_> {
         "/modules" => SlashCommand::Modules,
         "/rebuild" => SlashCommand::Rebuild,
         "/new" => SlashCommand::New,
+        "/clear" => SlashCommand::Clear,
         "/provider" => SlashCommand::Provider,
         "/provider setup" => SlashCommand::ProviderSetup,
         "/provider clear" => SlashCommand::ProviderClear,

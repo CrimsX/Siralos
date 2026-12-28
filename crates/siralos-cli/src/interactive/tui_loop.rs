@@ -209,6 +209,15 @@ pub(super) fn dispatch_tui_command(
                 other => render_answer(other, sink)?,
             }
         }
+        SlashCommand::Clear => {
+            let modal = crate::tui::ApprovalModal::new(vec![
+                "Clear the current saved conversation?".to_owned(),
+                "The saved thread and active pointer will be removed."
+                    .to_owned(),
+            ]);
+            state.borrow_mut().pending_approval =
+                Some(crate::tui::PendingApproval::ClearThread { modal });
+        }
         SlashCommand::Exit => return Ok(true),
         SlashCommand::Rebuild => {
             let answer = ask_worker(
@@ -902,12 +911,49 @@ fn run_interactive_tui_inner(
                                 // worker is blocked in the hook and serves
                                 // no queue).
                                 if let Some(outcome) = outcome {
-                                    deliver_tool_approval_verdict(
-                                        &tui_state,
-                                        worker.source().approval_exchange(),
-                                        &mut sink,
-                                        outcome.decision,
-                                    );
+                                    if outcome.clear_thread {
+                                        let effects = ask_worker_effects(
+                                            worker.source(),
+                                            &mut sink,
+                                            &tui_state,
+                                            &pane_cache,
+                                            &mut progress,
+                                            &mut reasoning_sink,
+                                            WorkerCommand::ClearThread,
+                                            Until::Answer,
+                                        )?;
+                                        match effects.answer {
+                                            Some(WorkerEvent::Report(
+                                                text,
+                                            )) => {
+                                                {
+                                                    let mut guard =
+                                                        tui_state.borrow_mut();
+                                                    guard.begin_fresh_conversation();
+                                                    crate::tui::push_banner_and_greeting(&mut guard);
+                                                }
+                                                let rendered =
+                                                    sanitize_for_display(
+                                                        &text,
+                                                    );
+                                                let _ = sink.write_all(
+                                                    rendered.as_bytes(),
+                                                );
+                                            }
+                                            other => render_answer(
+                                                other, &mut sink,
+                                            )?,
+                                        }
+                                    } else {
+                                        deliver_tool_approval_verdict(
+                                            &tui_state,
+                                            worker
+                                                .source()
+                                                .approval_exchange(),
+                                            &mut sink,
+                                            outcome.decision,
+                                        );
+                                    }
                                 }
                             } else {
                                 let viewport = terminal

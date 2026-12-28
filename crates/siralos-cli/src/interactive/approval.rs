@@ -77,6 +77,7 @@ impl<R: BufRead, W: Write> StdioApprovalPrompter<R, W> {
 #[derive(Debug, Clone, Copy)]
 pub(super) struct ApprovalKeyOutcome {
     pub(super) decision: crate::tui::ApprovalDecision,
+    pub(super) clear_thread: bool,
 }
 
 /// Resolve one keypress while a TUI approval modal is pending — the SINGLE
@@ -136,7 +137,18 @@ pub(super) fn handle_pending_approval_key_outcome(
         };
         let rendered = sanitize_for_display(&text);
         let _ = sink.write_all(rendered.as_bytes());
-        return Some(ApprovalKeyOutcome { decision });
+        return Some(ApprovalKeyOutcome { decision, clear_thread: false });
+    }
+    // A `/clear` confirmation needs the worker to remove the saved thread;
+    // approval returns that request to the TUI loop, denial changes nothing.
+    if let Some(crate::tui::PendingApproval::ClearThread { .. }) = taken {
+        if decision == crate::tui::ApprovalDecision::Approve {
+            return Some(ApprovalKeyOutcome { decision, clear_thread: true });
+        }
+        tui_state
+            .borrow_mut()
+            .push_line("Conversation not cleared.".to_owned());
+        return Some(ApprovalKeyOutcome { decision, clear_thread: false });
     }
     let exchange_id = match taken {
         Some(crate::tui::PendingApproval::ToolApproval {
@@ -144,6 +156,7 @@ pub(super) fn handle_pending_approval_key_outcome(
             ..
         }) => Some(exchange_id),
         Some(crate::tui::PendingApproval::UndoRestore { .. })
+        | Some(crate::tui::PendingApproval::ClearThread { .. })
         | Some(crate::tui::PendingApproval::ToolApprovalDecided { .. })
         | None => None,
     };
@@ -158,7 +171,7 @@ pub(super) fn handle_pending_approval_key_outcome(
         crate::tui::ApprovalDecision::Deny => "Denied.",
     };
     tui_state.borrow_mut().push_line(verdict.to_owned());
-    Some(ApprovalKeyOutcome { decision })
+    Some(ApprovalKeyOutcome { decision, clear_thread: false })
 }
 
 /// Resolve one approval-modal key while preserving the historical boolean

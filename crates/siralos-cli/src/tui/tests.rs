@@ -1033,10 +1033,11 @@ mod context_pane_tests {
         assert!(names.contains(&"/models"));
         assert!(names.contains(&"/context"));
         assert!(names.contains(&"/new"));
+        assert!(names.contains(&"/clear"));
         assert!(names.contains(&"/undo"));
         assert!(names.contains(&"/exit"));
         assert!(names.contains(&"/cost"));
-        assert_eq!(names.len(), 15);
+        assert_eq!(names.len(), 16);
     }
 
     #[test]
@@ -1045,9 +1046,9 @@ mod context_pane_tests {
         state.input = "/".to_owned();
         state.update_palette();
         let palette_len = state.palette.as_ref().expect("palette for /").len();
-        assert_eq!(palette_len, 15);
+        assert_eq!(palette_len, 16);
         // I3: palette shows ALL filtered entries, bounded by terminal height minus input/status rows; scroll indicator only if overflow.
-        // At 80x24, available 21, 15 entries fit fully with no indicator.
+        // At 80x24, available 21, 16 entries fit fully with no indicator.
         let buf = super::render(&state, 80, 24);
         let content: String =
             buf.content().iter().map(|c| c.symbol()).collect();
@@ -1848,8 +1849,8 @@ fn palette_bounded_and_prefix_highlight() {
     let mut state = TuiState::new();
     state.input = "/".to_owned();
     state.update_palette();
-    // Full catalog 15, palette shows all filtered entries
-    assert_eq!(state.palette.as_ref().unwrap().len(), 15);
+    // Full catalog 16, palette shows all filtered entries
+    assert_eq!(state.palette.as_ref().unwrap().len(), 16);
     let buf = render(&state, 80, 24);
     let content: String = buf.content().iter().map(|c| c.symbol()).collect();
     assert!(content.contains("/context"));

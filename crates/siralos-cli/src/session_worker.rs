@@ -63,6 +63,8 @@ pub enum WorkerCommand {
     Prompt(String),
     /// `/new`: clear the conversation and switch to a new thread when idle.
     NewConversation,
+    /// `/clear`: remove the current saved thread and clear the conversation.
+    ClearThread,
     /// Cancel the active turn. The worker ALSO watches an external flag, so a
     /// cancellation request can be recorded while a provider read is blocked;
     /// the transport seam must make that read abortable to stop the turn.
@@ -375,6 +377,11 @@ pub trait WorkerSession {
     /// Returns the path-free report on success or a path-free refusal.
     fn begin_new_thread(&mut self) -> Result<String, String> {
         Err("new conversation is unavailable in this session".to_owned())
+    }
+    /// Clear the current saved conversation after confirmation (`/clear`).
+    /// Returns the path-free report on success or a path-free refusal.
+    fn clear_current_thread(&mut self) -> Result<String, String> {
+        Err("clear conversation is unavailable in this session".to_owned())
     }
     /// The provider's model ids (decision 168 R2). Fallible exactly where a
     /// fetch is: unconfigured, unreachable, or a non-success status.
@@ -784,6 +791,16 @@ fn run_worker_loop_with_stop<S: WorkerSession>(
                     }
                 }
             }
+            WorkerCommand::ClearThread => {
+                match session.clear_current_thread() {
+                    Ok(report) => {
+                        let _ = events.send(WorkerEvent::Report(report));
+                    }
+                    Err(message) => {
+                        let _ = events.send(WorkerEvent::Failed(message));
+                    }
+                }
+            }
             WorkerCommand::Cancel => {
                 session.cancel();
                 // The command is observed only between turns, so the shared
@@ -941,6 +958,7 @@ impl WorkerHandle {
             }
             WorkerCommand::Cancel
             | WorkerCommand::NewConversation
+            | WorkerCommand::ClearThread
             | WorkerCommand::ContextReport
             | WorkerCommand::ToolsReport
             | WorkerCommand::ModulesReport

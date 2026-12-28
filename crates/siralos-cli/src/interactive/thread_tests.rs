@@ -130,6 +130,56 @@ fn new_command_is_in_the_shared_vocabulary_and_takes_no_arguments() {
         SlashCommand::Prompt("/new extra")
     ));
     assert!(super::is_unknown_slash_command("/new extra"));
+    assert_eq!(super::parse_slash_command("/clear"), SlashCommand::Clear);
+    assert!(!super::is_unknown_slash_command("/clear"));
+    assert!(
+        super::slash_command_catalog()
+            .iter()
+            .any(|(name, _)| *name == "/clear")
+    );
+    assert!(matches!(
+        super::parse_slash_command("/clear extra"),
+        SlashCommand::Prompt("/clear extra")
+    ));
+    assert!(super::is_unknown_slash_command("/clear extra"));
+}
+
+#[test]
+fn clear_command_removes_saved_thread_and_clears_history() {
+    let scratch = Scratch::new("clear-command");
+    let (provider, _) = text_provider("first answer");
+    let cleared_id = compose_unscoped(&scratch, provider, |mut session| {
+        WorkerSession::send_prompt(&mut session, "first prompt")
+            .expect("prompt");
+        drain(&mut session);
+        WorkerSession::turn_settled(&mut session);
+        let id =
+            session.threads.as_ref().expect("threads").thread_id().to_owned();
+        let directory = authority_dir(&scratch);
+        assert!(directory.join(format!("{id}.json")).exists());
+        assert!(directory.join("active.json").exists());
+        let report =
+            WorkerSession::clear_current_thread(&mut session).expect("clear");
+        assert!(report.contains("Cleared"), "{report}");
+        assert!(session.application.history().is_empty());
+        assert!(!directory.join(format!("{id}.json")).exists());
+        assert!(!directory.join("active.json").exists());
+        id
+    });
+
+    let (provider, requests) = text_provider("second answer");
+    compose_unscoped(&scratch, provider, |session| {
+        assert_ne!(
+            session.threads.as_ref().expect("threads").thread_id(),
+            cleared_id.as_str()
+        );
+        assert!(session.application.history().is_empty());
+        assert!(session.restored_transcript.is_empty());
+        assert!(
+            requests.borrow().is_empty(),
+            "cleared conversation sends no automatic request"
+        );
+    });
 }
 
 #[test]

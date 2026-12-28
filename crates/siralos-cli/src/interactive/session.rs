@@ -263,6 +263,20 @@ impl crate::session_worker::WorkerSession for SessionComposition<'_> {
         }
         Ok(message)
     }
+    fn clear_current_thread(&mut self) -> Result<String, String> {
+        if self.application.is_responding() {
+            return Err(
+                "Siralos is already responding to a prompt.".to_owned()
+            );
+        }
+        if let Some(threads) = self.threads.as_mut() {
+            threads.clear_current_thread()?;
+        }
+        self.application
+            .clear_conversation()
+            .map_err(|error| error.to_string())?;
+        Ok("Cleared the current conversation.\n".to_owned())
+    }
     fn poll_event(&mut self) -> Option<siralos_core::tool::ToolLoopEvent> {
         self.poll_application_event()
     }
