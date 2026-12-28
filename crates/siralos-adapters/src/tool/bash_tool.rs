@@ -1174,7 +1174,7 @@ mod tests {
             format!(
                 "(for /L %i in (1,1,100000) do @echo \
                  0123456789012345678901234567890123456789) \
-                 & ping -n 6 127.0.0.1 >NUL & echo late>{marker}"
+                 & ping -n 6 127.0.0.1 >NUL && echo late>{marker}"
             )
         } else {
             format!(
@@ -1187,7 +1187,7 @@ mod tests {
 
     fn real_long_sleep(marker: &str) -> String {
         if cfg!(windows) {
-            format!("ping -n 30 127.0.0.1 >NUL & echo late>{marker}")
+            format!("ping -n 30 127.0.0.1 >NUL && echo late>{marker}")
         } else {
             format!("sleep 30; echo late > {marker}")
         }
