@@ -165,5 +165,6 @@ Completed on `refactor` (most recent last):
 - 8d8b0cb refactor: add manual and auto approval modes
 - 20f205b refactor: add configured PreToolUse hooks
 - 3a0e100 refactor: add workspace whitelist permissions
+- a05bfb4 refactor: add startup session flags
 
 The scope is not yet fully implemented; the decisions above remain the target.
