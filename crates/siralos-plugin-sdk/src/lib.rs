@@ -16,9 +16,6 @@
 //! - `services/start` with `{"id"}` -> `{}`
 //! - `providers/list` -> `{"providers":[{"id","description","models"}]}`
 //! - `providers/complete` with a provider request -> `{"text","toolCalls"}`
-//! - `ui/list` -> `{"notices":[{"id","text"}]}`
-//! - `apps/list` -> `{"apps":[{"id","description"}]}`
-//! - `thing_kinds/list` -> `{"thing_kinds":[{"id","description"}]}`
 //!
 //! A plugin implements [`Plugin`] and hands it to [`run_plugin`]. The host
 //! launches the module executable, owns approval and permissions, and never
@@ -90,24 +87,6 @@ pub const MAX_MODEL_ID_BYTES: usize = 256;
 pub const MAX_PROVIDER_TEXT_BYTES: usize = 512 * 1024;
 /// Maximum tool calls in one provider reply.
 pub const MAX_PROVIDER_TOOL_CALLS: usize = 64;
-/// Maximum read-only UI notices one plugin may publish.
-pub const MAX_UI_NOTICES: usize = 4;
-/// Maximum bytes in one UI notice id.
-pub const MAX_UI_ID_BYTES: usize = 64;
-/// Maximum bytes in one UI notice text.
-pub const MAX_UI_TEXT_BYTES: usize = 256;
-/// Maximum apps one plugin may publish.
-pub const MAX_APPS: usize = 4;
-/// Maximum bytes in one app id.
-pub const MAX_APP_ID_BYTES: usize = 64;
-/// Maximum bytes in one app description.
-pub const MAX_APP_DESCRIPTION_BYTES: usize = 256;
-/// Maximum thing kinds one plugin may publish.
-pub const MAX_THING_KINDS: usize = 8;
-/// Maximum bytes in one thing-kind id.
-pub const MAX_THING_KIND_ID_BYTES: usize = 64;
-/// Maximum bytes in one thing-kind description.
-pub const MAX_THING_KIND_DESCRIPTION_BYTES: usize = 256;
 
 /// One tool advertised by a plugin.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -283,36 +262,6 @@ pub struct ProviderReply {
     pub tool_calls: Vec<ProviderToolCall>,
 }
 
-/// One read-only notice contributed by a plugin for interactive startup.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct UiNotice {
-    /// Notice id, unique within the plugin and using the lowercase identifier grammar.
-    pub id: String,
-    /// Single-line display text. Notices never enter model context.
-    pub text: String,
-}
-
-/// One app descriptor published by a plugin for host discovery.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct AppSpec {
-    /// App id, unique within the plugin and using the lowercase identifier grammar.
-    pub id: String,
-    /// Short single-line description of the app.
-    pub description: String,
-}
-
-/// One thing-kind descriptor published by a plugin for host discovery.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ThingKindSpec {
-    /// Thing-kind id, unique within the plugin and using the lowercase identifier grammar.
-    pub id: String,
-    /// Short single-line description of the thing kind.
-    pub description: String,
-}
-
 /// One successful tool result.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ToolResult {
@@ -407,27 +356,6 @@ pub trait Plugin {
         _request: &ProviderRequest,
     ) -> Result<ProviderReply, PluginError> {
         Err(PluginError::new("unknown provider"))
-    }
-    /// Return optional read-only notices for interactive startup display.
-    ///
-    /// The default is no notices. Notices never enter model context and carry
-    /// no authority.
-    fn ui(&self) -> Vec<UiNotice> {
-        Vec::new()
-    }
-    /// Return optional app descriptors advertised by this plugin.
-    ///
-    /// The default is no apps. Descriptors are discovery metadata and grant
-    /// no execution, command, or UI authority.
-    fn apps(&self) -> Vec<AppSpec> {
-        Vec::new()
-    }
-    /// Return optional thing-kind descriptors advertised by this plugin.
-    ///
-    /// The default is no thing kinds. Descriptors are discovery metadata and
-    /// grant no authority.
-    fn thing_kinds(&self) -> Vec<ThingKindSpec> {
-        Vec::new()
     }
 }
 
@@ -597,51 +525,6 @@ fn valid_providers(providers: &[ProviderSpec]) -> bool {
             && provider.models.len() <= MAX_PROVIDER_MODELS
             && provider.models.iter().all(|model| valid_model_id(model))
             && ids.insert(provider.id.as_str())
-    })
-}
-
-fn valid_ui_notices(notices: &[UiNotice]) -> bool {
-    if notices.len() > MAX_UI_NOTICES {
-        return false;
-    }
-    let mut ids = std::collections::BTreeSet::new();
-    notices.iter().all(|notice| {
-        valid_identifier(&notice.id)
-            && notice.id.len() <= MAX_UI_ID_BYTES
-            && !notice.text.trim().is_empty()
-            && notice.text.len() <= MAX_UI_TEXT_BYTES
-            && !notice.text.chars().any(char::is_control)
-            && ids.insert(notice.id.as_str())
-    })
-}
-
-fn valid_apps(apps: &[AppSpec]) -> bool {
-    if apps.len() > MAX_APPS {
-        return false;
-    }
-    let mut ids = std::collections::BTreeSet::new();
-    apps.iter().all(|app| {
-        valid_identifier(&app.id)
-            && app.id.len() <= MAX_APP_ID_BYTES
-            && !app.description.trim().is_empty()
-            && app.description.len() <= MAX_APP_DESCRIPTION_BYTES
-            && !app.description.chars().any(char::is_control)
-            && ids.insert(app.id.as_str())
-    })
-}
-
-fn valid_thing_kinds(kinds: &[ThingKindSpec]) -> bool {
-    if kinds.len() > MAX_THING_KINDS {
-        return false;
-    }
-    let mut ids = std::collections::BTreeSet::new();
-    kinds.iter().all(|kind| {
-        valid_identifier(&kind.id)
-            && kind.id.len() <= MAX_THING_KIND_ID_BYTES
-            && !kind.description.trim().is_empty()
-            && kind.description.len() <= MAX_THING_KIND_DESCRIPTION_BYTES
-            && !kind.description.chars().any(char::is_control)
-            && ids.insert(kind.id.as_str())
     })
 }
 
@@ -916,31 +799,6 @@ fn handle_request<P: Plugin>(plugin: &mut P, text: &[u8]) -> Value {
                     rpc_error(id, -32000, message)
                 }
             }
-        }
-        "ui/list" => {
-            let notices = plugin.ui();
-            if !valid_ui_notices(&notices) {
-                return rpc_error(id, -32603, "plugin UI catalog is invalid");
-            }
-            rpc_result(id, json!({"notices": notices}))
-        }
-        "apps/list" => {
-            let apps = plugin.apps();
-            if !valid_apps(&apps) {
-                return rpc_error(id, -32603, "plugin app catalog is invalid");
-            }
-            rpc_result(id, json!({"apps": apps}))
-        }
-        "thing_kinds/list" => {
-            let kinds = plugin.thing_kinds();
-            if !valid_thing_kinds(&kinds) {
-                return rpc_error(
-                    id,
-                    -32603,
-                    "plugin thing-kind catalog is invalid",
-                );
-            }
-            rpc_result(id, json!({"thing_kinds": kinds}))
         }
         _ => rpc_error(id, -32601, "method not found"),
     }
@@ -1541,178 +1399,5 @@ mod tests {
         serve(&mut plugin, &mut reader, &mut writer).unwrap();
         let response: Value = serde_json::from_slice(&writer).unwrap();
         assert_eq!(response["result"]["providers"], json!([]));
-    }
-
-    #[test]
-    fn serves_bounded_ui_notices() {
-        struct Noticed;
-        impl Plugin for Noticed {
-            fn tools(&self) -> Vec<ToolSpec> {
-                Vec::new()
-            }
-            fn call_tool(
-                &mut self,
-                _name: &str,
-                _input: &Value,
-            ) -> Result<ToolResult, PluginError> {
-                Err(PluginError::new("unused"))
-            }
-            fn ui(&self) -> Vec<UiNotice> {
-                vec![UiNotice {
-                    id: "ready".to_owned(),
-                    text: "ready for work".to_owned(),
-                }]
-            }
-        }
-        let mut plugin = Noticed;
-        let mut reader = Cursor::new(
-            b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ui/list\"}\n"
-                .to_vec(),
-        );
-        let mut writer = Vec::new();
-        serve(&mut plugin, &mut reader, &mut writer).unwrap();
-        let response: Value = serde_json::from_slice(&writer).unwrap();
-        assert_eq!(response["result"]["notices"][0]["id"], "ready");
-        assert_eq!(response["result"]["notices"][0]["text"], "ready for work");
-
-        struct BadNotice;
-        impl Plugin for BadNotice {
-            fn tools(&self) -> Vec<ToolSpec> {
-                Vec::new()
-            }
-            fn call_tool(
-                &mut self,
-                _name: &str,
-                _input: &Value,
-            ) -> Result<ToolResult, PluginError> {
-                Err(PluginError::new("unused"))
-            }
-            fn ui(&self) -> Vec<UiNotice> {
-                vec![UiNotice {
-                    id: "bad".to_owned(),
-                    text: "two\nlines".to_owned(),
-                }]
-            }
-        }
-        let mut plugin = BadNotice;
-        let mut reader = Cursor::new(
-            b"{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"ui/list\"}\n"
-                .to_vec(),
-        );
-        let mut writer = Vec::new();
-        serve(&mut plugin, &mut reader, &mut writer).unwrap();
-        let response: Value = serde_json::from_slice(&writer).unwrap();
-        assert_eq!(response["error"]["code"], -32603);
-
-        let mut plugin = Echo;
-        let mut reader = Cursor::new(
-            b"{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"ui/list\"}\n"
-                .to_vec(),
-        );
-        let mut writer = Vec::new();
-        serve(&mut plugin, &mut reader, &mut writer).unwrap();
-        let response: Value = serde_json::from_slice(&writer).unwrap();
-        assert_eq!(response["result"]["notices"], json!([]));
-    }
-
-    #[test]
-    fn serves_app_and_thing_kind_catalogs() {
-        struct Cataloged;
-        impl Plugin for Cataloged {
-            fn tools(&self) -> Vec<ToolSpec> {
-                Vec::new()
-            }
-            fn call_tool(
-                &mut self,
-                _name: &str,
-                _input: &Value,
-            ) -> Result<ToolResult, PluginError> {
-                Err(PluginError::new("unused"))
-            }
-            fn apps(&self) -> Vec<AppSpec> {
-                vec![AppSpec {
-                    id: "tasks".to_owned(),
-                    description: "Task board app.".to_owned(),
-                }]
-            }
-            fn thing_kinds(&self) -> Vec<ThingKindSpec> {
-                vec![ThingKindSpec {
-                    id: "task".to_owned(),
-                    description: "A task.".to_owned(),
-                }]
-            }
-        }
-        let input = concat!(
-            "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"apps/list\"}\n",
-            "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"thing_kinds/list\"}\n"
-        );
-        let mut plugin = Cataloged;
-        let mut reader = Cursor::new(input.as_bytes().to_vec());
-        let mut writer = Vec::new();
-        serve(&mut plugin, &mut reader, &mut writer).unwrap();
-        let lines: Vec<Value> = String::from_utf8(writer)
-            .unwrap()
-            .lines()
-            .map(|line| serde_json::from_str(line).unwrap())
-            .collect();
-        assert_eq!(lines[0]["result"]["apps"][0]["id"], "tasks");
-        assert_eq!(
-            lines[0]["result"]["apps"][0]["description"],
-            "Task board app."
-        );
-        assert_eq!(lines[1]["result"]["thing_kinds"][0]["id"], "task");
-        assert_eq!(
-            lines[1]["result"]["thing_kinds"][0]["description"],
-            "A task."
-        );
-
-        struct BadCatalog;
-        impl Plugin for BadCatalog {
-            fn tools(&self) -> Vec<ToolSpec> {
-                Vec::new()
-            }
-            fn call_tool(
-                &mut self,
-                _name: &str,
-                _input: &Value,
-            ) -> Result<ToolResult, PluginError> {
-                Err(PluginError::new("unused"))
-            }
-            fn apps(&self) -> Vec<AppSpec> {
-                vec![AppSpec {
-                    id: "Bad App".to_owned(),
-                    description: "bad".to_owned(),
-                }]
-            }
-            fn thing_kinds(&self) -> Vec<ThingKindSpec> {
-                vec![ThingKindSpec {
-                    id: "task".to_owned(),
-                    description: "two\nlines".to_owned(),
-                }]
-            }
-        }
-        let mut plugin = BadCatalog;
-        let mut reader = Cursor::new(input.as_bytes().to_vec());
-        let mut writer = Vec::new();
-        serve(&mut plugin, &mut reader, &mut writer).unwrap();
-        let lines: Vec<Value> = String::from_utf8(writer)
-            .unwrap()
-            .lines()
-            .map(|line| serde_json::from_str(line).unwrap())
-            .collect();
-        assert_eq!(lines[0]["error"]["code"], -32603);
-        assert_eq!(lines[1]["error"]["code"], -32603);
-
-        let mut plugin = Echo;
-        let mut reader = Cursor::new(input.as_bytes().to_vec());
-        let mut writer = Vec::new();
-        serve(&mut plugin, &mut reader, &mut writer).unwrap();
-        let lines: Vec<Value> = String::from_utf8(writer)
-            .unwrap()
-            .lines()
-            .map(|line| serde_json::from_str(line).unwrap())
-            .collect();
-        assert_eq!(lines[0]["result"]["apps"], json!([]));
-        assert_eq!(lines[1]["result"]["thing_kinds"], json!([]));
     }
 }

@@ -79,7 +79,7 @@ fn real_module_process_initializes_lists_calls_fails_and_dies() {
         vec!["echo.die", "echo.echo", "echo.fail", "echo.service_count"]
     );
     assert!(loaded.report.contains(
-        "echo 0.1.0 [global] tools: echo.die, echo.echo, echo.fail, echo.service_count; guidance: 1; context: 1; hooks: 1; services: 1; providers: 1; ui: 1; apps: 1; thing kinds: 1"
+        "echo 0.1.0 [global] tools: echo.die, echo.echo, echo.fail, echo.service_count; guidance: 1; context: 1; hooks: 1; services: 1; providers: 1"
     ));
     assert_eq!(loaded.services.len(), 1);
     assert_eq!(loaded.services[0].module, "echo");
@@ -98,18 +98,6 @@ fn real_module_process_initializes_lists_calls_fails_and_dies() {
     assert_eq!(loaded.context[0].title, "Plugin echo: Fixture state");
     assert_eq!(loaded.context[0].stability, Stability::Contextual);
     assert_eq!(loaded.context[0].content, "Fixture contextual state.");
-    assert_eq!(loaded.ui.len(), 1);
-    assert_eq!(loaded.ui[0].id, "siralos-ui-plugin/echo/ready");
-    assert_eq!(loaded.ui[0].module, "echo");
-    assert_eq!(loaded.ui[0].text, "fixture echo ready");
-    assert_eq!(loaded.apps.len(), 1);
-    assert_eq!(loaded.apps[0].module, "echo");
-    assert_eq!(loaded.apps[0].id, "fixture");
-    assert_eq!(loaded.apps[0].description, "Fixture app.");
-    assert_eq!(loaded.thing_kinds.len(), 1);
-    assert_eq!(loaded.thing_kinds[0].module, "echo");
-    assert_eq!(loaded.thing_kinds[0].id, "fixture-item");
-    assert_eq!(loaded.thing_kinds[0].description, "A fixture thing.");
     assert!(loaded.report.contains(
         "localmod [local, disabled; enable with --enable-module localmod]"
     ));
@@ -207,11 +195,6 @@ fn real_module_process_initializes_lists_calls_fails_and_dies() {
     }));
     assert_eq!(enabled.guidance.len(), 2);
     assert_eq!(enabled.context.len(), 2);
-    assert_eq!(enabled.ui.len(), 2);
-    assert!(enabled.ui.iter().any(|notice| {
-        notice.id == "siralos-ui-plugin/localmod/ready"
-            && notice.text == "fixture localmod ready"
-    }));
     assert!(enabled.context.iter().any(|segment| {
         segment.id == "siralos-context-plugin/localmod/state"
     }));
@@ -219,21 +202,10 @@ fn real_module_process_initializes_lists_calls_fails_and_dies() {
         enabled.hooks.decide("read", &json!({}), token.signal()),
         PreToolUseDecision::Allow
     );
-    assert_eq!(enabled.apps.len(), 2);
-    assert!(
-        enabled
-            .apps
-            .iter()
-            .any(|app| app.module == "localmod" && app.id == "fixture")
-    );
-    assert_eq!(enabled.thing_kinds.len(), 2);
-    assert!(enabled.thing_kinds.iter().any(|kind| {
-        kind.module == "localmod" && kind.id == "fixture-item"
-    }));
     assert!(enabled.guidance.iter().any(|segment| {
         segment.id == "siralos-project-plugin/localmod/fixture"
     }));
-    assert!(enabled.report.contains("localmod 0.1.0 [local, enabled] tools: localmod.die, localmod.echo, localmod.fail, localmod.service_count; guidance: 1; context: 1; hooks: 1; services: 1; providers: 1; ui: 1; apps: 1; thing kinds: 1"));
+    assert!(enabled.report.contains("localmod 0.1.0 [local, enabled] tools: localmod.die, localmod.echo, localmod.fail, localmod.service_count; guidance: 1; context: 1; hooks: 1; services: 1; providers: 1"));
     let local_echo = tool_by_name(&enabled.tools, "localmod.echo");
     let ToolExecutionResult::Success { output, .. } =
         local_echo.execute(&json!({"local": true}), token.signal())

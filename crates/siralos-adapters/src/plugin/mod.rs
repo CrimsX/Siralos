@@ -1,5 +1,5 @@
 //! Trusted out-of-process plugin modules (tools, guidance/context, hooks,
-//! services, providers, read-only UI notices, and app/thing-kind catalogs).
+//! services).
 //!
 //! Global module folders live beside the trusted user configuration under
 //! `modules/`; each valid folder is auto-loaded. Workspace-local folders under
@@ -24,18 +24,14 @@ use siralos_core::projection::segments::Stability;
 use siralos_core::provider::{CancellationSignal, CancellationToken};
 use siralos_core::tool::{PreToolUseDecision, PreToolUseHooks, Tool};
 use siralos_plugin_sdk::{
-    AppSpec, ContextSegment, ContextStability, GuidanceSegment, HookSpec,
-    MAX_APP_DESCRIPTION_BYTES, MAX_APP_ID_BYTES, MAX_APPS,
+    ContextSegment, ContextStability, GuidanceSegment, HookSpec,
     MAX_CONTEXT_CONTENT_BYTES, MAX_CONTEXT_ID_BYTES, MAX_CONTEXT_SEGMENTS,
     MAX_CONTEXT_TITLE_BYTES, MAX_CONTEXT_TOTAL_BYTES,
     MAX_GUIDANCE_CONTENT_BYTES, MAX_GUIDANCE_ID_BYTES, MAX_GUIDANCE_SEGMENTS,
     MAX_GUIDANCE_TITLE_BYTES, MAX_GUIDANCE_TOTAL_BYTES, MAX_HOOK_ID_BYTES,
     MAX_HOOKS, MAX_PROVIDERS, MAX_SERVICE_DESCRIPTION_BYTES,
-    MAX_SERVICE_ID_BYTES, MAX_SERVICES, MAX_THING_KIND_DESCRIPTION_BYTES,
-    MAX_THING_KIND_ID_BYTES, MAX_THING_KINDS, MAX_TOOLS, MAX_UI_ID_BYTES,
-    MAX_UI_NOTICES, MAX_UI_TEXT_BYTES, PROTOCOL_VERSION, ProviderSpec,
-    ServiceSpec, ThingKindSpec, ToolSpec, UiNotice, valid_identifier,
-    valid_tool_name,
+    MAX_SERVICE_ID_BYTES, MAX_SERVICES, MAX_TOOLS, PROTOCOL_VERSION,
+    ProviderSpec, ServiceSpec, ToolSpec, valid_identifier, valid_tool_name,
 };
 
 use manifest::{ModuleManifest, module_directories, read_manifest};
@@ -64,12 +60,6 @@ const MAX_TOTAL_HOOKS: usize = 32;
 const MAX_TOTAL_SERVICES: usize = 32;
 /// Maximum module-backed provider routes across all loaded modules.
 const MAX_TOTAL_PROVIDERS: usize = 8;
-/// Maximum read-only UI notices across all loaded modules.
-const MAX_TOTAL_UI_NOTICES: usize = 16;
-/// Maximum app descriptors across all loaded modules.
-const MAX_TOTAL_APPS: usize = 16;
-/// Maximum thing-kind descriptors across all loaded modules.
-const MAX_TOTAL_THING_KINDS: usize = 32;
 /// How long the host waits for one plugin PreToolUse hook decision.
 const HOOK_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -134,39 +124,6 @@ pub struct PluginService {
     /// Validated service id.
     pub id: String,
     /// Bounded service description.
-    pub description: String,
-}
-
-/// One validated read-only UI notice contributed by a plugin module.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PluginUiNotice {
-    /// Host-namespaced notice id.
-    pub id: String,
-    /// Module that owns the notice.
-    pub module: String,
-    /// Bounded single-line display text.
-    pub text: String,
-}
-
-/// One validated app descriptor from a plugin module.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PluginApp {
-    /// Module that owns the app.
-    pub module: String,
-    /// Validated app id.
-    pub id: String,
-    /// Bounded app description.
-    pub description: String,
-}
-
-/// One validated thing-kind descriptor from a plugin module.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PluginThingKind {
-    /// Module that owns the thing kind.
-    pub module: String,
-    /// Validated thing-kind id.
-    pub id: String,
-    /// Bounded thing-kind description.
     pub description: String,
 }
 
@@ -237,8 +194,7 @@ fn parse_hook_decision(value: &Value) -> Option<PreToolUseDecision> {
 }
 
 /// Loaded module tools, prompt guidance/context, hooks, started services,
-/// provider routes, UI notices, app/thing-kind catalogs, and the deterministic
-/// `/modules` report.
+/// provider routes, and the deterministic `/modules` report.
 pub struct LoadedPlugins {
     /// Tool adapters ready for the session Tool registry.
     pub tools: Vec<Box<dyn Tool>>,
@@ -254,12 +210,6 @@ pub struct LoadedPlugins {
     pub services: Vec<PluginService>,
     /// Module-backed model provider routes.
     pub providers: Vec<PluginProvider>,
-    /// Read-only notices for interactive startup display.
-    pub ui: Vec<PluginUiNotice>,
-    /// App descriptors published by loaded modules.
-    pub apps: Vec<PluginApp>,
-    /// Thing-kind descriptors published by loaded modules.
-    pub thing_kinds: Vec<PluginThingKind>,
 }
 
 /// Discover and load the global modules and the explicitly enabled local modules.
@@ -357,9 +307,6 @@ fn load_plugins_with(
     let mut services: Vec<PluginService> = Vec::new();
     let mut providers: Vec<PluginProvider> = Vec::new();
     let mut provider_ids = BTreeSet::new();
-    let mut ui_notices: Vec<PluginUiNotice> = Vec::new();
-    let mut apps: Vec<PluginApp> = Vec::new();
-    let mut thing_kinds: Vec<PluginThingKind> = Vec::new();
     let mut report_lines: Vec<(String, String)> = Vec::new();
     for (name, folder) in &global_dirs {
         let manifest = read_manifest(name, folder)?;
@@ -393,27 +340,6 @@ fn load_plugins_with(
             }
         }
         providers.extend(started.providers);
-        let ui_count = started.ui.len();
-        if ui_notices.len() + ui_count > MAX_TOTAL_UI_NOTICES {
-            return Err(module_error(
-                name,
-                "UI notices exceed the aggregate bound",
-            ));
-        }
-        ui_notices.extend(started.ui);
-        let app_count = started.apps.len();
-        if apps.len() + app_count > MAX_TOTAL_APPS {
-            return Err(module_error(name, "apps exceed the aggregate bound"));
-        }
-        apps.extend(started.apps);
-        let thing_kind_count = started.thing_kinds.len();
-        if thing_kinds.len() + thing_kind_count > MAX_TOTAL_THING_KINDS {
-            return Err(module_error(
-                name,
-                "thing kinds exceed the aggregate bound",
-            ));
-        }
-        thing_kinds.extend(started.thing_kinds);
         let guidance_count = started.guidance.len();
         let module_guidance_bytes: usize =
             started.guidance.iter().map(|segment| segment.content.len()).sum();
@@ -448,23 +374,17 @@ fn load_plugins_with(
         let hook_suffix = hook_suffix(started.hook_count);
         let services_suffix = services_suffix(service_count);
         let providers_suffix = providers_suffix(provider_count);
-        let ui_suffix = ui_suffix(ui_count);
-        let apps_suffix = apps_suffix(app_count);
-        let thing_kinds_suffix = thing_kinds_suffix(thing_kind_count);
         report_lines.push((
             name.clone(),
             format!(
-                "{name} {} [global] tools: {}{}{}{}{}{}{}{}{}",
+                "{name} {} [global] tools: {}{}{}{}{}{}",
                 manifest.version,
                 joined_tools(&started.names),
                 guidance_suffix,
                 context_suffix,
                 hook_suffix,
                 services_suffix,
-                providers_suffix,
-                ui_suffix,
-                apps_suffix,
-                thing_kinds_suffix
+                providers_suffix
             ),
         ));
     }
@@ -501,27 +421,6 @@ fn load_plugins_with(
             }
         }
         providers.extend(started.providers);
-        let ui_count = started.ui.len();
-        if ui_notices.len() + ui_count > MAX_TOTAL_UI_NOTICES {
-            return Err(module_error(
-                name,
-                "UI notices exceed the aggregate bound",
-            ));
-        }
-        ui_notices.extend(started.ui);
-        let app_count = started.apps.len();
-        if apps.len() + app_count > MAX_TOTAL_APPS {
-            return Err(module_error(name, "apps exceed the aggregate bound"));
-        }
-        apps.extend(started.apps);
-        let thing_kind_count = started.thing_kinds.len();
-        if thing_kinds.len() + thing_kind_count > MAX_TOTAL_THING_KINDS {
-            return Err(module_error(
-                name,
-                "thing kinds exceed the aggregate bound",
-            ));
-        }
-        thing_kinds.extend(started.thing_kinds);
         let guidance_count = started.guidance.len();
         let module_guidance_bytes: usize =
             started.guidance.iter().map(|segment| segment.content.len()).sum();
@@ -556,23 +455,17 @@ fn load_plugins_with(
         let hook_suffix = hook_suffix(started.hook_count);
         let services_suffix = services_suffix(service_count);
         let providers_suffix = providers_suffix(provider_count);
-        let ui_suffix = ui_suffix(ui_count);
-        let apps_suffix = apps_suffix(app_count);
-        let thing_kinds_suffix = thing_kinds_suffix(thing_kind_count);
         report_lines.push((
             (*name).to_owned(),
             format!(
-                "{name} {} [local, enabled] tools: {}{}{}{}{}{}{}{}{}",
+                "{name} {} [local, enabled] tools: {}{}{}{}{}{}",
                 manifest.version,
                 joined_tools(&started.names),
                 guidance_suffix,
                 context_suffix,
                 hook_suffix,
                 services_suffix,
-                providers_suffix,
-                ui_suffix,
-                apps_suffix,
-                thing_kinds_suffix
+                providers_suffix
             ),
         ));
     }
@@ -606,9 +499,6 @@ fn load_plugins_with(
         hooks: PluginHookChain { hooks: plugin_hooks },
         services,
         providers,
-        ui: ui_notices,
-        apps,
-        thing_kinds,
     })
 }
 
@@ -636,18 +526,6 @@ fn providers_suffix(count: usize) -> String {
     if count == 0 { String::new() } else { format!("; providers: {count}") }
 }
 
-fn ui_suffix(count: usize) -> String {
-    if count == 0 { String::new() } else { format!("; ui: {count}") }
-}
-
-fn apps_suffix(count: usize) -> String {
-    if count == 0 { String::new() } else { format!("; apps: {count}") }
-}
-
-fn thing_kinds_suffix(count: usize) -> String {
-    if count == 0 { String::new() } else { format!("; thing kinds: {count}") }
-}
-
 fn module_error(name: &str, message: &str) -> PluginHostError {
     PluginHostError::new(format!("module '{name}': {message}"))
 }
@@ -661,9 +539,6 @@ struct StartedModule {
     hook_count: usize,
     services: Vec<PluginService>,
     providers: Vec<PluginProvider>,
-    ui: Vec<PluginUiNotice>,
-    apps: Vec<PluginApp>,
-    thing_kinds: Vec<PluginThingKind>,
 }
 
 fn start_module(
@@ -810,36 +685,6 @@ fn start_module(
         }
         providers.push(PluginProvider::new(spec, Arc::clone(&transport)));
     }
-    let ui = match transport.request(
-        "ui/list",
-        json!({}),
-        token.signal(),
-        STARTUP_TIMEOUT,
-    ) {
-        Ok(value) => parse_ui_notices(name, &value)?,
-        Err(TransportError::Rpc { code: -32601, .. }) => Vec::new(),
-        Err(_) => return Err(module_error(name, "UI listing failed")),
-    };
-    let apps = match transport.request(
-        "apps/list",
-        json!({}),
-        token.signal(),
-        STARTUP_TIMEOUT,
-    ) {
-        Ok(value) => parse_apps(name, &value)?,
-        Err(TransportError::Rpc { code: -32601, .. }) => Vec::new(),
-        Err(_) => return Err(module_error(name, "app listing failed")),
-    };
-    let thing_kinds = match transport.request(
-        "thing_kinds/list",
-        json!({}),
-        token.signal(),
-        STARTUP_TIMEOUT,
-    ) {
-        Ok(value) => parse_thing_kinds(name, &value)?,
-        Err(TransportError::Rpc { code: -32601, .. }) => Vec::new(),
-        Err(_) => return Err(module_error(name, "thing-kind listing failed")),
-    };
     Ok(StartedModule {
         tools: module_tools,
         names,
@@ -849,9 +694,6 @@ fn start_module(
         hook_count,
         services,
         providers,
-        ui,
-        apps,
-        thing_kinds,
     })
 }
 
@@ -1031,113 +873,6 @@ fn parse_service_specs(
     Ok(specs)
 }
 
-fn parse_ui_notices(
-    name: &str,
-    value: &Value,
-) -> Result<Vec<PluginUiNotice>, PluginHostError> {
-    let items = value
-        .get("notices")
-        .and_then(Value::as_array)
-        .ok_or_else(|| module_error(name, "UI listing is invalid"))?;
-    if items.len() > MAX_UI_NOTICES {
-        return Err(module_error(name, "UI listing exceeds the bound"));
-    }
-    let mut ids = BTreeSet::new();
-    let mut notices = Vec::with_capacity(items.len());
-    for item in items {
-        let notice: UiNotice = serde_json::from_value(item.clone())
-            .map_err(|_| module_error(name, "UI listing is invalid"))?;
-        if !valid_identifier(&notice.id)
-            || notice.id.len() > MAX_UI_ID_BYTES
-            || notice.text.trim().is_empty()
-            || notice.text.len() > MAX_UI_TEXT_BYTES
-            || notice.text.chars().any(char::is_control)
-            || !ids.insert(notice.id.clone())
-        {
-            return Err(module_error(name, "UI listing is invalid"));
-        }
-        notices.push(PluginUiNotice {
-            id: format!("siralos-ui-plugin/{name}/{}", notice.id),
-            module: name.to_owned(),
-            text: notice.text,
-        });
-    }
-    Ok(notices)
-}
-
-fn parse_apps(
-    name: &str,
-    value: &Value,
-) -> Result<Vec<PluginApp>, PluginHostError> {
-    let items = value
-        .get("apps")
-        .and_then(Value::as_array)
-        .ok_or_else(|| module_error(name, "app listing is invalid"))?;
-    if items.len() > MAX_APPS {
-        return Err(module_error(name, "app listing exceeds the bound"));
-    }
-    let mut ids = BTreeSet::new();
-    let mut apps = Vec::with_capacity(items.len());
-    for item in items {
-        let app: AppSpec = serde_json::from_value(item.clone())
-            .map_err(|_| module_error(name, "app listing is invalid"))?;
-        if !valid_identifier(&app.id)
-            || app.id.len() > MAX_APP_ID_BYTES
-            || app.description.trim().is_empty()
-            || app.description.len() > MAX_APP_DESCRIPTION_BYTES
-            || app.description.chars().any(char::is_control)
-            || !ids.insert(app.id.clone())
-        {
-            return Err(module_error(name, "app listing is invalid"));
-        }
-        apps.push(PluginApp {
-            module: name.to_owned(),
-            id: app.id,
-            description: app.description,
-        });
-    }
-    Ok(apps)
-}
-
-fn parse_thing_kinds(
-    name: &str,
-    value: &Value,
-) -> Result<Vec<PluginThingKind>, PluginHostError> {
-    let items = value
-        .get("thing_kinds")
-        .and_then(Value::as_array)
-        .ok_or_else(|| module_error(name, "thing-kind listing is invalid"))?;
-    if items.len() > MAX_THING_KINDS {
-        return Err(module_error(
-            name,
-            "thing-kind listing exceeds the bound",
-        ));
-    }
-    let mut ids = BTreeSet::new();
-    let mut kinds = Vec::with_capacity(items.len());
-    for item in items {
-        let kind: ThingKindSpec = serde_json::from_value(item.clone())
-            .map_err(|_| {
-                module_error(name, "thing-kind listing is invalid")
-            })?;
-        if !valid_identifier(&kind.id)
-            || kind.id.len() > MAX_THING_KIND_ID_BYTES
-            || kind.description.trim().is_empty()
-            || kind.description.len() > MAX_THING_KIND_DESCRIPTION_BYTES
-            || kind.description.chars().any(char::is_control)
-            || !ids.insert(kind.id.clone())
-        {
-            return Err(module_error(name, "thing-kind listing is invalid"));
-        }
-        kinds.push(PluginThingKind {
-            module: name.to_owned(),
-            id: kind.id,
-            description: kind.description,
-        });
-    }
-    Ok(kinds)
-}
-
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
@@ -1152,8 +887,7 @@ mod tests {
     };
     use siralos_core::tool::{PreToolUseDecision, PreToolUseHooks, Tool};
     use siralos_plugin_sdk::{
-        AppSpec, ContextSegment, ContextStability, GuidanceSegment, MAX_APPS,
-        MAX_THING_KINDS, MAX_UI_NOTICES, ThingKindSpec, ToolSpec, UiNotice,
+        ContextSegment, ContextStability, GuidanceSegment, ToolSpec,
     };
 
     use super::process::{ModuleTransport, TransportError};
@@ -1210,9 +944,6 @@ mod tests {
                 "hooks/list" => Ok(json!({"hooks": []})),
                 "context/list" => Ok(json!({"segments": []})),
                 "providers/list" => Ok(json!({"providers": []})),
-                "ui/list" => Ok(json!({"notices": []})),
-                "apps/list" => Ok(json!({"apps": []})),
-                "thing_kinds/list" => Ok(json!({"thing_kinds": []})),
                 "services/list" => Ok(json!({"services": []})),
                 "tools/call" => match self.behavior {
                     Behavior::Echo => Ok(json!({
@@ -1318,10 +1049,7 @@ mod tests {
                 "alpha.hooks/list",
                 "alpha.context/list",
                 "alpha.services/list",
-                "alpha.providers/list",
-                "alpha.ui/list",
-                "alpha.apps/list",
-                "alpha.thing_kinds/list"
+                "alpha.providers/list"
             ]
         );
         let tool = &disabled.tools[0];
@@ -1337,7 +1065,7 @@ mod tests {
         };
         assert_eq!(output, json!({"message": "hi"}));
         assert_eq!(summary, "echoed");
-        assert_eq!(calls.lock().unwrap().len(), 11);
+        assert_eq!(calls.lock().unwrap().len(), 8);
 
         let enabled =
             load_plugins_with(&global, &local, &["beta".to_owned()], &f)
@@ -1488,9 +1216,6 @@ mod tests {
                     "guidance/list" => Ok(json!({"segments": []})),
                     "hooks/list" => Ok(json!({"hooks": []})),
                     "providers/list" => Ok(json!({"providers": []})),
-                    "ui/list" => Ok(json!({"notices": []})),
-                    "apps/list" => Ok(json!({"apps": []})),
-                    "thing_kinds/list" => Ok(json!({"thing_kinds": []})),
                     "services/list" => Ok(json!({"services": []})),
                     "context/list" => {
                         if self.supported {
@@ -1599,294 +1324,6 @@ mod tests {
     }
 
     #[test]
-    fn ui_notices_are_bounded_and_reported() {
-        struct UiMock {
-            notices: Vec<UiNotice>,
-            supported: bool,
-            excessive: bool,
-        }
-        impl ModuleTransport for UiMock {
-            fn request(
-                &self,
-                method: &str,
-                _params: Value,
-                _cancellation: siralos_core::provider::CancellationSignal<'_>,
-                _timeout: std::time::Duration,
-            ) -> Result<Value, TransportError> {
-                match method {
-                    "initialize" => Ok(json!({"protocol": 1})),
-                    "tools/list" => Ok(json!({"tools": []})),
-                    "guidance/list" => Ok(json!({"segments": []})),
-                    "context/list" => Ok(json!({"segments": []})),
-                    "hooks/list" => Ok(json!({"hooks": []})),
-                    "providers/list" => Ok(json!({"providers": []})),
-                    "services/list" => Ok(json!({"services": []})),
-                    "ui/list" => {
-                        if !self.supported {
-                            Err(TransportError::Rpc {
-                                code: -32601,
-                                message: "method not found".to_owned(),
-                            })
-                        } else if self.excessive {
-                            let notices: Vec<UiNotice> = (0..=MAX_UI_NOTICES)
-                                .map(|index| UiNotice {
-                                    id: format!("notice{index}"),
-                                    text: "notice".to_owned(),
-                                })
-                                .collect();
-                            Ok(json!({"notices": notices}))
-                        } else {
-                            Ok(json!({"notices": self.notices}))
-                        }
-                    }
-                    "apps/list" => Ok(json!({"apps": []})),
-                    "thing_kinds/list" => Ok(json!({"thing_kinds": []})),
-                    _ => Err(TransportError::Protocol),
-                }
-            }
-        }
-        let scratch = scratch("ui");
-        let global = scratch.join("global");
-        let local = scratch.join("local");
-        std::fs::create_dir_all(&global).unwrap();
-        std::fs::create_dir_all(&local).unwrap();
-        add_module(&global, "alpha");
-        let factory_for =
-            |notices: Vec<UiNotice>, supported: bool, excessive: bool| {
-                move |_: &str,
-                      _: &Path,
-                      _: &super::ModuleManifest|
-                      -> Result<Arc<dyn ModuleTransport>, PluginHostError> {
-                    Ok(Arc::new(UiMock {
-                        notices: notices.clone(),
-                        supported,
-                        excessive,
-                    }) as Arc<dyn ModuleTransport>)
-                }
-            };
-        let valid = factory_for(
-            vec![UiNotice {
-                id: "ready".to_owned(),
-                text: "Ready for work.".to_owned(),
-            }],
-            true,
-            false,
-        );
-        let loaded = load_plugins_with(&global, &local, &[], &valid).unwrap();
-        assert_eq!(loaded.ui.len(), 1);
-        assert_eq!(loaded.ui[0].id, "siralos-ui-plugin/alpha/ready");
-        assert_eq!(loaded.ui[0].module, "alpha");
-        assert_eq!(loaded.ui[0].text, "Ready for work.");
-        assert!(
-            loaded
-                .report
-                .contains("alpha 0.1.0 [global] tools: (none); ui: 1")
-        );
-        let unsupported = factory_for(Vec::new(), false, false);
-        let loaded =
-            load_plugins_with(&global, &local, &[], &unsupported).unwrap();
-        assert!(loaded.ui.is_empty());
-        assert!(!loaded.report.contains("ui:"));
-        let invalid = factory_for(
-            vec![UiNotice {
-                id: "ready".to_owned(),
-                text: "two\nlines".to_owned(),
-            }],
-            true,
-            false,
-        );
-        let error = load_plugins_with(&global, &local, &[], &invalid)
-            .err()
-            .expect("invalid UI notice");
-        assert!(error.message().contains("UI listing is invalid"), "{error}");
-        let excessive = factory_for(Vec::new(), true, true);
-        let error = load_plugins_with(&global, &local, &[], &excessive)
-            .err()
-            .expect("oversized UI listing");
-        assert!(
-            error.message().contains("UI listing exceeds the bound"),
-            "{error}"
-        );
-        let _ = std::fs::remove_dir_all(scratch);
-    }
-
-    #[test]
-    fn app_and_thing_kind_catalogs_are_bounded_and_reported() {
-        struct CatalogMock {
-            apps: Vec<AppSpec>,
-            kinds: Vec<ThingKindSpec>,
-            supported: bool,
-            excessive_apps: bool,
-            excessive_kinds: bool,
-        }
-        impl ModuleTransport for CatalogMock {
-            fn request(
-                &self,
-                method: &str,
-                _params: Value,
-                _cancellation: siralos_core::provider::CancellationSignal<'_>,
-                _timeout: std::time::Duration,
-            ) -> Result<Value, TransportError> {
-                match method {
-                    "initialize" => Ok(json!({"protocol": 1})),
-                    "tools/list" => Ok(json!({"tools": []})),
-                    "guidance/list" => Ok(json!({"segments": []})),
-                    "context/list" => Ok(json!({"segments": []})),
-                    "hooks/list" => Ok(json!({"hooks": []})),
-                    "providers/list" => Ok(json!({"providers": []})),
-                    "services/list" => Ok(json!({"services": []})),
-                    "ui/list" => Ok(json!({"notices": []})),
-                    "apps/list" => {
-                        if !self.supported {
-                            Err(TransportError::Rpc {
-                                code: -32601,
-                                message: "method not found".to_owned(),
-                            })
-                        } else if self.excessive_apps {
-                            let apps: Vec<AppSpec> = (0..=MAX_APPS)
-                                .map(|index| AppSpec {
-                                    id: format!("app{index}"),
-                                    description: "app".to_owned(),
-                                })
-                                .collect();
-                            Ok(json!({"apps": apps}))
-                        } else {
-                            Ok(json!({"apps": self.apps}))
-                        }
-                    }
-                    "thing_kinds/list" => {
-                        if !self.supported {
-                            Err(TransportError::Rpc {
-                                code: -32601,
-                                message: "method not found".to_owned(),
-                            })
-                        } else if self.excessive_kinds {
-                            let kinds: Vec<ThingKindSpec> = (0
-                                ..=MAX_THING_KINDS)
-                                .map(|index| ThingKindSpec {
-                                    id: format!("kind{index}"),
-                                    description: "kind".to_owned(),
-                                })
-                                .collect();
-                            Ok(json!({"thing_kinds": kinds}))
-                        } else {
-                            Ok(json!({"thing_kinds": self.kinds}))
-                        }
-                    }
-                    _ => Err(TransportError::Protocol),
-                }
-            }
-        }
-        let scratch = scratch("apps");
-        let global = scratch.join("global");
-        let local = scratch.join("local");
-        std::fs::create_dir_all(&global).unwrap();
-        std::fs::create_dir_all(&local).unwrap();
-        add_module(&global, "alpha");
-        let factory_for = |apps: Vec<AppSpec>,
-                           kinds: Vec<ThingKindSpec>,
-                           supported: bool,
-                           excessive_apps: bool,
-                           excessive_kinds: bool| {
-            move |_: &str,
-                      _: &Path,
-                      _: &super::ModuleManifest|
-                      -> Result<Arc<dyn ModuleTransport>, PluginHostError> {
-                    Ok(Arc::new(CatalogMock {
-                        apps: apps.clone(),
-                        kinds: kinds.clone(),
-                        supported,
-                        excessive_apps,
-                        excessive_kinds,
-                    }) as Arc<dyn ModuleTransport>)
-                }
-        };
-        let valid = factory_for(
-            vec![AppSpec {
-                id: "tasks".to_owned(),
-                description: "Task board app.".to_owned(),
-            }],
-            vec![ThingKindSpec {
-                id: "task".to_owned(),
-                description: "A task.".to_owned(),
-            }],
-            true,
-            false,
-            false,
-        );
-        let loaded = load_plugins_with(&global, &local, &[], &valid).unwrap();
-        assert_eq!(loaded.apps.len(), 1);
-        assert_eq!(loaded.apps[0].module, "alpha");
-        assert_eq!(loaded.apps[0].id, "tasks");
-        assert_eq!(loaded.apps[0].description, "Task board app.");
-        assert_eq!(loaded.thing_kinds.len(), 1);
-        assert_eq!(loaded.thing_kinds[0].module, "alpha");
-        assert_eq!(loaded.thing_kinds[0].id, "task");
-        assert_eq!(loaded.thing_kinds[0].description, "A task.");
-        assert!(loaded.report.contains(
-            "alpha 0.1.0 [global] tools: (none); apps: 1; thing kinds: 1"
-        ));
-        let unsupported =
-            factory_for(Vec::new(), Vec::new(), false, false, false);
-        let loaded =
-            load_plugins_with(&global, &local, &[], &unsupported).unwrap();
-        assert!(loaded.apps.is_empty());
-        assert!(loaded.thing_kinds.is_empty());
-        assert!(!loaded.report.contains("apps:"));
-        assert!(!loaded.report.contains("thing kinds:"));
-        let invalid_app = factory_for(
-            vec![AppSpec {
-                id: "Bad App".to_owned(),
-                description: "bad".to_owned(),
-            }],
-            Vec::new(),
-            true,
-            false,
-            false,
-        );
-        let error = load_plugins_with(&global, &local, &[], &invalid_app)
-            .err()
-            .expect("invalid app");
-        assert!(error.message().contains("app listing is invalid"), "{error}");
-        let invalid_kind = factory_for(
-            Vec::new(),
-            vec![ThingKindSpec {
-                id: "task".to_owned(),
-                description: "two\nlines".to_owned(),
-            }],
-            true,
-            false,
-            false,
-        );
-        let error = load_plugins_with(&global, &local, &[], &invalid_kind)
-            .err()
-            .expect("invalid thing kind");
-        assert!(
-            error.message().contains("thing-kind listing is invalid"),
-            "{error}"
-        );
-        let excessive_apps =
-            factory_for(Vec::new(), Vec::new(), true, true, false);
-        let error = load_plugins_with(&global, &local, &[], &excessive_apps)
-            .err()
-            .expect("oversized app listing");
-        assert!(
-            error.message().contains("app listing exceeds the bound"),
-            "{error}"
-        );
-        let excessive_kinds =
-            factory_for(Vec::new(), Vec::new(), true, false, true);
-        let error = load_plugins_with(&global, &local, &[], &excessive_kinds)
-            .err()
-            .expect("oversized thing-kind listing");
-        assert!(
-            error.message().contains("thing-kind listing exceeds the bound"),
-            "{error}"
-        );
-        let _ = std::fs::remove_dir_all(scratch);
-    }
-
-    #[test]
     fn services_are_started_bounded_and_reported() {
         struct ServiceMock {
             supported: bool,
@@ -1908,9 +1345,6 @@ mod tests {
                     "context/list" => Ok(json!({"segments": []})),
                     "hooks/list" => Ok(json!({"hooks": []})),
                     "providers/list" => Ok(json!({"providers": []})),
-                    "ui/list" => Ok(json!({"notices": []})),
-                    "apps/list" => Ok(json!({"apps": []})),
-                    "thing_kinds/list" => Ok(json!({"thing_kinds": []})),
                     "services/list" => {
                         if !self.supported {
                             Err(TransportError::Rpc {
@@ -2023,9 +1457,6 @@ mod tests {
                     "context/list" => Ok(json!({"segments": []})),
                     "hooks/list" => Ok(json!({"hooks": [{"id": "guard"}]})),
                     "providers/list" => Ok(json!({"providers": []})),
-                    "ui/list" => Ok(json!({"notices": []})),
-                    "apps/list" => Ok(json!({"apps": []})),
-                    "thing_kinds/list" => Ok(json!({"thing_kinds": []})),
                     "services/list" => Ok(json!({"services": []})),
                     "hooks/pre_tool_use" => match self.decision {
                         Ok(decision) => Ok(json!({
@@ -2159,9 +1590,6 @@ mod tests {
                             }]
                         }))
                     }
-                    "ui/list" => Ok(json!({"notices": []})),
-                    "apps/list" => Ok(json!({"apps": []})),
-                    "thing_kinds/list" => Ok(json!({"thing_kinds": []})),
                     _ => Err(TransportError::Protocol),
                 }
             }

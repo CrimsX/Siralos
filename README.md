@@ -46,9 +46,8 @@ Startup session flags work for interactive and headless runs:
 - Trusted user configuration at `~/.siralos/config.json` with `provider` and
   `hooks` sections; workspace `siralos.toml` accepts only `[context]`.
 - Out-of-process JSON-RPC plugin modules for the tool, stable prompt-guidance,
-  context-contribution, PreToolUse hook, service, provider, read-only UI
-  notice, and app/thing-kind catalog phases, with the `siralos-plugin-sdk`
-  crate and a reference echo executable.
+  context-contribution, PreToolUse hook, service, and provider extension
+  phases, with the `siralos-plugin-sdk` crate and a reference echo executable.
 
 ## Plugin modules
 
@@ -102,21 +101,6 @@ provider id; the configured model must be one of the route's advertised models
 credential and endpoint settings, report the protocol label `module`, and
 participate in `/models` and `/model` for their advertised models.
 
-A module may publish read-only startup notices from `ui/list` by implementing
-`Plugin::ui()`. Each module may publish at most 4 single-line notices (at most
-256 bytes each), with at most 16 notices across loaded modules; malformed or
-oversized listings refuse startup. Interactive frontends render them once at
-startup as `module <name>: <text>`, through the terminal sanitizer. Notices
-never enter model context and do not add commands, panels, or form controls.
-
-A module may publish discovery-only app and thing-kind descriptors from
-`apps/list` and `thing_kinds/list` by implementing `Plugin::apps()` and
-`Plugin::thing_kinds()`. At most 4 apps and 8 thing kinds are accepted per
-module, with at most 16 apps and 32 thing kinds across loaded modules. Ids,
-descriptions, and counts are validated; malformed or oversized catalogs refuse
-startup. The host exposes the catalogs to its components and reports counts in
-`/modules`; this phase does not execute apps, add commands, or mutate things.
-
 ## Current limits
 
 - Full-access mode is explicit and host-wide: `list`, `read`, `search`,
@@ -126,12 +110,11 @@ startup. The host exposes the catalogs to its components and reports counts in
   and PreToolUse hook gates still apply. Workspace-contained defaults remain
   active without this mode.
 - The plugin host currently implements tools, stable prompt guidance,
-  contextual/volatile context contributions, PreToolUse hooks, services,
-  module-backed providers, read-only startup UI notices, and discovery-only
-  app/thing-kind catalogs. App execution and thing mutation are not
-  implemented. Modules are trusted local executables, not sandboxed code, and
-  there is no remote installation. Module folders are loaded at session
-  startup, so module changes
+  contextual/volatile context contributions, PreToolUse hooks, services, and
+  module-backed providers. Plugins are code modules; they do not add commands,
+  UI, or app/thing-kind surfaces. Modules are trusted local executables, not
+  sandboxed code, and there is no remote
+  installation. Module folders are loaded at session startup, so module changes
   take effect on the next session; `/rebuild` revalidates the active module
   catalog, manifests, and startup handshakes (including service starts in
   temporary processes that are dropped) all-or-nothing alongside the workspace

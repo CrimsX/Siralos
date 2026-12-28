@@ -7032,27 +7032,6 @@ fn plugin_context_preserves_stability_and_segment_fields() {
 }
 
 #[test]
-fn plugin_ui_notices_become_prefixed_startup_notices() {
-    use siralos_adapters::plugin::PluginUiNotice;
-    let notices = super::session::plugin_ui_notices(vec![
-        PluginUiNotice {
-            id: "siralos-ui-plugin/echo/ready".to_owned(),
-            module: "echo".to_owned(),
-            text: "Ready for work.".to_owned(),
-        },
-        PluginUiNotice {
-            id: "siralos-ui-plugin/clock/ready".to_owned(),
-            module: "clock".to_owned(),
-            text: "Clock ready.".to_owned(),
-        },
-    ]);
-    assert_eq!(
-        notices,
-        vec!["module echo: Ready for work.", "module clock: Clock ready."]
-    );
-}
-
-#[test]
 fn rebuild_revalidates_plugin_modules_all_or_nothing() {
     use crate::session_worker::WorkerSession;
     let root = temporary_directory("rebuild-plugin-modules");

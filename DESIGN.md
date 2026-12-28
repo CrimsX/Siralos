@@ -65,9 +65,10 @@ Permissions and approvals are separate gates:
 
 ## Plugin modules
 
-The plugin host implements the tool, stable prompt-guidance,
-context-contribution, PreToolUse hook, service, provider, read-only UI notice,
-and app/thing-kind catalog phases of the approved extension model.
+The plugin host implements the tool, stable prompt-guidance, context-
+contribution, PreToolUse hook, service, and provider phases of the extension
+model. Plugins are code modules; there is no plugin command, UI, or
+app/thing-kind API.
 Standalone module folders contain a strict `module.toml` (`format = 1`,
 bounded `version`, and a `command` executable inside that folder) and a
 Rust-SDK-built executable. Global folders under `~/.siralos/modules` auto-load;
@@ -78,8 +79,7 @@ The host starts each module executable in its folder with an allowlisted child
 environment and speaks bounded newline-delimited JSON-RPC 2.0 over standard
 I/O: `initialize`, `tools/list`, `tools/call`, `guidance/list`,
 `context/list`, `hooks/list`, `hooks/pre_tool_use`, `services/list`,
-`services/start`, `providers/list`, `providers/complete`, `ui/list`,
-`apps/list`, and `thing_kinds/list`. The catalog
+`services/start`, `providers/list`, and `providers/complete`. The catalog
 is strict and bounded; valid tools register as
 `<module>.<tool>` and opt into reviewable manual approval. Optional stable
 guidance segments are bounded per module and in aggregate, namespaced by
@@ -92,17 +92,10 @@ module and 32 in aggregate); a failed start refuses the session, and services
 stop when the module process terminates. Module providers register bounded
 provider ids and model catalogs; the trusted user configuration may select a
 module provider id as the session route, and its advertised models participate
-in `/models` and `/model`. Optional `ui/list` notices are bounded read-only
-startup lines (at most 4 per module, 16 in aggregate), prefixed with the module
-name on display and never entering model context. They do not expose panels,
-commands, or layout control. Startup failures refuse the session,
-Optional `apps/list` and `thing_kinds/list` catalogs are discovery metadata
-(at most 4 apps and 8 thing kinds per module, 16 apps and 32 thing kinds in
-aggregate); malformed or oversized catalogs refuse startup. They do not
-execute apps, add commands, or mutate things. Startup failures refuse the
-session, process calls have a bounded timeout, and cancellation or protocol
-failure terminates the module process. The standalone `siralos-plugin-sdk`
-crate owns the wire types, serve loop, and reference echo executable.
+in `/models` and `/model`. Startup failures refuse the session,
+process calls have a bounded timeout, and cancellation or protocol failure
+terminates the module process. The standalone `siralos-plugin-sdk` crate owns
+the wire types, serve loop, and reference echo executable.
 
 Session composition loads module folders once. `/rebuild` revalidates the same
 global/local catalog, manifests, and startup handshakes all-or-nothing alongside
@@ -110,10 +103,10 @@ the workspace document and skills (including service starts in temporary
 processes that are dropped), but it does not swap the live session's module
 tools or prompts; a restarted session picks up module changes.
 
-The exposed phases are tools, stable prompt guidance, contextual/volatile
-context contributions, PreToolUse hooks, services, module providers, and
-read-only startup UI notices, plus discovery-only app/thing-kind catalogs.
-Modules are trusted local code rather than sandboxed plugins.
+Only tools, stable prompt guidance, contextual/volatile context contributions,
+PreToolUse hooks, services, and module providers are exposed in these phases.
+Plugins are trusted local code rather than sandboxed plugins; they do not add
+commands, UI, or app/thing-kind surfaces.
 
 ## Guidance and skills
 
@@ -149,8 +142,5 @@ persist provider-visible history only and restore no authority.
 
 The retired Wasm module platform is replaced by trusted out-of-process JSON-RPC
 plugin folders and the Rust SDK. The tool, prompt-guidance, context-contribution,
-PreToolUse hook, service, provider, read-only startup-notice UI, and
-app/thing-kind catalog phases are implemented. Read-only startup notices are
-the new plugin UI API; there is no panel, layout, or command contribution host.
-App/thing-kind catalogs are discovery metadata only: this refactor does not
-add app execution or thing mutation surfaces.
+PreToolUse hook, service, and provider phases are implemented. Plugins remain
+code modules without plugin commands, UI, or app/thing-kind catalogs.

@@ -1274,13 +1274,11 @@ fn compose_session_inner<R>(
         WorkspaceDocumentLoad::Absent
         | WorkspaceDocumentLoad::Invalid { .. } => None,
     };
-    let plugin_ui = loaded_plugins.ui;
     let plugin_guidance = loaded_plugins.guidance;
     let plugin_context = loaded_plugins.context;
     let plugin_hooks = loaded_plugins.hooks;
     tools.extend(loaded_plugins.tools);
     let modules_report = loaded_plugins.report;
-    startup_notices.extend(plugin_ui_notices(plugin_ui));
     let registry = ToolRegistry::new(tools)?;
     let mut segments = vec![SegmentInput {
         id: "siralos-core-instructions".to_owned(),
@@ -1484,16 +1482,6 @@ pub(super) fn plugin_context_segments(
             title: context.title,
             content: context.content,
         })
-        .collect()
-}
-
-/// Prefix loaded plugin UI notices for one-time interactive startup display.
-pub(super) fn plugin_ui_notices(
-    notices: impl IntoIterator<Item = siralos_adapters::plugin::PluginUiNotice>,
-) -> Vec<String> {
-    notices
-        .into_iter()
-        .map(|notice| format!("module {}: {}", notice.module, notice.text))
         .collect()
 }
 
