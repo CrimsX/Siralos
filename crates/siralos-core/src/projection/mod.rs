@@ -121,8 +121,6 @@ pub struct ProjectionInput<'a> {
     pub allowed_tool_names: Option<Vec<String>>,
     /// Host permission policy (R7.2 owner) for `available/gated/hidden`.
     pub policy: &'a PermissionPolicy,
-    /// Task contract revision for cache invalidation (None = no revision).
-    pub task_revision: Option<u64>,
 }
 
 /// Stateful projection service holding only the detached last projection
@@ -412,7 +410,6 @@ mod tests {
             evidence_options: options,
             allowed_tool_names: None,
             policy: &policy,
-            task_revision: Some(7),
         });
         match projected.messages.first().expect("projected message") {
             ConversationItem::ToolResult {

@@ -365,7 +365,6 @@ mod tests {
             evidence_options: EvidenceProjectorOptions::default(),
             allowed_tool_names,
             policy,
-            task_revision: None,
         });
         service.last_projection().expect("projection").clone()
     }
@@ -386,7 +385,6 @@ mod tests {
             evidence_options: EvidenceProjectorOptions::default(),
             allowed_tool_names: None,
             policy: &PermissionPolicy::default(),
-            task_revision: None,
         });
         service.last_projection().expect("projection").clone()
     }

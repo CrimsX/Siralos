@@ -1297,7 +1297,6 @@ impl<'a, P: ModelProvider> ResponseMachine<'a, P> {
                 .unwrap_or_default(),
             allowed_tool_names: config.allowed_tool_names.clone(),
             policy: &self.host.policy,
-            task_revision: config.task_revision,
         });
         self.host.surface = Some(ApprovedToolSurface::new(
             projected.tool_projection.approved_names.clone(),
