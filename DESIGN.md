@@ -87,6 +87,11 @@ calls have a bounded timeout, and cancellation or protocol failure terminates
 the module process. The standalone `siralos-plugin-sdk` crate owns the wire
 types, serve loop, and reference echo executable.
 
+Session composition loads module folders once. `/rebuild` revalidates the same
+global/local catalog, manifests, and startup handshakes all-or-nothing alongside
+the workspace document and skills, but it does not swap the live session's
+module tools or prompts; a restarted session picks up module changes.
+
 Only tools, stable prompt guidance, contextual/volatile context contributions,
 and PreToolUse hooks are exposed in these phases. Services, providers, UI, and
 app extension points remain future phases, and modules are trusted local code

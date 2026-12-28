@@ -213,6 +213,23 @@ pub fn load_plugins(
     )
 }
 
+/// Revalidate the global and explicitly enabled local module catalogs.
+///
+/// This performs the same discovery, manifest, and startup handshake checks as
+/// [`load_plugins`] and then drops every module process. It is the validation
+/// seam used by rebuild; it does not replace the live session's modules.
+///
+/// # Errors
+///
+/// Returns [`PluginHostError`] under the same conditions as [`load_plugins`].
+pub fn validate_plugins(
+    global_root: &Path,
+    local_root: &Path,
+    enabled_local: &[String],
+) -> Result<(), PluginHostError> {
+    load_plugins(global_root, local_root, enabled_local).map(|_| ())
+}
+
 type TransportFactory<'a> = dyn Fn(
         &str,
         &Path,

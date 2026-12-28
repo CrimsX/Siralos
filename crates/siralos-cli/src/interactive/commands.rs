@@ -18,7 +18,8 @@ pub(super) enum SlashCommand<'a> {
     Cost,
     /// `/modules` - no arguments.
     Modules,
-    /// `/rebuild` - revalidate the workspace declaration and folder skills.
+    /// `/rebuild` - revalidate the workspace declaration, folder skills, and
+    /// plugin modules.
     Rebuild,
     /// `/new` — clear the current conversation and switch to a new thread
     /// (unscoped TUI/stdio sessions).
@@ -78,7 +79,10 @@ pub fn slash_command_catalog() -> Vec<(&'static str, &'static str)> {
         ("/tools", "List available tools"),
         ("/cost", "Show this session's provider-reported token usage"),
         ("/modules", "List installed modules"),
-        ("/rebuild", "Revalidate workspace configuration and skills"),
+        (
+            "/rebuild",
+            "Revalidate workspace configuration, skills, and modules",
+        ),
         ("/new", "Start a new conversation"),
         ("/clear", "Clear the current saved conversation"),
         ("/provider", "Show applied provider"),

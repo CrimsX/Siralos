@@ -7240,3 +7240,53 @@ fn plugin_context_preserves_stability_and_segment_fields() {
     assert_eq!(segments[0].title, "Plugin echo: State");
     assert_eq!(segments[1].content, "Volatile body.");
 }
+
+#[test]
+fn rebuild_revalidates_plugin_modules_all_or_nothing() {
+    use crate::session_worker::WorkerSession;
+    let root = temporary_directory("rebuild-plugin-modules");
+    let state = root.join("state");
+    let config = state.join("config.json");
+    let skill_dir = root.join(".agents").join("skills").join("alpha");
+    let skill_file = skill_dir.join("SKILL.md");
+    create_dir_all(&state).expect("state");
+    create_dir_all(&skill_dir).expect("skill folder");
+    write(&skill_file, "OLD-ALPHA").expect("old skill");
+    compose_session_without_audit(
+        InteractiveOptions {
+            workspace_root: Some(&root),
+            config_path: Some(&config),
+            ..Default::default()
+        },
+        |mut session| {
+            assert_eq!(
+                session.rebuild().expect("valid initial rebuild"),
+                "Rebuild complete.\n"
+            );
+            let broken = state.join("modules").join("broken");
+            create_dir_all(&broken).expect("broken module folder");
+            write(
+                broken.join("module.toml"),
+                "format = 1\nversion = \"0.1.0\"\ncommand = \"run\"\nextra = true\n",
+            )
+            .expect("invalid manifest");
+            write(broken.join("run"), "x").expect("command");
+            write(&skill_file, "NEW-ALPHA").expect("new skill");
+            let error = session.rebuild().expect_err("invalid module");
+            assert!(error.contains("modules refused"), "{error}");
+            assert!(error.contains("manifest is invalid"), "{error}");
+            assert_eq!(
+                session.skills[0].content, "OLD-ALPHA",
+                "a failed rebuild must leave loaded skills untouched"
+            );
+            remove_dir_all(state.join("modules")).expect("remove modules");
+            assert_eq!(
+                session.rebuild().expect("valid rebuild"),
+                "Rebuild complete.\n"
+            );
+            assert_eq!(session.skills[0].content, "NEW-ALPHA");
+        },
+    )
+    .expect("compose");
+    let _ = remove_dir_all(root);
+}

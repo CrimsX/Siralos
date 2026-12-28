@@ -100,7 +100,9 @@ most 32 across all loaded modules.
   providers, UI, and app extension phases are not implemented. Modules are
   trusted local executables, not sandboxed code, and there is no remote
   installation. Module folders are loaded at session startup, so module changes
-  take effect on the next session.
+  take effect on the next session; `/rebuild` revalidates the active module
+  catalog, manifests, and startup handshakes all-or-nothing alongside the
+  workspace document and skills.
 - `bash` is permission-only: an approved or Auto-mode command runs with the
   launching account's filesystem and network access. No OS sandbox is claimed.
 

@@ -112,8 +112,9 @@ pub(crate) struct SessionComposition<'a> {
     pub(super) applied_protocol_str: String,
     /// Digest of non-route workspace-document state (context).
     /// Reload compares this before deciding whether live authority must be
-    /// revoked. Module declarations are applied by `/rebuild`, not by
-    /// `/reload`, and the route/replay flags left the profile in S3.1.
+    /// revoked. Plugin module folders are loaded at composition and revalidated
+    /// by `/rebuild`, not applied by `/reload`; route/replay flags left the
+    /// profile in S3.1.
     pub(super) applied_non_live_digest: Option<String>,
     /// Set when a reload invalidates/absent the trusted profile. Further turns
     /// are refused until a fresh composition is created.
@@ -124,6 +125,9 @@ pub(crate) struct SessionComposition<'a> {
     /// renders them too; the batch evaluation path has no terminal and
     /// ignores them.
     pub(crate) startup_notices: Vec<String>,
+    /// Local modules explicitly enabled for this session; `/rebuild` revalidates
+    /// the same selection and global catalog.
+    enabled_local_modules: Vec<String>,
     /// Durable conversation-thread writer when this session participates in
     /// the unscoped TUI/stdio thread slice. `None` for scoped, desktop,
     /// headless, evaluation, harness, and health-probe compositions.
@@ -581,9 +585,9 @@ impl crate::session_worker::WorkerSession for SessionComposition<'_> {
                     .to_owned(),
             );
         }
-        // Revalidate the workspace declaration and every folder skill before
-        // changing any live state. One malformed input fails the whole
-        // rebuild; the previous state stays.
+        // Revalidate the workspace declaration, every folder skill, and every
+        // plugin module catalog before changing any live state. One malformed
+        // input fails the whole rebuild; the previous state stays.
         let document = load_workspace_document(&self.workspace_root);
         let context_control = match &document {
             WorkspaceDocumentLoad::Loaded(document) => {
@@ -600,6 +604,20 @@ impl crate::session_worker::WorkerSession for SessionComposition<'_> {
         let non_live_digest = non_live_state_digest(&document);
         let skills = validated_skills(&self.config_path, &self.workspace_root)
             .map_err(|reason| format!("skills refused: {reason}"))?;
+        let global_modules_root = self
+            .config_path
+            .parent()
+            .map(|parent| parent.join("modules"))
+            .ok_or_else(|| {
+                "modules refused: trusted module directory could not be resolved"
+                    .to_owned()
+            })?;
+        siralos_adapters::plugin::validate_plugins(
+            &global_modules_root,
+            &self.workspace_root.join("modules"),
+            &self.enabled_local_modules,
+        )
+        .map_err(|error| format!("modules refused: {error}"))?;
         self.settle_skill_turn();
         self.context_control = context_control;
         self.applied_non_live_digest = non_live_digest;
@@ -1386,6 +1404,7 @@ fn compose_session_inner<R>(
         applied_non_live_digest: non_live_state_digest(&loaded_document),
         authority_revoked: false,
         startup_notices,
+        enabled_local_modules: options.enabled_local_modules.to_vec(),
         threads: thread_session,
         restored_transcript,
         pending_thread_notices: Vec::new(),
