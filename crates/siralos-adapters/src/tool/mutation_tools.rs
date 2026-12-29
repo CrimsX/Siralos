@@ -445,6 +445,9 @@ fn lf_view_with_offsets(source: &str) -> (String, Option<Vec<usize>>) {
 struct EditPlan {
     matches: usize,
     replacement: Option<EditReplacement>,
+    // The replacement text is already in the LF view. Only meaningful when
+    // there are zero old-string matches; advisory diagnostics use this.
+    replacement_present: bool,
 }
 
 struct EditReplacement {
@@ -476,7 +479,14 @@ fn edit_plan(source: &str, old_string: &str, new_string: &str) -> EditPlan {
     let positions: Vec<usize> =
         view.match_indices(&search).map(|(start, _)| start).collect();
     if positions.len() != 1 {
-        return EditPlan { matches: positions.len(), replacement: None };
+        let replacement_present = positions.is_empty()
+            && !new_string.is_empty()
+            && view.contains(&normalize_crlf(new_string));
+        return EditPlan {
+            matches: positions.len(),
+            replacement: None,
+            replacement_present,
+        };
     }
     let view_start = positions[0];
     let view_end = view_start + search.len();
@@ -495,6 +505,7 @@ fn edit_plan(source: &str, old_string: &str, new_string: &str) -> EditPlan {
     EditPlan {
         matches: 1,
         replacement: Some(EditReplacement { start, end, text }),
+        replacement_present: false,
     }
 }
 
@@ -1020,8 +1031,17 @@ fn execute_edit(
     let Some(replacement) = plan.replacement else {
         return ToolExecutionResult::Conflict {
             message: if plan.matches == 0 {
-                "The old string does not occur in the current file content."
-                    .to_owned()
+                let mut message =
+                    "The old string does not occur in the current file content."
+                        .to_owned();
+                if plan.replacement_present
+                    && access.allows_read(&resolved.workspace_relative_path)
+                {
+                    message.push_str(
+                        " The replacement text already occurs in the current content; this edit may already have been applied.",
+                    );
+                }
+                message
             } else {
                 format!(
                     "The old string is ambiguous ({} occurrences); exactly one is required.",
@@ -1629,6 +1649,73 @@ mod tests {
         assert_eq!(
             fs::read(fixture.root.join("a.txt")).unwrap(),
             b"one two one"
+        );
+    }
+
+    #[test]
+    fn edit_zero_match_hints_when_replacement_text_is_already_present() {
+        let fixture = Fixture::new();
+        fs::write(fixture.root.join("a.txt"), b"one two one").unwrap();
+        fs::write(fixture.root.join("crlf.txt"), b"alpha\r\nbeta\r\n")
+            .unwrap();
+        let tool = fixture.edit_tool();
+        let token = CancellationToken::new();
+        let base =
+            "The old string does not occur in the current file content.";
+        let hint = " The replacement text already occurs in the current content; this edit may already have been applied.";
+        for (path, old_string, new_string) in
+            [("a.txt", "absent", "two"), ("crlf.txt", "absent", "alpha\nbeta")]
+        {
+            let result = tool.execute(
+                &json!({
+                    "path": path,
+                    "oldString": old_string,
+                    "newString": new_string,
+                }),
+                token.signal(),
+            );
+            let expected = format!("{base}{hint}");
+            assert!(
+                matches!(
+                    result,
+                    ToolExecutionResult::Conflict { ref message }
+                        if message == &expected
+                ),
+                "{result:?}"
+            );
+        }
+        let empty_replacement = tool.execute(
+            &json!({"path": "a.txt", "oldString": "absent", "newString": ""}),
+            token.signal(),
+        );
+        assert!(
+            matches!(
+                empty_replacement,
+                ToolExecutionResult::Conflict { ref message }
+                    if message.as_str() == base
+            ),
+            "{empty_replacement:?}"
+        );
+        let ambiguous = tool.execute(
+            &json!({"path": "a.txt", "oldString": "one", "newString": "one"}),
+            token.signal(),
+        );
+        assert!(
+            matches!(
+                ambiguous,
+                ToolExecutionResult::Conflict { ref message }
+                    if message.contains("ambiguous (2 occurrences)")
+                        && !message.contains("replacement text")
+            ),
+            "{ambiguous:?}"
+        );
+        assert_eq!(
+            fs::read(fixture.root.join("a.txt")).unwrap(),
+            b"one two one"
+        );
+        assert_eq!(
+            fs::read(fixture.root.join("crlf.txt")).unwrap(),
+            b"alpha\r\nbeta\r\n"
         );
     }
 
