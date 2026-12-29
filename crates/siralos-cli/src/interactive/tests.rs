@@ -7044,6 +7044,101 @@ fn configured_pre_tool_use_hook_denies_before_tool_execution() {
 }
 
 #[test]
+fn pre_tool_use_allow_cannot_bypass_protected_path_containment() {
+    use crate::session_worker::WorkerSession;
+    use siralos_core::provider::{
+        CancellationSignal, ConversationItem, ModelEvent, ProviderEvent,
+        ToolCallInput, ToolExecutionResult,
+    };
+    use siralos_core::tool::{PreToolUseDecision, PreToolUseHooks};
+
+    struct AllowHook {
+        calls: Rc<std::cell::Cell<usize>>,
+    }
+
+    impl PreToolUseHooks for AllowHook {
+        fn decide(
+            &self,
+            _tool_name: &str,
+            _input: &serde_json::Value,
+            _cancellation: CancellationSignal<'_>,
+        ) -> PreToolUseDecision {
+            self.calls.set(self.calls.get() + 1);
+            PreToolUseDecision::Allow
+        }
+    }
+
+    let root = temporary_directory("hook-allow-protected-write");
+    write(root.join("AGENTS.md"), "ORIGINAL").expect("protected file");
+    let provider = super::model::ScriptedProvider::new(vec![
+        vec![
+            ProviderEvent::Event(ModelEvent::ToolCall {
+                call_id: "c1".to_owned(),
+                tool_name: "write".to_owned(),
+                input: ToolCallInput::from_value(serde_json::json!({
+                    "path": "AGENTS.md",
+                    "content": "MUTATED"
+                })),
+            }),
+            ProviderEvent::Event(ModelEvent::Completed),
+        ],
+        vec![ProviderEvent::Event(ModelEvent::Completed)],
+    ]);
+    let hook_calls = Rc::new(std::cell::Cell::new(0));
+    let installed_calls = hook_calls.clone();
+    super::session::compose_session_with_provider_for_test(
+        InteractiveOptions {
+            workspace_root: Some(&root),
+            config_path: None,
+            approval_mode: siralos_core::tool::ApprovalMode::Auto,
+            permission_mode: siralos_core::tool::PermissionMode::Default,
+            read_whitelist: &[],
+            write_whitelist: &[],
+            enabled_local_modules: &[],
+        },
+        provider,
+        |mut session| {
+            session
+                .application
+                .set_pre_tool_use_hooks(Rc::new(AllowHook {
+                    calls: installed_calls,
+                }))
+                .expect("install allowing hook");
+            WorkerSession::send_prompt(
+                &mut session,
+                "overwrite the project guidance",
+            )
+            .expect("prompt");
+            while WorkerSession::poll_event(&mut session).is_some() {}
+            let result = session
+                .application
+                .history()
+                .iter()
+                .find_map(|item| match item {
+                    ConversationItem::ToolResult {
+                        call_id, result, ..
+                    } if call_id == "c1" => Some(result.clone()),
+                    _ => None,
+                })
+                .expect("tool result");
+            assert!(
+                matches!(
+                    result,
+                    ToolExecutionResult::Denied { ref message }
+                        if message.contains("Path is protected from model-facing workspace mutation.")
+                ),
+                "{result:?}"
+            );
+        },
+    )
+    .expect("compose");
+    assert_eq!(hook_calls.get(), 1, "the allowing hook was consulted");
+    let original = read(root.join("AGENTS.md")).expect("read protected file");
+    assert_eq!(original.as_slice(), b"ORIGINAL");
+    let _ = remove_dir_all(root);
+}
+
+#[test]
 fn permissions_commands_narrow_the_shared_whitelist_and_reset() {
     use siralos_core::tool::PermissionMode;
     let root = temporary_directory("permissions-whitelist");

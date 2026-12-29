@@ -2476,3 +2476,35 @@ fn pre_tool_use_ask_reviews_plain_tool_with_generic_preview() {
     assert_eq!(calls.get(), 1);
     assert_eq!(titles.borrow().as_slice(), ["run plain.tool"]);
 }
+
+#[test]
+fn pre_tool_use_allow_still_requires_manual_approval() {
+    let tool = ApprovalStubTool::new(Some(stub_preview()));
+    let input = json!({"path": "a.txt"});
+    let (mut app, calls) = gated_app(
+        tool,
+        vec![
+            vec![tool_call("c1", "gated.tool", input), completed()],
+            vec![text("done"), completed()],
+        ],
+    );
+    let (allow_hooks, allow_calls) = shared_hook(PreToolUseDecision::Allow);
+    app.set_pre_tool_use_hooks(allow_hooks).unwrap();
+    app.set_approval_mode(ApprovalMode::Manual).unwrap();
+    let prompts = Rc::new(Cell::new(0));
+    let prompts_moved = prompts.clone();
+    app.set_approval_resolver(SharedApprovalResolver::new(move |_| {
+        prompts_moved.set(prompts_moved.get() + 1);
+        ApprovalVerdict::Approve
+    }))
+    .unwrap();
+    app.send_prompt("hello".to_owned()).unwrap();
+    run_to_end(&mut app);
+    assert_eq!(allow_calls.get(), 1);
+    assert_eq!(prompts.get(), 1, "an allowing hook is not an approval");
+    assert_eq!(calls.get(), 1);
+    assert!(matches!(
+        result_in_history(app.history(), "c1"),
+        Some(ToolExecutionResult::Success { .. })
+    ));
+}
