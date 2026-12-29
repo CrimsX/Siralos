@@ -37,7 +37,9 @@ Manual approval mode requires one host approval per reviewable action. The
 approval binds the exact input/action digest, is single-use, and is rechecked
 before execution. Auto mode runs the prepared action only after its exact
 binding and recheck. A hook `ask` forces manual review even in Auto, and
-noninteractive `ask` denies. Hook `deny` is final.
+noninteractive `ask` denies. Hook `deny` is final. A manual denial may carry
+optional bounded operator feedback; it is returned as untrusted, model-facing
+tool text, is never an approval, and grants no authority.
 
 Full-access mode is selected explicitly with `/permissions full-access` or
 `--full-access`. It is host-wide: the whitelist is ignored, and `list`,

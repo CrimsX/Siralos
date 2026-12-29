@@ -27,8 +27,8 @@ use crate::provider::{
 };
 use crate::tool::approval::{
     ApprovalPreparation, ApprovalPreview, ApprovalRequest, ApprovalVerdict,
-    PreparedAction, SharedApprovalResolver, canonical_input_json,
-    prepared_action_digest,
+    MAX_APPROVAL_FEEDBACK_BYTES, PreparedAction, SharedApprovalResolver,
+    canonical_input_json, prepared_action_digest,
 };
 use crate::tool::audit::{
     ApprovalAudit, ApprovalAuditRecord, ApprovalAuditVerdict,
@@ -187,6 +187,32 @@ fn host_denied_denial(capability: &CapabilityId) -> String {
     format!(
         "Capability {capability} requires a one-time host approval for this exact action; the host denied the request, so the call was denied without execution."
     )
+}
+
+/// Denial text plus optional, bounded operator feedback. The feedback
+/// grants nothing; it is untrusted model-facing guidance like any other
+/// tool error.
+fn host_denied_denial_with_feedback(
+    capability: &CapabilityId,
+    feedback: &str,
+) -> String {
+    let mut cleaned = String::new();
+    for character in feedback.chars() {
+        let character = if character.is_control() { ' ' } else { character };
+        if cleaned.len() + character.len_utf8() > MAX_APPROVAL_FEEDBACK_BYTES {
+            break;
+        }
+        cleaned.push(character);
+    }
+    let cleaned = cleaned.trim();
+    if cleaned.is_empty() {
+        host_denied_denial(capability)
+    } else {
+        format!(
+            "{} Operator feedback: {cleaned}",
+            host_denied_denial(capability)
+        )
+    }
 }
 
 /// Denial text for a prepared action whose preparation failed.
@@ -542,6 +568,9 @@ impl HostToolExecutor<'_> {
         };
         match resolver.resolve(&request) {
             ApprovalVerdict::Deny => Err(host_denied_denial(capability)),
+            ApprovalVerdict::DenyWithFeedback(feedback) => {
+                Err(host_denied_denial_with_feedback(capability, &feedback))
+            }
             ApprovalVerdict::Approve => Ok(request.preview),
         }
     }

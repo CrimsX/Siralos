@@ -92,6 +92,17 @@ impl PendingApproval {
         }
     }
 
+    /// Mutable access to the open modal, when one is shown.
+    #[must_use]
+    pub fn modal_mut(&mut self) -> Option<&mut ApprovalModal> {
+        match self {
+            Self::ToolApproval { modal, .. }
+            | Self::UndoRestore { modal, .. }
+            | Self::ClearThread { modal } => Some(modal),
+            Self::ToolApprovalDecided { .. } => None,
+        }
+    }
+
     /// The suspended tool-approval exchange id, if a tool turn is
     /// suspended (modal open or verdict delivered, awaiting
     /// resume).

@@ -29,7 +29,8 @@ Startup session flags work for interactive and headless runs:
 - Workspace tools `list`, `read`, `search`, `write`, and `edit`, plus the
   permission-only `bash` tool. Deletion is not offered.
 - Manual and Auto approval modes, exact-action approval binding, post-approval
-  rechecks, and a path-free append-only approval audit.
+  rechecks, optional bounded denial feedback, and a path-free append-only
+  approval audit.
 - Default workspace permissions with a positive read/write whitelist, optional
   host-wide full-access mode, runtime `/permissions` commands, and the
   PreToolUse hook chain in trusted user config.

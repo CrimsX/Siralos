@@ -24,6 +24,10 @@ use serde_json::Value;
 use crate::identity::sha256_hex;
 use crate::provider::{CancellationSignal, ToolExecutionResult};
 
+/// Maximum UTF-8 bytes of optional operator feedback carried by one
+/// approval denial. The model-facing denial is bounded again at dispatch.
+pub const MAX_APPROVAL_FEEDBACK_BYTES: usize = 2048;
+
 /// One validated 64-character hexadecimal SHA-256 action digest.
 ///
 /// Validity is established once, in [`ActionDigest::parse`]: holders
@@ -191,12 +195,16 @@ pub struct ApprovalRequest {
 }
 
 /// Verdict on one approval request.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ApprovalVerdict {
     /// Approve the exact requested action for this dispatch.
     Approve,
     /// Deny without execution.
     Deny,
+    /// Deny without execution and return bounded operator guidance to
+    /// the model. This is still a denial: it grants no authority and is
+    /// never retained as an approval.
+    DenyWithFeedback(String),
 }
 
 /// One immutable action prepared by a Tool for exact approval.

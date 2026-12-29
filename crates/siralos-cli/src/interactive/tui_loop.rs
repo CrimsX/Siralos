@@ -533,6 +533,7 @@ pub(super) fn deliver_tool_approval_verdict(
     exchange: &super::ApprovalExchange,
     sink: &mut crate::tui::TuiSink,
     decision: crate::tui::ApprovalDecision,
+    feedback: Option<&str>,
 ) -> bool {
     let Some(id) = state
         .borrow()
@@ -547,7 +548,14 @@ pub(super) fn deliver_tool_approval_verdict(
             siralos_core::tool::ApprovalVerdict::Approve
         }
         crate::tui::ApprovalDecision::Deny => {
-            siralos_core::tool::ApprovalVerdict::Deny
+            match feedback.map(str::trim).filter(|note| !note.is_empty()) {
+                Some(note) => {
+                    siralos_core::tool::ApprovalVerdict::DenyWithFeedback(
+                        note.to_owned(),
+                    )
+                }
+                None => siralos_core::tool::ApprovalVerdict::Deny,
+            }
         }
     };
     if !exchange.deliver(id, verdict) {
@@ -1077,6 +1085,7 @@ fn run_interactive_tui_inner(
                                                 .approval_exchange(),
                                             &mut sink,
                                             outcome.decision,
+                                            outcome.feedback.as_deref(),
                                         );
                                     }
                                 }

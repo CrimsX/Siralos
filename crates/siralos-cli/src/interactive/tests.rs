@@ -3845,6 +3845,67 @@ fn tui_modal_dormant_approval_still_reports_verdict() {
 }
 
 #[test]
+fn approval_modal_feedback_carries_into_the_key_outcome() {
+    use super::handle_pending_approval_key_outcome;
+    use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+    fn press(code: KeyCode) -> KeyEvent {
+        KeyEvent::new_with_kind(code, KeyModifiers::NONE, KeyEventKind::Press)
+    }
+    let root = temporary_directory("tui-modal-feedback");
+    let tui_state = Rc::new(RefCell::new(crate::tui::TuiState::new()));
+    tui_state.borrow_mut().pending_approval =
+        Some(crate::tui::PendingApproval::ToolApproval {
+            modal: crate::tui::ApprovalModal::new(vec!["req".to_owned()]),
+            exchange_id: 9,
+        });
+    let mut sink = crate::tui::TuiSink::new(tui_state.clone());
+    assert!(!super::handle_pending_approval_key(
+        &tui_state,
+        press(KeyCode::Char('r')),
+        &root,
+        &test_config(&root),
+        &mut sink,
+    ));
+    for character in "shorten this".chars() {
+        assert!(!super::handle_pending_approval_key(
+            &tui_state,
+            press(KeyCode::Char(character)),
+            &root,
+            &test_config(&root),
+            &mut sink,
+        ));
+    }
+    let outcome = handle_pending_approval_key_outcome(
+        &tui_state,
+        press(KeyCode::Enter),
+        &root,
+        &test_config(&root),
+        &mut sink,
+    )
+    .expect("Enter submits the denial note");
+    assert_eq!(outcome.decision, crate::tui::ApprovalDecision::Deny);
+    assert_eq!(outcome.feedback.as_deref(), Some("shorten this"));
+    assert!(
+        tui_state
+            .borrow()
+            .transcript_lines
+            .iter()
+            .any(|line| line == "Denied with guidance."),
+        "the transcript names the feedback denial"
+    );
+    assert_eq!(
+        tui_state
+            .borrow()
+            .pending_approval
+            .as_ref()
+            .and_then(|approval| approval.suspended_exchange_id()),
+        Some(9),
+        "the verdict stays armed for resume"
+    );
+    let _ = remove_dir_all(root);
+}
+
+#[test]
 fn approval_y_is_disabled_until_the_decision_fits() {
     use super::handle_pending_approval_key;
     use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
@@ -6159,7 +6220,8 @@ fn deliver_and_resume_complete_a_suspended_turn() {
             &state,
             &exchange,
             &mut sink,
-            crate::tui::ApprovalDecision::Approve
+            crate::tui::ApprovalDecision::Approve,
+            None
         ),
         "live id delivers"
     );
@@ -6173,7 +6235,8 @@ fn deliver_and_resume_complete_a_suspended_turn() {
             &state,
             &exchange,
             &mut sink,
-            crate::tui::ApprovalDecision::Deny
+            crate::tui::ApprovalDecision::Deny,
+            None
         ),
         "consumed id must not deliver twice"
     );
@@ -6200,6 +6263,48 @@ fn deliver_and_resume_complete_a_suspended_turn() {
     assert!(
         tui.state.borrow().busy_since.is_none(),
         "completed resume ends the turn"
+    );
+}
+
+#[test]
+fn deliver_denial_feedback_to_suspended_turn() {
+    use super::deliver_tool_approval_verdict;
+    let (events, _event_rx) = std::sync::mpsc::sync_channel(8);
+    let exchange = super::ApprovalExchange::new(
+        events,
+        std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+    );
+    let worker_exchange = exchange.clone();
+    let hook = std::thread::spawn(move || {
+        worker_exchange.request_blocking("write", vec!["req".to_owned()])
+    });
+    let mut spins = 0;
+    while exchange.pending_count() == 0 && spins < 1000 {
+        std::thread::sleep(std::time::Duration::from_millis(1));
+        spins += 1;
+    }
+    let state = Rc::new(RefCell::new(crate::tui::TuiState::new()));
+    state.borrow_mut().pending_approval =
+        Some(crate::tui::PendingApproval::ToolApprovalDecided {
+            exchange_id: 0,
+        });
+    let sink_state = Rc::new(RefCell::new(crate::tui::TuiState::new()));
+    let mut sink = crate::tui::TuiSink::new(sink_state);
+    assert!(
+        deliver_tool_approval_verdict(
+            &state,
+            &exchange,
+            &mut sink,
+            crate::tui::ApprovalDecision::Deny,
+            Some("shorten this"),
+        ),
+        "feedback denial delivers"
+    );
+    assert_eq!(
+        hook.join().expect("hook joins"),
+        siralos_core::tool::ApprovalVerdict::DenyWithFeedback(
+            "shorten this".to_owned()
+        )
     );
 }
 

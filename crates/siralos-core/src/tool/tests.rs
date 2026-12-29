@@ -18,7 +18,7 @@ use crate::provider::{
 };
 use crate::tool::approval::{
     ApprovalPreparation, ApprovalPreview, ApprovalRequest, ApprovalVerdict,
-    PreparedAction, SharedApprovalResolver,
+    MAX_APPROVAL_FEEDBACK_BYTES, PreparedAction, SharedApprovalResolver,
 };
 use crate::tool::capability::CapabilityId;
 use crate::tool::events::ToolLoopEvent;
@@ -1097,6 +1097,63 @@ fn resolver_deny_denies_without_execution() {
         Some(ToolExecutionResult::Denied { message })
             if message == "Capability workspace.read requires a one-time host approval for this exact action; the host denied the request, so the call was denied without execution."
     ));
+}
+
+#[test]
+fn resolver_deny_with_feedback_denies_and_returns_the_note() {
+    let tool = ApprovalStubTool::new(Some(stub_preview()));
+    let input = json!({"path": "a.txt"});
+    let (mut app, calls) = gated_app(
+        tool,
+        vec![
+            vec![tool_call("c1", "gated.tool", input), completed()],
+            vec![text("done"), completed()],
+        ],
+    );
+    app.set_approval_resolver(SharedApprovalResolver::new(|_| {
+        ApprovalVerdict::DenyWithFeedback("Use a smaller change.".to_owned())
+    }))
+    .unwrap();
+    app.send_prompt("hello".to_owned()).unwrap();
+    run_to_end(&mut app);
+    assert_eq!(calls.get(), 0, "feedback denial never executes");
+    assert!(matches!(
+        result_in_history(app.history(), "c1"),
+        Some(ToolExecutionResult::Denied { message })
+            if message.contains("the host denied the request")
+                && message.contains("Operator feedback: Use a smaller change.")
+    ));
+}
+
+#[test]
+fn approval_feedback_is_bounded_and_has_no_control_characters() {
+    let tool = ApprovalStubTool::new(Some(stub_preview()));
+    let input = json!({"path": "a.txt"});
+    let (mut app, calls) = gated_app(
+        tool,
+        vec![
+            vec![tool_call("c1", "gated.tool", input), completed()],
+            vec![text("done"), completed()],
+        ],
+    );
+    let feedback =
+        format!("\u{7}{}", "x".repeat(MAX_APPROVAL_FEEDBACK_BYTES + 64));
+    app.set_approval_resolver(SharedApprovalResolver::new(move |_| {
+        ApprovalVerdict::DenyWithFeedback(feedback.clone())
+    }))
+    .unwrap();
+    app.send_prompt("hello".to_owned()).unwrap();
+    run_to_end(&mut app);
+    assert_eq!(calls.get(), 0);
+    let Some(ToolExecutionResult::Denied { message }) =
+        result_in_history(app.history(), "c1")
+    else {
+        panic!("feedback denial was not recorded");
+    };
+    let note =
+        message.rsplit_once("Operator feedback: ").expect("feedback marker").1;
+    assert_eq!(note.len(), MAX_APPROVAL_FEEDBACK_BYTES - 1);
+    assert!(!note.chars().any(char::is_control));
 }
 
 #[test]

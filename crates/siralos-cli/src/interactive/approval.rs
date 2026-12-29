@@ -74,10 +74,12 @@ impl<R: BufRead, W: Write> StdioApprovalPrompter<R, W> {
     }
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub(super) struct ApprovalKeyOutcome {
     pub(super) decision: crate::tui::ApprovalDecision,
     pub(super) clear_thread: bool,
+    /// Bounded denial note typed in a tool-approval modal, if any.
+    pub(super) feedback: Option<String>,
 }
 
 /// Resolve one keypress while a TUI approval modal is pending — the SINGLE
@@ -109,6 +111,25 @@ pub(super) fn handle_pending_approval_key_outcome(
         // resize produces a fitting frame. Deny/Esc remains available.
         return None;
     }
+    let feedback = if decision == crate::tui::ApprovalDecision::Deny {
+        tui_state.borrow().pending_approval.as_ref().and_then(|pending| {
+            match pending {
+                crate::tui::PendingApproval::ToolApproval {
+                    modal, ..
+                } => {
+                    let note = modal.feedback.trim();
+                    (!note.is_empty()).then(|| note.to_owned())
+                }
+                crate::tui::PendingApproval::ToolApprovalDecided {
+                    ..
+                }
+                | crate::tui::PendingApproval::UndoRestore { .. }
+                | crate::tui::PendingApproval::ClearThread { .. } => None,
+            }
+        })
+    } else {
+        None
+    };
     // Take the whole approval: a tool verdict closes its modal into
     // the decided state for resume; a removal consumes its staged
     // revision. Anything else leaves no approval behind.
@@ -135,18 +156,30 @@ pub(super) fn handle_pending_approval_key_outcome(
         };
         let rendered = sanitize_for_display(&text);
         let _ = sink.write_all(rendered.as_bytes());
-        return Some(ApprovalKeyOutcome { decision, clear_thread: false });
+        return Some(ApprovalKeyOutcome {
+            decision,
+            clear_thread: false,
+            feedback: None,
+        });
     }
     // A `/clear` confirmation needs the worker to remove the saved thread;
     // approval returns that request to the TUI loop, denial changes nothing.
     if let Some(crate::tui::PendingApproval::ClearThread { .. }) = taken {
         if decision == crate::tui::ApprovalDecision::Approve {
-            return Some(ApprovalKeyOutcome { decision, clear_thread: true });
+            return Some(ApprovalKeyOutcome {
+                decision,
+                clear_thread: true,
+                feedback: None,
+            });
         }
         tui_state
             .borrow_mut()
             .push_line("Conversation not cleared.".to_owned());
-        return Some(ApprovalKeyOutcome { decision, clear_thread: false });
+        return Some(ApprovalKeyOutcome {
+            decision,
+            clear_thread: false,
+            feedback: None,
+        });
     }
     let exchange_id = match taken {
         Some(crate::tui::PendingApproval::ToolApproval {
@@ -166,10 +199,16 @@ pub(super) fn handle_pending_approval_key_outcome(
     }
     let verdict = match decision {
         crate::tui::ApprovalDecision::Approve => "Approved.",
-        crate::tui::ApprovalDecision::Deny => "Denied.",
+        crate::tui::ApprovalDecision::Deny => {
+            if feedback.is_some() {
+                "Denied with guidance."
+            } else {
+                "Denied."
+            }
+        }
     };
     tui_state.borrow_mut().push_line(verdict.to_owned());
-    Some(ApprovalKeyOutcome { decision, clear_thread: false })
+    Some(ApprovalKeyOutcome { decision, clear_thread: false, feedback })
 }
 
 /// Resolve one approval-modal key while preserving the historical boolean

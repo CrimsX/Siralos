@@ -55,7 +55,8 @@ Permissions and approvals are separate gates:
   returns to default mode. Full-access mutations remain undoable by exact digest.
 - Manual approval mode asks for each reviewable action. Auto runs the prepared
   action after its exact binding and recheck without creating a fake human
-  approval record.
+  approval record. A manual denial may carry a bounded operator note in the
+  denied tool result; it remains a denial and is never retained as authority.
 - Trusted PreToolUse hook commands receive tool metadata on stdin and return
   only `allow`, `ask`, or `deny`. Deny wins; ask forces manual review even in
   Auto, and noninteractive ask denies. Hooks never rewrite the payload.

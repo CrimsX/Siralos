@@ -27,9 +27,10 @@ mod tests;
 
 pub use approval::{
     ActionDigest, ApprovalError, ApprovalPreparation, ApprovalPreview,
-    ApprovalRequest, ApprovalVerdict, MAX_APPROVAL_PREVIEW_LINE_CHARS,
-    MAX_APPROVAL_PREVIEW_LINES, PreparedAction, SharedApprovalResolver,
-    action_digest, canonical_input_json, prepared_action_digest,
+    ApprovalRequest, ApprovalVerdict, MAX_APPROVAL_FEEDBACK_BYTES,
+    MAX_APPROVAL_PREVIEW_LINE_CHARS, MAX_APPROVAL_PREVIEW_LINES,
+    PreparedAction, SharedApprovalResolver, action_digest,
+    canonical_input_json, prepared_action_digest,
 };
 pub use audit::{
     ApprovalAudit, ApprovalAuditError, ApprovalAuditRecord,

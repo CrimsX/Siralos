@@ -562,16 +562,16 @@ fn render_surface(
         let modal_block = Block::default()
             .borders(Borders::ALL)
             .border_type(BorderType::Rounded)
-            .title(" Approval required (y/n, Esc deny) ")
+            .title(modal.title())
             .style(Style::default().bg(Color::Black).fg(Color::Yellow));
         let inner = modal_block.inner(modal_area);
         modal_block.render(modal_area, &mut buf);
         state.approval_fits.set(fits);
         let lines: Vec<Line<'_>> = if fits {
             modal
-                .lines
-                .iter()
-                .map(|line| Line::from(safe_approval_message(line)))
+                .visible_lines()
+                .into_iter()
+                .map(|line| Line::from(safe_approval_message(&line)))
                 .collect()
         } else {
             vec![Line::from(APPROVAL_RESIZE_HINT)]
@@ -636,15 +636,15 @@ fn approval_fits_in(modal: &ApprovalModal, area: Rect) -> bool {
 /// count plus borders.
 fn expanded_approval_rect(modal: &ApprovalModal, area: Rect) -> Rect {
     let mut inner_width = APPROVAL_MODAL_MIN_WIDTH.saturating_sub(2);
-    for line in &modal.lines {
+    let lines = modal.visible_lines();
+    for line in &lines {
         let width = u16::try_from(display_width(&safe_approval_message(line)))
             .unwrap_or(u16::MAX);
         inner_width = inner_width.max(width);
     }
     let width = inner_width.saturating_add(2).min(area.width);
     let inner_width = width.saturating_sub(2).max(1);
-    let rows: usize = modal
-        .lines
+    let rows: usize = lines
         .iter()
         .map(|line| {
             wrap_line_to_width(

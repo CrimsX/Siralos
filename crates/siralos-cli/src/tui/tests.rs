@@ -366,6 +366,127 @@ fn keys_ignored_while_modal_pending() {
 }
 
 #[test]
+fn approval_feedback_mode_collects_a_note_then_denies() {
+    let mut state = TuiState::new();
+    state.pending_approval = Some(PendingApproval::ToolApproval {
+        modal: ApprovalModal::new(vec!["req".to_owned()]),
+        exchange_id: 0,
+    });
+    let key = |code| {
+        crossterm::event::KeyEvent::new(
+            code,
+            crossterm::event::KeyModifiers::NONE,
+        )
+    };
+    assert_eq!(
+        handle_modal_key(
+            &mut state,
+            key(crossterm::event::KeyCode::Char('r'))
+        ),
+        None
+    );
+    assert!(
+        state
+            .pending_approval
+            .as_ref()
+            .and_then(|approval| approval.modal())
+            .is_some_and(|modal| modal.feedback_active)
+    );
+    for character in "use smaller".chars() {
+        assert_eq!(
+            handle_modal_key(
+                &mut state,
+                key(crossterm::event::KeyCode::Char(character)),
+            ),
+            None
+        );
+    }
+    let content: String = render(&state, 80, 24)
+        .content()
+        .iter()
+        .map(|cell| cell.symbol())
+        .collect();
+    assert!(content.contains("Deny with note"), "{content}");
+    assert!(content.contains("Deny note: use smaller"), "{content}");
+    assert_eq!(
+        handle_modal_key(&mut state, key(crossterm::event::KeyCode::Enter)),
+        Some(ApprovalDecision::Deny)
+    );
+    let modal = state
+        .pending_approval
+        .as_ref()
+        .and_then(|approval| approval.modal())
+        .expect("modal still open");
+    assert_eq!(modal.feedback, "use smaller");
+    assert!(!modal.feedback_active);
+}
+
+#[test]
+fn approval_feedback_esc_cancels_without_deciding_and_input_is_bounded() {
+    let mut state = TuiState::new();
+    state.pending_approval = Some(PendingApproval::ToolApproval {
+        modal: ApprovalModal::new(vec!["req".to_owned()]),
+        exchange_id: 0,
+    });
+    let key = |code| {
+        crossterm::event::KeyEvent::new(
+            code,
+            crossterm::event::KeyModifiers::NONE,
+        )
+    };
+    assert_eq!(
+        handle_modal_key(
+            &mut state,
+            key(crossterm::event::KeyCode::Char('r'))
+        ),
+        None
+    );
+    for character in "draft".chars() {
+        assert_eq!(
+            handle_modal_key(
+                &mut state,
+                key(crossterm::event::KeyCode::Char(character)),
+            ),
+            None
+        );
+    }
+    assert_eq!(
+        handle_modal_key(&mut state, key(crossterm::event::KeyCode::Esc)),
+        None
+    );
+    let modal = state
+        .pending_approval
+        .as_ref()
+        .and_then(|approval| approval.modal())
+        .expect("modal stays open");
+    assert!(!modal.feedback_active);
+    assert!(modal.feedback.is_empty());
+    drop(state);
+
+    let mut state = TuiState::new();
+    state.pending_approval = Some(PendingApproval::ToolApproval {
+        modal: ApprovalModal::new(vec!["req".to_owned()]),
+        exchange_id: 0,
+    });
+    handle_modal_key(&mut state, key(crossterm::event::KeyCode::Char('r')));
+    for _ in 0..(siralos_core::tool::MAX_APPROVAL_FEEDBACK_BYTES + 32) {
+        handle_modal_key(
+            &mut state,
+            key(crossterm::event::KeyCode::Char('x')),
+        );
+    }
+    let modal = state
+        .pending_approval
+        .as_ref()
+        .and_then(|approval| approval.modal())
+        .expect("modal stays open");
+    assert_eq!(
+        modal.feedback.len(),
+        siralos_core::tool::MAX_APPROVAL_FEEDBACK_BYTES
+    );
+}
+
+#[test]
 fn modal_line_bound_with_truncation_marker() {
     let lines: Vec<String> = (0..50).map(|i| format!("line {i}")).collect();
     let modal = ApprovalModal::new(lines);
@@ -535,7 +656,7 @@ mod t4_frame_snapshot_tests {
         let frame = canonical_frame(&state, None, 80, 24);
         assert_eq!(frame.len(), 24);
         let joined = frame.join("\n");
-        assert!(joined.contains("Approval required (y/n, Esc deny)"));
+        assert!(joined.contains("Approval required (y/n/r, Esc deny)"));
         assert!(joined.contains("Approve applying 1 change to src/app.ts?"));
         assert_eq!(frame[23], "no provider configured");
         // No-modal baseline differs.
@@ -608,7 +729,7 @@ mod t4_frame_snapshot_tests {
         let joined = frame.join("\n");
         assert!(state.approval_fits.get());
         assert!(
-            joined.contains("Approval required (y/n, Esc deny)"),
+            joined.contains("Approval required (y/n/r, Esc deny)"),
             "the title must not be clipped when the terminal is wide enough: {joined}"
         );
         assert!(!joined.contains(APPROVAL_RESIZE_HINT), "{joined}");
@@ -2930,7 +3051,7 @@ fn live_and_headless_agree_for_approval_modal() {
         80,
         24,
     );
-    assert!(text.contains("Approval required (y/n, Esc deny)"), "{text:?}");
+    assert!(text.contains("Approval required (y/n/r, Esc deny)"), "{text:?}");
     assert!(text.contains("Approve applying 1 change"), "{text:?}");
 
     // The expanded decision geometry (ten content lines) also agrees, and
@@ -2959,7 +3080,15 @@ fn live_and_headless_agree_for_approval_modal() {
         8,
     );
     assert!(text.contains("Resize to show"), "{text:?}");
-    assert!(text.contains("decision; y is disabled; Esc denies."), "{text:?}");
+    let normalized = text
+        .replace('│', " ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(
+        normalized.contains("decision; y is disabled; Esc denies."),
+        "{normalized:?}"
+    );
 }
 
 #[test]
