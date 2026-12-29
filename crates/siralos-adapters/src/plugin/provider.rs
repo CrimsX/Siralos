@@ -232,6 +232,9 @@ fn map_message(item: &ConversationItem) -> ProviderMessage {
         ConversationItem::UserMessage { content } => {
             ProviderMessage::User { content: content.clone() }
         }
+        ConversationItem::HostReminder { content } => {
+            ProviderMessage::User { content: content.clone() }
+        }
         ConversationItem::AssistantMessage { content } => {
             ProviderMessage::Assistant { content: content.clone() }
         }

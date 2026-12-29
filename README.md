@@ -28,6 +28,8 @@ Startup session flags work for interactive and headless runs:
   composition and tool loop.
 - Workspace tools `list`, `read`, `search`, `write`, and `edit`, plus the
   permission-only `bash` tool. Deletion is not offered.
+- An advisory repeated-tool-call reminder after 3, 5, and 8 consecutive
+  identical calls, using the canonical tool input. It never blocks a call.
 - Manual and Auto approval modes, exact-action approval binding, post-approval
   rechecks, optional bounded denial feedback, and a path-free append-only
   approval audit.

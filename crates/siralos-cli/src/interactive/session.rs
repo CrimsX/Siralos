@@ -1667,6 +1667,10 @@ fn render_thread_transcript(
             ConversationItem::AssistantMessage { content } => {
                 push_prefixed_content(&mut lines, "Assistant: ", content);
             }
+            ConversationItem::HostReminder { .. } => {
+                // A host-only advisory nudge is provider-visible history but
+                // not part of the user-facing transcript.
+            }
             ConversationItem::AssistantToolCall { tool_name, .. } => {
                 lines.push(format!("Assistant called {tool_name}"));
             }

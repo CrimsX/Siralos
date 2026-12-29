@@ -44,6 +44,9 @@ pub fn estimate_conversation_item_tokens(
         ConversationItem::AssistantMessage { content } => {
             bytes += content.len();
         }
+        ConversationItem::HostReminder { content } => {
+            bytes += content.len();
+        }
         ConversationItem::AssistantToolCall { call_id, tool_name, input } => {
             bytes += call_id.len();
             bytes += tool_name.len();

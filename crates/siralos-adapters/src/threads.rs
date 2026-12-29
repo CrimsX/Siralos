@@ -541,6 +541,14 @@ fn decode_conversation_item(value: &Value) -> Option<ConversationItem> {
                 content: object.get("content")?.as_str()?.to_owned(),
             })
         }
+        "host_reminder" => {
+            if !object_has_exact_keys(object, &["type", "content"]) {
+                return None;
+            }
+            Some(ConversationItem::HostReminder {
+                content: object.get("content")?.as_str()?.to_owned(),
+            })
+        }
         "assistant_tool_call" => {
             if !object_has_only_keys(
                 object,
@@ -585,6 +593,9 @@ fn encode_conversation_item(item: &ConversationItem) -> Value {
         }
         ConversationItem::AssistantMessage { content } => {
             serde_json::json!({ "type": "assistant_message", "content": content })
+        }
+        ConversationItem::HostReminder { content } => {
+            serde_json::json!({ "type": "host_reminder", "content": content })
         }
         ConversationItem::AssistantToolCall { call_id, tool_name, input } => {
             let mut object = Map::new();
@@ -1424,6 +1435,9 @@ mod tests {
                 result,
             });
         }
+        items.push(ConversationItem::HostReminder {
+            content: "Host reminder: repeated tool call.".to_owned(),
+        });
         let bytes = thread_bytes(&store, "thread-one", 100, &items);
         assert!(bytes.len() < MAX_THREAD_FILE_BYTES);
         let parsed = parse_thread(&bytes, "thread-one");

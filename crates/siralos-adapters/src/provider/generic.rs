@@ -538,6 +538,18 @@ impl GenericProvider {
                         "content": [{"type": "text", "text": content}],
                     }));
                 }
+                siralos_core::provider::ConversationItem::HostReminder {
+                    content,
+                } => {
+                    // Host reminders use the provider's user role but remain a
+                    // distinct Host-owned history item and grant no authority.
+                    openai_messages
+                        .push(serde_json::json!({"role": "user", "content": content}));
+                    anthropic_conversation.push(serde_json::json!({
+                        "role": "user",
+                        "content": [{"type": "text", "text": content}],
+                    }));
+                }
                 siralos_core::provider::ConversationItem::AssistantMessage { content } => {
                     openai_messages.push(serde_json::json!({
                         "role": "assistant",
@@ -2155,6 +2167,38 @@ mod tests {
                 expected_text
             );
         }
+    }
+
+    #[test]
+    fn host_reminders_map_to_user_text_in_both_protocols() {
+        let request = ModelRequest {
+            messages: vec![ConversationItem::HostReminder {
+                content: "Host reminder: pause and inspect.".to_owned(),
+            }],
+            tools: vec![],
+            system: None,
+        };
+        let openai = recorded_request_body_for(
+            &request,
+            Protocol::OpenAiCompletions,
+            r#"{"choices":[]}"#.to_owned(),
+        );
+        assert_eq!(openai["messages"][0]["role"], "user");
+        assert_eq!(
+            openai["messages"][0]["content"],
+            "Host reminder: pause and inspect."
+        );
+        let anthropic = recorded_request_body_for(
+            &request,
+            Protocol::AnthropicMessages,
+            r#"{"content":[{"type":"text","text":"ok"}]}"#.to_owned(),
+        );
+        assert_eq!(anthropic["messages"][0]["role"], "user");
+        assert_eq!(anthropic["messages"][0]["content"][0]["type"], "text");
+        assert_eq!(
+            anthropic["messages"][0]["content"][0]["text"],
+            "Host reminder: pause and inspect."
+        );
     }
 
     #[test]

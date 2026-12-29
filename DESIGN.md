@@ -26,6 +26,12 @@ results, and repeat until completion, cancellation, or the hard round cap.
 Every prompt and tool call carries one cancellation path, and terminal output
 passes through the shared sanitizer.
 
+The loop keeps a per-prompt repeat guard. After 3, 5, and 8 consecutive tool
+calls with the same name and canonical input it appends a bounded host
+reminder after that round's tool results. Reminders are provider-visible
+history, never block a call, grant no authority, and reset on the next user
+prompt.
+
 One session composition is shared by the TUI and headless runs. The TUI runs it
 on a worker thread and exchanges plain display commands/events with the frontend
 so the UI clock stays responsive.

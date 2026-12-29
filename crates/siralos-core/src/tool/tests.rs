@@ -1182,6 +1182,81 @@ fn output_limit_tool_call_is_recorded_but_never_executed() {
 }
 
 #[test]
+fn repeated_identical_tool_calls_add_advisory_host_reminders() {
+    let tool = FixedTool::new("repeat.tool", success_result());
+    let calls = tool.calls.clone();
+    let registry = registry(vec![boxed(tool)]);
+    let input = json!({"path": "a.txt", "limit": 2});
+    let mut turns = Vec::new();
+    for index in 0..8 {
+        let ordered = if index % 2 == 0 {
+            r#"{"path":"a.txt","limit":2}"#
+        } else {
+            r#"{"limit":2,"path":"a.txt"}"#
+        };
+        turns.push(vec![
+            ordered_tool_call(
+                &format!("c{index}"),
+                "repeat.tool",
+                input.clone(),
+                ordered,
+            ),
+            completed(),
+        ]);
+    }
+    turns.push(vec![text("done"), completed()]);
+    let provider = TurnScriptProvider::new(turns);
+    let mut app = Conversation::new(&provider, &registry, None, None);
+    app.set_approval_mode(ApprovalMode::Auto).unwrap();
+    app.send_prompt("hello".to_owned()).unwrap();
+    run_to_end(&mut app);
+    assert_eq!(calls.get(), 8, "the reminder never blocks execution");
+    let reminders: Vec<&str> = app
+        .history()
+        .iter()
+        .filter_map(|item| match item {
+            ConversationItem::HostReminder { content } => {
+                Some(content.as_str())
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(reminders.len(), 3, "reminders at 3, 5, and 8 repeats");
+    assert!(reminders[0].contains("repeating the exact same tool call"));
+    assert!(reminders[1].contains("tool: repeat.tool"));
+    assert!(reminders[1].contains("consecutive_calls: 5"));
+    assert!(reminders[2].contains("consecutive_calls: 8"));
+}
+
+#[test]
+fn repeat_reminder_chain_resets_on_a_new_user_prompt() {
+    let tool = FixedTool::new("repeat.tool", success_result());
+    let calls = tool.calls.clone();
+    let registry = registry(vec![boxed(tool)]);
+    let input = json!({"path": "a.txt"});
+    let provider = TurnScriptProvider::new(vec![
+        vec![tool_call("a1", "repeat.tool", input.clone()), completed()],
+        vec![tool_call("a2", "repeat.tool", input.clone()), completed()],
+        vec![text("first done"), completed()],
+        vec![tool_call("b1", "repeat.tool", input), completed()],
+        vec![text("second done"), completed()],
+    ]);
+    let mut app = Conversation::new(&provider, &registry, None, None);
+    app.set_approval_mode(ApprovalMode::Auto).unwrap();
+    app.send_prompt("first".to_owned()).unwrap();
+    run_to_end(&mut app);
+    app.send_prompt("second".to_owned()).unwrap();
+    run_to_end(&mut app);
+    assert_eq!(calls.get(), 3);
+    assert!(
+        !app.history()
+            .iter()
+            .any(|item| matches!(item, ConversationItem::HostReminder { .. })),
+        "a new user prompt starts a fresh repeat chain"
+    );
+}
+
+#[test]
 fn unreviewable_gated_tool_denies_without_consulting_resolver() {
     let tool = ApprovalStubTool::new(None);
     let input = json!({"path": "a.txt"});

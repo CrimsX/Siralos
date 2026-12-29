@@ -80,6 +80,13 @@ pub enum ConversationItem {
         /// The typed execution result value.
         result: ToolExecutionResult,
     },
+    /// A host-authored advisory reminder shown to the provider. It is not
+    /// user input, does not grant authority, and does not create a user
+    /// turn boundary for projection trimming.
+    HostReminder {
+        /// The bounded reminder text.
+        content: String,
+    },
 }
 
 /// A typed transcript-pairing violation (deterministic first failure).
@@ -211,6 +218,7 @@ pub fn validate_conversation_items(
                 }
             }
             ConversationItem::AssistantMessage { .. } => {}
+            ConversationItem::HostReminder { .. } => {}
         }
     }
     if let Some((call_id, tool_name, _)) =
