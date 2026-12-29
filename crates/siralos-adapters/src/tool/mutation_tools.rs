@@ -3,7 +3,8 @@
 //!
 //! `write` creates one new text file (the target must be absent);
 //! `edit` replaces one exact substring occurrence in an existing text file
-//! (the old string must occur exactly once). Every mutation runs the same
+//! (the old string must occur exactly once after CRLF is normalized to the
+//! LF view `read` returns). Every mutation runs the same
 //! host gate order: input validation, cancellation, containment-safe
 //! resolution, requested-name stability, excluded-directory and
 //! protected-path refusal, contract bounds, undo-entry-before-mutation,
@@ -361,7 +362,7 @@ fn edit_preview(
     match resolution.ok().and_then(|resolved| read_edit_target(&resolved).ok())
     {
         Some((_, current)) => {
-            let matches = current.match_indices(old_string).count();
+            let matches = edit_plan(&current, old_string, new_string).matches;
             lines.push(format!(
                 "replace exactly once ({matches} match(es) in current content)"
             ));
@@ -382,6 +383,119 @@ fn edit_preview(
 
 fn count_lines(text: &str) -> u64 {
     if text.is_empty() { 0 } else { text.lines().count() as u64 }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LineEnding {
+    Lf,
+    Crlf,
+}
+
+/// The line ending used most often in `text`, or `None` when there is
+/// no line ending or the two styles are tied. The caller supplies the
+/// fallback when a replacement introduces a line ending into a region
+/// that has none of its own.
+fn dominant_line_ending(text: &str) -> Option<LineEnding> {
+    let crlf = text.matches("\r\n").count();
+    let bare_lf = text.matches('\n').count().saturating_sub(crlf);
+    if crlf > bare_lf {
+        Some(LineEnding::Crlf)
+    } else if bare_lf > crlf {
+        Some(LineEnding::Lf)
+    } else {
+        None
+    }
+}
+
+fn normalize_crlf(text: &str) -> String {
+    if text.contains("\r\n") {
+        text.replace("\r\n", "\n")
+    } else {
+        text.to_owned()
+    }
+}
+
+/// Return the LF view used by `read`, plus a map from each view byte
+/// boundary back to the raw source boundary when CRLF removal actually
+/// shifted offsets. Removing only the `\r` byte of CRLF pairs preserves
+/// UTF-8 validity and every match offset.
+fn lf_view_with_offsets(source: &str) -> (String, Option<Vec<usize>>) {
+    if !source.contains("\r\n") {
+        return (source.to_owned(), None);
+    }
+    let bytes = source.as_bytes();
+    let mut view = Vec::with_capacity(bytes.len());
+    let mut offsets = Vec::with_capacity(bytes.len() + 1);
+    offsets.push(0);
+    let mut index = 0usize;
+    while index < bytes.len() {
+        if bytes[index] == b'\r' && bytes.get(index + 1) == Some(&b'\n') {
+            index += 1;
+        }
+        view.push(bytes[index]);
+        index += 1;
+        offsets.push(index);
+    }
+    (
+        String::from_utf8(view).expect("removing CR bytes preserves UTF-8"),
+        Some(offsets),
+    )
+}
+
+struct EditPlan {
+    matches: usize,
+    replacement: Option<EditReplacement>,
+}
+
+struct EditReplacement {
+    start: usize,
+    end: usize,
+    text: String,
+}
+
+impl EditReplacement {
+    fn apply(&self, source: &str) -> String {
+        let mut result = String::with_capacity(
+            source.len() - (self.end - self.start) + self.text.len(),
+        );
+        result.push_str(&source[..self.start]);
+        result.push_str(&self.text);
+        result.push_str(&source[self.end..]);
+        result
+    }
+}
+
+/// Match against the LF view `read` shows the model, then map the single
+/// match back to raw source offsets so CRLF never blocks an edit. The
+/// replacement uses the matched region's line-ending style when it has
+/// one, otherwise the source's style. Only matching is normalized; every
+/// byte outside the single match is kept as-is, including mixed endings.
+fn edit_plan(source: &str, old_string: &str, new_string: &str) -> EditPlan {
+    let (view, offsets) = lf_view_with_offsets(source);
+    let search = normalize_crlf(old_string);
+    let positions: Vec<usize> =
+        view.match_indices(&search).map(|(start, _)| start).collect();
+    if positions.len() != 1 {
+        return EditPlan { matches: positions.len(), replacement: None };
+    }
+    let view_start = positions[0];
+    let view_end = view_start + search.len();
+    let (start, end) = match offsets {
+        Some(offsets) => (offsets[view_start], offsets[view_end]),
+        None => (view_start, view_end),
+    };
+    let line_ending = dominant_line_ending(&source[start..end])
+        .or_else(|| dominant_line_ending(source))
+        .unwrap_or(LineEnding::Lf);
+    let normalized = normalize_crlf(new_string);
+    let text = match line_ending {
+        LineEnding::Lf => normalized,
+        LineEnding::Crlf => normalized.replace('\n', "\r\n"),
+    };
+    EditPlan {
+        matches: 1,
+        replacement: Some(EditReplacement { start, end, text }),
+    }
 }
 
 /// The default `write` Tool: create one new text file.
@@ -732,9 +846,11 @@ fn format_timestamp(now: std::time::SystemTime) -> Option<String> {
 /// The default `edit` Tool: replace one exact substring occurrence
 /// in an existing text file.
 ///
-/// Exact-once: the old string must occur exactly one time. Zero
-/// matches (stale content) and ambiguous matches both refuse as
-/// conflicts before any effect.
+/// Matching uses the LF view shown by `read`, so LF-formatted model input
+/// also matches a CRLF file. The replacement preserves the matched region's
+/// (or file's) line-ending style. Exact-once: the old string must occur
+/// exactly one time. Zero matches (stale content) and ambiguous matches both
+/// refuse as conflicts before any effect.
 pub struct EditTool {
     definition: ToolDefinition,
     capability: CapabilityId,
@@ -900,20 +1016,21 @@ fn execute_edit(
         Ok(target) => target,
         Err(result) => return result,
     };
-    let matches = current_text.match_indices(&old_string).count();
-    if matches != 1 {
+    let plan = edit_plan(&current_text, &old_string, &new_string);
+    let Some(replacement) = plan.replacement else {
         return ToolExecutionResult::Conflict {
-            message: if matches == 0 {
+            message: if plan.matches == 0 {
                 "The old string does not occur in the current file content."
                     .to_owned()
             } else {
                 format!(
-                    "The old string is ambiguous ({matches} occurrences); exactly one is required."
+                    "The old string is ambiguous ({} occurrences); exactly one is required.",
+                    plan.matches
                 )
             },
         };
-    }
-    let new_text = current_text.replacen(&old_string, &new_string, 1);
+    };
+    let new_text = replacement.apply(&current_text);
     let new_bytes = new_text.as_bytes();
     let current_sha256 = sha256_hex(&current_bytes);
     let after_sha256 = sha256_hex(new_bytes);
@@ -1512,6 +1629,69 @@ mod tests {
         assert_eq!(
             fs::read(fixture.root.join("a.txt")).unwrap(),
             b"one two one"
+        );
+    }
+
+    #[test]
+    fn edit_matches_the_lf_read_view_and_preserves_crlf() {
+        let fixture = Fixture::new();
+        let original = b"alpha\r\nbeta\r\ngamma\r\n";
+        fs::write(fixture.root.join("crlf.txt"), original).unwrap();
+        let tool = fixture.edit_tool();
+        let token = CancellationToken::new();
+        let preview = tool
+            .approval_preview(&json!({
+                "path": "crlf.txt",
+                "oldString": "beta\ngamma",
+                "newString": "beta\n*gamma*"
+            }))
+            .expect("CRLF file previews");
+        assert!(
+            preview.lines.iter().any(|line| line.contains("1 match(es)")),
+            "{preview:?}"
+        );
+        let output = success_output(tool.execute(
+            &json!({
+                "path": "crlf.txt",
+                "oldString": "beta\ngamma",
+                "newString": "beta\n*gamma*"
+            }),
+            token.signal(),
+        ));
+        assert_eq!(output["path"], "crlf.txt");
+        let edited = b"alpha\r\nbeta\r\n*gamma*\r\n";
+        assert_eq!(fs::read(fixture.root.join("crlf.txt")).unwrap(), edited);
+        let store =
+            UndoStore::open(&fixture.root, &fixture.store_root).unwrap();
+        let entry = store.entries().unwrap().pop().expect("undo entry");
+        assert_eq!(
+            entry.before_sha256.as_deref(),
+            Some(siralos_core::identity::sha256_hex(original).as_str())
+        );
+        assert_eq!(
+            entry.after_sha256,
+            siralos_core::identity::sha256_hex(edited)
+        );
+    }
+
+    #[test]
+    fn edit_preserves_mixed_endings_outside_the_match() {
+        let fixture = Fixture::new();
+        fs::write(fixture.root.join("mixed.txt"), b"first\r\nsecond\nthird\n")
+            .unwrap();
+        let tool = fixture.edit_tool();
+        let output = success_output(tool.execute(
+            &json!({
+                "path": "mixed.txt",
+                "oldString": "second\nthird",
+                "newString": "SECOND\nTHIRD"
+            }),
+            CancellationToken::new().signal(),
+        ));
+        assert_eq!(output["path"], "mixed.txt");
+        assert_eq!(
+            fs::read(fixture.root.join("mixed.txt")).unwrap(),
+            b"first\r\nSECOND\nTHIRD\n"
         );
     }
 
