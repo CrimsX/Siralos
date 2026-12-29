@@ -2135,6 +2135,60 @@ fn t4_compose_session_is_the_single_shared_definition() {
 }
 
 #[test]
+fn builtin_tool_surface_stays_within_its_schema_budget() {
+    let root = temporary_directory("tool-surface-budget");
+    compose_session_without_audit(
+            InteractiveOptions {
+                config_path: None,
+                workspace_root: Some(&root),
+                approval_mode: siralos_core::tool::ApprovalMode::Manual,
+                permission_mode: siralos_core::tool::PermissionMode::Default,
+                read_whitelist: &[],
+                write_whitelist: &[],
+                enabled_local_modules: &[],
+            },
+            |session| {
+                let definitions: Vec<_> = session
+                    .tool_definitions
+                    .iter()
+                    .map(|info| &info.definition)
+                    .collect();
+                let names: Vec<&str> = definitions
+                    .iter()
+                    .map(|definition| definition.name.as_str())
+                    .collect();
+                assert_eq!(
+                    names,
+                    vec!["list", "search", "read", "write", "edit", "bash"]
+                );
+                // Mirror the projection's per-tool estimate: name, description,
+                // and canonical (key-sorted) input schema. Keep this budget in
+                // mind when growing any built-in tool that every provider sees.
+                let tokens: usize = definitions
+                    .iter()
+                    .map(|definition| {
+                        let schema = serde_json::to_string(&definition.input_schema)
+                            .expect("tool input schema serializes");
+                        let estimate = siralos_core::projection::estimator::estimate_tokens;
+                        estimate(&definition.name)
+                            + estimate(&definition.description)
+                            + estimate(&schema)
+                    })
+                    .sum();
+                // Current built-in surface: 867 estimated tokens. Keep modest
+                // headroom for clarity edits while making growth deliberate.
+                const BUILTIN_TOOL_SCHEMA_BUDGET: usize = 1_000;
+                assert!(
+                    tokens <= BUILTIN_TOOL_SCHEMA_BUDGET,
+                    "built-in tool surface is {tokens} estimated tokens; budget is {BUILTIN_TOOL_SCHEMA_BUDGET}"
+                );
+            },
+        )
+        .expect("compose");
+    let _ = remove_dir_all(root);
+}
+
+#[test]
 fn cost_reports_no_usage_without_inventing_a_zero() {
     let report =
         super::render_cost_segment(&crate::tui::SessionMetrics::default());
