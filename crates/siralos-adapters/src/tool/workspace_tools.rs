@@ -17,6 +17,7 @@ use crate::workspace::list::{
 use crate::workspace::read::{
     ReadInputError, ReadOutcome, parse_read_input, read_file_with_access,
 };
+use crate::workspace::read_baseline::ReadBaselines;
 use crate::workspace::root::{WorkspaceRootError, resolve_workspace_root};
 use crate::workspace::search::{
     SearchOutcome, parse_search_input, search_with_cancellation_and_access,
@@ -191,6 +192,7 @@ pub struct ReadTool {
     capability: CapabilityId,
     root: PathBuf,
     access: WorkspaceAccess,
+    read_baselines: Option<ReadBaselines>,
 }
 
 impl ReadTool {
@@ -226,6 +228,7 @@ impl ReadTool {
             capability: workspace_read_capability(),
             root: workspace_root(root)?,
             access: WorkspaceAccess::new(),
+            read_baselines: None,
         })
     }
 
@@ -233,6 +236,13 @@ impl ReadTool {
     #[must_use]
     pub fn with_access(mut self, access: WorkspaceAccess) -> Self {
         self.access = access;
+        self
+    }
+
+    /// Record successful reads in the session's shared baseline cache.
+    #[must_use]
+    pub fn with_read_baselines(mut self, baselines: ReadBaselines) -> Self {
+        self.read_baselines = Some(baselines);
         self
     }
 }
@@ -257,7 +267,13 @@ impl Tool for ReadTool {
                     .to_owned(),
             };
         }
-        execute_read(&self.root, input, cancellation, &self.access)
+        execute_read(
+            &self.root,
+            input,
+            cancellation,
+            &self.access,
+            self.read_baselines.as_ref(),
+        )
     }
 }
 
@@ -267,6 +283,7 @@ fn execute_read(
     input: &Value,
     cancellation: CancellationSignal<'_>,
     access: &WorkspaceAccess,
+    read_baselines: Option<&ReadBaselines>,
 ) -> ToolExecutionResult {
     let parsed = match parse_read_input(input) {
         Ok(parsed) => parsed,
@@ -286,13 +303,17 @@ fn execute_read(
             message: "Path is not in the read whitelist.".to_owned(),
         };
     }
-    map_read_outcome(read_file_with_access(
+    let (outcome, identity) = read_file_with_access(
         root,
         &parsed,
         &WORKSPACE_LIMITS,
         cancellation.is_cancelled(),
         access,
-    ))
+    );
+    if let (Some(baselines), Some(identity)) = (read_baselines, identity) {
+        baselines.record(&identity.absolute_path, &identity.sha256);
+    }
+    map_read_outcome(outcome)
 }
 
 /// Project one [`ReadOutcome`] onto the tool result surface.

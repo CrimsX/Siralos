@@ -13,6 +13,7 @@ pub(crate) mod key;
 pub mod list;
 pub(crate) mod mutation_target;
 pub mod read;
+pub mod read_baseline;
 pub mod resolve;
 pub mod root;
 pub mod search;

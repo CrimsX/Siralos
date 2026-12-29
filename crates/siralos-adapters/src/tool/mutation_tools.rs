@@ -23,7 +23,8 @@ use siralos_core::provider::{
     CancellationSignal, ToolDefinition, ToolExecutionResult,
 };
 use siralos_core::tool::{
-    ApprovalPreview, CapabilityId, MAX_APPROVAL_PREVIEW_LINE_CHARS, Tool,
+    ApprovalPreparation, ApprovalPreview, CapabilityId,
+    MAX_APPROVAL_PREVIEW_LINE_CHARS, Tool,
 };
 use siralos_core::workspace::bounds::WORKSPACE_LIMITS;
 
@@ -38,6 +39,7 @@ use crate::workspace::list::excluded_component;
 use crate::workspace::mutation_target::{
     resolve_create_target, resolve_host_create_target, split_requested_parent,
 };
+use crate::workspace::read_baseline::{ReadBaselineState, ReadBaselines};
 use crate::workspace::resolve::{
     PathRejection, ResolvedWorkspacePath, host_display_path,
     resolve_host_path, resolve_workspace_path,
@@ -518,6 +520,7 @@ pub struct WriteTool {
     capability: CapabilityId,
     backend: MutationBackend,
     access: WorkspaceAccess,
+    read_baselines: Option<ReadBaselines>,
 }
 
 impl WriteTool {
@@ -552,6 +555,7 @@ impl WriteTool {
             capability: workspace_write_capability(),
             backend: MutationBackend::new(root, store)?,
             access: WorkspaceAccess::new(),
+            read_baselines: None,
         })
     }
 
@@ -559,6 +563,13 @@ impl WriteTool {
     #[must_use]
     pub fn with_access(mut self, access: WorkspaceAccess) -> Self {
         self.access = access;
+        self
+    }
+
+    /// Record successful creations in the session's shared baseline cache.
+    #[must_use]
+    pub fn with_read_baselines(mut self, baselines: ReadBaselines) -> Self {
+        self.read_baselines = Some(baselines);
         self
     }
 
@@ -609,7 +620,13 @@ impl Tool for WriteTool {
         input: &Value,
         cancellation: CancellationSignal<'_>,
     ) -> ToolExecutionResult {
-        execute_write(&self.backend, input, cancellation, &self.access)
+        execute_write(
+            &self.backend,
+            input,
+            cancellation,
+            &self.access,
+            self.read_baselines.as_ref(),
+        )
     }
 }
 
@@ -639,6 +656,7 @@ fn execute_write(
     input: &Value,
     cancellation: CancellationSignal<'_>,
     access: &WorkspaceAccess,
+    read_baselines: Option<&ReadBaselines>,
 ) -> ToolExecutionResult {
     let path = match parse_string_field(input, "path") {
         Ok(path) => path,
@@ -781,6 +799,9 @@ fn execute_write(
     {
         return result;
     }
+    if let Some(baselines) = read_baselines {
+        baselines.record(&absolute, &after_sha256);
+    }
     ToolExecutionResult::Success {
         output: json!({
             "path": relative,
@@ -867,6 +888,7 @@ pub struct EditTool {
     capability: CapabilityId,
     backend: MutationBackend,
     access: WorkspaceAccess,
+    read_baselines: Option<ReadBaselines>,
 }
 
 impl EditTool {
@@ -880,7 +902,7 @@ impl EditTool {
             definition: ToolDefinition {
                 name: "edit".to_owned(),
                 description:
-                    "Replace one exact substring occurrence in an existing text file inside the workspace, or at an accessible host path in full-access mode. The old string must occur exactly once; ambiguous or stale matches refuse. Manual approval mode requires one-time host approval for the exact old and new strings; Auto runs it unless a hook asks or denies. An undo entry is recorded before it applies."
+                    "Replace one exact substring occurrence in an existing text file inside the workspace, or at an accessible host path in full-access mode. The file must have been read in this session and unchanged since that read. The old string must occur exactly once; ambiguous matches refuse. Manual approval mode requires one-time host approval for the exact old and new strings; Auto runs it unless a hook asks or denies. An undo entry is recorded before it applies."
                         .to_owned(),
                 input_schema: json!({
                     "type": "object",
@@ -905,6 +927,7 @@ impl EditTool {
             capability: workspace_write_capability(),
             backend: MutationBackend::new(root, store)?,
             access: WorkspaceAccess::new(),
+            read_baselines: None,
         })
     }
 
@@ -912,6 +935,13 @@ impl EditTool {
     #[must_use]
     pub fn with_access(mut self, access: WorkspaceAccess) -> Self {
         self.access = access;
+        self
+    }
+
+    /// Enforce the session's shared read baselines for this edit tool.
+    #[must_use]
+    pub fn with_read_baselines(mut self, baselines: ReadBaselines) -> Self {
+        self.read_baselines = Some(baselines);
         self
     }
 }
@@ -944,12 +974,139 @@ impl Tool for EditTool {
         ))
     }
 
+    fn prepare_approval(
+        &self,
+        input: &Value,
+        cancellation: CancellationSignal<'_>,
+    ) -> ApprovalPreparation {
+        let Some(baselines) = self.read_baselines.as_ref() else {
+            return ApprovalPreparation::Unprepared;
+        };
+        let Ok(checked) = check_edit_target(
+            &self.backend,
+            input,
+            cancellation,
+            &self.access,
+        ) else {
+            return ApprovalPreparation::Unprepared;
+        };
+        match edit_baseline_message(
+            baselines.check(
+                &checked.resolved.absolute_path,
+                &checked.current_sha256,
+            ),
+        ) {
+            Some(reason) => ApprovalPreparation::Refused(reason.to_owned()),
+            None => ApprovalPreparation::Unprepared,
+        }
+    }
+
     fn execute(
         &self,
         input: &Value,
         cancellation: CancellationSignal<'_>,
     ) -> ToolExecutionResult {
-        execute_edit(&self.backend, input, cancellation, &self.access)
+        execute_edit(
+            &self.backend,
+            input,
+            cancellation,
+            &self.access,
+            self.read_baselines.as_ref(),
+        )
+    }
+}
+
+struct CheckedEditTarget {
+    resolved: ResolvedWorkspacePath,
+    current_bytes: Vec<u8>,
+    current_text: String,
+    current_sha256: String,
+    old_string: String,
+    new_string: String,
+    full_access: bool,
+}
+
+/// Validate an edit request through reading the current target and
+/// computing its digest. Execution and the pre-approval baseline check
+/// share this prefix so both observe the same target and gate order.
+fn check_edit_target(
+    backend: &MutationBackend,
+    input: &Value,
+    cancellation: CancellationSignal<'_>,
+    access: &WorkspaceAccess,
+) -> Result<CheckedEditTarget, ToolExecutionResult> {
+    let path = parse_string_field(input, "path")?;
+    let old_string = parse_string_field(input, "oldString")?;
+    let new_string = parse_string_field(input, "newString")?;
+    if cancellation.is_cancelled() {
+        return Err(ToolExecutionResult::Cancelled {
+            message: "Editing was cancelled.".to_owned(),
+        });
+    }
+    if old_string.is_empty() {
+        return Err(ToolExecutionResult::InvalidInput {
+            message: "oldString must not be empty.".to_owned(),
+        });
+    }
+    if !access.allows_write(&path) {
+        return Err(ToolExecutionResult::Denied {
+            message: "Path is not in the write whitelist.".to_owned(),
+        });
+    }
+    for (key, value) in
+        [("oldString", &old_string), ("newString", &new_string)]
+    {
+        if value.len() > WORKSPACE_LIMITS.max_replacement_text_bytes {
+            return Err(ToolExecutionResult::InvalidInput {
+                message: format!(
+                    "{key} is too large ({} bytes; limit {}).",
+                    value.len(),
+                    WORKSPACE_LIMITS.max_replacement_text_bytes
+                ),
+            });
+        }
+    }
+    let full_access = access.is_full_access();
+    let resolved = resolve_existing(backend, &path, full_access)?;
+    // Same rename-inside-resolution gate as creation: the resolved
+    // file must still carry the requested name, or the approval is
+    // evaded.
+    if !full_access {
+        if let Err(error) = require_requested_parent_name(
+            &backend.root,
+            &path,
+            &resolved.absolute_path,
+        ) {
+            return Err(commit_failed(error));
+        };
+        if let Some(denied) =
+            backend.guarded(&resolved.workspace_relative_path)
+        {
+            return Err(denied);
+        }
+    }
+    let (current_bytes, current_text) = read_edit_target(&resolved)?;
+    let current_sha256 = sha256_hex(&current_bytes);
+    Ok(CheckedEditTarget {
+        resolved,
+        current_bytes,
+        current_text,
+        current_sha256,
+        old_string,
+        new_string,
+        full_access,
+    })
+}
+
+fn edit_baseline_message(state: ReadBaselineState) -> Option<&'static str> {
+    match state {
+        ReadBaselineState::Current => None,
+        ReadBaselineState::Missing => Some(
+            "The file has not been read in this session; read it before editing.",
+        ),
+        ReadBaselineState::Stale => Some(
+            "The file has changed since it was last read; read it again before editing.",
+        ),
     }
 }
 
@@ -959,74 +1116,29 @@ fn execute_edit(
     input: &Value,
     cancellation: CancellationSignal<'_>,
     access: &WorkspaceAccess,
+    baselines: Option<&ReadBaselines>,
 ) -> ToolExecutionResult {
-    let path = match parse_string_field(input, "path") {
-        Ok(path) => path,
-        Err(result) => return result,
-    };
-    let old_string = match parse_string_field(input, "oldString") {
-        Ok(old_string) => old_string,
-        Err(result) => return result,
-    };
-    let new_string = match parse_string_field(input, "newString") {
-        Ok(new_string) => new_string,
-        Err(result) => return result,
-    };
-    if cancellation.is_cancelled() {
-        return ToolExecutionResult::Cancelled {
-            message: "Editing was cancelled.".to_owned(),
-        };
-    }
-    if old_string.is_empty() {
-        return ToolExecutionResult::InvalidInput {
-            message: "oldString must not be empty.".to_owned(),
-        };
-    }
-    if !access.allows_write(&path) {
-        return ToolExecutionResult::Denied {
-            message: "Path is not in the write whitelist.".to_owned(),
-        };
-    }
-    for (key, value) in
-        [("oldString", &old_string), ("newString", &new_string)]
+    let checked = match check_edit_target(backend, input, cancellation, access)
     {
-        if value.len() > WORKSPACE_LIMITS.max_replacement_text_bytes {
-            return ToolExecutionResult::InvalidInput {
-                message: format!(
-                    "{key} is too large ({} bytes; limit {}).",
-                    value.len(),
-                    WORKSPACE_LIMITS.max_replacement_text_bytes
-                ),
-            };
-        }
-    }
-    let full_access = access.is_full_access();
-    let resolved = match resolve_existing(backend, &path, full_access) {
-        Ok(resolved) => resolved,
+        Ok(checked) => checked,
         Err(result) => return result,
     };
-    // Same rename-inside-resolution gate as creation: the resolved
-    // file must still carry the requested name, or the approval is
-    // evaded (the read below would otherwise inspect, and the
-    // commit would rewrite, a path the caller never named).
-    if !full_access {
-        if let Err(error) = require_requested_parent_name(
-            &backend.root,
-            &path,
-            &resolved.absolute_path,
-        ) {
-            return commit_failed(error);
-        };
-        if let Some(denied) =
-            backend.guarded(&resolved.workspace_relative_path)
-        {
-            return denied;
-        }
+    let CheckedEditTarget {
+        resolved,
+        current_bytes,
+        current_text,
+        current_sha256,
+        old_string,
+        new_string,
+        full_access,
+    } = checked;
+    if let Some(baselines) = baselines
+        && let Some(message) = edit_baseline_message(
+            baselines.check(&resolved.absolute_path, &current_sha256),
+        )
+    {
+        return ToolExecutionResult::Conflict { message: message.to_owned() };
     }
-    let (current_bytes, current_text) = match read_edit_target(&resolved) {
-        Ok(target) => target,
-        Err(result) => return result,
-    };
     let plan = edit_plan(&current_text, &old_string, &new_string);
     let Some(replacement) = plan.replacement else {
         return ToolExecutionResult::Conflict {
@@ -1052,7 +1164,6 @@ fn execute_edit(
     };
     let new_text = replacement.apply(&current_text);
     let new_bytes = new_text.as_bytes();
-    let current_sha256 = sha256_hex(&current_bytes);
     let after_sha256 = sha256_hex(new_bytes);
     let undo_id = if full_access {
         match backend.store.prepare_update_in_mode(
@@ -1142,6 +1253,9 @@ fn execute_edit(
     ) {
         return result;
     }
+    if let Some(baselines) = baselines {
+        baselines.record(&resolved.absolute_path, &after_sha256);
+    }
     ToolExecutionResult::Success {
         output: json!({
             "path": resolved.workspace_relative_path,
@@ -1162,6 +1276,9 @@ mod tests {
 
     use super::{EditTool, WriteTool};
     use crate::test_support::unique;
+    use crate::tool::workspace_tools::ReadTool;
+    use crate::workspace::access::WorkspaceAccess;
+    use crate::workspace::read_baseline::ReadBaselines;
     use crate::workspace::undo::{UndoOperation, UndoStore};
 
     struct Fixture {
@@ -1717,6 +1834,145 @@ mod tests {
             fs::read(fixture.root.join("crlf.txt")).unwrap(),
             b"alpha\r\nbeta\r\n"
         );
+    }
+
+    #[test]
+    fn edit_requires_a_current_read_baseline() {
+        let fixture = Fixture::new();
+        let path = fixture.root.join("a.txt");
+        fs::write(&path, b"one two one").unwrap();
+        let baselines = ReadBaselines::new();
+        let read = ReadTool::new(&fixture.root)
+            .unwrap()
+            .with_read_baselines(baselines.clone());
+        let edit = fixture.edit_tool().with_read_baselines(baselines);
+        let token = CancellationToken::new();
+        let edit_input = |old: &str, new: &str| json!({"path": "a.txt", "oldString": old, "newString": new});
+
+        let unread = edit.execute(&edit_input("two", "three"), token.signal());
+        assert!(
+            matches!(&unread, ToolExecutionResult::Conflict { message }
+                if message.contains("has not been read in this session")),
+            "{unread:?}"
+        );
+        assert_eq!(fs::read(&path).unwrap(), b"one two one");
+
+        let read_result =
+            read.execute(&json!({"path": "a.txt"}), token.signal());
+        assert!(
+            matches!(&read_result, ToolExecutionResult::Success { .. }),
+            "{read_result:?}"
+        );
+        let first = edit.execute(&edit_input("two", "three"), token.signal());
+        assert!(
+            matches!(&first, ToolExecutionResult::Success { .. }),
+            "{first:?}"
+        );
+        assert_eq!(fs::read(&path).unwrap(), b"one three one");
+        let second = edit.execute(&edit_input("three", "3"), token.signal());
+        assert!(
+            matches!(&second, ToolExecutionResult::Success { .. }),
+            "{second:?}"
+        );
+        assert_eq!(fs::read(&path).unwrap(), b"one 3 one");
+
+        fs::write(&path, b"one 3 one changed").unwrap();
+        let stale =
+            edit.execute(&edit_input("changed", "edited"), token.signal());
+        assert!(
+            matches!(&stale, ToolExecutionResult::Conflict { message }
+                if message.contains("has changed since it was last read")),
+            "{stale:?}"
+        );
+        assert_eq!(fs::read(&path).unwrap(), b"one 3 one changed");
+
+        let ranged = read.execute(
+            &json!({"path": "a.txt", "startLine": 1, "endLine": 1}),
+            token.signal(),
+        );
+        assert!(
+            matches!(&ranged, ToolExecutionResult::Success { .. }),
+            "{ranged:?}"
+        );
+        let after_ranged =
+            edit.execute(&edit_input("changed", "edited"), token.signal());
+        assert!(
+            matches!(&after_ranged, ToolExecutionResult::Success { .. }),
+            "{after_ranged:?}"
+        );
+        assert_eq!(fs::read(&path).unwrap(), b"one 3 one edited");
+    }
+
+    #[test]
+    fn write_records_a_baseline_for_the_created_file() {
+        let fixture = Fixture::new();
+        let baselines = ReadBaselines::new();
+        let write =
+            fixture.write_tool().with_read_baselines(baselines.clone());
+        let edit = fixture.edit_tool().with_read_baselines(baselines);
+        let token = CancellationToken::new();
+        let created = write.execute(
+            &json!({"path": "new.txt", "content": "hello there"}),
+            token.signal(),
+        );
+        assert!(
+            matches!(&created, ToolExecutionResult::Success { .. }),
+            "{created:?}"
+        );
+        let edited = edit.execute(
+            &json!({"path": "new.txt", "oldString": "there", "newString": "world"}),
+            token.signal(),
+        );
+        assert!(
+            matches!(&edited, ToolExecutionResult::Success { .. }),
+            "{edited:?}"
+        );
+        assert_eq!(
+            fs::read(fixture.root.join("new.txt")).unwrap(),
+            b"hello world"
+        );
+    }
+
+    #[test]
+    fn read_baseline_covers_full_access_host_paths() {
+        use siralos_core::tool::PermissionMode;
+
+        let fixture = Fixture::new();
+        let outside_fixture = Fixture::new();
+        let outside = outside_fixture.root.join("outside.txt");
+        fs::write(&outside, b"hello").unwrap();
+        let access = WorkspaceAccess::new();
+        access.set_mode(PermissionMode::FullAccess);
+        let baselines = ReadBaselines::new();
+        let read = ReadTool::new(&fixture.root)
+            .unwrap()
+            .with_access(access.clone())
+            .with_read_baselines(baselines.clone());
+        let edit = fixture
+            .edit_tool()
+            .with_access(access)
+            .with_read_baselines(baselines);
+        let token = CancellationToken::new();
+        let outside_text = outside.to_str().unwrap().to_owned();
+        let edit_input = |old: &str, new: &str| json!({"path": outside_text, "oldString": old, "newString": new});
+        let unread = edit.execute(&edit_input("hello", "hi"), token.signal());
+        assert!(
+            matches!(&unread, ToolExecutionResult::Conflict { message }
+                if message.contains("has not been read in this session")),
+            "{unread:?}"
+        );
+        let read_result =
+            read.execute(&json!({"path": outside_text}), token.signal());
+        assert!(
+            matches!(&read_result, ToolExecutionResult::Success { .. }),
+            "{read_result:?}"
+        );
+        let edited = edit.execute(&edit_input("hello", "hi"), token.signal());
+        assert!(
+            matches!(&edited, ToolExecutionResult::Success { .. }),
+            "{edited:?}"
+        );
+        assert_eq!(fs::read(&outside).unwrap(), b"hi");
     }
 
     #[test]

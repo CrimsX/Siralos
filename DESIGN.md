@@ -48,6 +48,13 @@ absolute host path. Mutations in either mode stage same-directory atomic
 replacements and record undo entries; created-file undo removes only an
 unchanged file.
 
+Built-in `read` records an in-memory baseline for the canonical target and
+the SHA-256 of the complete bytes it read; a ranged or truncated text read
+still counts. `edit` refuses an existing target when that baseline is missing
+or no longer matches the current bytes, and successful `write`/`edit` calls
+refresh it. The bounded baseline is not authority, is not persisted with
+threads, and is cleared by `/new` and `/clear`.
+
 Permissions and approvals are separate gates:
 
 - There is no per-capability allow/ask/deny policy engine. Registered tools are

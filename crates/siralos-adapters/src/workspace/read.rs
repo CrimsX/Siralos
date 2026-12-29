@@ -17,8 +17,9 @@ use crate::workspace::fs::{
 use crate::workspace::list::excluded_component;
 use crate::workspace::resolve::{resolve_host_path, resolve_workspace_path};
 
+use siralos_core::identity::sha256_hex;
 use siralos_core::workspace::bounds::WorkspaceLimits;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// Validated read request.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -126,6 +127,17 @@ pub enum ReadOutcome {
     },
 }
 
+/// Host-only identity of the exact bytes a successful read observed.
+///
+/// The canonical absolute path is cache key material and must not reach
+/// model-facing output or diagnostics; the digest is never rendered
+/// beside the returned text.
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct ReadIdentity {
+    pub(crate) absolute_path: PathBuf,
+    pub(crate) sha256: String,
+}
+
 /// Read one text file inside the workspace with the reference bounds.
 pub fn read_file(
     root: &Path,
@@ -133,17 +145,18 @@ pub fn read_file(
     limits: &WorkspaceLimits,
     cancelled: bool,
 ) -> ReadOutcome {
-    read_file_impl(root, input, limits, cancelled, false)
+    read_file_impl(root, input, limits, cancelled, false).0
 }
 
-/// Read one text file, using host-wide resolution in full-access mode.
+/// Read one text file, using host-wide resolution in full-access mode,
+/// and return the host-only identity of the bytes read on success.
 pub(crate) fn read_file_with_access(
     root: &Path,
     input: &ReadInput,
     limits: &WorkspaceLimits,
     cancelled: bool,
     access: &WorkspaceAccess,
-) -> ReadOutcome {
+) -> (ReadOutcome, Option<ReadIdentity>) {
     read_file_impl(root, input, limits, cancelled, access.is_full_access())
 }
 
@@ -153,7 +166,7 @@ fn read_file_impl(
     limits: &WorkspaceLimits,
     cancelled: bool,
     full_access: bool,
-) -> ReadOutcome {
+) -> (ReadOutcome, Option<ReadIdentity>) {
     let resolved = match if full_access {
         resolve_host_path(root, &input.path)
     } else {
@@ -161,7 +174,10 @@ fn read_file_impl(
     } {
         Ok(resolved) => resolved,
         Err(rejection) => {
-            return ReadOutcome::Denied { message: rejection.to_string() };
+            return (
+                ReadOutcome::Denied { message: rejection.to_string() },
+                None,
+            );
         }
     };
     if !full_access {
@@ -171,43 +187,59 @@ fn read_file_impl(
         )
         .is_some()
         {
-            return ReadOutcome::Denied {
-                message: "Path is inside the excluded directory.".to_owned(),
-            };
+            return (
+                ReadOutcome::Denied {
+                    message: "Path is inside the excluded directory."
+                        .to_owned(),
+                },
+                None,
+            );
         }
         if is_model_protected_workspace_path(&resolved.workspace_relative_path)
         {
-            return ReadOutcome::Denied {
-                message:
-                    "Path is protected from model-facing workspace inspection."
-                        .to_owned(),
-            };
+            return (
+                ReadOutcome::Denied {
+                    message:
+                        "Path is protected from model-facing workspace inspection."
+                            .to_owned(),
+                },
+                None,
+            );
         }
     }
     if cancelled {
-        return ReadOutcome::Cancelled;
+        return (ReadOutcome::Cancelled, None);
     }
     let metadata = match std::fs::symlink_metadata(&resolved.absolute_path) {
         Ok(metadata) => metadata,
         Err(_error) => {
-            return ReadOutcome::Failed {
-                message: "Cannot inspect file.".to_owned(),
-            };
+            return (
+                ReadOutcome::Failed {
+                    message: "Cannot inspect file.".to_owned(),
+                },
+                None,
+            );
         }
     };
     if !metadata.is_file() {
-        return ReadOutcome::Failed {
-            message: "Target is not a regular file.".to_owned(),
-        };
+        return (
+            ReadOutcome::Failed {
+                message: "Target is not a regular file.".to_owned(),
+            },
+            None,
+        );
     }
     let size = metadata.len();
     if size > limits.max_read_file_size_bytes as u64 {
-        return ReadOutcome::Failed {
-            message: format!(
-                "File is too large ({size} bytes; limit {}).",
-                limits.max_read_file_size_bytes
-            ),
-        };
+        return (
+            ReadOutcome::Failed {
+                message: format!(
+                    "File is too large ({size} bytes; limit {}).",
+                    limits.max_read_file_size_bytes
+                ),
+            },
+            None,
+        );
     }
     let bytes = match read_complete_file_bounded(
         &resolved.absolute_path,
@@ -215,21 +247,32 @@ fn read_file_impl(
     ) {
         BoundedFileRead::Complete(bytes) => bytes,
         _ => {
-            return ReadOutcome::Failed {
-                message: format!(
-                    "Cannot read file: it is missing, not a regular file, or exceeds the {}-byte limit.",
-                    limits.max_read_file_size_bytes
-                ),
-            };
+            return (
+                ReadOutcome::Failed {
+                    message: format!(
+                        "Cannot read file: it is missing, not a regular file, or exceeds the {}-byte limit.",
+                        limits.max_read_file_size_bytes
+                    ),
+                },
+                None,
+            );
         }
     };
-    project_read_bytes(
+    let outcome = project_read_bytes(
         &bytes,
         resolved.workspace_relative_path,
         input,
         limits,
         cancelled,
-    )
+    );
+    let identity =
+        matches!(&outcome, ReadOutcome::Success { .. }).then(|| {
+            ReadIdentity {
+                absolute_path: resolved.absolute_path,
+                sha256: sha256_hex(&bytes),
+            }
+        });
+    (outcome, identity)
 }
 
 /// Project already-read file bytes into the exact-read outcome: binary and

@@ -41,6 +41,13 @@ noninteractive `ask` denies. Hook `deny` is final. A manual denial may carry
 optional bounded operator feedback; it is returned as untrusted, model-facing
 tool text, is never an approval, and grants no authority.
 
+Built-in `read` records a session-local content baseline (canonical path plus
+file digest) that `edit` requires for existing files. A missing or stale
+baseline refuses the edit until the file is read again; successful writes and
+edits refresh it, and `/new`/`/clear` discard it. The baseline is in-memory
+staleness state, not containment or authority, is not saved with threads, and
+does not survive a restart.
+
 Full-access mode is selected explicitly with `/permissions full-access` or
 `--full-access`. It is host-wide: the whitelist is ignored, and `list`,
 `read`, `search`, `write`, and `edit` can reach any absolute host path or

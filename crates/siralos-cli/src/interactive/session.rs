@@ -29,6 +29,7 @@ use crate::configuration::{
 };
 use siralos_adapters::hooks::WorkspacePreToolUse;
 use siralos_adapters::workspace::access::WorkspaceAccess;
+use siralos_adapters::workspace::read_baseline::ReadBaselines;
 use siralos_core::tool::{PermissionMode, WhitelistEntry};
 use siralos_core::workspace::path::WorkspaceRelativePath;
 
@@ -145,6 +146,8 @@ pub(crate) struct SessionComposition<'a> {
     pub(super) permission_mode: PermissionMode,
     /// Shared positive workspace read/write whitelist.
     pub(super) workspace_access: WorkspaceAccess,
+    /// In-memory read baselines shared by the built-in read/write/edit tools.
+    read_baselines: ReadBaselines,
     /// Shared tool registry used by the live conversation and hot reload.
     pub(super) registry: &'a ToolRegistry,
     /// Built-in tool names retained when plugin tools are replaced.
@@ -699,6 +702,7 @@ impl crate::session_worker::WorkerSession for SessionComposition<'_> {
         self.application
             .clear_conversation()
             .map_err(|error| error.to_string())?;
+        self.read_baselines.clear();
         let mut message = String::from("Started a new conversation.\n");
         for notice in notices {
             message.push_str(&notice);
@@ -719,6 +723,7 @@ impl crate::session_worker::WorkerSession for SessionComposition<'_> {
         self.application
             .clear_conversation()
             .map_err(|error| error.to_string())?;
+        self.read_baselines.clear();
         Ok("Cleared the current conversation.\n".to_owned())
     }
     fn poll_event(&mut self) -> Option<siralos_core::tool::ToolLoopEvent> {
@@ -1307,6 +1312,7 @@ fn compose_session_inner<R>(
         startup_notices
             .push(format!("siralos: AGENTS.md not applied: {reason}"));
     }
+    let read_baselines = ReadBaselines::new();
     let mut tools: Vec<Box<dyn siralos_core::tool::Tool>> = vec![
         Box::new(
             WorkspaceListTool::new(&workspace_root)?
@@ -1319,7 +1325,8 @@ fn compose_session_inner<R>(
         // ONE model-facing read tool; `workspace.read` is no longer registered.
         Box::new(
             ReadTool::new(&workspace_root)?
-                .with_access(workspace_access.clone()),
+                .with_access(workspace_access.clone())
+                .with_read_baselines(read_baselines.clone()),
         ),
     ];
     // The default mutation tools join the registry with the undo store
@@ -1331,11 +1338,13 @@ fn compose_session_inner<R>(
         Ok(store) => {
             tools.push(Box::new(
                 WriteTool::new(&workspace_root, store.clone())?
-                    .with_access(workspace_access.clone()),
+                    .with_access(workspace_access.clone())
+                    .with_read_baselines(read_baselines.clone()),
             ));
             tools.push(Box::new(
                 EditTool::new(&workspace_root, store)?
-                    .with_access(workspace_access.clone()),
+                    .with_access(workspace_access.clone())
+                    .with_read_baselines(read_baselines.clone()),
             ));
         }
         Err(_error) => {
@@ -1623,6 +1632,7 @@ fn compose_session_inner<R>(
         approval_mode: options.approval_mode,
         permission_mode: options.permission_mode,
         workspace_access,
+        read_baselines,
         registry: &registry,
         retained_tool_names,
         configured_hooks,

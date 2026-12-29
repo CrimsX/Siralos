@@ -1829,7 +1829,7 @@ fn pre_prompt_context_digest_stays_fresh_and_a_loaded_prompt_is_visible() {
     // section remains an addition for a loaded prompt, so a saved binding
     // must stay fresh.
     const PRE_PROMPT_CLAIM: &str =
-        "8b5d7484e7ee50917d059f8853aeb69910323bf57522de380aed082a52c1e381";
+        "451a951a4779ada06f3799a154a18db2d1d9113d1695e7befd045e9d03009a32";
     let root = temporary_directory("personal-prompt-claim-compat");
     write(
         root.join("siralos.toml"),
@@ -2175,7 +2175,7 @@ fn builtin_tool_surface_stays_within_its_schema_budget() {
                             + estimate(&schema)
                     })
                     .sum();
-                // Current built-in surface: 867 estimated tokens. Keep modest
+                // Current built-in surface: 884 estimated tokens. Keep modest
                 // headroom for clarity edits while making growth deliberate.
                 const BUILTIN_TOOL_SCHEMA_BUDGET: usize = 1_000;
                 assert!(
@@ -7135,6 +7135,113 @@ fn pre_tool_use_allow_cannot_bypass_protected_path_containment() {
     assert_eq!(hook_calls.get(), 1, "the allowing hook was consulted");
     let original = read(root.join("AGENTS.md")).expect("read protected file");
     assert_eq!(original.as_slice(), b"ORIGINAL");
+    let _ = remove_dir_all(root);
+}
+
+#[test]
+fn builtin_edit_requires_a_read_baseline_and_new_clears_it() {
+    use crate::session_worker::WorkerSession;
+    use siralos_core::provider::{
+        ConversationItem, ModelEvent, ProviderEvent, ToolCallInput,
+        ToolExecutionResult,
+    };
+
+    let root = temporary_directory("edit-read-baseline");
+    write(root.join("a.txt"), "one two one").expect("file");
+    let edit = |call_id: &str, old: &str, new: &str| {
+        ProviderEvent::Event(ModelEvent::ToolCall {
+            call_id: call_id.to_owned(),
+            tool_name: "edit".to_owned(),
+            input: ToolCallInput::from_value(serde_json::json!({
+                "path": "a.txt",
+                "oldString": old,
+                "newString": new,
+            })),
+        })
+    };
+    let provider = super::model::ScriptedProvider::new(vec![
+        vec![
+            edit("c1", "two", "three"),
+            ProviderEvent::Event(ModelEvent::Completed),
+        ],
+        vec![
+            ProviderEvent::Event(ModelEvent::ToolCall {
+                call_id: "c2".to_owned(),
+                tool_name: "read".to_owned(),
+                input: ToolCallInput::from_value(
+                    serde_json::json!({"path": "a.txt"}),
+                ),
+            }),
+            ProviderEvent::Event(ModelEvent::Completed),
+        ],
+        vec![
+            edit("c3", "absent", "three"),
+            ProviderEvent::Event(ModelEvent::Completed),
+        ],
+        vec![ProviderEvent::Event(ModelEvent::Completed)],
+        vec![
+            edit("c4", "three", "four"),
+            ProviderEvent::Event(ModelEvent::Completed),
+        ],
+        vec![ProviderEvent::Event(ModelEvent::Completed)],
+    ]);
+    super::session::compose_session_with_provider_for_test(
+        InteractiveOptions {
+            workspace_root: Some(&root),
+            config_path: None,
+            approval_mode: siralos_core::tool::ApprovalMode::Auto,
+            permission_mode: siralos_core::tool::PermissionMode::Default,
+            read_whitelist: &[],
+            write_whitelist: &[],
+            enabled_local_modules: &[],
+        },
+        provider,
+        |mut session| {
+            let result = |session: &super::session::SessionComposition<'_>, call: &str| {
+                session
+                    .application
+                    .history()
+                    .iter()
+                    .find_map(|item| match item {
+                        ConversationItem::ToolResult { call_id, result, .. }
+                            if call_id == call => Some(result.clone()),
+                        _ => None,
+                    })
+                    .expect("tool result")
+            };
+            WorkerSession::send_prompt(&mut session, "edit it").expect("prompt");
+            while WorkerSession::poll_event(&mut session).is_some() {}
+            let unread = result(&session, "c1");
+            assert!(
+                matches!(&unread, ToolExecutionResult::Denied { message }
+                    if message.contains("has not been read in this session")),
+                "{unread:?}"
+            );
+            let read_result = result(&session, "c2");
+            assert!(
+                matches!(&read_result, ToolExecutionResult::Success { .. }),
+                "{read_result:?}"
+            );
+            let after_read = result(&session, "c3");
+            assert!(
+                matches!(&after_read, ToolExecutionResult::Conflict { message }
+                    if message.contains("does not occur in the current file content")),
+                "{after_read:?}"
+            );
+            assert_eq!(read(root.join("a.txt")).unwrap().as_slice(), b"one two one");
+            WorkerSession::begin_new_thread(&mut session).expect("new conversation");
+            WorkerSession::send_prompt(&mut session, "edit it again").expect("prompt");
+            while WorkerSession::poll_event(&mut session).is_some() {}
+            let after_new = result(&session, "c4");
+            assert!(
+                matches!(&after_new, ToolExecutionResult::Denied { message }
+                    if message.contains("has not been read in this session")),
+                "{after_new:?}"
+            );
+            assert_eq!(read(root.join("a.txt")).unwrap().as_slice(), b"one two one");
+        },
+    )
+    .expect("compose");
     let _ = remove_dir_all(root);
 }
 
