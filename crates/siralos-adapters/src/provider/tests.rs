@@ -81,7 +81,8 @@ fn collect_fake(
             None => break,
             Some(ProviderEvent::Event(event)) => events.push(event),
             Some(ProviderEvent::Cancelled { .. })
-            | Some(ProviderEvent::Failed(_)) => break,
+            | Some(ProviderEvent::Failed(_))
+            | Some(ProviderEvent::OutputLimit) => break,
             Some(ProviderEvent::Raw(_)) => {
                 unreachable!("fake emits typed events")
             }
@@ -432,6 +433,7 @@ fn cancellation_between_events_prevents_completion() {
             Some(ProviderEvent::Failed(_)) | Some(ProviderEvent::Raw(_)) => {
                 break;
             }
+            Some(ProviderEvent::OutputLimit) => break,
         }
     }
     assert!(cancelled);

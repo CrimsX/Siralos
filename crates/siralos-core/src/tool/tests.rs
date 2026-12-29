@@ -1100,6 +1100,31 @@ fn resolver_deny_denies_without_execution() {
 }
 
 #[test]
+fn output_limit_tool_call_is_recorded_but_never_executed() {
+    let tool = FixedTool::new("plain.tool", success_result());
+    let calls = tool.calls.clone();
+    let registry = registry(vec![boxed(tool)]);
+    let provider = TurnScriptProvider::new(vec![
+        vec![
+            tool_call("c1", "plain.tool", json!({"path": "a.txt"})),
+            ProviderEvent::OutputLimit,
+            completed(),
+        ],
+        vec![text("done"), completed()],
+    ]);
+    let mut app = Conversation::new(&provider, &registry, None, None);
+    app.set_approval_mode(ApprovalMode::Auto).unwrap();
+    app.send_prompt("hello".to_owned()).unwrap();
+    run_to_end(&mut app);
+    assert_eq!(calls.get(), 0, "a truncated tool call never executes");
+    assert!(matches!(
+        result_in_history(app.history(), "c1"),
+        Some(ToolExecutionResult::Failed { message })
+            if message.contains("The provider stopped at its output-length limit")
+    ));
+}
+
+#[test]
 fn unreviewable_gated_tool_denies_without_consulting_resolver() {
     let tool = ApprovalStubTool::new(None);
     let input = json!({"path": "a.txt"});

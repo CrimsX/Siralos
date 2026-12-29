@@ -310,6 +310,8 @@ pub struct ProviderTurnCollector {
     /// The reasoning channel (S3): bounded with the text budget, never part
     /// of the answer, and exposed so a frontend can show it as it arrives.
     reasoning_deltas: Vec<String>,
+    /// The provider reported an output-length stop for this turn.
+    output_limited: bool,
     failure: Option<TurnFailure>,
     terminal: Option<TurnOutcome>,
 }
@@ -331,6 +333,7 @@ impl ProviderTurnCollector {
             invalid_call_index: 0,
             text_deltas: Vec::new(),
             reasoning_deltas: Vec::new(),
+            output_limited: false,
             failure: None,
             terminal: None,
         }
@@ -349,6 +352,14 @@ impl ProviderTurnCollector {
                 };
                 self.terminal = Some(outcome.clone());
                 TurnStep::Terminal(outcome)
+            }
+            ProviderEvent::OutputLimit => {
+                if self.state.completion_seen() {
+                    self.failure = Some(TurnFailure::EventAfterCompletion);
+                    return TurnStep::Stop;
+                }
+                self.output_limited = true;
+                TurnStep::Continue
             }
             ProviderEvent::Event(event) => {
                 if self.state.completion_seen() {
@@ -435,13 +446,34 @@ impl ProviderTurnCollector {
                 failure: TurnFailure::EofWithoutCompletion,
             };
         }
+        let tool_calls = if self.output_limited {
+            self.tool_calls
+                .into_iter()
+                .map(|call| match call {
+                    TurnToolCall::Execute { call_id, tool_name, .. } => {
+                        TurnToolCall::Invalid {
+                            call_id,
+                            tool_name,
+                            message: OUTPUT_LIMIT_TOOL_CALL_MESSAGE.to_owned(),
+                        }
+                    }
+                    invalid @ TurnToolCall::Invalid { .. } => invalid,
+                })
+                .collect()
+        } else {
+            self.tool_calls
+        };
         TurnOutcome::Turn {
             assistant_text: self.state.assistant_text().to_owned(),
             text_deltas: self.text_deltas,
-            tool_calls: self.tool_calls,
+            tool_calls,
         }
     }
 }
+
+/// Model-facing failure used when a provider output-length stop makes any
+/// tool-call arguments in that turn untrustworthy for execution.
+const OUTPUT_LIMIT_TOOL_CALL_MESSAGE: &str = "The provider stopped at its output-length limit; this tool call was not executed because its arguments may be truncated. Reissue the tool call.";
 
 /// Validate the transcript, build the request, and OPEN one provider turn.
 ///

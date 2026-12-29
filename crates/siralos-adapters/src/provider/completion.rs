@@ -50,6 +50,29 @@ fn valid_anthropic_stop_reason(reason: &str) -> bool {
     )
 }
 
+/// Whether a validated response body ended because the provider hit its
+/// model output limit. Tool calls in such a response may be truncated even
+/// when their JSON happens to parse.
+fn response_hit_output_limit(value: &Value) -> bool {
+    let openai = value.get("choices").and_then(Value::as_array).is_some_and(
+        |choices| {
+            choices.iter().any(|choice| {
+                choice
+                    .get("finish_reason")
+                    .and_then(Value::as_str)
+                    .is_some_and(|reason| {
+                        reason.eq_ignore_ascii_case("length")
+                    })
+            })
+        },
+    );
+    let anthropic = value
+        .get("stop_reason")
+        .and_then(Value::as_str)
+        .is_some_and(|reason| reason.eq_ignore_ascii_case("max_tokens"));
+    openai || anthropic
+}
+
 pub(crate) fn validate_replay_shape(value: &Value) -> Result<(), String> {
     let envelope = value
         .as_object()
@@ -1228,6 +1251,9 @@ pub(crate) fn completion_events_from_body(text: &str) -> Vec<ProviderEvent> {
         return vec![ProviderEvent::Failed(
             "replay recording contains no usable completion event".to_owned(),
         )];
+    }
+    if response_hit_output_limit(&value) {
+        events.push(ProviderEvent::OutputLimit);
     }
     events.push(ProviderEvent::Event(ModelEvent::Completed));
     events

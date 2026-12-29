@@ -469,6 +469,10 @@ impl TurnFailure {
 pub enum ProviderEvent {
     /// A trusted typed event (host-constructed provider path).
     Event(ModelEvent),
+    /// The provider stopped because the response reached its output-length
+    /// limit. Tool calls emitted in the same turn may have truncated
+    /// arguments and MUST NOT be dispatched.
+    OutputLimit,
     /// Untrusted external data awaiting the trust-boundary validation.
     Raw(Value),
     /// An AbortError-equivalent provider failure.

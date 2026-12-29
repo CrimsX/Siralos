@@ -302,6 +302,53 @@ fn valid_tool_calls_preserve_order() {
 }
 
 #[test]
+fn output_limit_rejects_tool_calls_before_dispatch() {
+    let outcome = collect(
+        vec![
+            text_event("partial"),
+            call_event("c1", "a.tool", json!({"n": 1})),
+            ProviderEvent::OutputLimit,
+            completed_event(),
+        ],
+        vec![user("hello")],
+    );
+    let (text, _, calls) = successful_turn(&outcome);
+    assert_eq!(text, "partial");
+    assert_eq!(calls.len(), 1);
+    assert!(matches!(
+        &calls[0],
+        TurnToolCall::Invalid { call_id, tool_name, message }
+            if call_id == "c1"
+                && tool_name == "a.tool"
+                && message.contains("output-length limit")
+    ));
+}
+
+#[test]
+fn output_limit_without_tools_keeps_the_text_turn() {
+    let outcome = collect(
+        vec![
+            text_event("cut off"),
+            ProviderEvent::OutputLimit,
+            completed_event(),
+        ],
+        vec![user("hello")],
+    );
+    let (text, _, calls) = successful_turn(&outcome);
+    assert_eq!(text, "cut off");
+    assert!(calls.is_empty());
+}
+
+#[test]
+fn output_limit_after_completion_is_rejected() {
+    let outcome = collect(
+        vec![completed_event(), ProviderEvent::OutputLimit],
+        vec![user("hello")],
+    );
+    assert_failed(&outcome, TurnFailure::EventAfterCompletion);
+}
+
+#[test]
 fn text_and_tool_calls_keep_event_order() {
     let outcome = collect(
         vec![

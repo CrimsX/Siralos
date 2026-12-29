@@ -710,6 +710,14 @@ impl CompletionStream {
             )];
         }
         self.completed = true;
+        if self
+            .finish_reason
+            .as_deref()
+            .is_some_and(|reason| reason.eq_ignore_ascii_case("length"))
+            && !self.emit_event(&mut events, ProviderEvent::OutputLimit)
+        {
+            return Vec::new();
+        }
         if !self.emit_event(
             &mut events,
             ProviderEvent::Event(ModelEvent::Completed),
@@ -894,6 +902,55 @@ mod tests {
         // one message. The turn's assistant text is the same either way.
         assert_eq!(texts(&live), vec!["Hi".to_owned(), " there".to_owned()]);
         assert_eq!(texts(&live).join(""), texts(&replayed).join(""));
+        assert!(matches!(
+            replayed.last(),
+            Some(ProviderEvent::Event(ModelEvent::Completed))
+        ));
+    }
+
+    #[test]
+    fn length_finish_emits_an_output_limit_before_completion() {
+        let mut stream = CompletionStream::new(4096);
+        let mut live = stream.push_chunk(
+            "data: {\"choices\":[{\"delta\":{\"content\":\"partial\"},\"finish_reason\":\"length\"}]}\n",
+        );
+        live.extend(stream.push_chunk("data: [DONE]\n"));
+        let limit = live
+            .iter()
+            .position(|event| matches!(event, ProviderEvent::OutputLimit))
+            .expect("length stop emits an output-limit event");
+        assert!(matches!(
+            live.last(),
+            Some(ProviderEvent::Event(ModelEvent::Completed))
+        ));
+        assert_eq!(limit + 1, live.len() - 1, "limit precedes completion");
+
+        let replayed =
+            crate::provider::completion::completion_events_from_body(
+                &stream.assembled_body().to_string(),
+            );
+        assert!(
+            replayed
+                .iter()
+                .any(|event| matches!(event, ProviderEvent::OutputLimit))
+        );
+        assert!(matches!(
+            replayed.last(),
+            Some(ProviderEvent::Event(ModelEvent::Completed))
+        ));
+    }
+
+    #[test]
+    fn anthropic_max_tokens_body_emits_an_output_limit() {
+        let replayed =
+            crate::provider::completion::completion_events_from_body(
+                r#"{"content":[{"type":"text","text":"partial"}],"stop_reason":"max_tokens"}"#,
+            );
+        let limit = replayed
+            .iter()
+            .position(|event| matches!(event, ProviderEvent::OutputLimit))
+            .expect("max_tokens stop emits an output-limit event");
+        assert_eq!(limit + 1, replayed.len() - 1);
         assert!(matches!(
             replayed.last(),
             Some(ProviderEvent::Event(ModelEvent::Completed))

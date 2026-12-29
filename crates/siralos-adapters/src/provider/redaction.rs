@@ -1061,6 +1061,7 @@ pub(crate) fn redact_provider_event(
         ProviderEvent::Failed(message) => {
             ProviderEvent::Failed(redact_sensitive(&message, Some(secret)))
         }
+        ProviderEvent::OutputLimit => ProviderEvent::OutputLimit,
         ProviderEvent::Cancelled { message } => ProviderEvent::Cancelled {
             message: redact_sensitive(&message, Some(secret)),
         },
