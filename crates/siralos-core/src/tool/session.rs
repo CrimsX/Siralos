@@ -1806,6 +1806,34 @@ impl<'a, P: ModelProvider> Conversation<'a, P> {
         Ok(())
     }
 
+    /// Append one host-authored advisory reminder to provider-visible
+    /// history while idle. The caller owns the content bound; the normal
+    /// conversation history budget still applies.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PromptStartError::AlreadyResponding`] during a response,
+    /// or [`PromptStartError::TooLong`] when the reminder would exceed the
+    /// Host conversation budget.
+    pub fn push_host_reminder(
+        &mut self,
+        content: String,
+    ) -> Result<(), PromptStartError> {
+        if self.responding {
+            return Err(PromptStartError::AlreadyResponding);
+        }
+        let item = ConversationItem::HostReminder { content };
+        if self.history.len() >= MAX_HISTORY_ITEMS
+            || history_bytes(&self.history)
+                .saturating_add(history_item_bytes(&item))
+                > MAX_HISTORY_BYTES
+        {
+            return Err(PromptStartError::TooLong);
+        }
+        self.history.push(item);
+        Ok(())
+    }
+
     /// Detached last projection snapshot (disposable, for CLI observability).
     pub fn last_projection(&self) -> Option<&LastProjection> {
         self.projection_service.as_ref().and_then(|svc| svc.last_projection())

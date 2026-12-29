@@ -32,6 +32,87 @@ use siralos_adapters::workspace::access::WorkspaceAccess;
 use siralos_core::tool::{PermissionMode, WhitelistEntry};
 use siralos_core::workspace::path::WorkspaceRelativePath;
 
+const MAX_REBUILD_TOOL_NAMES_PER_GROUP: usize = 8;
+
+fn bounded_tool_name_list(names: &[String]) -> String {
+    let mut shown = names
+        .iter()
+        .take(MAX_REBUILD_TOOL_NAMES_PER_GROUP)
+        .cloned()
+        .collect::<Vec<_>>()
+        .join(", ");
+    if names.len() > MAX_REBUILD_TOOL_NAMES_PER_GROUP {
+        shown.push_str(&format!(
+            " (+{} more)",
+            names.len() - MAX_REBUILD_TOOL_NAMES_PER_GROUP
+        ));
+    }
+    shown
+}
+
+/// Compare the provider-visible tool definitions across a rebuild. Only
+/// added, removed, and definition-changed names are announced; ordering-only
+/// changes are not. Each group is capped independently so the reminder stays
+/// bounded even with a large plugin catalog.
+pub(super) fn rebuild_tool_change_notice(
+    before: &[siralos_core::tool::registry::RegisteredToolInfo],
+    after: &[siralos_core::tool::registry::RegisteredToolInfo],
+) -> Option<String> {
+    use siralos_core::provider::ToolDefinition;
+    use std::collections::BTreeMap;
+
+    let before_by_name: BTreeMap<String, ToolDefinition> = before
+        .iter()
+        .map(|info| (info.definition.name.clone(), info.definition.clone()))
+        .collect();
+    let after_by_name: BTreeMap<String, ToolDefinition> = after
+        .iter()
+        .map(|info| (info.definition.name.clone(), info.definition.clone()))
+        .collect();
+    let mut added = Vec::new();
+    let mut changed = Vec::new();
+    for (name, definition) in &after_by_name {
+        match before_by_name.get(name) {
+            None => added.push(name.clone()),
+            Some(previous) if previous != definition => {
+                changed.push(name.clone());
+            }
+            Some(_) => {}
+        }
+    }
+    let removed: Vec<String> = before_by_name
+        .keys()
+        .filter(|name| !after_by_name.contains_key(name.as_str()))
+        .cloned()
+        .collect();
+    if added.is_empty() && removed.is_empty() && changed.is_empty() {
+        return None;
+    }
+    let mut notice = String::from(
+        "Host reminder: /rebuild changed the available tool definitions.",
+    );
+    if !added.is_empty() {
+        notice
+            .push_str(&format!(" Added: {}.", bounded_tool_name_list(&added)));
+    }
+    if !removed.is_empty() {
+        notice.push_str(&format!(
+            " Removed: {}.",
+            bounded_tool_name_list(&removed)
+        ));
+    }
+    if !changed.is_empty() {
+        notice.push_str(&format!(
+            " Changed: {}.",
+            bounded_tool_name_list(&changed)
+        ));
+    }
+    notice.push_str(
+        " The tool definitions in the next request are authoritative; removed tools are unavailable.",
+    );
+    Some(notice)
+}
+
 /// One composed session: every host-owned handle both frontends need.
 ///
 /// T4 (decision 108) permanent residual: `compose_session` stops where the
@@ -481,7 +562,16 @@ impl<'a> SessionComposition<'a> {
         self.context_control = context_control;
         self.applied_non_live_digest = non_live_digest;
         self.skills = skills;
-        self.tool_definitions = self.registry.definitions();
+        let new_tool_definitions = self.registry.definitions();
+        if let Some(notice) = rebuild_tool_change_notice(
+            &self.tool_definitions,
+            &new_tool_definitions,
+        ) {
+            // The notice is advisory. A history already at its budget must
+            // not make an otherwise successful rebuild fail.
+            let _ = self.application.push_host_reminder(notice);
+        }
+        self.tool_definitions = new_tool_definitions;
         self.modules_report = modules_report;
         Ok("Rebuild complete.\n".to_owned())
     }

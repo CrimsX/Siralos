@@ -7317,6 +7317,66 @@ fn plugin_context_preserves_stability_and_segment_fields() {
 }
 
 #[test]
+fn rebuild_tool_change_notice_names_only_changed_definitions() {
+    use siralos_core::provider::ToolDefinition;
+    use siralos_core::tool::CapabilityId;
+    use siralos_core::tool::registry::RegisteredToolInfo;
+    fn info(name: &str, description: &str) -> RegisteredToolInfo {
+        RegisteredToolInfo {
+            definition: ToolDefinition {
+                name: name.to_owned(),
+                description: description.to_owned(),
+                input_schema: serde_json::json!({}),
+            },
+            capability: CapabilityId::parse("workspace.read").unwrap(),
+        }
+    }
+    let before = vec![
+        info("keep", "same"),
+        info("change", "old"),
+        info("remove", "gone"),
+    ];
+    let after = vec![
+        info("change", "new"),
+        info("add", "fresh"),
+        info("keep", "same"),
+    ];
+    let notice = super::session::rebuild_tool_change_notice(&before, &after)
+        .expect("tool changes produce a notice");
+    assert!(notice.contains("Added: add."));
+    assert!(notice.contains("Removed: remove."));
+    assert!(notice.contains("Changed: change."));
+    assert!(!notice.contains("keep"));
+    assert!(
+        super::session::rebuild_tool_change_notice(&before, &before).is_none(),
+        "an unchanged surface produces no notice"
+    );
+}
+
+#[test]
+fn rebuild_tool_change_notice_bounds_each_name_group() {
+    use siralos_core::provider::ToolDefinition;
+    use siralos_core::tool::CapabilityId;
+    use siralos_core::tool::registry::RegisteredToolInfo;
+    let after: Vec<RegisteredToolInfo> = (0..10)
+        .map(|index| RegisteredToolInfo {
+            definition: ToolDefinition {
+                name: format!("tool{index}"),
+                description: "added".to_owned(),
+                input_schema: serde_json::json!({}),
+            },
+            capability: CapabilityId::parse("workspace.read").unwrap(),
+        })
+        .collect();
+    let notice = super::session::rebuild_tool_change_notice(&[], &after)
+        .expect("added tools produce a notice");
+    assert!(notice.contains(
+        "Added: tool0, tool1, tool2, tool3, tool4, tool5, tool6, tool7 (+2 more)."
+    ));
+    assert!(!notice.contains("tool8"));
+}
+
+#[test]
 fn rebuild_hot_swaps_plugin_tools_and_prompt_segments() {
     use crate::session_worker::WorkerSession;
     use siralos_adapters::plugin::{
@@ -7439,7 +7499,19 @@ fn rebuild_hot_swaps_plugin_tools_and_prompt_segments() {
                     .iter()
                     .any(|info| info.definition.name == "reload.alpha")
             );
-            assert_eq!(session.application.history().len(), 2);
+            assert_eq!(session.application.history().len(), 3);
+            let first_notice = session
+                .application
+                .history()
+                .iter()
+                .find_map(|item| match item {
+                    siralos_core::provider::ConversationItem::HostReminder {
+                        content,
+                    } => Some(content.as_str()),
+                    _ => None,
+                })
+                .expect("rebuild notice");
+            assert!(first_notice.contains("Added: reload.alpha."));
             WorkerSession::send_prompt(&mut session, "second")
                 .expect("prompt");
             while WorkerSession::poll_event(&mut session).is_some() {}
@@ -7453,6 +7525,20 @@ fn rebuild_hot_swaps_plugin_tools_and_prompt_segments() {
                 .collect();
             assert!(names.contains(&"reload.beta"));
             assert!(!names.contains(&"reload.alpha"));
+            let second_notice = session
+                .application
+                .history()
+                .iter()
+                .filter_map(|item| match item {
+                    siralos_core::provider::ConversationItem::HostReminder {
+                        content,
+                    } => Some(content.as_str()),
+                    _ => None,
+                })
+                .next_back()
+                .expect("second rebuild notice");
+            assert!(second_notice.contains("Added: reload.beta."));
+            assert!(second_notice.contains("Removed: reload.alpha."));
             WorkerSession::send_prompt(&mut session, "third").expect("prompt");
             while WorkerSession::poll_event(&mut session).is_some() {}
             let failed = session.rebuild_with(|_, _, _| {
@@ -7469,10 +7555,29 @@ fn rebuild_hot_swaps_plugin_tools_and_prompt_segments() {
             WorkerSession::send_prompt(&mut session, "fourth")
                 .expect("prompt");
             while WorkerSession::poll_event(&mut session).is_some() {}
-            assert_eq!(session.application.history().len(), 8);
+            assert_eq!(session.application.history().len(), 10);
 
             let requests = requests.borrow();
             assert_eq!(requests.len(), 4);
+            let reminders = |request: &siralos_core::provider::ModelRequest| {
+                request
+                    .messages
+                    .iter()
+                    .filter_map(|item| match item {
+                        siralos_core::provider::ConversationItem::HostReminder {
+                            content,
+                        } => Some(content.clone()),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+            };
+            assert!(reminders(&requests[1])
+                .iter()
+                .any(|text| text.contains("Added: reload.alpha.")));
+            assert!(reminders(&requests[2]).iter().any(|text| {
+                text.contains("Added: reload.beta.")
+                    && text.contains("Removed: reload.alpha.")
+            }));
             let names = |request: &siralos_core::provider::ModelRequest| {
                 request
                     .tools

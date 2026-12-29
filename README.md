@@ -111,7 +111,9 @@ validates a fresh module set, then atomically replaces plugin tools,
 guidance/context segments, hooks, services, and module-provider behavior. A
 failed load, duplicate tool, or incompatible provider catalog leaves the active
 plugins unchanged. Conversation history and settings are preserved; services in
-replaced module processes stop when the old runtime is dropped.
+replaced module processes stop when the old runtime is dropped. When the
+provider-visible tool definitions change, a bounded host reminder naming added,
+removed, and changed tools is appended to conversation history.
 
 ## Current limits
 

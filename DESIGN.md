@@ -113,7 +113,9 @@ idle, then atomically swaps the plugin tools, guidance/context segments, hooks,
 services, and module-provider state into the live session. A failed load or
 incompatible tool/provider catalog leaves the current plugin state untouched.
 Conversation history and settings are preserved; replaced module processes are
-dropped, stopping their services. Rebuild refuses during an active response.
+dropped, stopping their services. When the provider-visible tool definitions
+change, a bounded host reminder naming added, removed, and changed tools is
+appended to conversation history. Rebuild refuses during an active response.
 
 Only tools, stable prompt guidance, contextual/volatile context contributions,
 PreToolUse hooks, services, and module providers are exposed in these phases.
