@@ -84,7 +84,8 @@ pub struct ContextProjection {
     pub stable_fingerprint: String,
     /// UTF-8 bytes of `serialize_segments(stableSegments)`.
     pub stable_bytes: usize,
-    /// UTF-8 bytes of `serialize_segments(stable+contextual)`.
+    /// UTF-8 bytes of the stable+contextual cacheable portion; volatile
+    /// segments are appended after this portion and are not counted.
     pub stable_prefix_bytes: usize,
     /// Sum of content bytes for all three classes.
     pub total_bytes: usize,
@@ -186,21 +187,26 @@ pub fn project_segments(inputs: Vec<SegmentInput>) -> ContextProjection {
     }
 }
 
-/// Serialize the stable+contextual prefix for the provider `system` field.
+/// Serialize the full provider system context: stable, contextual, then
+/// volatile. Contextual/volatile segments are bounded and refreshed only
+/// by the Host's session composition or explicit rebuild.
 pub fn serialize_prefix(projection: &ContextProjection) -> String {
     let mut segments = Vec::with_capacity(
         projection.stable_segments.len()
-            + projection.contextual_segments.len(),
+            + projection.contextual_segments.len()
+            + projection.volatile_segments.len(),
     );
     segments.extend_from_slice(&projection.stable_segments);
     segments.extend_from_slice(&projection.contextual_segments);
+    segments.extend_from_slice(&projection.volatile_segments);
     serialize_segments(&segments)
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        SegmentInput, Stability, project_segments, serialize_segments,
+        SegmentInput, Stability, project_segments, serialize_prefix,
+        serialize_segments,
     };
 
     #[test]
@@ -280,5 +286,42 @@ mod tests {
         }]);
         let ser = serialize_segments(&proj.stable_segments);
         assert_eq!(ser, "[T]\nC");
+    }
+
+    #[test]
+    fn prefix_serializes_stable_contextual_and_volatile_in_order() {
+        let proj = project_segments(vec![
+            SegmentInput {
+                id: "v1".to_owned(),
+                stability: Stability::Volatile,
+                title: "Latest".to_owned(),
+                content: "volatile body".to_owned(),
+            },
+            SegmentInput {
+                id: "c1".to_owned(),
+                stability: Stability::Contextual,
+                title: "Task".to_owned(),
+                content: "contextual body".to_owned(),
+            },
+            SegmentInput {
+                id: "s1".to_owned(),
+                stability: Stability::Stable,
+                title: "Instructions".to_owned(),
+                content: "stable body".to_owned(),
+            },
+        ]);
+        let prefix = serialize_prefix(&proj);
+        let stable = prefix.find("[Instructions]\nstable body").unwrap();
+        let contextual = prefix.find("[Task]\ncontextual body").unwrap();
+        let volatile = prefix.find("[Latest]\nvolatile body").unwrap();
+        assert!(stable < contextual && contextual < volatile);
+        assert_eq!(
+            proj.stable_prefix_bytes,
+            serialize_segments(&[
+                proj.stable_segments[0].clone(),
+                proj.contextual_segments[0].clone(),
+            ])
+            .len()
+        );
     }
 }

@@ -88,7 +88,8 @@ with no guidance, while malformed or oversized guidance refuses startup.
 Optional module context segments are bounded identically: at most 16 segments
 and 64 KiB of total body text per module, 128 bytes per title, and at most 32
 segments and 64 KiB in aggregate. Context segments map only to the contextual
-or volatile stability layers, are advisory only, and grant no authority.
+or volatile stability layers, are included in the bounded provider system
+context, are advisory only, and grant no authority.
 Malformed or oversized context refuses startup; modules without a
 `context/list` method are accepted with no context.
 

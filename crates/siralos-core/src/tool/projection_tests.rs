@@ -256,12 +256,20 @@ mod tests {
                     capacity: Some(ContextCapacity::with_working_maximum(
                         32768,
                     )),
-                    segments: vec![SegmentInput {
-                        id: "s1".to_owned(),
-                        stability: Stability::Stable,
-                        title: "Instructions".to_owned(),
-                        content: "You are Siralos.".to_owned(),
-                    }],
+                    segments: vec![
+                        SegmentInput {
+                            id: "s1".to_owned(),
+                            stability: Stability::Stable,
+                            title: "Instructions".to_owned(),
+                            content: "You are Siralos.".to_owned(),
+                        },
+                        SegmentInput {
+                            id: "v1".to_owned(),
+                            stability: Stability::Volatile,
+                            title: "Latest".to_owned(),
+                            content: "Volatile body.".to_owned(),
+                        },
+                    ],
                     ..Default::default()
                 },
             );
@@ -275,6 +283,7 @@ mod tests {
         assert_eq!(provider.count.get(), 1);
         let req = provider.captured.borrow().clone().unwrap();
         assert!(req.system.as_deref().unwrap().contains("You are Siralos."));
+        assert!(req.system.as_deref().unwrap().contains("Volatile body."));
         assert!(req.tools.iter().any(|t| t.name == "workspace.read"));
         assert!(app.last_projection().is_some());
         let lp = app.last_projection().unwrap();

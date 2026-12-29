@@ -311,6 +311,9 @@ pub trait Plugin {
         Vec::new()
     }
     /// Return optional contextual/volatile prompt context segments.
+    ///
+    /// The host includes them in the bounded provider system context after
+    /// stable guidance. They are advisory only.
     fn context(&self) -> Vec<ContextSegment> {
         Vec::new()
     }

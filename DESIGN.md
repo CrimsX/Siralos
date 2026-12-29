@@ -85,7 +85,10 @@ is strict and bounded; valid tools register as
 guidance segments are bounded per module and in aggregate, namespaced by
 module, and appended after built-in, personal, and project instructions.
 Optional context segments are likewise bounded and map to the contextual or
-volatile stability layers. Advertised PreToolUse hooks join the session chain
+volatile stability layers; both layers are serialized after stable guidance
+in the bounded provider system context. They are composed at startup and
+refreshed explicitly by `/rebuild`. Advertised PreToolUse hooks join the
+session chain
 after workspace and configured hooks; they can only ask or deny, and every
 failure denies. Advertised services start during module startup (at most 8 per
 module and 32 in aggregate); a failed start refuses the session, and services

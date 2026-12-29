@@ -70,7 +70,8 @@ pub struct ProjectedRequest {
     pub messages: Vec<ConversationItem>,
     /// Provider-visible tool definitions (registry order).
     pub tools: Vec<ToolDefinition>,
-    /// Provider system prefix (stable+contextual), or None when unsupported-block empty.
+    /// Provider system prefix (stable+contextual+volatile), or None when
+    /// the serialized context is empty.
     pub system: Option<String>,
     /// Final pressure.
     pub pressure: ContextPressure,

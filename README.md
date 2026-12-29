@@ -77,8 +77,10 @@ instructions and before one-turn skill guidance.
 A module may contribute contextual or volatile prompt segments from
 `context/list` by implementing `Plugin::context()`. Segments are bounded,
 namespaced as `siralos-context-plugin/<module>/<id>`, titled `Plugin <module>:
-<title>`, and mapped to the contextual or volatile stability layer. Stable
-instructions belong to `guidance/list`.
+<title>`, and mapped to the contextual or volatile stability layer. Both
+layers are included, after stable guidance, in the bounded provider system
+context. Plugin context is loaded at session startup and refreshed by
+`/rebuild`. Stable instructions belong to `guidance/list`.
 
 A module may advertise PreToolUse hooks from `hooks/list` and implement
 `Plugin::pre_tool_use()` returning `allow`, `ask`, or `deny`. Plugin hooks
