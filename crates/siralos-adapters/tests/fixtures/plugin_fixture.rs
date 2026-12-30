@@ -1,4 +1,4 @@
-//! Test-only module executable used by the plugin process integration test.
+//! Test-only plugin executable used by the plugin process integration test.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -18,14 +18,14 @@ struct Fixture {
 
 impl Fixture {
     fn provider_id(&self) -> String {
-        let module = std::env::current_dir()
+        let plugin = std::env::current_dir()
             .ok()
             .and_then(|path| {
                 path.file_name()
                     .map(|name| name.to_string_lossy().into_owned())
             })
             .unwrap_or_else(|| "fixture".to_owned());
-        format!("{module}-provider")
+        format!("{plugin}-provider")
     }
 }
 
@@ -44,7 +44,7 @@ impl Plugin for Fixture {
             },
             ToolSpec {
                 name: "die".to_owned(),
-                description: "Exit the module process.".to_owned(),
+                description: "Exit the plugin process.".to_owned(),
                 input_schema: json!({"type": "object"}),
             },
             ToolSpec {
@@ -82,7 +82,7 @@ impl Plugin for Fixture {
         vec![GuidanceSegment {
             id: "fixture".to_owned(),
             title: "Fixture guidance".to_owned(),
-            content: "Fixture module guidance.".to_owned(),
+            content: "Fixture plugin guidance.".to_owned(),
         }]
     }
 

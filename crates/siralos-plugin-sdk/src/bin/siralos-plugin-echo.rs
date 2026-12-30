@@ -1,6 +1,6 @@
-//! Reference echo module executable built by the plugin SDK.
+//! Reference echo plugin executable built by the plugin SDK.
 //!
-//! Copy this executable into a module folder with a `module.toml` that names
+//! Copy this executable into a plugin folder with a `plugin.toml` that names
 //! it, for example `command = "siralos-plugin-echo"`.
 
 use serde_json::{Value, json};
@@ -8,9 +8,9 @@ use siralos_plugin_sdk::{
     Plugin, PluginError, ToolResult, ToolSpec, run_plugin,
 };
 
-struct EchoModule;
+struct EchoPlugin;
 
-impl Plugin for EchoModule {
+impl Plugin for EchoPlugin {
     fn tools(&self) -> Vec<ToolSpec> {
         vec![ToolSpec {
             name: "echo".to_owned(),
@@ -44,7 +44,7 @@ impl Plugin for EchoModule {
 }
 
 fn main() {
-    if let Err(error) = run_plugin(&mut EchoModule) {
+    if let Err(error) = run_plugin(&mut EchoPlugin) {
         eprintln!("{error}");
         std::process::exit(1);
     }

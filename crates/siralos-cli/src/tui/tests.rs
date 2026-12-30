@@ -1051,12 +1051,12 @@ mod context_pane_tests {
     #[test]
     fn palette_lists_catalog_filtered_by_prefix() {
         let mut state = TuiState::new();
-        state.input = "/mo".to_owned();
+        state.input = "/pl".to_owned();
         state.update_palette();
-        let palette = state.palette.expect("palette for /mo");
-        // /mo matches the remaining read-only modules view.
-        assert!(palette.iter().any(|(name, _)| name == "/modules"));
-        assert!(!palette.iter().any(|(name, _)| name == "/modules-add"));
+        let palette = state.palette.expect("palette for /pl");
+        // /pl matches the remaining read-only plugins view.
+        assert!(palette.iter().any(|(name, _)| name == "/plugins"));
+        assert!(!palette.iter().any(|(name, _)| name == "/plugins-add"));
         // /m matches model
         let mut state2 = TuiState::new();
         state2.input = "/m".to_owned();
@@ -1230,7 +1230,7 @@ fn latency_drained_batch_draws_once_shape() {
     // One draw would render the batched input immediately.
     let buf = render(&state, 80, 24);
     let content: String = buf.content().iter().map(|c| c.symbol()).collect();
-    assert!(content.contains("/do") || content.contains("/modules"));
+    assert!(content.contains("/do") || content.contains("/plugins"));
 }
 
 #[test]
@@ -1973,12 +1973,12 @@ fn palette_bounded_and_prefix_highlight() {
     let content: String = buf.content().iter().map(|c| c.symbol()).collect();
     assert!(content.contains("/context"));
     assert!(content.contains(" commands "));
-    // Prefix highlight: input "/mo" should highlight " /mo" prefix in palette
+    // Prefix highlight: input "/pl" should highlight " /pl" prefix in palette
     let mut state2 = TuiState::new();
-    state2.input = "/mo".to_owned();
+    state2.input = "/pl".to_owned();
     state2.update_palette();
     assert!(
-        state2.palette.as_ref().unwrap().iter().any(|(n, _)| n == "/modules")
+        state2.palette.as_ref().unwrap().iter().any(|(n, _)| n == "/plugins")
     );
     let buf2 = render(&state2, 80, 24);
     // Buffer style for the highlighted prefix should be Yellow Bold somewhere
@@ -2571,11 +2571,11 @@ fn tab_completion_single_common_prefix_noop() {
             .iter()
             .any(|(n, _)| n == "/provider")
     );
-    // `/modu` matches /modules + /modules-* -> common prefix `/modules`.
+    // `/plu` matches /plugins + /plugins-* -> common prefix `/plugins`.
     let mut multi = TuiState::new();
-    multi.input = "/modu".to_owned();
+    multi.input = "/plu".to_owned();
     handle_key(&mut multi, t108_key(crossterm::event::KeyCode::Tab), 10);
-    assert_eq!(multi.input, "/modules");
+    assert_eq!(multi.input, "/plugins");
     // No match: input untouched.
     let mut none = TuiState::new();
     none.input = "/zz".to_owned();

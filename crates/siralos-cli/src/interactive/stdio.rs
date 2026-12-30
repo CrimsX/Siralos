@@ -358,7 +358,7 @@ where
                         &session.workspace_root,
                         &session.config_path,
                         &session.tool_definitions,
-                        &session.modules_report,
+                        &session.plugins_report,
                         &mut session.application,
                         &writer,
                         &reader,
@@ -466,7 +466,7 @@ pub(super) fn dispatch_stdio_command<P, W, R>(
     workspace_root: &Path,
     _config_path: &Path,
     tool_definitions: &[siralos_core::tool::registry::RegisteredToolInfo],
-    modules_report: &str,
+    plugins_report: &str,
     application: &mut Conversation<'_, P>,
     writer: &Rc<RefCell<W>>,
     reader: &Rc<RefCell<R>>,
@@ -510,8 +510,8 @@ where
                 .write_all(rendered.as_bytes())
                 .map_err(InteractiveError::Io)?;
         }
-        SlashCommand::Modules => {
-            let rendered = sanitize_for_display(modules_report);
+        SlashCommand::Plugins => {
+            let rendered = sanitize_for_display(plugins_report);
             writer
                 .borrow_mut()
                 .write_all(rendered.as_bytes())

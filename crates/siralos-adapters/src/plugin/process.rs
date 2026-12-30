@@ -1,4 +1,4 @@
-//! Bounded standard-I/O transport for one module process.
+//! Bounded standard-I/O transport for one plugin process.
 
 use std::io::{BufReader, Write};
 use std::path::Path;
@@ -13,7 +13,7 @@ use siralos_core::provider::CancellationSignal;
 use siralos_plugin_sdk::{MAX_LINE_BYTES, read_bounded_line};
 
 use super::PluginHostError;
-use super::manifest::{ModuleManifest, resolve_executable};
+use super::manifest::{PluginManifest, resolve_executable};
 use crate::process::child_env::build_child_env;
 
 /// Transport failure categories; callers decide the model-facing wording.
@@ -33,8 +33,8 @@ pub(crate) enum TransportError {
     Unavailable,
 }
 
-/// One request/response connection to a module process.
-pub(crate) trait ModuleTransport: Send + Sync {
+/// One request/response connection to a plugin process.
+pub(crate) trait PluginTransport: Send + Sync {
     /// Send one JSON-RPC request and wait for the matching response.
     fn request(
         &self,
@@ -62,24 +62,24 @@ impl ProcessState {
     }
 }
 
-/// One spawned module process with a reader thread and serialized requests.
-pub(crate) struct ModuleProcess {
+/// One spawned plugin process with a reader thread and serialized requests.
+pub(crate) struct PluginProcess {
     state: Mutex<ProcessState>,
     next_id: AtomicU64,
 }
 
-impl ModuleProcess {
-    /// Spawn the module executable in its own folder with the allowlisted child
+impl PluginProcess {
+    /// Spawn the plugin executable in its own folder with the allowlisted child
     /// environment and protocol pipes.
     pub(crate) fn spawn(
         name: &str,
         folder: &Path,
-        manifest: &ModuleManifest,
+        manifest: &PluginManifest,
     ) -> Result<Self, PluginHostError> {
         let executable = resolve_executable(folder, &manifest.command)
             .map_err(|_| {
                 PluginHostError::new(format!(
-                    "module '{name}': executable is invalid"
+                    "plugin '{name}': executable is invalid"
                 ))
             })?;
         let parent: Vec<(String, String)> = std::env::vars().collect();
@@ -100,26 +100,26 @@ impl ModuleProcess {
         }
         let mut child = command.spawn().map_err(|_| {
             PluginHostError::new(format!(
-                "module '{name}': process could not be started"
+                "plugin '{name}': process could not be started"
             ))
         })?;
         let Some(stdin) = child.stdin.take() else {
             let _ = child.kill();
             let _ = child.wait();
             return Err(PluginHostError::new(format!(
-                "module '{name}': process pipes are unavailable"
+                "plugin '{name}': process pipes are unavailable"
             )));
         };
         let Some(stdout) = child.stdout.take() else {
             let _ = child.kill();
             let _ = child.wait();
             return Err(PluginHostError::new(format!(
-                "module '{name}': process pipes are unavailable"
+                "plugin '{name}': process pipes are unavailable"
             )));
         };
         let (sender, lines) = std::sync::mpsc::channel();
         std::thread::Builder::new()
-            .name("siralos-module-reader".to_owned())
+            .name("siralos-plugin-reader".to_owned())
             .spawn(move || {
                 let mut reader = BufReader::new(stdout);
                 loop {
@@ -139,7 +139,7 @@ impl ModuleProcess {
                 let _ = child.kill();
                 let _ = child.wait();
                 PluginHostError::new(format!(
-                    "module '{name}': reader could not be started"
+                    "plugin '{name}': reader could not be started"
                 ))
             })?;
         Ok(Self {
@@ -154,7 +154,7 @@ impl ModuleProcess {
     }
 }
 
-impl ModuleTransport for ModuleProcess {
+impl PluginTransport for PluginProcess {
     fn request(
         &self,
         method: &str,
@@ -256,7 +256,7 @@ impl ModuleTransport for ModuleProcess {
     }
 }
 
-impl Drop for ModuleProcess {
+impl Drop for PluginProcess {
     fn drop(&mut self) {
         if let Ok(mut state) = self.state.lock() {
             state.terminate();

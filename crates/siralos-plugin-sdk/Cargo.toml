@@ -1,6 +1,6 @@
 [package]
 name = "siralos-plugin-sdk"
-description = "SDK and wire protocol for out-of-process Siralos plugin modules"
+description = "SDK and wire protocol for out-of-process Siralos plugins"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

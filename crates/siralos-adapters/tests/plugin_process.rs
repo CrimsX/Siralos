@@ -44,7 +44,7 @@ fn install_fixture(root: &Path, name: &str) -> PathBuf {
             .expect("executable bit");
     }
     fs::write(
-        folder.join("module.toml"),
+        folder.join("plugin.toml"),
         format!("format = 1\nversion = \"0.1.0\"\ncommand = \"{command}\"\n"),
     )
     .unwrap();
@@ -60,11 +60,11 @@ fn tool_by_name<'a>(tools: &'a [Box<dyn Tool>], name: &str) -> &'a dyn Tool {
 }
 
 #[test]
-fn real_module_process_initializes_lists_calls_fails_and_dies() {
+fn real_plugin_process_initializes_lists_calls_fails_and_dies() {
     let root = scratch();
-    let global_market = root.join("state").join("modules");
+    let global_market = root.join("state").join("plugins");
     let workspace = root.join("workspace");
-    let local_market = workspace.join("modules");
+    let local_market = workspace.join("plugins");
     fs::create_dir_all(&global_market).unwrap();
     fs::create_dir_all(&local_market).unwrap();
     install_fixture(&global_market, "echo");
@@ -82,7 +82,7 @@ fn real_module_process_initializes_lists_calls_fails_and_dies() {
         "echo 0.1.0 [global] tools: echo.die, echo.echo, echo.fail, echo.service_count; guidance: 1; context: 1; hooks: 1; services: 1; providers: 1"
     ));
     assert_eq!(loaded.services.len(), 1);
-    assert_eq!(loaded.services[0].module, "echo");
+    assert_eq!(loaded.services[0].plugin, "echo");
     assert_eq!(loaded.services[0].id, "ticker");
     assert_eq!(loaded.services[0].description, "Count service starts.");
     assert_eq!(loaded.providers.len(), 1);
@@ -92,14 +92,14 @@ fn real_module_process_initializes_lists_calls_fails_and_dies() {
     assert_eq!(loaded.guidance.len(), 1);
     assert_eq!(loaded.guidance[0].id, "siralos-project-plugin/echo/fixture");
     assert_eq!(loaded.guidance[0].title, "Plugin echo: Fixture guidance");
-    assert_eq!(loaded.guidance[0].content, "Fixture module guidance.");
+    assert_eq!(loaded.guidance[0].content, "Fixture plugin guidance.");
     assert_eq!(loaded.context.len(), 1);
     assert_eq!(loaded.context[0].id, "siralos-context-plugin/echo/state");
     assert_eq!(loaded.context[0].title, "Plugin echo: Fixture state");
     assert_eq!(loaded.context[0].stability, Stability::Contextual);
     assert_eq!(loaded.context[0].content, "Fixture contextual state.");
     assert!(loaded.report.contains(
-        "localmod [local, disabled; enable with --enable-module localmod]"
+        "localmod [local, disabled; enable with --enable-plugin localmod]"
     ));
     let token = CancellationToken::new();
     assert_eq!(
@@ -191,7 +191,7 @@ fn real_module_process_initializes_lists_calls_fails_and_dies() {
             .any(|provider| provider.provider_id() == "localmod-provider")
     );
     assert!(enabled.services.iter().any(|service| {
-        service.module == "localmod" && service.id == "ticker"
+        service.plugin == "localmod" && service.id == "ticker"
     }));
     assert_eq!(enabled.guidance.len(), 2);
     assert_eq!(enabled.context.len(), 2);

@@ -73,7 +73,7 @@ pub(super) fn cancel_queued_submissions(
 /// The session is NOT here any more (decision 167). An arm that needs it sends
 /// a [`WorkerCommand`] and relays the answer; an arm that only renders reads
 /// the cached `Ready` snapshot. The capability state the old signature carried
-/// — tool definitions, approval state, module state, and context control
+/// — tool definitions, approval state, plugin state, and context control
 /// — went with it
 /// (decision 168 R4: capability is authority, and the frontend may not hold
 /// authority it cannot enforce). Returns `true` when the loop must exit.
@@ -183,7 +183,7 @@ pub(super) fn dispatch_tui_command(
             };
             let _ = sink.write_all(sanitize_for_display(&rendered).as_bytes());
         }
-        SlashCommand::Modules => {
+        SlashCommand::Plugins => {
             let answer = ask_worker(
                 worker,
                 sink,
@@ -191,7 +191,7 @@ pub(super) fn dispatch_tui_command(
                 pane,
                 progress,
                 reasoning,
-                WorkerCommand::ModulesReport,
+                WorkerCommand::PluginsReport,
                 Until::Answer,
             )?;
             render_answer(answer, sink)?;
@@ -685,7 +685,7 @@ fn run_interactive_tui_inner(
         permission_mode: options.permission_mode,
         read_whitelist: options.read_whitelist.to_vec(),
         write_whitelist: options.write_whitelist.to_vec(),
-        enabled_local_modules: options.enabled_local_modules.to_vec(),
+        enabled_local_plugins: options.enabled_local_plugins.to_vec(),
     };
     let worker = await_worker_ready(
         WorkerSource::new(spawn_tui_worker(

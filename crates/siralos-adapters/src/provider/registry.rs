@@ -30,12 +30,12 @@ pub enum HostProvider {
         /// Whether endpoint/protocol/credential are fixed by a named route.
         fixed_route: bool,
     },
-    /// Module-backed provider route loaded from a plugin module.
+    /// Plugin-backed provider route loaded from a plugin.
     Plugin(crate::plugin::PluginProvider),
 }
 
 impl HostProvider {
-    /// Wrap one loaded module provider as a Host provider route.
+    /// Wrap one loaded plugin provider as a Host provider route.
     #[must_use]
     pub fn plugin(provider: crate::plugin::PluginProvider) -> Self {
         Self::Plugin(provider)
@@ -267,7 +267,7 @@ impl HostProvider {
     #[must_use]
     pub fn protocol_label(&self) -> &'static str {
         match self {
-            Self::Plugin(_) => "module",
+            Self::Plugin(_) => "plugin",
             Self::Fake(_) | Self::Client { .. } => {
                 self.effective_protocol().as_str()
             }

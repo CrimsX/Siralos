@@ -1,11 +1,11 @@
-//! Trusted out-of-process plugin modules (tools, guidance/context, hooks,
+//! Trusted out-of-process plugins (tools, guidance/context, hooks,
 //! services).
 //!
-//! Global module folders live beside the trusted user configuration under
-//! `modules/`; each valid folder is auto-loaded. Workspace-local folders under
-//! `<cwd>/modules/` are listed but loaded only when explicitly enabled by name.
-//! Each loaded module is a standalone folder with a strict `module.toml` and
-//! a module-owned executable that speaks the newline-delimited JSON-RPC 2.0
+//! Global plugin folders live beside the trusted user configuration under
+//! `plugins/`; each valid folder is auto-loaded. Workspace-local folders under
+//! `<cwd>/plugins/` are listed but loaded only when explicitly enabled by name.
+//! Each loaded plugin is a standalone folder with a strict `plugin.toml` and
+//! a plugin-owned executable that speaks the newline-delimited JSON-RPC 2.0
 //! protocol from `siralos-plugin-sdk`.
 
 mod manifest;
@@ -34,36 +34,36 @@ use siralos_plugin_sdk::{
     ProviderSpec, ServiceSpec, ToolSpec, valid_identifier, valid_tool_name,
 };
 
-use manifest::{ModuleManifest, module_directories, read_manifest};
-use process::{ModuleProcess, ModuleTransport, TransportError};
+use manifest::{PluginManifest, plugin_directories, read_manifest};
+use process::{PluginProcess, PluginTransport, TransportError};
 use tool::PluginTool;
 
-/// Maximum module folders discovered under one root.
-pub(crate) const MAX_MODULES: usize = 32;
-/// Maximum directory entries inspected under one modules root.
-const MAX_MODULE_DIRECTORY_ENTRIES: usize = MAX_MODULES * 2 + 32;
-/// How long the host waits for a module's startup handshake.
+/// Maximum plugin folders discovered under one root.
+pub(crate) const MAX_PLUGINS: usize = 32;
+/// Maximum directory entries inspected under one plugins root.
+const MAX_PLUGIN_DIRECTORY_ENTRIES: usize = MAX_PLUGINS * 2 + 32;
+/// How long the host waits for a plugin's startup handshake.
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(5);
 /// How long the host waits for one plugin tool call.
 const CALL_TIMEOUT: Duration = Duration::from_secs(30);
-/// Maximum aggregate guidance segments across all loaded modules.
+/// Maximum aggregate guidance segments across all loaded plugins.
 const MAX_TOTAL_GUIDANCE_SEGMENTS: usize = 32;
-/// Maximum aggregate guidance body bytes across all loaded modules.
+/// Maximum aggregate guidance body bytes across all loaded plugins.
 const MAX_TOTAL_GUIDANCE_BYTES: usize = MAX_GUIDANCE_TOTAL_BYTES;
-/// Maximum aggregate context segments across all loaded modules.
+/// Maximum aggregate context segments across all loaded plugins.
 const MAX_TOTAL_CONTEXT_SEGMENTS: usize = 32;
-/// Maximum aggregate context body bytes across all loaded modules.
+/// Maximum aggregate context body bytes across all loaded plugins.
 const MAX_TOTAL_CONTEXT_BYTES: usize = MAX_CONTEXT_TOTAL_BYTES;
-/// Maximum plugin PreToolUse hooks registered across all loaded modules.
+/// Maximum plugin PreToolUse hooks registered across all loaded plugins.
 const MAX_TOTAL_HOOKS: usize = 32;
-/// Maximum module services started across all loaded modules.
+/// Maximum plugin services started across all loaded plugins.
 const MAX_TOTAL_SERVICES: usize = 32;
-/// Maximum module-backed provider routes across all loaded modules.
+/// Maximum plugin-backed provider routes across all loaded plugins.
 const MAX_TOTAL_PROVIDERS: usize = 8;
 /// How long the host waits for one plugin PreToolUse hook decision.
 const HOOK_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// One refused module catalog, manifest, or process operation.
+/// One refused plugin catalog, manifest, or process operation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PluginHostError {
     message: String,
@@ -92,7 +92,7 @@ impl std::fmt::Display for PluginHostError {
 
 impl std::error::Error for PluginHostError {}
 
-/// One validated stable prompt-guidance segment from a plugin module.
+/// One validated stable prompt-guidance segment from a plugin.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PluginGuidance {
     /// Host-namespaced stable segment id.
@@ -103,7 +103,7 @@ pub struct PluginGuidance {
     pub content: String,
 }
 
-/// One validated contextual or volatile segment from a plugin module.
+/// One validated contextual or volatile segment from a plugin.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PluginContext {
     /// Host-namespaced segment id.
@@ -116,11 +116,11 @@ pub struct PluginContext {
     pub stability: Stability,
 }
 
-/// One validated background service advertised by a plugin module.
+/// One validated background service advertised by a plugin.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PluginService {
-    /// Module that owns the service.
-    pub module: String,
+    /// Plugin that owns the service.
+    pub plugin: String,
     /// Validated service id.
     pub id: String,
     /// Bounded service description.
@@ -130,7 +130,7 @@ pub struct PluginService {
 #[derive(Clone)]
 struct PluginHook {
     id: String,
-    transport: Arc<dyn ModuleTransport>,
+    transport: Arc<dyn PluginTransport>,
 }
 
 /// Fail-closed chain of plugin-contributed PreToolUse hooks.
@@ -193,13 +193,13 @@ fn parse_hook_decision(value: &Value) -> Option<PreToolUseDecision> {
     }
 }
 
-/// Keepalive handle for every loaded module process.
+/// Keepalive handle for every loaded plugin process.
 ///
-/// A module process terminates when the last handle to it drops; a rebuild
+/// A plugin process terminates when the last handle to it drops; a rebuild
 /// replaces plugin tool/hook/provider handles before dropping this runtime.
 #[derive(Default)]
 pub struct PluginRuntime {
-    processes: Vec<Arc<dyn ModuleTransport>>,
+    processes: Vec<Arc<dyn PluginTransport>>,
 }
 
 impl Drop for PluginRuntime {
@@ -208,34 +208,34 @@ impl Drop for PluginRuntime {
     }
 }
 
-/// Loaded module tools, prompt guidance/context, hooks, started services,
-/// provider routes, and the deterministic `/modules` report.
+/// Loaded plugin tools, prompt guidance/context, hooks, started services,
+/// provider routes, and the deterministic `/plugins` report.
 pub struct LoadedPlugins {
     /// Tool adapters ready for the session Tool registry.
     pub tools: Vec<Box<dyn Tool>>,
-    /// Display-ready module report; ends with a newline.
+    /// Display-ready plugin report; ends with a newline.
     pub report: String,
-    /// Stable prompt-guidance segments contributed by loaded modules.
+    /// Stable prompt-guidance segments contributed by loaded plugins.
     pub guidance: Vec<PluginGuidance>,
-    /// Contextual and volatile prompt context contributed by loaded modules.
+    /// Contextual and volatile prompt context contributed by loaded plugins.
     pub context: Vec<PluginContext>,
-    /// Fail-closed PreToolUse hook chain contributed by loaded modules.
+    /// Fail-closed PreToolUse hook chain contributed by loaded plugins.
     pub hooks: PluginHookChain,
-    /// Background services started during module startup.
+    /// Background services started during plugin startup.
     pub services: Vec<PluginService>,
-    /// Module-backed model provider routes.
+    /// Plugin-backed model provider routes.
     pub providers: Vec<PluginProvider>,
-    /// Keeps every loaded module process and its services alive.
+    /// Keeps every loaded plugin process and its services alive.
     pub runtime: PluginRuntime,
 }
 
-/// Discover and load the global modules and the explicitly enabled local modules.
+/// Discover and load the global plugins and the explicitly enabled local plugins.
 ///
 /// # Errors
 ///
-/// Returns [`PluginHostError`] when a modules root is malformed, a global or
-/// enabled-local manifest is invalid, an enabled local module is missing, a
-/// module name is duplicated, or a module process fails its bounded startup
+/// Returns [`PluginHostError`] when a plugins root is malformed, a global or
+/// enabled-local manifest is invalid, an enabled local plugin is missing, a
+/// plugin name is duplicated, or a plugin process fails its bounded startup
 /// handshake. Error text never includes host paths.
 pub fn load_plugins(
     global_root: &Path,
@@ -247,8 +247,8 @@ pub fn load_plugins(
         local_root,
         enabled_local,
         &|name, folder, manifest| {
-            ModuleProcess::spawn(name, folder, manifest)
-                .map(|process| Arc::new(process) as Arc<dyn ModuleTransport>)
+            PluginProcess::spawn(name, folder, manifest)
+                .map(|process| Arc::new(process) as Arc<dyn PluginTransport>)
         },
     )
 }
@@ -256,8 +256,8 @@ pub fn load_plugins(
 type TransportFactory<'a> = dyn Fn(
         &str,
         &Path,
-        &ModuleManifest,
-    ) -> Result<Arc<dyn ModuleTransport>, PluginHostError>
+        &PluginManifest,
+    ) -> Result<Arc<dyn PluginTransport>, PluginHostError>
     + 'a;
 
 fn load_plugins_with(
@@ -266,8 +266,8 @@ fn load_plugins_with(
     enabled_local: &[String],
     factory: &TransportFactory<'_>,
 ) -> Result<LoadedPlugins, PluginHostError> {
-    let global_dirs = module_directories(global_root)?;
-    let local_dirs = module_directories(local_root)?;
+    let global_dirs = plugin_directories(global_root)?;
+    let local_dirs = plugin_directories(local_root)?;
     let local_map: BTreeMap<&str, &Path> = local_dirs
         .iter()
         .map(|(name, path)| (name.as_str(), path.as_path()))
@@ -276,24 +276,24 @@ fn load_plugins_with(
         global_dirs.iter().map(|(name, _)| name.as_str()).collect();
     let mut enabled = BTreeSet::new();
     for name in enabled_local {
-        if !manifest::valid_module_name(name) {
+        if !manifest::valid_plugin_name(name) {
             return Err(PluginHostError::new(
-                "enabled local module name is invalid",
+                "enabled local plugin name is invalid",
             ));
         }
         if !enabled.insert(name.as_str()) {
             return Err(PluginHostError::new(format!(
-                "enabled local module '{name}' was listed more than once"
+                "enabled local plugin '{name}' was listed more than once"
             )));
         }
         if !local_map.contains_key(name.as_str()) {
             return Err(PluginHostError::new(format!(
-                "enabled local module '{name}' was not found"
+                "enabled local plugin '{name}' was not found"
             )));
         }
         if global_names.contains(name.as_str()) {
             return Err(PluginHostError::new(format!(
-                "module '{name}' exists in both global and local modules"
+                "plugin '{name}' exists in both global and local plugins"
             )));
         }
     }
@@ -308,20 +308,20 @@ fn load_plugins_with(
     let mut providers: Vec<PluginProvider> = Vec::new();
     let mut provider_ids = BTreeSet::new();
     let mut report_lines: Vec<(String, String)> = Vec::new();
-    let mut processes: Vec<Arc<dyn ModuleTransport>> = Vec::new();
+    let mut processes: Vec<Arc<dyn PluginTransport>> = Vec::new();
     for (name, folder) in &global_dirs {
         let manifest = read_manifest(name, folder)?;
         let started =
-            start_module(name, folder, &manifest, factory, &mut full_names)?;
+            start_plugin(name, folder, &manifest, factory, &mut full_names)?;
         if plugin_hooks.len() + started.hooks.len() > MAX_TOTAL_HOOKS {
-            return Err(module_error(
+            return Err(plugin_error(
                 name,
                 "hooks exceed the aggregate bound",
             ));
         }
         plugin_hooks.extend(started.hooks);
         if services.len() + started.services.len() > MAX_TOTAL_SERVICES {
-            return Err(module_error(
+            return Err(plugin_error(
                 name,
                 "services exceed the aggregate bound",
             ));
@@ -330,44 +330,44 @@ fn load_plugins_with(
         services.extend(started.services);
         let provider_count = started.providers.len();
         if providers.len() + provider_count > MAX_TOTAL_PROVIDERS {
-            return Err(module_error(
+            return Err(plugin_error(
                 name,
                 "providers exceed the aggregate bound",
             ));
         }
         for provider in &started.providers {
             if !provider_ids.insert(provider.provider_id().to_owned()) {
-                return Err(module_error(name, "duplicate provider id"));
+                return Err(plugin_error(name, "duplicate provider id"));
             }
         }
         providers.extend(started.providers);
         let guidance_count = started.guidance.len();
-        let module_guidance_bytes: usize =
+        let plugin_guidance_bytes: usize =
             started.guidance.iter().map(|segment| segment.content.len()).sum();
         if guidance.len() + guidance_count > MAX_TOTAL_GUIDANCE_SEGMENTS
-            || guidance_bytes.saturating_add(module_guidance_bytes)
+            || guidance_bytes.saturating_add(plugin_guidance_bytes)
                 > MAX_TOTAL_GUIDANCE_BYTES
         {
-            return Err(module_error(
+            return Err(plugin_error(
                 name,
                 "guidance exceeds the aggregate bound",
             ));
         }
-        guidance_bytes += module_guidance_bytes;
+        guidance_bytes += plugin_guidance_bytes;
         guidance.extend(started.guidance);
         let context_count = started.context.len();
-        let module_context_bytes: usize =
+        let plugin_context_bytes: usize =
             started.context.iter().map(|segment| segment.content.len()).sum();
         if context.len() + context_count > MAX_TOTAL_CONTEXT_SEGMENTS
-            || context_bytes.saturating_add(module_context_bytes)
+            || context_bytes.saturating_add(plugin_context_bytes)
                 > MAX_TOTAL_CONTEXT_BYTES
         {
-            return Err(module_error(
+            return Err(plugin_error(
                 name,
                 "context exceeds the aggregate bound",
             ));
         }
-        context_bytes += module_context_bytes;
+        context_bytes += plugin_context_bytes;
         context.extend(started.context);
         tools.extend(started.tools);
         let guidance_suffix = guidance_suffix(guidance_count);
@@ -394,16 +394,16 @@ fn load_plugins_with(
         let folder = local_map[name];
         let manifest = read_manifest(name, folder)?;
         let started =
-            start_module(name, folder, &manifest, factory, &mut full_names)?;
+            start_plugin(name, folder, &manifest, factory, &mut full_names)?;
         if plugin_hooks.len() + started.hooks.len() > MAX_TOTAL_HOOKS {
-            return Err(module_error(
+            return Err(plugin_error(
                 name,
                 "hooks exceed the aggregate bound",
             ));
         }
         plugin_hooks.extend(started.hooks);
         if services.len() + started.services.len() > MAX_TOTAL_SERVICES {
-            return Err(module_error(
+            return Err(plugin_error(
                 name,
                 "services exceed the aggregate bound",
             ));
@@ -412,44 +412,44 @@ fn load_plugins_with(
         services.extend(started.services);
         let provider_count = started.providers.len();
         if providers.len() + provider_count > MAX_TOTAL_PROVIDERS {
-            return Err(module_error(
+            return Err(plugin_error(
                 name,
                 "providers exceed the aggregate bound",
             ));
         }
         for provider in &started.providers {
             if !provider_ids.insert(provider.provider_id().to_owned()) {
-                return Err(module_error(name, "duplicate provider id"));
+                return Err(plugin_error(name, "duplicate provider id"));
             }
         }
         providers.extend(started.providers);
         let guidance_count = started.guidance.len();
-        let module_guidance_bytes: usize =
+        let plugin_guidance_bytes: usize =
             started.guidance.iter().map(|segment| segment.content.len()).sum();
         if guidance.len() + guidance_count > MAX_TOTAL_GUIDANCE_SEGMENTS
-            || guidance_bytes.saturating_add(module_guidance_bytes)
+            || guidance_bytes.saturating_add(plugin_guidance_bytes)
                 > MAX_TOTAL_GUIDANCE_BYTES
         {
-            return Err(module_error(
+            return Err(plugin_error(
                 name,
                 "guidance exceeds the aggregate bound",
             ));
         }
-        guidance_bytes += module_guidance_bytes;
+        guidance_bytes += plugin_guidance_bytes;
         guidance.extend(started.guidance);
         let context_count = started.context.len();
-        let module_context_bytes: usize =
+        let plugin_context_bytes: usize =
             started.context.iter().map(|segment| segment.content.len()).sum();
         if context.len() + context_count > MAX_TOTAL_CONTEXT_SEGMENTS
-            || context_bytes.saturating_add(module_context_bytes)
+            || context_bytes.saturating_add(plugin_context_bytes)
                 > MAX_TOTAL_CONTEXT_BYTES
         {
-            return Err(module_error(
+            return Err(plugin_error(
                 name,
                 "context exceeds the aggregate bound",
             ));
         }
-        context_bytes += module_context_bytes;
+        context_bytes += plugin_context_bytes;
         context.extend(started.context);
         tools.extend(started.tools);
         let guidance_suffix = guidance_suffix(guidance_count);
@@ -477,16 +477,16 @@ fn load_plugins_with(
             report_lines.push((
                 name.clone(),
                 format!(
-                    "{name} [local, disabled; enable with --enable-module {name}]"
+                    "{name} [local, disabled; enable with --enable-plugin {name}]"
                 ),
             ));
         }
     }
     report_lines.sort_by(|left, right| left.0.cmp(&right.0));
     let report = if report_lines.is_empty() {
-        "No modules installed.\n".to_owned()
+        "No plugins installed.\n".to_owned()
     } else {
-        let mut text = String::from("Modules:\n");
+        let mut text = String::from("Plugins:\n");
         for (_, line) in report_lines {
             text.push_str("  ");
             text.push_str(&line);
@@ -530,11 +530,11 @@ fn providers_suffix(count: usize) -> String {
     if count == 0 { String::new() } else { format!("; providers: {count}") }
 }
 
-fn module_error(name: &str, message: &str) -> PluginHostError {
-    PluginHostError::new(format!("module '{name}': {message}"))
+fn plugin_error(name: &str, message: &str) -> PluginHostError {
+    PluginHostError::new(format!("plugin '{name}': {message}"))
 }
 
-struct StartedModule {
+struct StartedPlugin {
     tools: Vec<Box<dyn Tool>>,
     names: Vec<String>,
     guidance: Vec<PluginGuidance>,
@@ -543,18 +543,18 @@ struct StartedModule {
     hook_count: usize,
     services: Vec<PluginService>,
     providers: Vec<PluginProvider>,
-    transport: Arc<dyn ModuleTransport>,
+    transport: Arc<dyn PluginTransport>,
 }
 
-fn start_module(
+fn start_plugin(
     name: &str,
     folder: &Path,
-    manifest: &ModuleManifest,
+    manifest: &PluginManifest,
     factory: &TransportFactory<'_>,
     full_names: &mut BTreeSet<String>,
-) -> Result<StartedModule, PluginHostError> {
+) -> Result<StartedPlugin, PluginHostError> {
     let transport = factory(name, folder, manifest)
-        .map_err(|_| module_error(name, "process could not be started"))?;
+        .map_err(|_| plugin_error(name, "process could not be started"))?;
     let token = CancellationToken::new();
     let initialized = transport
         .request(
@@ -563,44 +563,44 @@ fn start_module(
             token.signal(),
             STARTUP_TIMEOUT,
         )
-        .map_err(|_| module_error(name, "initialize handshake failed"))?;
+        .map_err(|_| plugin_error(name, "initialize handshake failed"))?;
     if initialized.get("protocol").and_then(Value::as_u64)
         != Some(u64::from(PROTOCOL_VERSION))
     {
-        return Err(module_error(name, "initialize protocol mismatch"));
+        return Err(plugin_error(name, "initialize protocol mismatch"));
     }
     let listed = transport
         .request("tools/list", json!({}), token.signal(), STARTUP_TIMEOUT)
-        .map_err(|_| module_error(name, "tool listing failed"))?;
+        .map_err(|_| plugin_error(name, "tool listing failed"))?;
     let items = listed
         .get("tools")
         .and_then(Value::as_array)
-        .ok_or_else(|| module_error(name, "tool listing is invalid"))?;
+        .ok_or_else(|| plugin_error(name, "tool listing is invalid"))?;
     if items.len() > MAX_TOOLS {
-        return Err(module_error(name, "tool listing exceeds the bound"));
+        return Err(plugin_error(name, "tool listing exceeds the bound"));
     }
     let mut specs: Vec<ToolSpec> = Vec::with_capacity(items.len());
     let mut seen = BTreeSet::new();
     for item in items {
         let spec: ToolSpec = serde_json::from_value(item.clone())
-            .map_err(|_| module_error(name, "tool listing is invalid"))?;
+            .map_err(|_| plugin_error(name, "tool listing is invalid"))?;
         if !valid_tool_name(&spec.name)
             || spec.description.len()
                 > siralos_plugin_sdk::MAX_TOOL_DESCRIPTION_BYTES
             || !spec.input_schema.is_object()
             || !seen.insert(spec.name.clone())
         {
-            return Err(module_error(name, "tool listing is invalid"));
+            return Err(plugin_error(name, "tool listing is invalid"));
         }
         specs.push(spec);
     }
     specs.sort_by(|left, right| left.name.cmp(&right.name));
-    let mut module_tools: Vec<Box<dyn Tool>> = Vec::new();
+    let mut plugin_tools: Vec<Box<dyn Tool>> = Vec::new();
     let mut names = Vec::new();
     for spec in specs {
         let full_name = format!("{name}.{}", spec.name);
         if !full_names.insert(full_name.clone()) {
-            return Err(module_error(name, "duplicate tool name"));
+            return Err(plugin_error(name, "duplicate tool name"));
         }
         let tool = PluginTool::new(
             full_name.clone(),
@@ -609,8 +609,8 @@ fn start_module(
             spec,
             Arc::clone(&transport),
         )
-        .ok_or_else(|| module_error(name, "tool capability is invalid"))?;
-        module_tools.push(Box::new(tool));
+        .ok_or_else(|| plugin_error(name, "tool capability is invalid"))?;
+        plugin_tools.push(Box::new(tool));
         names.push(full_name);
     }
     let guidance = match transport.request(
@@ -621,7 +621,7 @@ fn start_module(
     ) {
         Ok(value) => parse_guidance(name, &value)?,
         Err(TransportError::Rpc { code: -32601, .. }) => Vec::new(),
-        Err(_) => return Err(module_error(name, "guidance listing failed")),
+        Err(_) => return Err(plugin_error(name, "guidance listing failed")),
     };
     let hooks = match transport.request(
         "hooks/list",
@@ -631,7 +631,7 @@ fn start_module(
     ) {
         Ok(value) => parse_hooks(name, &value, &transport)?,
         Err(TransportError::Rpc { code: -32601, .. }) => Vec::new(),
-        Err(_) => return Err(module_error(name, "hook listing failed")),
+        Err(_) => return Err(plugin_error(name, "hook listing failed")),
     };
     let hook_count = hooks.len();
     let context = match transport.request(
@@ -642,7 +642,7 @@ fn start_module(
     ) {
         Ok(value) => parse_context(name, &value)?,
         Err(TransportError::Rpc { code: -32601, .. }) => Vec::new(),
-        Err(_) => return Err(module_error(name, "context listing failed")),
+        Err(_) => return Err(plugin_error(name, "context listing failed")),
     };
     let service_specs = match transport.request(
         "services/list",
@@ -652,7 +652,7 @@ fn start_module(
     ) {
         Ok(value) => parse_service_specs(name, &value)?,
         Err(TransportError::Rpc { code: -32601, .. }) => Vec::new(),
-        Err(_) => return Err(module_error(name, "service listing failed")),
+        Err(_) => return Err(plugin_error(name, "service listing failed")),
     };
     let mut services = Vec::with_capacity(service_specs.len());
     for spec in service_specs {
@@ -663,9 +663,9 @@ fn start_module(
                 token.signal(),
                 STARTUP_TIMEOUT,
             )
-            .map_err(|_| module_error(name, "service start failed"))?;
+            .map_err(|_| plugin_error(name, "service start failed"))?;
         services.push(PluginService {
-            module: name.to_owned(),
+            plugin: name.to_owned(),
             id: spec.id,
             description: spec.description,
         });
@@ -678,7 +678,7 @@ fn start_module(
     ) {
         Ok(value) => parse_provider_specs(name, &value)?,
         Err(TransportError::Rpc { code: -32601, .. }) => Vec::new(),
-        Err(_) => return Err(module_error(name, "provider listing failed")),
+        Err(_) => return Err(plugin_error(name, "provider listing failed")),
     };
     let mut providers = Vec::with_capacity(provider_specs.len());
     for spec in provider_specs {
@@ -686,12 +686,12 @@ fn start_module(
             spec.id.as_str(),
             "openai" | "anthropic" | "deterministic-fake"
         ) {
-            return Err(module_error(name, "provider id is reserved"));
+            return Err(plugin_error(name, "provider id is reserved"));
         }
         providers.push(PluginProvider::new(spec, Arc::clone(&transport)));
     }
-    Ok(StartedModule {
-        tools: module_tools,
+    Ok(StartedPlugin {
+        tools: plugin_tools,
         names,
         guidance,
         context,
@@ -710,16 +710,16 @@ fn parse_guidance(
     let items = value
         .get("segments")
         .and_then(Value::as_array)
-        .ok_or_else(|| module_error(name, "guidance listing is invalid"))?;
+        .ok_or_else(|| plugin_error(name, "guidance listing is invalid"))?;
     if items.len() > MAX_GUIDANCE_SEGMENTS {
-        return Err(module_error(name, "guidance listing exceeds the bound"));
+        return Err(plugin_error(name, "guidance listing exceeds the bound"));
     }
     let mut ids = BTreeSet::new();
     let mut total = 0usize;
     let mut segments = Vec::with_capacity(items.len());
     for item in items {
         let segment: GuidanceSegment = serde_json::from_value(item.clone())
-            .map_err(|_| module_error(name, "guidance listing is invalid"))?;
+            .map_err(|_| plugin_error(name, "guidance listing is invalid"))?;
         let title_ok = !segment.title.trim().is_empty()
             && segment.title.len() <= MAX_GUIDANCE_TITLE_BYTES
             && !segment.title.chars().any(char::is_control);
@@ -734,7 +734,7 @@ fn parse_guidance(
             || total > MAX_GUIDANCE_TOTAL_BYTES
             || !ids.insert(segment.id.clone())
         {
-            return Err(module_error(name, "guidance listing is invalid"));
+            return Err(plugin_error(name, "guidance listing is invalid"));
         }
         segments.push(PluginGuidance {
             id: format!("siralos-project-plugin/{name}/{}", segment.id),
@@ -752,16 +752,16 @@ fn parse_context(
     let items = value
         .get("segments")
         .and_then(Value::as_array)
-        .ok_or_else(|| module_error(name, "context listing is invalid"))?;
+        .ok_or_else(|| plugin_error(name, "context listing is invalid"))?;
     if items.len() > MAX_CONTEXT_SEGMENTS {
-        return Err(module_error(name, "context listing exceeds the bound"));
+        return Err(plugin_error(name, "context listing exceeds the bound"));
     }
     let mut ids = BTreeSet::new();
     let mut total = 0usize;
     let mut segments = Vec::with_capacity(items.len());
     for item in items {
         let segment: ContextSegment = serde_json::from_value(item.clone())
-            .map_err(|_| module_error(name, "context listing is invalid"))?;
+            .map_err(|_| plugin_error(name, "context listing is invalid"))?;
         let title_ok = !segment.title.trim().is_empty()
             && segment.title.len() <= MAX_CONTEXT_TITLE_BYTES
             && !segment.title.chars().any(char::is_control);
@@ -776,7 +776,7 @@ fn parse_context(
             || total > MAX_CONTEXT_TOTAL_BYTES
             || !ids.insert(segment.id.clone())
         {
-            return Err(module_error(name, "context listing is invalid"));
+            return Err(plugin_error(name, "context listing is invalid"));
         }
         let stability = match segment.stability {
             ContextStability::Contextual => Stability::Contextual,
@@ -795,25 +795,25 @@ fn parse_context(
 fn parse_hooks(
     name: &str,
     value: &Value,
-    transport: &Arc<dyn ModuleTransport>,
+    transport: &Arc<dyn PluginTransport>,
 ) -> Result<Vec<PluginHook>, PluginHostError> {
     let items = value
         .get("hooks")
         .and_then(Value::as_array)
-        .ok_or_else(|| module_error(name, "hook listing is invalid"))?;
+        .ok_or_else(|| plugin_error(name, "hook listing is invalid"))?;
     if items.len() > MAX_HOOKS {
-        return Err(module_error(name, "hook listing exceeds the bound"));
+        return Err(plugin_error(name, "hook listing exceeds the bound"));
     }
     let mut ids = BTreeSet::new();
     let mut hooks = Vec::with_capacity(items.len());
     for item in items {
         let spec: HookSpec = serde_json::from_value(item.clone())
-            .map_err(|_| module_error(name, "hook listing is invalid"))?;
+            .map_err(|_| plugin_error(name, "hook listing is invalid"))?;
         if !valid_identifier(&spec.id)
             || spec.id.len() > MAX_HOOK_ID_BYTES
             || !ids.insert(spec.id.clone())
         {
-            return Err(module_error(name, "hook listing is invalid"));
+            return Err(plugin_error(name, "hook listing is invalid"));
         }
         hooks.push(PluginHook {
             id: spec.id,
@@ -830,19 +830,19 @@ fn parse_provider_specs(
     let items = value
         .get("providers")
         .and_then(Value::as_array)
-        .ok_or_else(|| module_error(name, "provider listing is invalid"))?;
+        .ok_or_else(|| plugin_error(name, "provider listing is invalid"))?;
     if items.len() > MAX_PROVIDERS {
-        return Err(module_error(name, "provider listing exceeds the bound"));
+        return Err(plugin_error(name, "provider listing exceeds the bound"));
     }
     let mut ids = BTreeSet::new();
     let mut specs = Vec::with_capacity(items.len());
     for item in items {
         let spec: ProviderSpec = serde_json::from_value(item.clone())
-            .map_err(|_| module_error(name, "provider listing is invalid"))?;
+            .map_err(|_| plugin_error(name, "provider listing is invalid"))?;
         if !provider::validate_provider_spec(&spec)
             || !ids.insert(spec.id.clone())
         {
-            return Err(module_error(name, "provider listing is invalid"));
+            return Err(plugin_error(name, "provider listing is invalid"));
         }
         specs.push(spec);
     }
@@ -856,15 +856,15 @@ fn parse_service_specs(
     let items = value
         .get("services")
         .and_then(Value::as_array)
-        .ok_or_else(|| module_error(name, "service listing is invalid"))?;
+        .ok_or_else(|| plugin_error(name, "service listing is invalid"))?;
     if items.len() > MAX_SERVICES {
-        return Err(module_error(name, "service listing exceeds the bound"));
+        return Err(plugin_error(name, "service listing exceeds the bound"));
     }
     let mut ids = BTreeSet::new();
     let mut specs = Vec::with_capacity(items.len());
     for item in items {
         let spec: ServiceSpec = serde_json::from_value(item.clone())
-            .map_err(|_| module_error(name, "service listing is invalid"))?;
+            .map_err(|_| plugin_error(name, "service listing is invalid"))?;
         if !valid_identifier(&spec.id)
             || spec.id.len() > MAX_SERVICE_ID_BYTES
             || spec.description.trim().is_empty()
@@ -872,7 +872,7 @@ fn parse_service_specs(
             || spec.description.chars().any(char::is_control)
             || !ids.insert(spec.id.clone())
         {
-            return Err(module_error(name, "service listing is invalid"));
+            return Err(plugin_error(name, "service listing is invalid"));
         }
         specs.push(spec);
     }
@@ -896,7 +896,7 @@ mod tests {
         ContextSegment, ContextStability, GuidanceSegment, ToolSpec,
     };
 
-    use super::process::{ModuleTransport, TransportError};
+    use super::process::{PluginTransport, TransportError};
     use super::{PluginHostError, load_plugins_with};
     use crate::plugin::tool::PluginTool;
     use crate::test_support::unique;
@@ -911,14 +911,14 @@ mod tests {
     }
 
     struct MockTransport {
-        module: String,
+        plugin: String,
         behavior: Behavior,
         guidance: Vec<GuidanceSegment>,
         guidance_supported: bool,
         calls: Arc<Mutex<Vec<String>>>,
     }
 
-    impl ModuleTransport for MockTransport {
+    impl PluginTransport for MockTransport {
         fn request(
             &self,
             method: &str,
@@ -929,7 +929,7 @@ mod tests {
             self.calls
                 .lock()
                 .unwrap()
-                .push(format!("{}.{method}", self.module));
+                .push(format!("{}.{method}", self.plugin));
             match method {
                 "initialize" => Ok(json!({"protocol": 1})),
                 "tools/list" => Ok(json!({"tools": [{
@@ -980,11 +980,11 @@ mod tests {
         root
     }
 
-    fn add_module(root: &Path, name: &str) -> PathBuf {
+    fn add_plugin(root: &Path, name: &str) -> PathBuf {
         let folder = root.join(name);
         std::fs::create_dir_all(&folder).unwrap();
         std::fs::write(
-            folder.join("module.toml"),
+            folder.join("plugin.toml"),
             "format = 1\nversion = \"0.1.0\"\ncommand = \"run\"\n",
         )
         .unwrap();
@@ -998,8 +998,8 @@ mod tests {
     ) -> impl Fn(
         &str,
         &Path,
-        &super::ModuleManifest,
-    ) -> Result<Arc<dyn ModuleTransport>, PluginHostError> {
+        &super::PluginManifest,
+    ) -> Result<Arc<dyn PluginTransport>, PluginHostError> {
         factory_with_guidance(behavior, calls, Vec::new(), true)
     }
 
@@ -1011,29 +1011,29 @@ mod tests {
     ) -> impl Fn(
         &str,
         &Path,
-        &super::ModuleManifest,
-    ) -> Result<Arc<dyn ModuleTransport>, PluginHostError> {
+        &super::PluginManifest,
+    ) -> Result<Arc<dyn PluginTransport>, PluginHostError> {
         let guidance = Arc::new(guidance);
         move |name, _folder, _manifest| {
             Ok(Arc::new(MockTransport {
-                module: name.to_owned(),
+                plugin: name.to_owned(),
                 behavior: behavior.clone(),
                 guidance: (*guidance).clone(),
                 guidance_supported,
                 calls: Arc::clone(&calls),
-            }) as Arc<dyn ModuleTransport>)
+            }) as Arc<dyn PluginTransport>)
         }
     }
 
     #[test]
-    fn global_modules_auto_load_and_local_requires_enablement() {
+    fn global_plugins_auto_load_and_local_requires_enablement() {
         let scratch = scratch("catalog");
         let global = scratch.join("global");
         let local = scratch.join("local");
         std::fs::create_dir_all(&global).unwrap();
         std::fs::create_dir_all(&local).unwrap();
-        add_module(&global, "alpha");
-        add_module(&local, "beta");
+        add_plugin(&global, "alpha");
+        add_plugin(&local, "beta");
         let calls = Arc::new(Mutex::new(Vec::new()));
         let f = factory(Behavior::Echo, Arc::clone(&calls));
         let disabled = load_plugins_with(&global, &local, &[], &f).unwrap();
@@ -1043,9 +1043,9 @@ mod tests {
             disabled.report.contains("alpha 0.1.0 [global] tools: alpha.echo")
         );
         assert!(disabled.report.contains(
-            "beta [local, disabled; enable with --enable-module beta]"
+            "beta [local, disabled; enable with --enable-plugin beta]"
         ));
-        assert!(disabled.report.starts_with("Modules:\n"));
+        assert!(disabled.report.starts_with("Plugins:\n"));
         assert_eq!(
             *calls.lock().unwrap(),
             vec![
@@ -1100,19 +1100,19 @@ mod tests {
         let missing =
             load_plugins_with(&global, &local, &["missing".to_owned()], &f)
                 .err()
-                .expect("missing enabled module");
+                .expect("missing enabled plugin");
         assert!(missing.message().contains("was not found"));
-        add_module(&global, "same");
-        add_module(&local, "same");
+        add_plugin(&global, "same");
+        add_plugin(&local, "same");
         let duplicate =
             load_plugins_with(&global, &local, &["same".to_owned()], &f)
                 .err()
-                .expect("duplicate module");
+                .expect("duplicate plugin");
         assert!(duplicate.message().contains("both global and local"));
         let invalid = scratch.join("invalid");
         let folder = invalid.join("bad");
         std::fs::create_dir_all(&folder).unwrap();
-        std::fs::write(folder.join("module.toml"), "format = 1\nversion = \"0.1.0\"\ncommand = \"run\"\nextra = true\n").unwrap();
+        std::fs::write(folder.join("plugin.toml"), "format = 1\nversion = \"0.1.0\"\ncommand = \"run\"\nextra = true\n").unwrap();
         std::fs::write(folder.join("run"), b"x").unwrap();
         let error = load_plugins_with(&invalid, &local, &[], &f)
             .err()
@@ -1123,7 +1123,7 @@ mod tests {
         let folder = bad_command.join("escape");
         std::fs::create_dir_all(&folder).unwrap();
         std::fs::write(
-            folder.join("module.toml"),
+            folder.join("plugin.toml"),
             "format = 1\nversion = \"0.1.0\"\ncommand = \"../run\"\n",
         )
         .unwrap();
@@ -1146,7 +1146,7 @@ mod tests {
         let local = scratch.join("local");
         std::fs::create_dir_all(&global).unwrap();
         std::fs::create_dir_all(&local).unwrap();
-        add_module(&global, "guided");
+        add_plugin(&global, "guided");
         let calls = Arc::new(Mutex::new(Vec::new()));
         let segment = GuidanceSegment {
             id: "workflow".to_owned(),
@@ -1208,7 +1208,7 @@ mod tests {
             segments: Vec<ContextSegment>,
             supported: bool,
         }
-        impl ModuleTransport for ContextMock {
+        impl PluginTransport for ContextMock {
             fn request(
                 &self,
                 method: &str,
@@ -1242,7 +1242,7 @@ mod tests {
         let local = scratch.join("local");
         std::fs::create_dir_all(&global).unwrap();
         std::fs::create_dir_all(&local).unwrap();
-        add_module(&global, "alpha");
+        add_plugin(&global, "alpha");
         let contextual = ContextSegment {
             id: "task".to_owned(),
             title: "Task".to_owned(),
@@ -1258,15 +1258,15 @@ mod tests {
         let segments = vec![contextual.clone(), volatile.clone()];
         let make = move |_: &str,
                          _: &Path,
-                         _: &super::ModuleManifest|
+                         _: &super::PluginManifest|
               -> Result<
-            Arc<dyn ModuleTransport>,
+            Arc<dyn PluginTransport>,
             PluginHostError,
         > {
             Ok(Arc::new(ContextMock {
                 segments: segments.clone(),
                 supported: true,
-            }) as Arc<dyn ModuleTransport>)
+            }) as Arc<dyn PluginTransport>)
         };
         let loaded = load_plugins_with(&global, &local, &[], &make).unwrap();
         assert_eq!(loaded.context.len(), 2);
@@ -1282,16 +1282,16 @@ mod tests {
 
         let unsupported = move |_: &str,
                                 _: &Path,
-                                _: &super::ModuleManifest|
+                                _: &super::PluginManifest|
               -> Result<
-            Arc<dyn ModuleTransport>,
+            Arc<dyn PluginTransport>,
             PluginHostError,
         > {
             Ok(
                 Arc::new(ContextMock {
                     segments: Vec::new(),
                     supported: false,
-                }) as Arc<dyn ModuleTransport>,
+                }) as Arc<dyn PluginTransport>,
             )
         };
         let loaded =
@@ -1307,16 +1307,16 @@ mod tests {
         }];
         let invalid = move |_: &str,
                             _: &Path,
-                            _: &super::ModuleManifest|
+                            _: &super::PluginManifest|
               -> Result<
-            Arc<dyn ModuleTransport>,
+            Arc<dyn PluginTransport>,
             PluginHostError,
         > {
             Ok(
                 Arc::new(ContextMock {
                     segments: bad.clone(),
                     supported: true,
-                }) as Arc<dyn ModuleTransport>,
+                }) as Arc<dyn PluginTransport>,
             )
         };
         let error = load_plugins_with(&global, &local, &[], &invalid)
@@ -1336,7 +1336,7 @@ mod tests {
             invalid: bool,
             fail_start: bool,
         }
-        impl ModuleTransport for ServiceMock {
+        impl PluginTransport for ServiceMock {
             fn request(
                 &self,
                 method: &str,
@@ -1390,12 +1390,12 @@ mod tests {
         ) -> impl Fn(
             &str,
             &Path,
-            &super::ModuleManifest,
+            &super::PluginManifest,
         )
-            -> Result<Arc<dyn ModuleTransport>, PluginHostError> {
+            -> Result<Arc<dyn PluginTransport>, PluginHostError> {
             move |_, _, _| {
                 Ok(Arc::new(ServiceMock { supported, invalid, fail_start })
-                    as Arc<dyn ModuleTransport>)
+                    as Arc<dyn PluginTransport>)
             }
         }
         let scratch = scratch("services");
@@ -1403,11 +1403,11 @@ mod tests {
         let local = scratch.join("local");
         std::fs::create_dir_all(&global).unwrap();
         std::fs::create_dir_all(&local).unwrap();
-        add_module(&global, "alpha");
+        add_plugin(&global, "alpha");
         let f = factory_for(true, false, false);
         let loaded = load_plugins_with(&global, &local, &[], &f).unwrap();
         assert_eq!(loaded.services.len(), 1);
-        assert_eq!(loaded.services[0].module, "alpha");
+        assert_eq!(loaded.services[0].plugin, "alpha");
         assert_eq!(loaded.services[0].id, "ticker");
         assert_eq!(loaded.services[0].description, "Count service starts.");
         assert!(
@@ -1440,11 +1440,11 @@ mod tests {
     #[test]
     fn plugin_hooks_combine_fail_closed_and_are_reported() {
         struct HookMock {
-            module: String,
+            plugin: String,
             decision: Result<PreToolUseDecision, ()>,
             calls: Arc<Mutex<Vec<String>>>,
         }
-        impl ModuleTransport for HookMock {
+        impl PluginTransport for HookMock {
             fn request(
                 &self,
                 method: &str,
@@ -1455,7 +1455,7 @@ mod tests {
                 self.calls
                     .lock()
                     .unwrap()
-                    .push(format!("{}.{method}", self.module));
+                    .push(format!("{}.{method}", self.plugin));
                 match method {
                     "initialize" => Ok(json!({"protocol": 1})),
                     "tools/list" => Ok(json!({"tools": []})),
@@ -1486,8 +1486,8 @@ mod tests {
         let local = scratch.join("local");
         std::fs::create_dir_all(&global).unwrap();
         std::fs::create_dir_all(&local).unwrap();
-        add_module(&global, "alpha");
-        add_module(&global, "beta");
+        add_plugin(&global, "alpha");
+        add_plugin(&global, "beta");
         let calls = Arc::new(Mutex::new(Vec::new()));
         let decisions: Arc<
             Mutex<HashMap<String, Result<PreToolUseDecision, ()>>>,
@@ -1499,18 +1499,18 @@ mod tests {
         let call_log = Arc::clone(&calls);
         let f = move |name: &str,
                       _folder: &Path,
-                      _manifest: &super::ModuleManifest|
-              -> Result<Arc<dyn ModuleTransport>, PluginHostError> {
+                      _manifest: &super::PluginManifest|
+              -> Result<Arc<dyn PluginTransport>, PluginHostError> {
             let decision = *decision_map
                 .lock()
                 .unwrap()
                 .get(name)
                 .unwrap_or(&Ok(PreToolUseDecision::Allow));
             Ok(Arc::new(HookMock {
-                module: name.to_owned(),
+                plugin: name.to_owned(),
                 decision,
                 calls: Arc::clone(&call_log),
-            }) as Arc<dyn ModuleTransport>)
+            }) as Arc<dyn PluginTransport>)
         };
         let loaded = load_plugins_with(&global, &local, &[], &f).unwrap();
         assert!(!loaded.hooks.is_empty());
@@ -1555,7 +1555,7 @@ mod tests {
             invalid: bool,
             captured: Arc<Mutex<Option<Value>>>,
         }
-        impl ModuleTransport for ProviderMock {
+        impl PluginTransport for ProviderMock {
             fn request(
                 &self,
                 method: &str,
@@ -1605,17 +1605,17 @@ mod tests {
         let local = scratch.join("local");
         std::fs::create_dir_all(&global).unwrap();
         std::fs::create_dir_all(&local).unwrap();
-        add_module(&global, "alpha");
+        add_plugin(&global, "alpha");
         let captured = Arc::new(Mutex::new(None));
         let capture = Arc::clone(&captured);
         let f = move |_: &str,
                       _: &Path,
-                      _: &super::ModuleManifest|
-              -> Result<Arc<dyn ModuleTransport>, PluginHostError> {
+                      _: &super::PluginManifest|
+              -> Result<Arc<dyn PluginTransport>, PluginHostError> {
             Ok(Arc::new(ProviderMock {
                 invalid: false,
                 captured: Arc::clone(&capture),
-            }) as Arc<dyn ModuleTransport>)
+            }) as Arc<dyn PluginTransport>)
         };
         let loaded = load_plugins_with(&global, &local, &[], &f).unwrap();
         assert_eq!(loaded.providers.len(), 1);
@@ -1673,7 +1673,7 @@ mod tests {
         assert_eq!(wire["messages"][0]["content"], "hi");
         let host = crate::provider::HostProvider::plugin(provider.clone());
         assert_eq!(host.id(), "echo-provider");
-        assert_eq!(host.protocol_label(), "module");
+        assert_eq!(host.protocol_label(), "plugin");
         assert_eq!(host.live_model().as_deref(), Some("echo-2"));
         assert_eq!(host.fetch_models().unwrap(), vec!["echo-1", "echo-2"]);
         assert!(host.set_live_model("echo-1"));
@@ -1682,15 +1682,15 @@ mod tests {
         let invalid_capture = Arc::new(Mutex::new(None));
         let invalid = move |_: &str,
                             _: &Path,
-                            _: &super::ModuleManifest|
+                            _: &super::PluginManifest|
               -> Result<
-            Arc<dyn ModuleTransport>,
+            Arc<dyn PluginTransport>,
             PluginHostError,
         > {
             Ok(Arc::new(ProviderMock {
                 invalid: true,
                 captured: Arc::clone(&invalid_capture),
-            }) as Arc<dyn ModuleTransport>)
+            }) as Arc<dyn PluginTransport>)
         };
         let error = load_plugins_with(&global, &local, &[], &invalid)
             .err()
@@ -1716,9 +1716,9 @@ mod tests {
             (Behavior::Unavailable, "process is unavailable"),
             (Behavior::TooLarge, "exceeds the protocol bound"),
         ] {
-            let transport: Arc<dyn ModuleTransport> =
+            let transport: Arc<dyn PluginTransport> =
                 Arc::new(MockTransport {
-                    module: "alpha".to_owned(),
+                    plugin: "alpha".to_owned(),
                     behavior,
                     guidance: Vec::new(),
                     guidance_supported: true,
@@ -1752,7 +1752,7 @@ mod tests {
             models: Vec<&'static str>,
             description: &'static str,
         }
-        impl ModuleTransport for RefreshMock {
+        impl PluginTransport for RefreshMock {
             fn request(
                 &self,
                 method: &str,
@@ -1784,22 +1784,22 @@ mod tests {
         let local = scratch.join("local");
         std::fs::create_dir_all(&global).unwrap();
         std::fs::create_dir_all(&local).unwrap();
-        add_module(&global, "alpha");
+        add_plugin(&global, "alpha");
         let load = |label: &'static str,
                     models: Vec<&'static str>,
                     description: &'static str| {
             let factory = move |_: &str,
                                 _: &Path,
-                                _: &super::ModuleManifest|
+                                _: &super::PluginManifest|
                   -> Result<
-                Arc<dyn ModuleTransport>,
+                Arc<dyn PluginTransport>,
                 PluginHostError,
             > {
                 Ok(Arc::new(RefreshMock {
                     label,
                     models: models.clone(),
                     description,
-                }) as Arc<dyn ModuleTransport>)
+                }) as Arc<dyn PluginTransport>)
             };
             load_plugins_with(&global, &local, &[], &factory).unwrap()
         };
@@ -1845,7 +1845,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(scratch);
     }
     #[test]
-    fn runtime_keeps_service_only_module_alive() {
+    fn runtime_keeps_service_only_plugin_alive() {
         struct ServiceOnly {
             started: Arc<Mutex<bool>>,
             dropped: Arc<Mutex<bool>>,
@@ -1855,7 +1855,7 @@ mod tests {
                 *self.dropped.lock().unwrap() = true;
             }
         }
-        impl ModuleTransport for ServiceOnly {
+        impl PluginTransport for ServiceOnly {
             fn request(
                 &self,
                 method: &str,
@@ -1887,22 +1887,22 @@ mod tests {
         let local = scratch.join("local");
         std::fs::create_dir_all(&global).unwrap();
         std::fs::create_dir_all(&local).unwrap();
-        add_module(&global, "alpha");
+        add_plugin(&global, "alpha");
         let started = Arc::new(Mutex::new(false));
         let dropped = Arc::new(Mutex::new(false));
         let started_moved = Arc::clone(&started);
         let dropped_moved = Arc::clone(&dropped);
         let factory = move |_: &str,
                             _: &Path,
-                            _: &super::ModuleManifest|
+                            _: &super::PluginManifest|
               -> Result<
-            Arc<dyn ModuleTransport>,
+            Arc<dyn PluginTransport>,
             PluginHostError,
         > {
             Ok(Arc::new(ServiceOnly {
                 started: Arc::clone(&started_moved),
                 dropped: Arc::clone(&dropped_moved),
-            }) as Arc<dyn ModuleTransport>)
+            }) as Arc<dyn PluginTransport>)
         };
         let loaded =
             load_plugins_with(&global, &local, &[], &factory).unwrap();
@@ -1911,12 +1911,12 @@ mod tests {
         assert!(*started.lock().unwrap());
         assert!(
             !*dropped.lock().unwrap(),
-            "the runtime keeps the module process alive"
+            "the runtime keeps the plugin process alive"
         );
         drop(loaded);
         assert!(
             *dropped.lock().unwrap(),
-            "dropping the runtime terminates the module process"
+            "dropping the runtime terminates the plugin process"
         );
         let _ = std::fs::remove_dir_all(scratch);
     }

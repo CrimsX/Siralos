@@ -48,7 +48,7 @@ libc = "=0.2.189"
 # (`from_bytes_for_test` with `#[cfg(any(test, feature = "differential-harness"))]`).
 # No production code is gated by this feature.
 differential-harness = []
-# Builds the test-only module executable used by the plugin process test.
+# Builds the test-only plugin executable used by the plugin process test.
 plugin-test-fixture = []
 
 [[bin]]

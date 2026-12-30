@@ -1,4 +1,4 @@
-//! Model-provider adapter backed by one plugin module.
+//! Model-provider adapter backed by one plugin.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -15,11 +15,11 @@ use siralos_plugin_sdk::{
     valid_identifier, valid_model_id,
 };
 
-use super::process::{ModuleTransport, TransportError, truncate_text};
+use super::process::{PluginTransport, TransportError, truncate_text};
 
 const PROVIDER_TIMEOUT: Duration = Duration::from_secs(120);
 
-/// One module-backed model provider route.
+/// One plugin-backed model provider route.
 #[derive(Clone)]
 pub struct PluginProvider {
     provider_id: String,
@@ -32,13 +32,13 @@ struct PluginProviderState {
     description: String,
     models: Vec<String>,
     default_model: Option<String>,
-    transport: Arc<dyn ModuleTransport>,
+    transport: Arc<dyn PluginTransport>,
 }
 
 impl PluginProvider {
     pub(crate) fn new(
         spec: ProviderSpec,
-        transport: Arc<dyn ModuleTransport>,
+        transport: Arc<dyn PluginTransport>,
     ) -> Self {
         let default_model = spec.models.first().cloned();
         Self {
@@ -60,13 +60,13 @@ impl PluginProvider {
         &self.provider_id
     }
 
-    /// Short description advertised by the module.
+    /// Short description advertised by the plugin.
     #[must_use]
     pub fn description(&self) -> String {
         self.state.borrow().description.clone()
     }
 
-    /// Advertised model ids in module order.
+    /// Advertised model ids in plugin order.
     #[must_use]
     pub fn models(&self) -> Vec<String> {
         self.state.borrow().models.clone()
@@ -87,7 +87,7 @@ impl PluginProvider {
         self.model.borrow().clone()
     }
 
-    /// Select a model only when it is one of the module's advertised models.
+    /// Select a model only when it is one of the plugin's advertised models.
     pub fn set_model(&self, model: &str) -> bool {
         if !valid_model_id(model)
             || !self.state.borrow().models.iter().any(|known| known == model)
@@ -98,7 +98,7 @@ impl PluginProvider {
         true
     }
 
-    /// Refresh this live provider from replacement module state.
+    /// Refresh this live provider from replacement plugin state.
     ///
     /// Returns false when the provider id differs or an explicitly selected
     /// model is no longer advertised. The live state is unchanged on false.
@@ -158,7 +158,7 @@ impl PluginProvider {
             Ok(value) => value,
             Err(_) => {
                 return vec![ProviderEvent::Failed(
-                    "module provider request could not be encoded".to_owned(),
+                    "plugin provider request could not be encoded".to_owned(),
                 )];
             }
         };
@@ -172,7 +172,7 @@ impl PluginProvider {
             Ok(value) => value,
             Err(TransportError::Cancelled) => {
                 return vec![ProviderEvent::Cancelled {
-                    message: "The module provider call was cancelled."
+                    message: "The plugin provider call was cancelled."
                         .to_owned(),
                 }];
             }
@@ -185,7 +185,7 @@ impl PluginProvider {
             }
             Err(TransportError::Timeout) => {
                 return vec![ProviderEvent::Failed(
-                    "module provider did not respond in time".to_owned(),
+                    "plugin provider did not respond in time".to_owned(),
                 )];
             }
             Err(TransportError::TooLarge) => {
@@ -195,18 +195,18 @@ impl PluginProvider {
             }
             Err(TransportError::Protocol | TransportError::Unavailable) => {
                 return vec![ProviderEvent::Failed(
-                    "module provider process is unavailable".to_owned(),
+                    "plugin provider process is unavailable".to_owned(),
                 )];
             }
         };
         let Ok(reply) = serde_json::from_value::<ProviderReply>(value) else {
             return vec![ProviderEvent::Failed(
-                "module provider returned an invalid reply".to_owned(),
+                "plugin provider returned an invalid reply".to_owned(),
             )];
         };
         if !valid_reply(&reply) {
             return vec![ProviderEvent::Failed(
-                "module provider returned an invalid reply".to_owned(),
+                "plugin provider returned an invalid reply".to_owned(),
             )];
         }
         let mut events = Vec::new();
@@ -305,7 +305,7 @@ impl ModelProvider for PluginProvider {
     }
 }
 
-/// Validate one module-advertised provider catalog entry.
+/// Validate one plugin-advertised provider catalog entry.
 pub(crate) fn validate_provider_spec(spec: &ProviderSpec) -> bool {
     let description_ok = !spec.description.trim().is_empty()
         && spec.description.len()

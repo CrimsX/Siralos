@@ -388,10 +388,10 @@ impl siralos_core::provider::ModelProvider for SessionProvider {
 /// Core owns the segment model and projection mechanics; this product text
 /// lives at the composition boundary.
 ///
-/// It was re-framed when the Godot module was externalized (decisions
+/// It was re-framed when the Godot plugin was externalized (decisions
 /// 60-65): the harness is no longer "for Godot Engine development", and a
-/// session without the module installed must not be told that it is. Module
-/// guidance arrives with the module (its own prompt segment), so this text
+/// session without the plugin installed must not be told that it is. Plugin
+/// guidance arrives with the plugin (its own prompt segment), so this text
 /// stays product-neutral.
 pub(super) const SIRALOS_SYSTEM_INSTRUCTIONS: &str = r#"You are Siralos, a host-owned AI agent harness with an inspectable execution environment.
 
@@ -407,8 +407,8 @@ Task discipline
 
 Workspace work
 - Inspect the workspace before proposing changes. Propose exact changes through the supplied file tools; manual approval mode requires host approval for reviewable actions, and applied file changes record undo entries.
-- In default permission mode, stay within the workspace and respect protected-path rules. Full-access mode is host-wide only when enabled by the user. Bash and active plugin module tools run with the launching account's access and remain subject to approval and hooks.
-- Optional plugin modules are installed by the user. Active module tools appear in the tool list; module guidance appears here only when the host includes it."#;
+- In default permission mode, stay within the workspace and respect protected-path rules. Full-access mode is host-wide only when enabled by the user. Bash and active plugin tools run with the launching account's access and remain subject to approval and hooks.
+- Optional plugins are installed by the user. Active plugin tools appear in the tool list; plugin guidance appears here only when the host includes it."#;
 
 /// Options used by the testable and stdio session entry points.
 #[derive(Debug, Clone, Copy)]
@@ -425,8 +425,8 @@ pub struct InteractiveOptions<'a> {
     pub read_whitelist: &'a [String],
     /// Initial positive write whitelist entries.
     pub write_whitelist: &'a [String],
-    /// Local workspace module folders explicitly enabled for this run.
-    pub enabled_local_modules: &'a [String],
+    /// Local workspace plugin folders explicitly enabled for this run.
+    pub enabled_local_plugins: &'a [String],
 }
 
 impl<'a> Default for InteractiveOptions<'a> {
@@ -438,7 +438,7 @@ impl<'a> Default for InteractiveOptions<'a> {
             permission_mode: PermissionMode::Default,
             read_whitelist: &[],
             write_whitelist: &[],
-            enabled_local_modules: &[],
+            enabled_local_plugins: &[],
         }
     }
 }
@@ -458,8 +458,8 @@ pub enum InteractiveError {
     Permission(String),
     /// A folder skill or skills root is invalid; startup applies nothing.
     Skills(String),
-    /// The plugin module catalog or process startup refused.
-    Modules(String),
+    /// The plugin catalog or process startup refused.
+    Plugins(String),
     /// The immutable Tool Registry could not be constructed.
     ToolRegistry(ToolRegistryError),
     /// Terminal input or output failed.
@@ -495,8 +495,8 @@ impl fmt::Display for InteractiveError {
             Self::Skills(message) => {
                 write!(formatter, "skills refused: {message}")
             }
-            Self::Modules(message) => {
-                write!(formatter, "modules refused: {message}")
+            Self::Plugins(message) => {
+                write!(formatter, "plugins refused: {message}")
             }
             Self::ToolRegistry(error) => write!(formatter, "{error}"),
             Self::Provider(message) => {

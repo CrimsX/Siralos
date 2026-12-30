@@ -1,6 +1,6 @@
-//! SDK for trusted out-of-process Siralos plugin modules.
+//! SDK for trusted out-of-process Siralos plugins.
 //!
-//! The host speaks newline-delimited JSON-RPC 2.0 over a module process's
+//! The host speaks newline-delimited JSON-RPC 2.0 over a plugin process's
 //! standard input and output: one UTF-8 JSON object per line. Standard output
 //! is protocol-only; diagnostics belong on standard error (the host discards
 //! it). Supported methods are:
@@ -18,7 +18,7 @@
 //! - `providers/complete` with a provider request -> `{"text","toolCalls"}`
 //!
 //! A plugin implements [`Plugin`] and hands it to [`run_plugin`]. The host
-//! launches the module executable, owns approval and permissions, and never
+//! launches the plugin executable, owns approval and permissions, and never
 //! passes provider credentials in the child environment.
 
 use std::fmt;
@@ -294,7 +294,7 @@ impl fmt::Display for PluginError {
 
 impl std::error::Error for PluginError {}
 
-/// The server-side plugin contract implemented by module executables.
+/// The server-side plugin contract implemented by plugin executables.
 pub trait Plugin {
     /// Return this plugin's tool catalog. The host validates the catalog too.
     fn tools(&self) -> Vec<ToolSpec>;
@@ -337,10 +337,10 @@ pub trait Plugin {
     fn services(&self) -> Vec<ServiceSpec> {
         Vec::new()
     }
-    /// Start one advertised service during module startup.
+    /// Start one advertised service during plugin startup.
     ///
     /// Startup must return promptly; long-running work belongs on a
-    /// plugin-owned thread. The host terminates the module process to stop all
+    /// plugin-owned thread. The host terminates the plugin process to stop all
     /// services. The default rejects unknown service ids.
     fn start_service(&mut self, _service_id: &str) -> Result<(), PluginError> {
         Err(PluginError::new("unknown service"))

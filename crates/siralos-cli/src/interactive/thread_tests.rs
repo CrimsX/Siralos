@@ -79,7 +79,7 @@ fn compose_unscoped<R>(
             permission_mode: siralos_core::tool::PermissionMode::Default,
             read_whitelist: &[],
             write_whitelist: &[],
-            enabled_local_modules: &[],
+            enabled_local_plugins: &[],
         },
         provider,
         scratch.state.clone(),
@@ -684,7 +684,7 @@ fn stdio_loop_saves_resumes_and_new_switches_the_active_thread() {
                 permission_mode: siralos_core::tool::PermissionMode::Default,
                 read_whitelist: &[],
                 write_whitelist: &[],
-                enabled_local_modules: &[],
+                enabled_local_plugins: &[],
             },
             Some(scratch.state.clone()),
         )

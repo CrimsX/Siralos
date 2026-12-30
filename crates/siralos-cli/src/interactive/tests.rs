@@ -279,12 +279,12 @@ fn the_dispatcher_asks_the_worker_and_renders_its_answer() {
             "Tool projection: 3 available",
         ),
         (
-            SlashCommand::Modules,
-            crate::session_worker::WorkerCommand::ModulesReport,
+            SlashCommand::Plugins,
+            crate::session_worker::WorkerCommand::PluginsReport,
             crate::session_worker::WorkerEvent::Report(
-                "No modules installed.\n".to_owned(),
+                "No plugins installed.\n".to_owned(),
             ),
-            "No modules installed.",
+            "No plugins installed.",
         ),
         (
             SlashCommand::Rebuild,
@@ -997,7 +997,7 @@ fn the_worker_adapter_applies_a_reload_and_returns_the_report() {
             permission_mode: siralos_core::tool::PermissionMode::Default,
             read_whitelist: &[],
             write_whitelist: &[],
-        enabled_local_modules: &[],
+        enabled_local_plugins: &[],
         },
         |mut session| {
             assert_eq!(
@@ -1042,7 +1042,7 @@ fn a_concurrently_changed_configuration_blocks_the_reload() {
             permission_mode: siralos_core::tool::PermissionMode::Default,
             read_whitelist: &[],
             write_whitelist: &[],
-            enabled_local_modules: &[],
+            enabled_local_plugins: &[],
         },
         |mut session| {
             reload_fixture(&root, "model-b");
@@ -1077,7 +1077,7 @@ fn a_symlinked_configuration_is_not_a_reload_authority() {
             permission_mode: siralos_core::tool::PermissionMode::Default,
             read_whitelist: &[],
             write_whitelist: &[],
-            enabled_local_modules: &[],
+            enabled_local_plugins: &[],
         },
         |mut session| {
             reload_fixture(&root, "model-b");
@@ -1287,7 +1287,7 @@ fn the_status_snapshot_never_carries_the_credential() {
             permission_mode: siralos_core::tool::PermissionMode::Default,
             read_whitelist: &[],
             write_whitelist: &[],
-            enabled_local_modules: &[],
+            enabled_local_plugins: &[],
         },
         |session| {
             let status = session.status();
@@ -1333,7 +1333,7 @@ fn the_worker_adapter_reports_the_header_the_frontend_showed() {
             permission_mode: siralos_core::tool::PermissionMode::Default,
             read_whitelist: &[],
             write_whitelist: &[],
-        enabled_local_modules: &[],
+        enabled_local_plugins: &[],
         },
         |mut session| {
     let status = session.status();
@@ -1721,7 +1721,7 @@ fn run_result(
             permission_mode: siralos_core::tool::PermissionMode::Default,
             read_whitelist: &[],
             write_whitelist: &[],
-            enabled_local_modules: &[],
+            enabled_local_plugins: &[],
         },
         Some(root.join(".test-approval-audit")),
     )?;
@@ -1829,7 +1829,7 @@ fn pre_prompt_context_digest_stays_fresh_and_a_loaded_prompt_is_visible() {
     // section remains an addition for a loaded prompt, so a saved binding
     // must stay fresh.
     const PRE_PROMPT_CLAIM: &str =
-        "451a951a4779ada06f3799a154a18db2d1d9113d1695e7befd045e9d03009a32";
+        "c7e225716d3ebf112f5a775113b0b5e6953c69e0a0db4cab49d4e2b85daf5d7d";
     let root = temporary_directory("personal-prompt-claim-compat");
     write(
         root.join("siralos.toml"),
@@ -1967,7 +1967,7 @@ fn t4_dispatch_same_parse_both_loops_call() {
         ("/tools", SlashCommand::Tools),
         ("/cost", SlashCommand::Cost),
         ("/cost extra", SlashCommand::Prompt("/cost extra")),
-        ("/modules", SlashCommand::Modules),
+        ("/plugins", SlashCommand::Plugins),
         ("/rebuild", SlashCommand::Rebuild),
         ("/rebuild extra", SlashCommand::Prompt("/rebuild extra")),
         ("/exit", SlashCommand::Exit),
@@ -2063,7 +2063,7 @@ fn t4_compose_session_is_the_single_shared_definition() {
             permission_mode: siralos_core::tool::PermissionMode::Default,
             read_whitelist: &[],
             write_whitelist: &[],
-        enabled_local_modules: &[],
+        enabled_local_plugins: &[],
         },
         |session| {
     // The composed tool definitions carry the six default tools in
@@ -2145,7 +2145,7 @@ fn builtin_tool_surface_stays_within_its_schema_budget() {
                 permission_mode: siralos_core::tool::PermissionMode::Default,
                 read_whitelist: &[],
                 write_whitelist: &[],
-                enabled_local_modules: &[],
+                enabled_local_plugins: &[],
             },
             |session| {
                 let definitions: Vec<_> = session
@@ -3071,7 +3071,7 @@ fn a_reload_that_cannot_read_the_configuration_revokes_authority() {
             permission_mode: siralos_core::tool::PermissionMode::Default,
             read_whitelist: &[],
             write_whitelist: &[],
-            enabled_local_modules: &[],
+            enabled_local_plugins: &[],
         },
         |mut session| {
             // A configuration that now carries the retired approval key is an
@@ -3461,7 +3461,7 @@ fn compose_session_before_guard_no_terminal_needed() {
         permission_mode: siralos_core::tool::PermissionMode::Default,
         read_whitelist: &[],
         write_whitelist: &[],
-        enabled_local_modules: &[],
+        enabled_local_plugins: &[],
     };
     let composed = compose_session_without_audit(opts, |_session| ());
     assert!(composed.is_ok(), "compose_session should not need a terminal");
@@ -3540,7 +3540,7 @@ fn a_composed_session_exposes_its_typed_failure_ledger_to_the_worker() {
             permission_mode: siralos_core::tool::PermissionMode::Default,
             read_whitelist: &[],
             write_whitelist: &[],
-            enabled_local_modules: &[],
+            enabled_local_plugins: &[],
         },
         provider,
         |mut session| {
@@ -3585,9 +3585,9 @@ fn is_unknown_slash_command_shared_helper_both_loops_call() {
     assert!(!via_fn_ptr("/provider"));
     assert!(!via_fn_ptr("hello"));
     assert!(!via_fn_ptr("/rebuild"));
-    assert!(via_fn_ptr("/modules-add"));
-    assert!(via_fn_ptr("/modules-enable"));
-    assert!(via_fn_ptr("/modules-activate"));
+    assert!(via_fn_ptr("/plugins-add"));
+    assert!(via_fn_ptr("/plugins-enable"));
+    assert!(via_fn_ptr("/plugins-activate"));
     assert!(!via_fn_ptr(""));
     // Both frontends use the same catalog; unknown line is derived from it.
     let catalog = slash_command_catalog();
@@ -4317,7 +4317,7 @@ fn dispatch_prompt(
         // The Prompt arm never renders tool definitions; an empty
         // slice keeps the test honest about what it exercises.
         &[],
-        crate::session_worker::NO_MODULES_REPORT,
+        crate::session_worker::NO_PLUGINS_REPORT,
         application,
         writer,
         reader,
@@ -5810,7 +5810,7 @@ fn manual_approval_is_default_and_toggles_to_auto() {
             permission_mode: siralos_core::tool::PermissionMode::Default,
             read_whitelist: &[],
             write_whitelist: &[],
-            enabled_local_modules: &[],
+            enabled_local_plugins: &[],
         },
         |mut session| {
             use crate::session_worker::WorkerSession;
@@ -6571,7 +6571,7 @@ fn skill_guidance_is_appended_last_for_one_turn_only() {
             permission_mode: siralos_core::tool::PermissionMode::Default,
             read_whitelist: &[],
             write_whitelist: &[],
-            enabled_local_modules: &[],
+            enabled_local_plugins: &[],
         },
         provider,
         |mut session| {
@@ -6656,7 +6656,7 @@ fn invalid_or_reserved_skills_refuse_session_startup() {
             permission_mode: siralos_core::tool::PermissionMode::Default,
             read_whitelist: &[],
             write_whitelist: &[],
-            enabled_local_modules: &[],
+            enabled_local_plugins: &[],
         },
         |_session| (),
     );
@@ -6677,7 +6677,7 @@ fn invalid_or_reserved_skills_refuse_session_startup() {
             permission_mode: siralos_core::tool::PermissionMode::Default,
             read_whitelist: &[],
             write_whitelist: &[],
-            enabled_local_modules: &[],
+            enabled_local_plugins: &[],
         },
         |_session| (),
     );
@@ -6708,7 +6708,7 @@ fn rebuild_revalidates_skills_all_or_nothing() {
             permission_mode: siralos_core::tool::PermissionMode::Default,
             read_whitelist: &[],
             write_whitelist: &[],
-            enabled_local_modules: &[],
+            enabled_local_plugins: &[],
         },
         |mut session| {
             assert_eq!(session.skill_names(), vec!["alpha".to_owned()]);
@@ -6777,7 +6777,7 @@ fn rebuild_revalidates_the_workspace_document_all_or_nothing() {
             permission_mode: siralos_core::tool::PermissionMode::Default,
             read_whitelist: &[],
             write_whitelist: &[],
-            enabled_local_modules: &[],
+            enabled_local_plugins: &[],
         },
         |mut session| {
             assert_eq!(session.context_control, Some(ContextPolicy::Live));
@@ -6895,7 +6895,7 @@ fn rebuild_preserves_configured_pre_tool_use_hook() {
             permission_mode: siralos_core::tool::PermissionMode::Default,
             read_whitelist: &[],
             write_whitelist: &[],
-            enabled_local_modules: &[],
+            enabled_local_plugins: &[],
         },
         provider,
         |mut session| {
@@ -6932,7 +6932,7 @@ fn rebuild_preserves_configured_pre_tool_use_hook() {
                 .rebuild_with(|_, _, _| {
                     Ok(LoadedPlugins {
                         tools: Vec::new(),
-                        report: "No modules installed.\n".to_owned(),
+                        report: "No plugins installed.\n".to_owned(),
                         guidance: Vec::new(),
                         context: Vec::new(),
                         hooks: Default::default(),
@@ -7011,7 +7011,7 @@ fn configured_pre_tool_use_hook_denies_before_tool_execution() {
             permission_mode: siralos_core::tool::PermissionMode::Default,
             read_whitelist: &[],
             write_whitelist: &[],
-            enabled_local_modules: &[],
+            enabled_local_plugins: &[],
         },
         provider,
         |mut session| {
@@ -7094,7 +7094,7 @@ fn pre_tool_use_allow_cannot_bypass_protected_path_containment() {
             permission_mode: siralos_core::tool::PermissionMode::Default,
             read_whitelist: &[],
             write_whitelist: &[],
-            enabled_local_modules: &[],
+            enabled_local_plugins: &[],
         },
         provider,
         |mut session| {
@@ -7193,7 +7193,7 @@ fn builtin_edit_requires_a_read_baseline_and_new_clears_it() {
             permission_mode: siralos_core::tool::PermissionMode::Default,
             read_whitelist: &[],
             write_whitelist: &[],
-            enabled_local_modules: &[],
+            enabled_local_plugins: &[],
         },
         provider,
         |mut session| {
@@ -7259,7 +7259,7 @@ fn permissions_commands_narrow_the_shared_whitelist_and_reset() {
             permission_mode: siralos_core::tool::PermissionMode::Default,
             read_whitelist: &[],
             write_whitelist: &[],
-            enabled_local_modules: &[],
+            enabled_local_plugins: &[],
         },
         |mut session| {
             let initial = session.permission_report();
@@ -7410,12 +7410,12 @@ fn startup_options_apply_including_full_access() {
 }
 
 #[test]
-fn modules_report_lists_local_modules_and_enabled_unknown_fails() {
-    let root = temporary_directory("modules-report");
-    let state = temporary_directory("modules-state");
+fn plugins_report_lists_local_modules_and_enabled_unknown_fails() {
+    let root = temporary_directory("plugins-report");
+    let state = temporary_directory("plugins-state");
     write(state.join("config.json"), "{}").expect("config");
-    create_dir_all(root.join("modules").join("localmod"))
-        .expect("local module folder");
+    create_dir_all(root.join("plugins").join("localmod"))
+        .expect("local plugin folder");
     compose_session_without_audit(
         InteractiveOptions {
             config_path: Some(&state.join("config.json")),
@@ -7424,39 +7424,39 @@ fn modules_report_lists_local_modules_and_enabled_unknown_fails() {
         },
         |session| {
             use crate::session_worker::WorkerSession;
-            let report = session.modules_report();
+            let report = session.plugins_report();
             assert!(
                 report.contains(
-                    "localmod [local, disabled; enable with --enable-module localmod]"
+                    "localmod [local, disabled; enable with --enable-plugin localmod]"
                 ),
                 "{report}"
             );
         },
     )
-    .expect("compose with disabled local module");
+    .expect("compose with disabled local plugin");
     let unknown = vec!["missing".to_owned()];
     let refused = compose_session_without_audit(
         InteractiveOptions {
             config_path: Some(&state.join("config.json")),
             workspace_root: Some(&root),
-            enabled_local_modules: &unknown,
+            enabled_local_plugins: &unknown,
             ..Default::default()
         },
         |_session| (),
     );
     assert!(matches!(
         refused,
-        Err(super::InteractiveError::Modules(message))
+        Err(super::InteractiveError::Plugins(message))
             if message.contains("was not found")
     ));
-    create_dir_all(state.join("modules").join("broken"))
-        .expect("global module folder");
+    create_dir_all(state.join("plugins").join("broken"))
+        .expect("global plugin folder");
     write(
-        state.join("modules").join("broken").join("module.toml"),
+        state.join("plugins").join("broken").join("plugin.toml"),
         "format = 1\nversion = \"0.1.0\"\ncommand = \"run\"\nextra = true\n",
     )
     .expect("invalid manifest");
-    write(state.join("modules").join("broken").join("run"), "x")
+    write(state.join("plugins").join("broken").join("run"), "x")
         .expect("command");
     let invalid = compose_session_without_audit(
         InteractiveOptions {
@@ -7468,7 +7468,7 @@ fn modules_report_lists_local_modules_and_enabled_unknown_fails() {
     );
     assert!(matches!(
         invalid,
-        Err(super::InteractiveError::Modules(message))
+        Err(super::InteractiveError::Plugins(message))
             if message.contains("manifest is invalid")
     ));
     let _ = remove_dir_all(root);
@@ -7646,7 +7646,7 @@ fn rebuild_hot_swaps_plugin_tools_and_prompt_segments() {
         };
         LoadedPlugins {
             tools: tools.into_iter().map(ReloadFixtureTool::boxed).collect(),
-            report: "Modules: reload\n".to_owned(),
+            report: "Plugins: reload\n".to_owned(),
             guidance,
             context,
             hooks: Default::default(),
@@ -7821,9 +7821,9 @@ fn rebuild_hot_swaps_plugin_tools_and_prompt_segments() {
     let _ = remove_dir_all(root);
 }
 #[test]
-fn rebuild_revalidates_plugin_modules_all_or_nothing() {
+fn rebuild_revalidates_plugins_all_or_nothing() {
     use crate::session_worker::WorkerSession;
-    let root = temporary_directory("rebuild-plugin-modules");
+    let root = temporary_directory("rebuild-plugins");
     let state = root.join("state");
     let config = state.join("config.json");
     let skill_dir = root.join(".agents").join("skills").join("alpha");
@@ -7842,23 +7842,23 @@ fn rebuild_revalidates_plugin_modules_all_or_nothing() {
                 session.rebuild().expect("valid initial rebuild"),
                 "Rebuild complete.\n"
             );
-            let broken = state.join("modules").join("broken");
-            create_dir_all(&broken).expect("broken module folder");
+            let broken = state.join("plugins").join("broken");
+            create_dir_all(&broken).expect("broken plugin folder");
             write(
-                broken.join("module.toml"),
+                broken.join("plugin.toml"),
                 "format = 1\nversion = \"0.1.0\"\ncommand = \"run\"\nextra = true\n",
             )
             .expect("invalid manifest");
             write(broken.join("run"), "x").expect("command");
             write(&skill_file, "NEW-ALPHA").expect("new skill");
-            let error = session.rebuild().expect_err("invalid module");
-            assert!(error.contains("modules refused"), "{error}");
+            let error = session.rebuild().expect_err("invalid plugin");
+            assert!(error.contains("plugins refused"), "{error}");
             assert!(error.contains("manifest is invalid"), "{error}");
             assert_eq!(
                 session.skills[0].content, "OLD-ALPHA",
                 "a failed rebuild must leave loaded skills untouched"
             );
-            remove_dir_all(state.join("modules")).expect("remove modules");
+            remove_dir_all(state.join("plugins")).expect("remove plugins");
             assert_eq!(
                 session.rebuild().expect("valid rebuild"),
                 "Rebuild complete.\n"

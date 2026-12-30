@@ -22,8 +22,8 @@ coding harness. Read
   and absolute paths for targets outside the workspace.
 - Commands run permission-only with the launching account's access; no OS
   sandbox is claimed. Treat approvals and Auto mode accordingly.
-- Plugin modules are trusted out-of-process code, not sandboxed extensions.
-  Keep manifests, protocol bounds, child environment isolation, and module tool
+- Plugins are trusted out-of-process code, not sandboxed extensions.
+  Keep manifests, protocol bounds, child environment isolation, and plugin tool
   approval gates strict.
 - Do not push without owner approval. Work stays on the current branch.
 - Keep changes focused, add tests for failure and boundary behavior, and verify
@@ -32,7 +32,7 @@ coding harness. Read
 
 ## Current refactor notes
 
-The Wasm module platform, capability-policy engine, shared approval ledger,
+The Wasm plugin platform, capability-policy engine, shared approval ledger,
 dead protected-config re-export, and unused artifact/identity helpers are
 removed. Manual approvals resolve through the Host resolver for each dispatch.
 Host-wide full-access permissions are implemented for the file tools. The
@@ -40,7 +40,7 @@ out-of-process JSON-RPC plugin host and `siralos-plugin-sdk` implement the tool,
 stable prompt-guidance, context-contribution, PreToolUse hook, service, and
 provider extension phases; plugins do not add commands, UI, or app/thing-kind
 APIs. `/rebuild` reloads and atomically swaps plugin tools, guidance/context,
-hooks, services, and module-provider state into the active session.
+hooks, services, and plugin-provider state into the active session.
 
 The generic tool-round runner, phase enum, and former
 application/response-machine split are folded into one core `Conversation`

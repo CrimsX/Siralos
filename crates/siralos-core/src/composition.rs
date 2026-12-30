@@ -2,7 +2,7 @@
 //!
 //! The workspace profile is gone: composition owns the provider route the
 //! trusted user configuration declares, the context-control decisions, and
-//! digest-bound evidence for each. Declarative module records
+//! digest-bound evidence for each. Declarative plugin records
 //! are applied by the CLI directly.
 //!
 //! Every value here is pure data: no network, no spawn, no live probing, no

@@ -25,8 +25,8 @@ const SHUTDOWN_QUIESCE_TIMEOUT: std::time::Duration =
 const MAX_SHUTDOWN_DRAIN_EVENTS: usize = 256;
 /// Shared UTF-8 byte bound for one string-bearing worker command.
 pub(crate) const MAX_COMMAND_STRING_BYTES: usize = 64 * 1024;
-/// The honest empty plugin/module view until the out-of-process host lands.
-pub(crate) const NO_MODULES_REPORT: &str = "No modules installed.\n";
+/// The honest empty plugin view until the out-of-process host lands.
+pub(crate) const NO_PLUGINS_REPORT: &str = "No plugins installed.\n";
 
 /// Project a worker shutdown detail onto the ONE reporting boundary the
 /// frontends use: sanitized, single-line, bounded, and with credential-shaped
@@ -84,8 +84,8 @@ pub enum WorkerCommand {
     ContextReport,
     /// Display-only: the tool projection behind \`/tools\`.
     ToolsReport,
-    /// Display-only: the module view behind \`/modules\`, from session state.
-    ModulesReport,
+    /// Display-only: the plugin view behind \`/plugins\`, from session state.
+    PluginsReport,
     /// \`/model <id>\`: the UI has already persisted the profile, so the worker
     /// only applies it live and reports the outcome (decision 167 D3 keeps
     /// persist-before-live by ordering, not by sharing state).
@@ -421,9 +421,9 @@ pub trait WorkerSession {
     fn context_report(&self) -> String;
     /// The tool projection report behind `/tools`.
     fn tools_report(&self) -> String;
-    /// The installed-module view behind `/modules`.
-    fn modules_report(&self) -> String {
-        NO_MODULES_REPORT.to_owned()
+    /// The installed-plugin view behind `/plugins`.
+    fn plugins_report(&self) -> String {
+        NO_PLUGINS_REPORT.to_owned()
     }
     /// Apply a model switch the UI has already persisted (decision 167 D3).
     fn set_model(&mut self, model: &str) -> Result<(), String>;
@@ -459,7 +459,7 @@ pub trait WorkerSession {
         &mut self,
         cancellation: &CancelFlag,
     ) -> Result<Vec<String>, String>;
-    /// Reload the workspace declaration, folder skills, and plugin modules into
+    /// Reload the workspace declaration, folder skills, and plugins into
     /// the live session, returning the report the frontend shows.
     fn rebuild(&mut self) -> Result<String, String>;
     /// The header the frontend shows (C2 step 3). The status segment is derived
@@ -910,8 +910,8 @@ fn run_worker_loop_with_stop<S: WorkerSession>(
                 let report = session.tools_report();
                 let _ = events.send(WorkerEvent::Report(report));
             }
-            WorkerCommand::ModulesReport => {
-                let report = session.modules_report();
+            WorkerCommand::PluginsReport => {
+                let report = session.plugins_report();
                 let _ = events.send(WorkerEvent::Report(report));
             }
             WorkerCommand::FlushThread => {
@@ -1108,7 +1108,7 @@ impl WorkerHandle {
             | WorkerCommand::ClearThread
             | WorkerCommand::ContextReport
             | WorkerCommand::ToolsReport
-            | WorkerCommand::ModulesReport
+            | WorkerCommand::PluginsReport
             | WorkerCommand::Rebuild
             | WorkerCommand::Reload
             | WorkerCommand::ModelsFetch
@@ -1581,7 +1581,7 @@ pub fn spawn_worker_with_threads(
             permission_mode: startup.permission_mode,
             read_whitelist: &startup.read_whitelist,
             write_whitelist: &startup.write_whitelist,
-            enabled_local_modules: &startup.enabled_local_modules,
+            enabled_local_plugins: &startup.enabled_local_plugins,
         };
         // The worker thread owns its session for the whole loop: composition
         // runs the callback here, so the provider and registry live exactly as
@@ -2448,8 +2448,8 @@ mod loop_tests {
         events
     }
     #[test]
-    fn a_module_rebuild_reports_what_the_session_did() {
-        // Decision 168 R4: the rebuild mutates the session's module
+    fn a_plugin_rebuild_reports_what_the_session_did() {
+        // Decision 168 R4: the rebuild mutates the session's plugin
         // registry, so the report is the session's too -- the loop only
         // relays it.
         let mut session = FakeSession::default();

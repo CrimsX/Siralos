@@ -19,8 +19,8 @@ Startup session flags work for interactive and headless runs:
 - `--read <path>` / `--write <path>` — narrow the positive workspace whitelist (repeatable)
 - `--full-access` — select host-wide access; the workspace whitelist,
   containment, exclusion, and protected-path guards do not apply
-- `--enable-module <name>` — enable one workspace-local plugin module
-  (repeatable; global modules auto-load)
+- `--enable-plugin <name>` — enable one workspace-local plugin
+  (repeatable; global plugins auto-load)
 
 ## What is implemented
 
@@ -52,70 +52,70 @@ Startup session flags work for interactive and headless runs:
 - Durable conversation threads containing only provider-visible history.
 - Trusted user configuration at `~/.siralos/config.json` with `provider` and
   `hooks` sections; workspace `siralos.toml` accepts only `[context]`.
-- Out-of-process JSON-RPC plugin modules for the tool, stable prompt-guidance,
+- Out-of-process JSON-RPC plugins for the tool, stable prompt-guidance,
   context-contribution, PreToolUse hook, service, and provider extension
   phases, with the `siralos-plugin-sdk` crate and a reference echo executable.
 
-## Plugin modules
+## Plugins
 
-Global module folders under `~/.siralos/modules/<name>/` auto-load. Local
-folders under `<workspace>/modules/<name>/` are listed by `/modules` but stay
-disabled until enabled with `--enable-module <name>`. A module folder contains
-a strict manifest and a module-owned executable:
+Global plugin folders under `~/.siralos/plugins/<name>/` auto-load. Local
+folders under `<workspace>/plugins/<name>/` are listed by `/plugins` but stay
+disabled until enabled with `--enable-plugin <name>`. A plugin folder contains
+a strict manifest and a plugin-owned executable:
 
 ```toml
 format = 1
 version = "0.1.0"
-command = "my-module"
+command = "my-plugin"
 ```
 
 The executable implements `siralos_plugin_sdk::Plugin` and calls
 `run_plugin`, speaking newline-delimited JSON-RPC 2.0 on standard input and
-output. Tools appear as `<module>.<tool>`, require approval, and are reported
-by `/modules`. Build the reference executable with
+output. Tools appear as `<name>.<tool>`, require approval, and are reported
+by `/plugins`. Build the reference executable with
 `cargo build -p siralos-plugin-sdk --bin siralos-plugin-echo`.
 
-A module may also return stable prompt-guidance segments from `guidance/list`
+A plugin may also return stable prompt-guidance segments from `guidance/list`
 by implementing `Plugin::guidance()` (the default is empty). Segments are
-bounded, namespaced as `siralos-project-plugin/<module>/<id>`, titled
-`Plugin <module>: <title>`, and ordered after built-in, personal, and project
+bounded, namespaced as `siralos-project-plugin/<name>/<id>`, titled
+`Plugin <name>: <title>`, and ordered after built-in, personal, and project
 instructions and before one-turn skill guidance.
 
-A module may contribute contextual or volatile prompt segments from
+A plugin may contribute contextual or volatile prompt segments from
 `context/list` by implementing `Plugin::context()`. Segments are bounded,
-namespaced as `siralos-context-plugin/<module>/<id>`, titled `Plugin <module>:
+namespaced as `siralos-context-plugin/<name>/<id>`, titled `Plugin <name>:
 <title>`, and mapped to the contextual or volatile stability layer. Both
 layers are included, after stable guidance, in the bounded provider system
 context. Plugin context is loaded at session startup and refreshed by
 `/rebuild`. Stable instructions belong to `guidance/list`.
 
-A module may advertise PreToolUse hooks from `hooks/list` and implement
+A plugin may advertise PreToolUse hooks from `hooks/list` and implement
 `Plugin::pre_tool_use()` returning `allow`, `ask`, or `deny`. Plugin hooks
 join the session's fail-closed PreToolUse chain after workspace and configured
 hooks; they can only restrict a call, and any hook error, timeout, cancellation,
-or invalid decision denies. Each module may advertise at most 8 hooks, with at
-most 32 across all loaded modules.
+or invalid decision denies. Each plugin may advertise at most 8 hooks, with at
+most 32 across all loaded plugins.
 
-A module may advertise background services from `services/list` and implement
+A plugin may advertise background services from `services/list` and implement
 `Plugin::services()` and `Plugin::start_service()`. The host starts each
-advertised service during module startup; services are bounded to 8 per module
-and 32 across all loaded modules, and a failed service start refuses startup.
-Services run inside the module process and stop when that process terminates.
+advertised service during plugin startup; services are bounded to 8 per plugin
+and 32 across all loaded plugins, and a failed service start refuses startup.
+Services run inside the plugin process and stop when that process terminates.
 
-A module may advertise model provider routes from `providers/list` and
+A plugin may advertise model provider routes from `providers/list` and
 implement `Plugin::providers()` and `Plugin::complete()`. Select a route by
 setting the trusted user configuration `provider` field to the advertised
 provider id; the configured model must be one of the route's advertised models
-(otherwise the provider's first model is used). Module provider routes reject
-credential and endpoint settings, report the protocol label `module`, and
+(otherwise the provider's first model is used). Plugin provider routes reject
+credential and endpoint settings, report the protocol label `plugin`, and
 participate in `/models` and `/model` for their advertised models.
 
 `/rebuild` reloads plugin code into the current session while idle. It loads and
-validates a fresh module set, then atomically replaces plugin tools,
-guidance/context segments, hooks, services, and module-provider behavior. A
+validates a fresh plugin set, then atomically replaces plugin tools,
+guidance/context segments, hooks, services, and plugin-provider behavior. A
 failed load, duplicate tool, or incompatible provider catalog leaves the active
 plugins unchanged. Conversation history and settings are preserved; services in
-replaced module processes stop when the old runtime is dropped. When the
+replaced plugin processes stop when the old runtime is dropped. When the
 provider-visible tool definitions change, a bounded host reminder naming added,
 removed, and changed tools is appended to conversation history.
 
@@ -129,11 +129,11 @@ removed, and changed tools is appended to conversation history.
   active without this mode.
 - The plugin host currently implements tools, stable prompt guidance,
   contextual/volatile context contributions, PreToolUse hooks, services, and
-  module-backed providers. Plugins are code modules; they do not add commands,
-  UI, or app/thing-kind surfaces. Modules are trusted local executables, not
-  sandboxed code, and there is no remote installation. Module folders are loaded
+  plugin-backed providers. Plugins do not add commands, UI, or app/thing-kind
+  surfaces. They are trusted local executables, not sandboxed code, and there
+  is no remote installation. Plugin folders are loaded
   at session startup and `/rebuild` atomically reloads them into the active
-  session; module edits take effect without restarting Siralos. Rebuild refuses
+  session; plugin edits take effect without restarting Siralos. Rebuild refuses
   while a response is active.
 - `bash` is permission-only: an approved or Auto-mode command runs with the
   launching account's filesystem and network access. No OS sandbox is claimed.

@@ -16,10 +16,10 @@ pub(super) enum SlashCommand<'a> {
     Tools,
     /// `/cost` — no arguments: this session's provider-reported token use.
     Cost,
-    /// `/modules` - no arguments.
-    Modules,
+    /// `/plugins` - no arguments.
+    Plugins,
     /// `/rebuild` - reload the workspace declaration, folder skills, and
-    /// plugin modules into the active session.
+    /// plugins into the active session.
     Rebuild,
     /// `/new` — clear the current conversation and switch to a new thread
     /// (unscoped TUI/stdio sessions).
@@ -78,11 +78,8 @@ pub fn slash_command_catalog() -> Vec<(&'static str, &'static str)> {
         ("/context", "Show context projection"),
         ("/tools", "List available tools"),
         ("/cost", "Show this session's provider-reported token usage"),
-        ("/modules", "List installed modules"),
-        (
-            "/rebuild",
-            "Reload workspace configuration, skills, and plugin modules",
-        ),
+        ("/plugins", "List installed plugins"),
+        ("/rebuild", "Reload workspace configuration, skills, and plugins"),
         ("/new", "Start a new conversation"),
         ("/clear", "Clear the current saved conversation"),
         ("/provider", "Show applied provider"),
@@ -137,7 +134,7 @@ pub(super) fn is_builtin_command_name(name: &str) -> bool {
             | "context"
             | "tools"
             | "cost"
-            | "modules"
+            | "plugins"
             | "models"
             | "model"
             | "provider"
@@ -162,7 +159,7 @@ pub(super) fn parse_slash_command(input: &str) -> SlashCommand<'_> {
         "/context" => SlashCommand::Context,
         "/tools" => SlashCommand::Tools,
         "/cost" => SlashCommand::Cost,
-        "/modules" => SlashCommand::Modules,
+        "/plugins" => SlashCommand::Plugins,
         "/rebuild" => SlashCommand::Rebuild,
         "/new" => SlashCommand::New,
         "/clear" => SlashCommand::Clear,

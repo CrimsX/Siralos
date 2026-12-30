@@ -19,7 +19,7 @@ cargo run --bin siralos -- --help
 cargo run --bin siralos -- --print "hello"
 cargo run --bin siralos -- --auto --read src --write src/lib.rs --print "hello"
 cargo run --bin siralos -- --full-access --print "hello"
-cargo run --bin siralos -- --enable-module <name> --print "hello"
+cargo run --bin siralos -- --enable-plugin <name> --print "hello"
 cargo build -p siralos-plugin-sdk --bin siralos-plugin-echo
 ```
 
@@ -35,10 +35,10 @@ npm run check:secrets
 - `crates/siralos-core` — host loop, approvals, permissions, projection,
   provider events, workspace path contract.
 - `crates/siralos-adapters` — filesystem tools, undo store, command runner,
-  providers, config/hooks, threads, audit log, plugin module host.
+  providers, config/hooks, threads, audit log, plugin host.
 - `crates/siralos-plugin-sdk` — standalone plugin-facing JSON-RPC protocol
   for tools, prompt guidance, context contributions, PreToolUse hooks,
-  services, and module providers, serve loop, and reference echo executable.
+  services, and plugin providers, serve loop, and reference echo executable.
 - `crates/siralos-cli` — TUI, headless mode, worker bridge, commands, session
   composition, and tests.
 
@@ -52,7 +52,7 @@ Tests use temporary workspace/config/state directories; do not read the
 developer's real `~/.siralos` configuration. The CLI test helper binary is built
 by Cargo for integration tests. The plugin process test uses the test-only
 `plugin-test-fixture` feature binary and runs under `--all-features`; it copies
-the built fixture into temporary global and local module folders.
+the built fixture into temporary global and local plugin folders.
 
 See [README.md](README.md), [DESIGN.md](DESIGN.md), and
 [SECURITY.md](SECURITY.md).

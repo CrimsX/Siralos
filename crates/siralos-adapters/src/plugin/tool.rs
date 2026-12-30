@@ -1,4 +1,4 @@
-//! Model-facing Tool adapter backed by one module tool over JSON-RPC.
+//! Model-facing Tool adapter backed by one plugin tool over JSON-RPC.
 
 use std::sync::Arc;
 
@@ -13,31 +13,31 @@ use siralos_plugin_sdk::{
 };
 
 use super::CALL_TIMEOUT;
-use super::process::{ModuleTransport, TransportError, truncate_text};
+use super::process::{PluginTransport, TransportError, truncate_text};
 
 pub(crate) struct PluginTool {
     full_name: String,
-    module: String,
+    plugin: String,
     tool_name: String,
     version: String,
     description: String,
     input_schema: Value,
     capability: CapabilityId,
-    transport: Arc<dyn ModuleTransport>,
+    transport: Arc<dyn PluginTransport>,
 }
 
 impl PluginTool {
     pub(crate) fn new(
         full_name: String,
-        module: String,
+        plugin: String,
         version: String,
         spec: ToolSpec,
-        transport: Arc<dyn ModuleTransport>,
+        transport: Arc<dyn PluginTransport>,
     ) -> Option<Self> {
         let capability = CapabilityId::parse(&full_name).ok()?;
         Some(Self {
             full_name,
-            module,
+            plugin,
             tool_name: spec.name,
             version,
             description: spec.description,
@@ -81,9 +81,9 @@ impl Tool for PluginTool {
             bounded
         };
         Some(ApprovalPreview {
-            title: format!("{} {}", self.module, self.tool_name),
+            title: format!("{} {}", self.plugin, self.tool_name),
             lines: vec![
-                format!("module: {} {}", self.module, self.version),
+                format!("plugin: {} {}", self.plugin, self.version),
                 format!("tool: {}", self.tool_name),
                 format!("input: {input_preview}"),
             ],
@@ -97,7 +97,7 @@ impl Tool for PluginTool {
     ) -> ToolExecutionResult {
         if cancellation.is_cancelled() {
             return ToolExecutionResult::Cancelled {
-                message: "The module tool call was cancelled.".to_owned(),
+                message: "The plugin tool call was cancelled.".to_owned(),
             };
         }
         match self.transport.request(
@@ -120,7 +120,7 @@ impl Tool for PluginTool {
                 };
                 let bounded = truncate_text(summary, MAX_TOOL_SUMMARY_BYTES);
                 let summary = if bounded.trim().is_empty() {
-                    "module tool completed".to_owned()
+                    "plugin tool completed".to_owned()
                 } else {
                     bounded
                 };
@@ -130,11 +130,11 @@ impl Tool for PluginTool {
                 }
             }
             Err(TransportError::Cancelled) => ToolExecutionResult::Cancelled {
-                message: "The module tool call was cancelled.".to_owned(),
+                message: "The plugin tool call was cancelled.".to_owned(),
             },
             Err(TransportError::TooLarge) => {
                 ToolExecutionResult::InvalidInput {
-                    message: "Module tool input exceeds the protocol bound."
+                    message: "Plugin tool input exceeds the protocol bound."
                         .to_owned(),
                 }
             }
@@ -148,10 +148,10 @@ impl Tool for PluginTool {
                 }
             }
             Err(TransportError::Timeout) => {
-                self.failed("the module did not respond in time")
+                self.failed("the plugin did not respond in time")
             }
             Err(TransportError::Protocol | TransportError::Unavailable) => {
-                self.failed("the module process is unavailable")
+                self.failed("the plugin process is unavailable")
             }
         }
     }

@@ -77,57 +77,55 @@ Permissions and approvals are separate gates:
   retained between calls. Prepared actions are bound to the exact action digest,
   and path-free audit records are append-only under the user state directory.
 
-## Plugin modules
+## Plugins
 
 The plugin host implements the tool, stable prompt-guidance, context-
 contribution, PreToolUse hook, service, and provider phases of the extension
-model. Plugins are code modules; there is no plugin command, UI, or
-app/thing-kind API.
-Standalone module folders contain a strict `module.toml` (`format = 1`,
+model. Plugins do not add commands, UI, or app/thing-kind APIs.
+Standalone plugin folders contain a strict `plugin.toml` (`format = 1`,
 bounded `version`, and a `command` executable inside that folder) and a
-Rust-SDK-built executable. Global folders under `~/.siralos/modules` auto-load;
-workspace folders under `<workspace>/modules` are listed but require the
-per-run `--enable-module <name>` selection.
+Rust-SDK-built executable. Global folders under `~/.siralos/plugins` auto-load;
+workspace folders under `<workspace>/plugins` are listed but require the
+per-run `--enable-plugin <name>` selection.
 
-The host starts each module executable in its folder with an allowlisted child
+The host starts each plugin executable in its folder with an allowlisted child
 environment and speaks bounded newline-delimited JSON-RPC 2.0 over standard
 I/O: `initialize`, `tools/list`, `tools/call`, `guidance/list`,
 `context/list`, `hooks/list`, `hooks/pre_tool_use`, `services/list`,
 `services/start`, `providers/list`, and `providers/complete`. The catalog
 is strict and bounded; valid tools register as
-`<module>.<tool>` and opt into reviewable manual approval. Optional stable
-guidance segments are bounded per module and in aggregate, namespaced by
-module, and appended after built-in, personal, and project instructions.
+`<name>.<tool>` and opt into reviewable manual approval. Optional stable
+guidance segments are bounded per plugin and in aggregate, namespaced by
+plugin, and appended after built-in, personal, and project instructions.
 Optional context segments are likewise bounded and map to the contextual or
 volatile stability layers; both layers are serialized after stable guidance
 in the bounded provider system context. They are composed at startup and
 refreshed explicitly by `/rebuild`. Advertised PreToolUse hooks join the
 session chain
 after workspace and configured hooks; they can only ask or deny, and every
-failure denies. Advertised services start during module startup (at most 8 per
-module and 32 in aggregate); a failed start refuses the session, and services
-stop when the module process terminates. Module providers register bounded
+failure denies. Advertised services start during plugin startup (at most 8 per
+plugin and 32 in aggregate); a failed start refuses the session, and services
+stop when the plugin process terminates. Plugin providers register bounded
 provider ids and model catalogs; the trusted user configuration may select a
-module provider id as the session route, and its advertised models participate
+plugin provider id as the session route, and its advertised models participate
 in `/models` and `/model`. Startup failures refuse the session,
 process calls have a bounded timeout, and cancellation or protocol failure
-terminates the module process. The standalone `siralos-plugin-sdk` crate owns
+terminates the plugin process. The standalone `siralos-plugin-sdk` crate owns
 the wire types, serve loop, and reference echo executable.
 
-Session composition loads module folders at startup. `/rebuild` loads and
+Session composition loads plugin folders at startup. `/rebuild` loads and
 validates a fresh global/local catalog, manifests, and startup handshakes while
 idle, then atomically swaps the plugin tools, guidance/context segments, hooks,
-services, and module-provider state into the live session. A failed load or
+services, and plugin-provider state into the live session. A failed load or
 incompatible tool/provider catalog leaves the current plugin state untouched.
-Conversation history and settings are preserved; replaced module processes are
+Conversation history and settings are preserved; replaced plugin processes are
 dropped, stopping their services. When the provider-visible tool definitions
 change, a bounded host reminder naming added, removed, and changed tools is
 appended to conversation history. Rebuild refuses during an active response.
 
 Only tools, stable prompt guidance, contextual/volatile context contributions,
-PreToolUse hooks, services, and module providers are exposed in these phases.
-Plugins are trusted local code rather than sandboxed plugins; they do not add
-commands, UI, or app/thing-kind surfaces.
+PreToolUse hooks, services, and plugin providers are exposed in these phases.
+Plugins are trusted local code rather than sandboxed extensions.
 
 ## Guidance and skills
 
@@ -156,12 +154,12 @@ updates. Secrets are redacted from diagnostics and displays.
 
 User state is private under the platform state directory
 (`~/.siralos`): trusted configuration, prompt, skills, approval audit, undo
-entries, conversation threads, and user-installed plugin modules. Threads
+entries, conversation threads, and user-installed plugins. Threads
 persist provider-visible history only and restore no authority.
 
 ## Planned extensions
 
-The retired Wasm module platform is replaced by trusted out-of-process JSON-RPC
-plugin folders and the Rust SDK. The tool, prompt-guidance, context-contribution,
+The retired Wasm plugin platform is replaced by trusted out-of-process JSON-RPC
+plugins and the Rust SDK. The tool, prompt-guidance, context-contribution,
 PreToolUse hook, service, and provider phases are implemented. Plugins remain
-code modules without plugin commands, UI, or app/thing-kind catalogs.
+local code without plugin commands, UI, or app/thing-kind catalogs.
