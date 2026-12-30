@@ -17,6 +17,9 @@
 //! fails closed with a typed `ProviderEvent::Failed` and can never route a
 //! request or its credential header to a real provider. The default `model`
 //! is the neutral `generic-model` placeholder (`GENERIC_PLACEHOLDER_MODEL`).
+//! Request setup retries at most three times for transient HTTP statuses or
+//! connect/timeout/request transport failures, with capped exponential delays
+//! and a bounded `Retry-After`; no retry occurs after stream content starts.
 //! Response recording is implemented via the determinism ports with typed
 //! availability. Records never contain the credential or raw body text (only
 //! its `sha256`). No `UnknownProvider` — any bounded `provider` string that passed
@@ -39,6 +42,53 @@ use siralos_core::provider::{
 };
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::time::Duration;
+
+/// Bounded retry behavior for one provider request setup.
+#[derive(Debug, Clone, Copy)]
+struct ProviderRetryPolicy {
+    /// Retries after the first attempt.
+    max_retries: u32,
+    /// First exponential delay; each retry doubles it up to `max_delay`.
+    base_delay: Duration,
+    /// Ceiling for exponential delays.
+    max_delay: Duration,
+    /// Ceiling for a provider-supplied `Retry-After` delta-seconds value.
+    max_retry_after: Duration,
+}
+
+impl Default for ProviderRetryPolicy {
+    fn default() -> Self {
+        Self {
+            max_retries: 3,
+            base_delay: Duration::from_millis(250),
+            max_delay: Duration::from_secs(4),
+            max_retry_after: Duration::from_secs(5),
+        }
+    }
+}
+
+impl ProviderRetryPolicy {
+    /// Delay before the next attempt, or `None` when the retry budget is spent.
+    fn delay(
+        &self,
+        retries_so_far: u32,
+        retry_after_seconds: Option<u64>,
+    ) -> Option<Duration> {
+        if retries_so_far >= self.max_retries {
+            return None;
+        }
+        if let Some(seconds) = retry_after_seconds {
+            return Some(
+                Duration::from_secs(seconds).min(self.max_retry_after),
+            );
+        }
+        let shift = retries_so_far.min(16);
+        let delay =
+            self.base_delay.saturating_mul(1u32 << shift).min(self.max_delay);
+        Some(delay)
+    }
+}
 
 /// Generic provider — holds the bounded `provider`/`model`/`endpoint` and a
 /// redacted `HostCredential` (if any). `Debug`/`Display` redacted.
@@ -63,6 +113,8 @@ pub struct GenericProvider {
     protocol: Rc<RefCell<Protocol>>,
     /// Replay hooks for determinism recording.
     hooks: ObservationHooks,
+    /// Bounded request-setup retry policy.
+    retry: ProviderRetryPolicy,
 }
 
 impl std::fmt::Debug for GenericProvider {
@@ -106,6 +158,7 @@ impl GenericProvider {
             credential: Rc::new(RefCell::new(credential)),
             protocol: Rc::new(RefCell::new(Protocol::default())),
             hooks: ObservationHooks::default(),
+            retry: ProviderRetryPolicy::default(),
         }
     }
 
@@ -433,43 +486,69 @@ impl GenericProvider {
             })
         };
         let protocol = *self.protocol.borrow();
-        // Host-observed, bounded HTTP call. The completions path is async so
-        // a cancellation can end the response; the whole-body protocols stay
-        // on `reqwest::blocking` with connect/read timeouts. No hidden
-        // retry — the `tool-loop` budget is the only retry.
+        // Host-observed, bounded HTTP call. Retries happen only while request
+        // setup has produced no usable stream or event yet; once a streaming
+        // response starts, failures are terminal. The round timer spans all
+        // attempts and bounded waits.
         let stream_redaction = credential.clone();
-        match Self::call_generic(
-            &provider,
-            &model,
-            &endpoint,
-            protocol,
-            credential,
-            &request,
-            cancellation,
-            external_cancel.clone(),
-            &self.hooks,
-        ) {
-            CallOutcome::Events(events) => {
-                let events = if events.is_empty() {
-                    vec![ProviderEvent::Failed(
-                        "provider returned no completion event".to_owned(),
-                    )]
-                } else {
-                    events
-                };
-                Box::new(events.into_iter())
-            }
-            CallOutcome::Streaming { transport, status, tool_names } => {
-                Box::new(StreamingTurn::new(
-                    *transport,
-                    status,
-                    provider,
-                    &self.hooks,
-                    cancellation,
-                    external_cancel,
-                    tool_names,
-                    stream_redaction,
-                ))
+        self.hooks.begin_round();
+        let mut retries = 0u32;
+        loop {
+            match Self::call_generic(
+                &provider,
+                &model,
+                &endpoint,
+                protocol,
+                credential.clone(),
+                &request,
+                cancellation,
+                external_cancel.clone(),
+                &self.hooks,
+            ) {
+                CallOutcome::Events(events) => {
+                    let events = if events.is_empty() {
+                        vec![ProviderEvent::Failed(
+                            "provider returned no completion event".to_owned(),
+                        )]
+                    } else {
+                        events
+                    };
+                    return Box::new(events.into_iter());
+                }
+                CallOutcome::Streaming { transport, status, tool_names } => {
+                    return Box::new(StreamingTurn::new(
+                        *transport,
+                        status,
+                        provider,
+                        &self.hooks,
+                        cancellation,
+                        external_cancel,
+                        tool_names,
+                        stream_redaction,
+                    ));
+                }
+                CallOutcome::Retryable { events, retry_after_seconds } => {
+                    let Some(delay) =
+                        self.retry.delay(retries, retry_after_seconds)
+                    else {
+                        observe_evidence_outcome(&self.hooks);
+                        let events = retry_exhausted(events, retries);
+                        return Box::new(events.into_iter());
+                    };
+                    if !sleep_interruptibly(
+                        delay,
+                        cancellation,
+                        external_cancel.as_ref(),
+                    ) {
+                        observe_evidence_outcome(&self.hooks);
+                        return Box::new(std::iter::once(
+                            ProviderEvent::Cancelled {
+                                message: CANCELLED_BEFORE_HTTP_CALL.to_owned(),
+                            },
+                        ));
+                    }
+                    retries += 1;
+                }
             }
         }
     }
@@ -514,7 +593,7 @@ impl GenericProvider {
         }
         // Display-only round timer: the terminal record of this call
         // consumes it unconditionally.
-        hooks.begin_round();
+        hooks.begin_round_if_idle();
         // Owner bug 2026-09-12: the provider validator rejects the dot in
         // `workspace.read`, so the boundary translates every name -- the
         // definitions below, the replayed calls, and the inbound calls.
@@ -741,7 +820,7 @@ impl GenericProvider {
         let response = req.json(&body).send();
         let response = match response {
             Ok(resp) => resp,
-            Err(_err) => {
+            Err(error) => {
                 let events = vec![ProviderEvent::Failed(
                     crate::provider::redact_sensitive(
                         &format!(
@@ -751,6 +830,12 @@ impl GenericProvider {
                         credential.as_deref(),
                     ),
                 )];
+                if transport_error_is_retryable(&error) {
+                    return CallOutcome::Retryable {
+                        events,
+                        retry_after_seconds: None,
+                    };
+                }
                 observe_outcome(hooks, None, "");
                 return CallOutcome::Events(events);
             }
@@ -762,6 +847,8 @@ impl GenericProvider {
         }
         let status = response.status();
         if !status.is_success() {
+            let retry_after_seconds =
+                response_retry_after_seconds(response.headers());
             // A refused request still has a bounded, sanitized body worth
             // reporting; read it once and stop (no stream to iterate).
             let text = match crate::provider::bounded_body_text_raw(
@@ -775,6 +862,12 @@ impl GenericProvider {
                     ))];
                     // The observed status is evidence even when the body could
                     // not be read; recording `None` would lose it.
+                    if retryable_http_status(status.as_u16()) {
+                        return CallOutcome::Retryable {
+                            events,
+                            retry_after_seconds,
+                        };
+                    }
                     observe_outcome(hooks, Some(status.as_u16()), "");
                     return CallOutcome::Events(events);
                 }
@@ -789,6 +882,9 @@ impl GenericProvider {
             // handled on the async completions path; this branch only serves
             // the two whole-body protocols, which send no `stream_options`.
             let events = vec![ProviderEvent::Failed(message)];
+            if retryable_http_status(status.as_u16()) {
+                return CallOutcome::Retryable { events, retry_after_seconds };
+            }
             observe_outcome_with_secret(
                 hooks,
                 Some(status.as_u16()),
@@ -945,7 +1041,7 @@ impl GenericProvider {
         });
         let mut response = match response {
             Ok(Ok(response)) => response,
-            Ok(Err(_)) | Err(_) => {
+            Ok(Err(error)) => {
                 let events = vec![ProviderEvent::Failed(
                     crate::provider::redact_sensitive(
                         &format!(
@@ -955,8 +1051,31 @@ impl GenericProvider {
                         credential,
                     ),
                 )];
+                if transport_error_is_retryable(&error) {
+                    return CallOutcome::Retryable {
+                        events,
+                        retry_after_seconds: None,
+                    };
+                }
                 observe_outcome(hooks, None, "");
                 return CallOutcome::Events(events);
+            }
+            Err(_) => {
+                // The per-attempt response-header timeout expired before a
+                // response existed; no stream content was delivered.
+                let events = vec![ProviderEvent::Failed(
+                    crate::provider::redact_sensitive(
+                        &format!(
+                            "{provider} request failed: transport unavailable at {}",
+                            crate::provider::safe_endpoint_for_output(url)
+                        ),
+                        credential,
+                    ),
+                )];
+                return CallOutcome::Retryable {
+                    events,
+                    retry_after_seconds: None,
+                };
             }
         };
         if cancel_requested(cancellation, external_cancel.as_ref()) {
@@ -966,6 +1085,8 @@ impl GenericProvider {
         }
         let status = response.status();
         if !status.is_success() {
+            let retry_after_seconds =
+                response_retry_after_seconds(response.headers());
             let text = match read_bounded_async(
                 &runtime,
                 &mut response,
@@ -985,6 +1106,12 @@ impl GenericProvider {
                     let events = vec![ProviderEvent::Failed(format!(
                         "{provider} response read failed before completion"
                     ))];
+                    if retryable_http_status(status.as_u16()) {
+                        return CallOutcome::Retryable {
+                            events,
+                            retry_after_seconds,
+                        };
+                    }
                     observe_outcome(hooks, Some(status.as_u16()), "");
                     return CallOutcome::Events(events);
                 }
@@ -1004,6 +1131,9 @@ impl GenericProvider {
                 );
             }
             let events = vec![ProviderEvent::Failed(message)];
+            if retryable_http_status(status.as_u16()) {
+                return CallOutcome::Retryable { events, retry_after_seconds };
+            }
             observe_outcome_with_secret(
                 hooks,
                 Some(status.as_u16()),
@@ -1088,10 +1218,89 @@ fn append_bounded_chunk(bytes: &mut Vec<u8>, chunk: &[u8]) -> bool {
     bytes.len() > crate::provider::MAX_RESPONSE_BYTES
 }
 
+fn retryable_http_status(status: u16) -> bool {
+    matches!(status, 408 | 429 | 500 | 502 | 503 | 504 | 529)
+}
+
+/// Parse the bounded delta-seconds form of Retry-After. HTTP-date values are
+/// ignored and fall back to the exponential delay.
+fn response_retry_after_seconds(
+    headers: &reqwest::header::HeaderMap,
+) -> Option<u64> {
+    headers
+        .get("retry-after")
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.trim().parse::<u64>().ok())
+}
+
+/// Classify a request-setup transport failure. Timeouts and connection
+/// failures are retryable; certificate/configuration failures are terminal.
+fn transport_error_is_retryable(error: &reqwest::Error) -> bool {
+    if !(error.is_timeout() || error.is_connect() || error.is_request()) {
+        return false;
+    }
+    let mut current: Option<&(dyn std::error::Error + 'static)> = Some(error);
+    while let Some(source) = current {
+        let text = source.to_string().to_ascii_lowercase();
+        if text.contains("certificate")
+            || text.contains("tls")
+            || text.contains("ssl")
+        {
+            return false;
+        }
+        current = source.source();
+    }
+    true
+}
+
+/// Sleep in cancellation-aware slices. Returns false when cancellation landed.
+fn sleep_interruptibly(
+    delay: Duration,
+    cancellation: Option<CancellationSignal<'_>>,
+    external: Option<&OwnedCancellationSignal>,
+) -> bool {
+    let mut remaining = delay;
+    while !remaining.is_zero() {
+        if cancel_requested(cancellation, external) {
+            return false;
+        }
+        let step = remaining.min(Duration::from_millis(50));
+        std::thread::sleep(step);
+        remaining = remaining.saturating_sub(step);
+    }
+    !cancel_requested(cancellation, external)
+}
+
+/// Mark a final retryable failure with the number of retries already spent.
+fn retry_exhausted(
+    events: Vec<ProviderEvent>,
+    retries: u32,
+) -> Vec<ProviderEvent> {
+    if retries == 0 {
+        return events;
+    }
+    let label = if retries == 1 { "retry" } else { "retries" };
+    events
+        .into_iter()
+        .map(|event| match event {
+            ProviderEvent::Failed(message) => ProviderEvent::Failed(format!(
+                "{message} (after {retries} {label})"
+            )),
+            other => other,
+        })
+        .collect()
+}
+
 /// What one generic call produced (S2 chunk 3).
 enum CallOutcome {
     /// Terminal events: the call failed before a usable stream existed.
     Events(Vec<ProviderEvent>),
+    /// A retryable setup failure before any stream or output event existed.
+    Retryable {
+        events: Vec<ProviderEvent>,
+        /// Provider-supplied Retry-After delta-seconds, when parseable.
+        retry_after_seconds: Option<u64>,
+    },
     /// A 2xx response the caller iterates incrementally.
     Streaming {
         transport: Box<StreamTransport>,
@@ -1779,8 +1988,8 @@ fn truncated_sanitized_body(body: &str) -> String {
 /// Actionable hint appended when the provider answers HTTP 429 (rate
 /// limiting, e.g. a free-tier key over quota). Response bodies are not
 /// included in report-safe errors; this hint describes the status only.
-/// No automatic retry is attempted: retrying into a rate limit makes it
-/// worse.
+/// The bounded request-setup retry budget is already exhausted when this hint
+/// reaches the caller; waiting longer or switching model remains actionable.
 pub const RATE_LIMIT_HINT: &str = "the provider is rate limiting this key (HTTP 429) -- wait a moment and retry, or switch model";
 
 /// Build a status-only provider HTTP error. The bounded response body is
@@ -1816,10 +2025,13 @@ impl std::fmt::Display for GenericProvider {
 
 #[cfg(test)]
 mod tests {
-    use super::{CallOutcome, GenericProvider, HostCredential};
+    use super::{
+        CallOutcome, GenericProvider, HostCredential, ProviderRetryPolicy,
+    };
     use crate::provider::ObservationHooks;
     use crate::provider::probe::{
-        ERROR_STATUSES, Fixture, error_bodies, serve, serve_truncated,
+        ERROR_STATUSES, Fixture, error_bodies, serve, serve_sequence,
+        serve_truncated,
     };
     use serde_json::{Value, json};
     use siralos_core::composition::Protocol;
@@ -1915,6 +2127,7 @@ mod tests {
             hooks,
         ) {
             CallOutcome::Events(events) => events,
+            CallOutcome::Retryable { events, .. } => events,
             CallOutcome::Streaming { .. } => {
                 panic!("probe expected a buffered outcome")
             }
@@ -3220,5 +3433,207 @@ mod tests {
         for (endpoint, expected) in cases {
             assert_eq!(super::models_url(endpoint), expected);
         }
+    }
+
+    #[test]
+    fn retry_policy_is_bounded_and_uses_retry_after_when_supplied() {
+        let policy = ProviderRetryPolicy::default();
+        assert_eq!(
+            policy.delay(0, None),
+            Some(std::time::Duration::from_millis(250))
+        );
+        assert_eq!(
+            policy.delay(1, None),
+            Some(std::time::Duration::from_millis(500))
+        );
+        assert_eq!(
+            policy.delay(2, None),
+            Some(std::time::Duration::from_secs(1))
+        );
+        assert_eq!(policy.delay(3, None), None, "the retry budget is spent");
+        assert_eq!(
+            policy.delay(0, Some(2)),
+            Some(std::time::Duration::from_secs(2))
+        );
+        assert_eq!(
+            policy.delay(0, Some(60)),
+            Some(std::time::Duration::from_secs(5)),
+            "Retry-After is clamped"
+        );
+        assert_eq!(policy.delay(3, Some(1)), None);
+        assert_eq!(policy.delay(0, Some(0)), Some(std::time::Duration::ZERO));
+        assert!(super::retryable_http_status(429));
+        assert!(super::retryable_http_status(503));
+        assert!(super::retryable_http_status(529));
+        assert!(!super::retryable_http_status(400));
+        assert!(!super::retryable_http_status(401));
+
+        let mut headers = reqwest::header::HeaderMap::new();
+        headers.insert(
+            reqwest::header::RETRY_AFTER,
+            reqwest::header::HeaderValue::from_static("2"),
+        );
+        assert_eq!(super::response_retry_after_seconds(&headers), Some(2));
+        headers.insert(
+            reqwest::header::RETRY_AFTER,
+            reqwest::header::HeaderValue::from_static(
+                "Wed, 21 Oct 2015 07:28:00 GMT",
+            ),
+        );
+        assert_eq!(super::response_retry_after_seconds(&headers), None);
+        let failed = super::retry_exhausted(
+            vec![ProviderEvent::Failed("boom".to_owned())],
+            3,
+        );
+        assert_eq!(
+            failed,
+            vec![ProviderEvent::Failed("boom (after 3 retries)".to_owned())]
+        );
+        let cancelled = CancellationToken::new();
+        cancelled.cancel();
+        assert!(
+            !super::sleep_interruptibly(
+                std::time::Duration::from_secs(1),
+                Some(cancelled.signal()),
+                None,
+            ),
+            "a cancelled turn must not wait out the retry delay"
+        );
+    }
+
+    #[test]
+    fn provider_retries_transient_statuses_before_returning_any_event() {
+        let server = serve_sequence(vec![
+            Fixture {
+                status: 503,
+                body: r#"{"error":"unavailable"}"#.to_owned(),
+            },
+            Fixture { status: 500, body: r#"{"error":"server"}"#.to_owned() },
+            Fixture {
+                status: 429,
+                body: r#"{"error":"rate limited"}"#.to_owned(),
+            },
+            Fixture {
+                status: 200,
+                body: r#"{"content":[{"type":"text","text":"ok"}]}"#
+                    .to_owned(),
+            },
+        ]);
+        let mut provider = GenericProvider::new(
+            "probe-vendor".to_owned(),
+            "probe-model".to_owned(),
+            Some(server.base_url.clone()),
+            Some(HostCredential::from_bytes_for_test(b"test-cred".to_vec())),
+        )
+        .with_protocol(Protocol::AnthropicMessages);
+        provider.retry = ProviderRetryPolicy {
+            max_retries: 3,
+            base_delay: std::time::Duration::ZERO,
+            max_delay: std::time::Duration::ZERO,
+            max_retry_after: std::time::Duration::ZERO,
+        };
+        let token = CancellationToken::new();
+        let events: Vec<ProviderEvent> =
+            provider.stream(&probe_request(), token.signal()).collect();
+        assert!(
+            events.iter().any(|event| matches!(
+                event,
+                ProviderEvent::Event(ModelEvent::TextDelta { text }) if text == "ok"
+            )),
+            "the successful fourth response reached the caller: {events:?}"
+        );
+        assert!(events.iter().any(|event| matches!(
+            event,
+            ProviderEvent::Event(ModelEvent::Completed)
+        )));
+        let recorded = server.recorded();
+        assert_eq!(recorded.len(), 4, "three retries then success");
+        assert!(
+            recorded.iter().all(|request| request.body == recorded[0].body)
+        );
+        assert!(
+            provider.take_round_millis().is_some(),
+            "interim failures must not consume the round timer"
+        );
+    }
+
+    #[test]
+    fn provider_retry_budget_is_bounded_and_reported_on_exhaustion() {
+        let server = serve_sequence(vec![
+            Fixture {
+                status: 503,
+                body: r#"{"error":"unavailable"}"#.to_owned(),
+            },
+            Fixture {
+                status: 503,
+                body: r#"{"error":"unavailable"}"#.to_owned(),
+            },
+            Fixture {
+                status: 503,
+                body: r#"{"error":"unavailable"}"#.to_owned(),
+            },
+            Fixture {
+                status: 503,
+                body: r#"{"error":"unavailable"}"#.to_owned(),
+            },
+        ]);
+        let mut provider = GenericProvider::new(
+            "probe-vendor".to_owned(),
+            "probe-model".to_owned(),
+            Some(server.base_url.clone()),
+            Some(HostCredential::from_bytes_for_test(b"test-cred".to_vec())),
+        )
+        .with_protocol(Protocol::AnthropicMessages);
+        provider.retry = ProviderRetryPolicy {
+            max_retries: 3,
+            base_delay: std::time::Duration::ZERO,
+            max_delay: std::time::Duration::ZERO,
+            max_retry_after: std::time::Duration::ZERO,
+        };
+        let token = CancellationToken::new();
+        let events: Vec<ProviderEvent> =
+            provider.stream(&probe_request(), token.signal()).collect();
+        assert!(
+            events.last().is_some_and(|event| matches!(
+                event,
+                ProviderEvent::Failed(message) if message.contains("503") && message.contains("after 3 retries")
+            )),
+            "got: {events:?}"
+        );
+        assert_eq!(server.recorded().len(), 4);
+        assert_eq!(provider.take_round_millis(), None);
+    }
+
+    #[test]
+    fn non_retryable_status_is_not_replayed() {
+        let server = serve(Fixture {
+            status: 400,
+            body: r#"{"error":"bad request"}"#.to_owned(),
+        });
+        let mut provider = GenericProvider::new(
+            "probe-vendor".to_owned(),
+            "probe-model".to_owned(),
+            Some(server.base_url.clone()),
+            Some(HostCredential::from_bytes_for_test(b"test-cred".to_vec())),
+        )
+        .with_protocol(Protocol::AnthropicMessages);
+        provider.retry = ProviderRetryPolicy {
+            max_retries: 3,
+            base_delay: std::time::Duration::ZERO,
+            max_delay: std::time::Duration::ZERO,
+            max_retry_after: std::time::Duration::ZERO,
+        };
+        let token = CancellationToken::new();
+        let events: Vec<ProviderEvent> =
+            provider.stream(&probe_request(), token.signal()).collect();
+        assert!(
+            events.last().is_some_and(|event| matches!(
+                event,
+                ProviderEvent::Failed(message) if message.contains("400")
+            )),
+            "got: {events:?}"
+        );
+        let recorded = server.recorded();
+        assert!(!recorded.request_line.is_empty());
     }
 }

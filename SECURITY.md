@@ -180,6 +180,12 @@ and oversize streams fail closed as deny. Hooks cannot rewrite tool input.
   machine-only, and startup notices go to stderr. These events are untrusted
   observations, never authority or evidence of execution beyond what the
   final outcome and exit status report.
+- HTTP provider retries replay the identical serialized request only for
+  bounded transient failures before a usable response or stream event exists.
+  Non-retryable statuses, certificate/client-build failures, and failures after
+  stream content starts are terminal. Waits are capped and cancellation-aware;
+  no retry adds tool effects, approvals, or persisted retry records, and the
+  retry budget is always three.
 
 ## Known boundaries
 

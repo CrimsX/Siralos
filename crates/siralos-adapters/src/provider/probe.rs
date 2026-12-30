@@ -166,6 +166,47 @@ impl Server {
 }
 
 /// Serve exactly one request with `fixture`, returning the loopback base URL.
+/// A fixture server that answers a bounded sequence of requests in order.
+pub(crate) struct SequenceServer {
+    /// The loopback URL to point a client at.
+    pub base_url: String,
+    handle: JoinHandle<Vec<RecordedRequest>>,
+}
+
+impl SequenceServer {
+    /// Wait for the expected sequence and return every recorded request.
+    pub(crate) fn recorded(self) -> Vec<RecordedRequest> {
+        let requests =
+            self.handle.join().expect("fixture server thread panicked");
+        assert!(
+            !requests.is_empty(),
+            "no request reached the loopback fixture"
+        );
+        requests
+    }
+}
+
+/// Serve one response per fixture, in order.
+pub(crate) fn serve_sequence(fixtures: Vec<Fixture>) -> SequenceServer {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+    let port = listener.local_addr().expect("loopback addr").port();
+    let stop = Arc::new(AtomicBool::new(false));
+    let thread_stop = Arc::clone(&stop);
+    let handle = std::thread::spawn(move || {
+        let mut requests = Vec::new();
+        for fixture in fixtures {
+            match accept(&listener, &thread_stop) {
+                Some(stream) => {
+                    requests.push(handle_connection(stream, &fixture));
+                }
+                None => break,
+            }
+        }
+        requests
+    });
+    SequenceServer { base_url: format!("http://127.0.0.1:{port}"), handle }
+}
+
 pub(crate) fn serve(fixture: Fixture) -> Server {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
     let port = listener.local_addr().expect("loopback addr").port();

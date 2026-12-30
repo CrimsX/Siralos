@@ -57,6 +57,9 @@ Startup session flags work for interactive and headless runs:
   advisory only.
 - Provider support: deterministic fake, shared OpenAI-compatible HTTP client,
   and Anthropic Messages mapping; `/provider setup`, `/model`, `/models`.
+- Bounded HTTP provider retries at request setup: up to three retries for
+  transient 429/5xx statuses and transport failures, with capped exponential
+  backoff and a bounded `Retry-After`, never after a stream starts.
 - Durable conversation threads containing only provider-visible history.
 - Trusted user configuration at `~/.siralos/config.json` with `provider` and
   `hooks` sections; workspace `siralos.toml` accepts only `[context]`.

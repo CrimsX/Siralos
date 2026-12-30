@@ -189,6 +189,18 @@ OpenAI-compatible and Anthropic Messages protocols. Named routes have fixed
 endpoints; generic routes support live model/endpoint/protocol/credential
 updates. Secrets are redacted from diagnostics and displays.
 
+HTTP provider request setup retries transient failures before a usable
+response or any stream event exists: up to three retries for 408/429/selected
+5xx server statuses and for connect/timeout/request transport errors, with
+capped exponential delays (250 ms, 500 ms, 1 s), cancel-aware waits, and a
+provider `Retry-After` delta-seconds value clamped to 5 seconds. Each retry
+replays the identical serialized request. Certificate, client-build, JSON,
+non-retryable status, and post-stream failures are never replayed; plugin
+providers own their failure policy. The display-only provider round timer
+spans all attempts, and an exhausted budget reports the retry count in the
+final failure text. Retry facts are not persisted and there is no prefix
+pinning or unbounded retry mode.
+
 ## Persistence
 
 User state is private under the platform state directory

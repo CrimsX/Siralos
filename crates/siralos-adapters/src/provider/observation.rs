@@ -37,6 +37,14 @@ impl ObservationHooks {
         self.round_started.set(Some(Instant::now()));
     }
 
+    /// Start the round timer only when the caller has not already marked the
+    /// start of a multi-attempt round. Direct callers still get a timer.
+    pub(crate) fn begin_round_if_idle(&self) {
+        if self.round_started.get().is_none() {
+            self.begin_round();
+        }
+    }
+
     /// Take the last round's wall time, clearing it so one round is
     /// attributed once.
     #[must_use]
