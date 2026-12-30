@@ -776,6 +776,22 @@ impl crate::session_worker::WorkerSession for SessionComposition<'_> {
         )
     }
 
+    fn compact_history(&mut self) -> Result<String, String> {
+        if self.authority_revoked {
+            return Err(
+                "session authority was revoked by reload; restart required"
+                    .to_owned(),
+            );
+        }
+        let outcome = self.application.compact_history();
+        // The summary is a provider call: attribute its reported usage and
+        // round time once even when the call failed after a completed round.
+        self.live_provider.harvest_round(&mut self.session_metrics);
+        outcome
+            .map(|report| format!("{}\n", report.message()))
+            .map_err(|error| error.message())
+    }
+
     fn tools_report(&self) -> String {
         // Registration-ordered active definitions live here; the registry is
         // borrowed by the application and is not `Clone`.

@@ -999,6 +999,121 @@ mod tests {
         assert_eq!(last_projection.request.messages, requests[2].messages);
     }
 
+    #[test]
+    fn compaction_projects_summary_and_later_turns_without_changing_raw_history()
+     {
+        use crate::provider::AssistantToolCallInput;
+
+        let provider = ScriptedCaptureProvider::new(vec![
+            vec![text_delta("SUMMARY"), completed()],
+            vec![text_delta("normal answer"), completed()],
+        ]);
+        let requests = Rc::clone(&provider.requests);
+        let tool = FixedTool::new(
+            "workspace.read",
+            ws_read(),
+            ToolExecutionResult::Success {
+                output: json!({"ok": true}),
+                summary: "ok".to_owned(),
+            },
+        );
+        let registry =
+            ToolRegistry::new(vec![Box::new(tool) as Box<dyn Tool>]).unwrap();
+        let mut app = Conversation::new(&provider, &registry, None, None)
+            .with_projection(
+                ProjectionService::new(),
+                ApplicationProjectionConfig {
+                    mode: Some(ProjectionMode::Generic),
+                    evidence_options: Some(EvidenceProjectorOptions {
+                        secrets: vec!["raw-secret".to_owned()],
+                        max_total_bytes: 256,
+                        max_line_bytes: 64,
+                    }),
+                    ..Default::default()
+                },
+            );
+        let raw = vec![
+            ConversationItem::UserMessage { content: "opening".to_owned() },
+            ConversationItem::AssistantMessage {
+                content: "opening answer".to_owned(),
+            },
+            ConversationItem::UserMessage { content: "middle".to_owned() },
+            ConversationItem::AssistantToolCall {
+                call_id: "c1".to_owned(),
+                tool_name: "workspace.read".to_owned(),
+                input: AssistantToolCallInput::Present(json!({"path": "a"})),
+            },
+            ConversationItem::ToolResult {
+                call_id: "c1".to_owned(),
+                tool_name: "workspace.read".to_owned(),
+                result: ToolExecutionResult::Success {
+                    output: json!({"ok": true}),
+                    summary: "raw-secret result".to_owned(),
+                },
+            },
+            ConversationItem::AssistantMessage {
+                content: "middle answer".to_owned(),
+            },
+            ConversationItem::UserMessage { content: "current".to_owned() },
+            ConversationItem::AssistantMessage {
+                content: "current answer".to_owned(),
+            },
+        ];
+        app.seed_history(raw.clone()).unwrap();
+
+        let report = app.compact_history().expect("compaction");
+        assert_eq!(report.summarized_items, 1);
+        assert!(app.last_projection().is_none());
+        assert_eq!(app.history(), raw.as_slice());
+        {
+            let captured = requests.borrow();
+            assert_eq!(captured.len(), 1);
+            assert!(captured[0].tools.is_empty());
+            assert_eq!(captured[0].system, None);
+            assert!(captured[0].messages.iter().any(|item| matches!(
+                item,
+                ConversationItem::ToolResult {
+                    result: ToolExecutionResult::Success { summary, .. },
+                    ..
+                } if summary.contains("[REDACTED]")
+                    && !summary.contains("raw-secret")
+            )));
+            assert_eq!(
+                crate::provider::validate_conversation_items(
+                    &captured[0].messages
+                ),
+                Ok(())
+            );
+        }
+
+        app.send_prompt("after compaction".to_owned()).unwrap();
+        let events = drain_scripted(&mut app);
+        assert!(events.contains(&ToolLoopEvent::ResponseCompleted));
+        assert!(app.last_projection().is_some());
+        assert_eq!(&app.history()[..raw.len()], raw.as_slice());
+        let captured = requests.borrow();
+        assert_eq!(captured.len(), 2);
+        assert!(!captured[1].tools.is_empty());
+        assert!(captured[1].messages.iter().any(|item| matches!(
+            item,
+            ConversationItem::HostReminder { content }
+                if content.contains("SUMMARY")
+                    && content.starts_with("Host reminder: Earlier conversation summary")
+        )));
+        assert_eq!(
+            app.last_projection().unwrap().request.messages,
+            captured[1].messages
+        );
+        drop(captured);
+        assert!(app.history().iter().any(|item| matches!(
+            item,
+            ConversationItem::ToolResult {
+                result: ToolExecutionResult::Success { summary, .. },
+                ..
+            } if summary == "raw-secret result"
+        )));
+    }
+
     fn drain_scripted(
         app: &mut Conversation<ScriptedCaptureProvider>,
     ) -> Vec<ToolLoopEvent> {

@@ -27,7 +27,10 @@ use crate::tool::hook::{
 };
 use crate::tool::permission::ApprovalMode;
 use crate::tool::registry::{ApprovedToolSurface, Tool, ToolRegistry};
-use crate::tool::session::{ApplicationProjectionConfig, Conversation};
+use crate::tool::session::{
+    ApplicationProjectionConfig, CompactionError, Conversation,
+    MAX_COMPACTION_SUMMARY_BYTES,
+};
 
 fn capability(value: &str) -> CapabilityId {
     CapabilityId::parse(value).unwrap()
@@ -115,16 +118,26 @@ impl Tool for EntryValidatingTool {
 struct TurnScriptProvider {
     turns: Vec<Vec<ProviderEvent>>,
     next: Cell<usize>,
-    requests: Rc<Cell<usize>>,
+    request_count: Rc<Cell<usize>>,
+    requests: Rc<RefCell<Vec<ModelRequest>>>,
 }
 
 impl TurnScriptProvider {
     fn new(turns: Vec<Vec<ProviderEvent>>) -> Self {
-        Self { turns, next: Cell::new(0), requests: Rc::new(Cell::new(0)) }
+        Self {
+            turns,
+            next: Cell::new(0),
+            request_count: Rc::new(Cell::new(0)),
+            requests: Rc::new(RefCell::new(Vec::new())),
+        }
     }
 
     fn request_count(&self) -> usize {
-        self.requests.get()
+        self.request_count.get()
+    }
+
+    fn requests(&self) -> Rc<RefCell<Vec<ModelRequest>>> {
+        Rc::clone(&self.requests)
     }
 }
 
@@ -140,10 +153,11 @@ impl ModelProvider for TurnScriptProvider {
 
     fn stream<'a>(
         &'a self,
-        _request: &'a ModelRequest,
+        request: &'a ModelRequest,
         _cancellation: crate::provider::CancellationSignal<'a>,
     ) -> Self::Stream<'a> {
-        self.requests.set(self.requests.get() + 1);
+        self.request_count.set(self.request_count.get() + 1);
+        self.requests.borrow_mut().push(request.clone());
         let index = self.next.get().min(self.turns.len().saturating_sub(1));
         self.next.set(index + 1);
         self.turns[index].clone().into_iter()
@@ -868,6 +882,331 @@ fn provider_failure_after_a_round_retains_the_paired_transcript() {
     ));
 }
 
+fn compactable_history() -> Vec<ConversationItem> {
+    vec![
+        ConversationItem::HostReminder {
+            content: "Leading reminder.".to_owned(),
+        },
+        ConversationItem::UserMessage { content: "opening".to_owned() },
+        ConversationItem::AssistantToolCall {
+            call_id: "c1".to_owned(),
+            tool_name: "read".to_owned(),
+            input: AssistantToolCallInput::Present(json!({"path": "first"})),
+        },
+        ConversationItem::ToolResult {
+            call_id: "c1".to_owned(),
+            tool_name: "read".to_owned(),
+            result: success_result(),
+        },
+        ConversationItem::AssistantMessage {
+            content: "opening answer".to_owned(),
+        },
+        ConversationItem::UserMessage { content: "middle one".to_owned() },
+        ConversationItem::AssistantMessage {
+            content: "middle one answer".to_owned(),
+        },
+        ConversationItem::UserMessage { content: "middle two".to_owned() },
+        ConversationItem::AssistantMessage {
+            content: "middle two answer".to_owned(),
+        },
+        ConversationItem::UserMessage { content: "middle three".to_owned() },
+        ConversationItem::AssistantMessage {
+            content: "middle three answer".to_owned(),
+        },
+        ConversationItem::UserMessage { content: "middle four".to_owned() },
+        ConversationItem::AssistantMessage {
+            content: "middle four answer".to_owned(),
+        },
+        ConversationItem::UserMessage { content: "current".to_owned() },
+        ConversationItem::AssistantMessage {
+            content: "current answer".to_owned(),
+        },
+    ]
+}
+
+fn summary_error_for(events: Vec<ProviderEvent>) -> CompactionError {
+    let provider = TurnScriptProvider::new(vec![events]);
+    let registry = registry(vec![]);
+    let mut app = Conversation::new(&provider, &registry, None, None);
+    app.seed_history(compactable_history()).unwrap();
+    app.compact_history().expect_err("summary must fail")
+}
+
+#[test]
+fn manual_compaction_keeps_raw_history_and_projects_summary_then_tail() {
+    let provider = TurnScriptProvider::new(vec![
+        vec![text("Pending: finish the task."), completed()],
+        vec![text("answer to next"), completed()],
+    ]);
+    let requests = provider.requests();
+    let registry = registry(vec![]);
+    let mut app = Conversation::new(&provider, &registry, None, None);
+    let raw = compactable_history();
+    app.seed_history(raw.clone()).unwrap();
+
+    let report = app.compact_history().expect("compactable history");
+    assert_eq!(report.summarized_items, 5);
+    assert_eq!(report.retained_items, 10);
+    assert!(!report.truncated);
+    assert!(report.summary_bytes <= MAX_COMPACTION_SUMMARY_BYTES);
+    assert!(report.message().contains("Raw history"));
+    assert_eq!(app.history(), raw.as_slice());
+    assert!(app.last_projection().is_none());
+
+    {
+        let captured = requests.borrow();
+        assert_eq!(captured.len(), 1);
+        assert!(captured[0].tools.is_empty());
+        assert_eq!(captured[0].system, None);
+        assert_eq!(captured[0].messages.len(), raw.len() + 1);
+        assert!(matches!(
+            captured[0].messages.last(),
+            Some(ConversationItem::HostReminder { content })
+                if content.contains("Produce a concise summary")
+        ));
+        assert_eq!(
+            crate::provider::validate_conversation_items(
+                &captured[0].messages
+            ),
+            Ok(())
+        );
+    }
+
+    app.send_prompt("next prompt".to_owned()).unwrap();
+    let events = run_to_end(&mut app);
+    assert!(events.contains(&ToolLoopEvent::ResponseCompleted));
+    let captured = requests.borrow();
+    assert_eq!(captured.len(), 2);
+    let request = &captured[1];
+    assert_eq!(request.messages.len(), 12);
+    assert_eq!(&request.messages[..2], &raw[..2]);
+    assert!(matches!(
+        &request.messages[2],
+        ConversationItem::HostReminder { content }
+            if content.starts_with("Host reminder: Earlier conversation summary")
+                && content.contains("Pending: finish the task.")
+    ));
+    assert_eq!(&request.messages[3..11], &raw[7..15]);
+    assert_eq!(
+        request.messages.last(),
+        Some(&ConversationItem::UserMessage {
+            content: "next prompt".to_owned(),
+        })
+    );
+    assert!(request.messages.iter().all(|item| !matches!(
+        item,
+        ConversationItem::AssistantToolCall { .. }
+            | ConversationItem::ToolResult { .. }
+    )));
+    drop(captured);
+
+    assert_eq!(&app.history()[..raw.len()], raw.as_slice());
+    assert_eq!(app.history().len(), raw.len() + 2);
+    assert!(matches!(
+        app.history().last(),
+        Some(ConversationItem::AssistantMessage { content })
+            if content == "answer to next"
+    ));
+}
+
+#[test]
+fn compaction_rejects_summary_tool_calls_without_executing_them() {
+    let tool = FixedTool::new("read", success_result());
+    let calls = tool.calls.clone();
+    let registry = registry(vec![boxed(tool)]);
+    let provider = TurnScriptProvider::new(vec![
+        vec![tool_call("c1", "read", json!({})), completed()],
+        vec![text("normal answer"), completed()],
+    ]);
+    let requests = provider.requests();
+    let mut app = Conversation::new(&provider, &registry, None, None);
+    let raw = compactable_history();
+    app.seed_history(raw.clone()).unwrap();
+
+    assert_eq!(app.compact_history(), Err(CompactionError::ToolCalls));
+    assert_eq!(calls.get(), 0);
+    assert_eq!(app.history(), raw.as_slice());
+
+    app.send_prompt("continue".to_owned()).unwrap();
+    let _ = run_to_end(&mut app);
+    let captured = requests.borrow();
+    assert_eq!(captured.len(), 2);
+    assert_eq!(&captured[1].messages[..raw.len()], raw.as_slice());
+    assert!(matches!(
+        captured[1].messages.last(),
+        Some(ConversationItem::UserMessage { content }) if content == "continue"
+    ));
+    assert!(captured[1].messages.iter().all(|item| !matches!(
+        item,
+        ConversationItem::HostReminder { content }
+            if content.starts_with("Host reminder: Earlier conversation summary")
+    )));
+}
+
+#[test]
+fn compaction_rejects_empty_output_output_limit_provider_failure_and_cancel() {
+    assert_eq!(
+        summary_error_for(vec![completed()]),
+        CompactionError::EmptySummary
+    );
+    assert_eq!(
+        summary_error_for(vec![ProviderEvent::OutputLimit, completed()]),
+        CompactionError::OutputLimit
+    );
+    assert_eq!(
+        summary_error_for(vec![ProviderEvent::Failed(
+            "summary exploded".to_owned()
+        )]),
+        CompactionError::Provider("summary exploded".to_owned())
+    );
+    assert_eq!(
+        summary_error_for(vec![ProviderEvent::Cancelled {
+            message: "aborted".to_owned(),
+        }]),
+        CompactionError::Cancelled
+    );
+}
+
+#[test]
+fn compaction_summary_is_bounded_and_reports_truncation() {
+    let oversized = "x".repeat(MAX_COMPACTION_SUMMARY_BYTES + 512);
+    let provider = TurnScriptProvider::new(vec![
+        vec![text(&oversized), completed()],
+        vec![text("done"), completed()],
+    ]);
+    let requests = provider.requests();
+    let registry = registry(vec![]);
+    let mut app = Conversation::new(&provider, &registry, None, None);
+    app.seed_history(compactable_history()).unwrap();
+
+    let report = app.compact_history().expect("bounded summary");
+    assert!(report.truncated);
+    assert_eq!(report.summary_bytes, MAX_COMPACTION_SUMMARY_BYTES);
+    app.send_prompt("after truncation".to_owned()).unwrap();
+    let _ = run_to_end(&mut app);
+    let captured = requests.borrow();
+    let summary = captured[1]
+        .messages
+        .iter()
+        .find_map(|item| match item {
+            ConversationItem::HostReminder { content }
+                if content
+                    .contains("Summary truncated at the Host bound.") =>
+            {
+                Some(content)
+            }
+            _ => None,
+        })
+        .expect("bounded summary reminder");
+    assert_eq!(summary.len(), MAX_COMPACTION_SUMMARY_BYTES);
+}
+
+#[test]
+fn compaction_refuses_empty_short_busy_and_already_compacted_spans() {
+    let provider = TurnScriptProvider::new(vec![
+        vec![text("summary"), completed()],
+        vec![text("answer"), completed()],
+    ]);
+    let requests = provider.requests();
+    let registry = registry(vec![]);
+    let mut app = Conversation::new(&provider, &registry, None, None);
+    assert_eq!(app.compact_history(), Err(CompactionError::EmptyHistory));
+
+    app.seed_history(vec![
+        ConversationItem::UserMessage { content: "one".to_owned() },
+        ConversationItem::AssistantMessage { content: "done".to_owned() },
+    ])
+    .unwrap();
+    assert_eq!(app.compact_history(), Err(CompactionError::NothingToCompact));
+
+    let raw = compactable_history();
+    app.seed_history(raw.clone()).unwrap();
+    app.compact_history().expect("first compaction");
+    assert_eq!(app.compact_history(), Err(CompactionError::AlreadyCompacted));
+    assert_eq!(requests.borrow().len(), 1);
+
+    app.clear_conversation().unwrap();
+    assert_eq!(app.compact_history(), Err(CompactionError::EmptyHistory));
+    app.seed_history(raw.clone()).unwrap();
+    app.send_prompt("after reseed".to_owned()).unwrap();
+    let _ = run_to_end(&mut app);
+    let captured = requests.borrow();
+    assert_eq!(captured.len(), 2);
+    assert_eq!(&captured[1].messages[..raw.len()], raw.as_slice());
+    assert_eq!(
+        captured[1]
+            .messages
+            .iter()
+            .filter(|item| matches!(
+                item,
+                ConversationItem::HostReminder { .. }
+            ))
+            .count(),
+        1,
+        "reseeding must discard the session-local summary"
+    );
+}
+
+#[test]
+fn compaction_refuses_while_a_response_is_active() {
+    let provider =
+        TurnScriptProvider::new(vec![vec![text("busy answer"), completed()]]);
+    let registry = registry(vec![]);
+    let mut app = Conversation::new(&provider, &registry, None, None);
+    app.seed_history(compactable_history()).unwrap();
+    app.send_prompt("busy".to_owned()).unwrap();
+    assert_eq!(app.compact_history(), Err(CompactionError::AlreadyResponding));
+    let _ = run_to_end(&mut app);
+}
+
+#[test]
+fn pruning_raw_history_invalidates_the_compaction_view() {
+    let content = "c".repeat(130_000);
+    let mut raw = Vec::new();
+    for turn in 0..4 {
+        raw.push(ConversationItem::UserMessage {
+            content: format!("turn {turn} {content}"),
+        });
+        raw.push(ConversationItem::AssistantMessage {
+            content: content.clone(),
+        });
+    }
+    let provider = TurnScriptProvider::new(vec![
+        vec![text("compressed"), completed()],
+        vec![text("done"), completed()],
+    ]);
+    let requests = provider.requests();
+    let registry = registry(vec![]);
+    let mut app = Conversation::new(&provider, &registry, None, None);
+    app.seed_history(raw.clone()).unwrap();
+    let report = app.compact_history().expect("compaction");
+    assert_eq!(report.summarized_items, 1);
+
+    // This prompt forces the raw-history budget to prune the oldest turn,
+    // which must discard the indices of the session-local summary view.
+    app.send_prompt("p".repeat(10_000)).unwrap();
+    let _ = run_to_end(&mut app);
+    let captured = requests.borrow();
+    assert_eq!(captured.len(), 2);
+    let request = &captured[1];
+    assert_eq!(request.messages.len(), 7);
+    assert!(
+        request.messages.iter().all(|item| !matches!(
+            item,
+            ConversationItem::HostReminder { .. }
+        ))
+    );
+    assert!(matches!(
+        request.messages.first(),
+        Some(ConversationItem::UserMessage { content })
+            if content.starts_with("turn 1 ")
+    ));
+    assert!(matches!(
+        app.history().first(),
+        Some(ConversationItem::UserMessage { content })
+            if content.starts_with("turn 1 ")
+    ));
+}
 #[test]
 fn panicking_tool_becomes_a_recoverable_failed_result() {
     let registry = registry(vec![boxed(PanicTool)]);

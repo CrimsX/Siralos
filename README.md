@@ -47,6 +47,8 @@ Startup session flags work for interactive and headless runs:
   `<cwd>/.agents/skills/<name>/SKILL.md`, with local overrides.
 - Bounded context projection, pressure handling, pair-preserving trimming, and
   evidence sanitization.
+- Manual `/compact` summarizes earlier provider context in the current session
+  (raw history, saved threads, and undo state stay unchanged).
 - Provider support: deterministic fake, shared OpenAI-compatible HTTP client,
   and Anthropic Messages mapping; `/provider setup`, `/model`, `/models`.
 - Durable conversation threads containing only provider-visible history.

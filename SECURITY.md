@@ -160,6 +160,11 @@ and oversize streams fail closed as deny. Hooks cannot rewrite tool input.
   compare-and-swap checks; legacy checkpoint directories are never modified.
 - Conversation threads store only provider-visible history. They restore no
   grants, approvals, or filesystem authority and use last-writer-wins saves.
+- `/compact` sends the provider the same projected context as a normal request
+  and stores only its bounded text reply as an untrusted, non-authoritative
+  HostReminder for that session. The summary call offers no tools, is never
+  written to raw history or saved threads, and cannot grant approvals. A
+  cancelled or failed summary leaves the previous provider view intact.
 - Skills and prompts are bounded declarative guidance only. They cannot grant
   capability.
 

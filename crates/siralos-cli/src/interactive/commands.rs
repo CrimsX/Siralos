@@ -12,6 +12,8 @@ pub(super) enum SlashCommand<'a> {
     Help,
     /// `/context` — no arguments.
     Context,
+    /// `/compact` — manually summarize earlier provider context while idle.
+    Compact,
     /// `/tools` — no arguments.
     Tools,
     /// `/cost` — no arguments: this session's provider-reported token use.
@@ -76,6 +78,7 @@ pub fn slash_command_catalog() -> Vec<(&'static str, &'static str)> {
     vec![
         ("/help", "Show available commands"),
         ("/context", "Show context projection"),
+        ("/compact", "Compact earlier context into a session-local summary"),
         ("/tools", "List available tools"),
         ("/cost", "Show this session's provider-reported token usage"),
         ("/plugins", "List installed plugins"),
@@ -132,6 +135,7 @@ pub(super) fn is_builtin_command_name(name: &str) -> bool {
         name,
         "help"
             | "context"
+            | "compact"
             | "tools"
             | "cost"
             | "plugins"
@@ -157,6 +161,7 @@ pub(super) fn parse_slash_command(input: &str) -> SlashCommand<'_> {
     match input {
         "/help" => SlashCommand::Help,
         "/context" => SlashCommand::Context,
+        "/compact" => SlashCommand::Compact,
         "/tools" => SlashCommand::Tools,
         "/cost" => SlashCommand::Cost,
         "/plugins" => SlashCommand::Plugins,

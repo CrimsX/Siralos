@@ -82,6 +82,8 @@ pub enum WorkerCommand {
     Cancel,
     /// Display-only: the projection behind \`/context\`.
     ContextReport,
+    /// `/compact`: summarize earlier provider context while idle.
+    Compact,
     /// Display-only: the tool projection behind \`/tools\`.
     ToolsReport,
     /// Display-only: the plugin view behind \`/plugins\`, from session state.
@@ -419,6 +421,11 @@ pub trait WorkerSession {
     }
     /// The projection report behind `/context`.
     fn context_report(&self) -> String;
+    /// `/compact`: manually summarize earlier provider context. The report
+    /// is path-free; a refusal leaves provider context unchanged.
+    fn compact_history(&mut self) -> Result<String, String> {
+        Err("context compaction is unavailable in this session".to_owned())
+    }
     /// The tool projection report behind `/tools`.
     fn tools_report(&self) -> String;
     /// The installed-plugin view behind `/plugins`.
@@ -906,6 +913,26 @@ fn run_worker_loop_with_stop<S: WorkerSession>(
                 let report = session.context_report();
                 let _ = events.send(WorkerEvent::Report(report));
             }
+            WorkerCommand::Compact => {
+                if cancel.is_requested() {
+                    let _ = events.send(WorkerEvent::Failed(
+                        "compaction cancelled before it started".to_owned(),
+                    ));
+                    cancel.clear();
+                    continue;
+                }
+                match session.compact_history() {
+                    Ok(report) => {
+                        let _ = events.send(WorkerEvent::Report(report));
+                    }
+                    Err(message) => {
+                        let _ = events.send(WorkerEvent::Failed(message));
+                    }
+                }
+                // The command may have observed a frontend cancel during
+                // the summary read; never carry that bit into the next turn.
+                cancel.clear();
+            }
             WorkerCommand::ToolsReport => {
                 let report = session.tools_report();
                 let _ = events.send(WorkerEvent::Report(report));
@@ -1107,6 +1134,7 @@ impl WorkerHandle {
             | WorkerCommand::NewConversation
             | WorkerCommand::ClearThread
             | WorkerCommand::ContextReport
+            | WorkerCommand::Compact
             | WorkerCommand::ToolsReport
             | WorkerCommand::PluginsReport
             | WorkerCommand::Rebuild
@@ -2398,6 +2426,9 @@ mod loop_tests {
         fn rebuild(&mut self) -> Result<String, String> {
             Ok("rebuilt".to_owned())
         }
+        fn compact_history(&mut self) -> Result<String, String> {
+            Ok("compacted\n".to_owned())
+        }
         fn status(&self) -> SessionStatus {
             if let Some(snapshot) = &self.status_snapshot {
                 return snapshot.clone();
@@ -2459,6 +2490,20 @@ mod loop_tests {
             events.contains(&WorkerEvent::Report("rebuilt".to_owned())),
             "got: {events:?}"
         );
+    }
+
+    #[test]
+    fn a_compact_request_is_relayed_without_inventing_a_report() {
+        // The summary and its accounting belong to the session; the worker
+        // only forwards the report and never turns a refusal into success.
+        let mut session = FakeSession::default();
+        let cancel = CancelFlag::new();
+        let events = run(vec![WorkerCommand::Compact], &mut session, &cancel);
+        assert!(
+            events.contains(&WorkerEvent::Report("compacted\n".to_owned())),
+            "got: {events:?}"
+        );
+        assert!(!cancel.is_requested());
     }
 
     #[test]

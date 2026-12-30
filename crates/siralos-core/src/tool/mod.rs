@@ -58,5 +58,6 @@ pub use registry::{
     ToolRegistryError,
 };
 pub use session::{
-    Conversation, HistorySeedError, PromptStartError, validate_history_seed,
+    CompactionError, CompactionReport, Conversation, HistorySeedError,
+    MAX_COMPACTION_SUMMARY_BYTES, PromptStartError, validate_history_seed,
 };

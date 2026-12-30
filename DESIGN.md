@@ -145,6 +145,20 @@ trims while preserving message/tool pairs, and sanitizes tool evidence before
 sending it to a provider. Projection produces a provider-neutral request and a
 detached last-projection snapshot for `/context`, `/tools`, and the footer.
 
+## Context compaction
+
+`/compact` is explicit, idle-only, and session-local. It makes one tool-free
+provider call over the same provider-visible, projected messages a normal turn
+would send, plus a Host summary instruction. The bounded assistant text
+(16 KiB including framing) is injected as a model-generated `HostReminder`
+between the preserved opening and recent tail; new turns join the tail. Raw
+conversation history is never rewritten, so undo, thread saves, and resume keep
+the original items. The summary is not restored from threads and is discarded
+whenever raw history is pruned, reseeded, or cleared. A provider failure,
+cancellation, output-limit stop, empty summary, or tool-call proposal leaves the
+previous provider view unchanged. Deterministic trimming and pressure handling
+remain the fallback, and no automatic summarizer runs.
+
 Providers are the deterministic fake and one shared HTTP client used for the
 OpenAI-compatible and Anthropic Messages protocols. Named routes have fixed
 endpoints; generic routes support live model/endpoint/protocol/credential

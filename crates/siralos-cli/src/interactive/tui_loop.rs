@@ -159,6 +159,19 @@ pub(super) fn dispatch_tui_command(
             )?;
             render_answer(answer, sink)?;
         }
+        SlashCommand::Compact => {
+            let answer = ask_worker(
+                worker,
+                sink,
+                state,
+                pane,
+                progress,
+                reasoning,
+                WorkerCommand::Compact,
+                Until::Answer,
+            )?;
+            render_answer(answer, sink)?;
+        }
         SlashCommand::Tools => {
             let answer = ask_worker(
                 worker,

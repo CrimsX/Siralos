@@ -429,6 +429,14 @@ impl ProviderTurnCollector {
         self.reasoning_deltas.get(index).map(String::as_str)
     }
 
+    /// Whether the provider stopped this turn at its output-length limit.
+    /// A caller that must not accept a truncated assistant turn can inspect
+    /// this before calling [`Self::finish`].
+    #[must_use]
+    pub fn output_limited(&self) -> bool {
+        self.output_limited
+    }
+
     /// The outcome once the provider stream has ended, with the same
     /// precedence the whole-turn wrapper always had: a provider-declared
     /// terminal outcome first, then a recorded limit/protocol failure, then

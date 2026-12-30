@@ -309,6 +309,20 @@ where
                             .map_err(InteractiveError::Io)?;
                         continue;
                     }
+                    if matches!(command, SlashCommand::Compact) {
+                        let text = match crate::session_worker::WorkerSession::compact_history(
+                            &mut session,
+                        ) {
+                            Ok(message) => message,
+                            Err(message) => format!("{message}\n"),
+                        };
+                        let rendered = sanitize_for_display(&text);
+                        writer
+                            .borrow_mut()
+                            .write_all(rendered.as_bytes())
+                            .map_err(InteractiveError::Io)?;
+                        continue;
+                    }
                     if matches!(command, SlashCommand::Rebuild) {
                         let text =
                             match crate::session_worker::WorkerSession::rebuild(
@@ -501,6 +515,12 @@ where
             writer
                 .borrow_mut()
                 .write_all(sanitized.as_bytes())
+                .map_err(InteractiveError::Io)?;
+        }
+        SlashCommand::Compact => {
+            writer
+                .borrow_mut()
+                .write_all(b"compact requires the session loop\n")
                 .map_err(InteractiveError::Io)?;
         }
         SlashCommand::Tools => {

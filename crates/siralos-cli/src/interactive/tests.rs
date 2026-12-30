@@ -271,6 +271,14 @@ fn the_dispatcher_asks_the_worker_and_renders_its_answer() {
             "Context projection (mode live)",
         ),
         (
+            SlashCommand::Compact,
+            crate::session_worker::WorkerCommand::Compact,
+            crate::session_worker::WorkerEvent::Report(
+                "Compacted context: summarized 2 earlier items.\n".to_owned(),
+            ),
+            "Compacted context: summarized 2 earlier items.",
+        ),
+        (
             SlashCommand::Tools,
             crate::session_worker::WorkerCommand::ToolsReport,
             crate::session_worker::WorkerEvent::Report(
@@ -1023,6 +1031,120 @@ fn the_worker_adapter_applies_a_reload_and_returns_the_report() {
         },
     )
     .expect("compose");
+    let _ = remove_dir_all(root);
+}
+
+#[test]
+fn composed_compact_summarizes_provider_context_and_keeps_raw_history() {
+    use crate::session_worker::WorkerSession;
+    use siralos_core::provider::{ModelEvent, ProviderEvent};
+
+    fn answer(text: &str) -> Vec<ProviderEvent> {
+        vec![
+            ProviderEvent::Event(ModelEvent::TextDelta {
+                text: text.to_owned(),
+            }),
+            ProviderEvent::Event(ModelEvent::Completed),
+        ]
+    }
+
+    let root = temporary_directory("composed-compact");
+    let config = test_config(&root);
+    write(&config, "{}").expect("config");
+    let provider = super::model::ScriptedProvider::new(vec![
+        answer("first answer"),
+        answer("second answer"),
+        answer("SESSION SUMMARY"),
+        answer("third answer"),
+    ]);
+    let requests = provider.requests();
+    super::session::compose_session_with_provider_for_test(
+        InteractiveOptions {
+            workspace_root: Some(&root),
+            config_path: Some(&config),
+            approval_mode: siralos_core::tool::ApprovalMode::Manual,
+            permission_mode: siralos_core::tool::PermissionMode::Default,
+            read_whitelist: &[],
+            write_whitelist: &[],
+            enabled_local_plugins: &[],
+        },
+        provider,
+        |mut session| {
+            for prompt in ["first", "second"] {
+                WorkerSession::send_prompt(&mut session, prompt)
+                    .expect("prompt");
+                while WorkerSession::poll_event(&mut session).is_some() {}
+                WorkerSession::turn_settled(&mut session);
+            }
+            let raw_before = session.application.history().to_vec();
+            assert_eq!(raw_before.len(), 4);
+            let report = WorkerSession::compact_history(&mut session)
+                .expect("compact");
+            assert!(report.contains("Compacted context:"), "{report}");
+            assert!(report.contains("summarized 1 earlier items"), "{report}");
+            assert!(report.contains("Raw history, saved threads, and undo state are unchanged"), "{report}");
+            assert_eq!(session.application.history(), raw_before.as_slice());
+
+            {
+                let captured = requests.borrow();
+                assert_eq!(captured.len(), 3);
+                assert!(captured[2].tools.is_empty());
+                assert_eq!(captured[2].system, None);
+                assert!(matches!(
+                    captured[2].messages.last(),
+                    Some(siralos_core::provider::ConversationItem::HostReminder { content })
+                        if content.contains("Produce a concise summary")
+                ));
+            }
+
+            WorkerSession::send_prompt(&mut session, "third").expect("prompt");
+            while WorkerSession::poll_event(&mut session).is_some() {}
+            WorkerSession::turn_settled(&mut session);
+
+            let raw_after = session.application.history().to_vec();
+            assert_eq!(&raw_after[..raw_before.len()], raw_before.as_slice());
+            assert_eq!(raw_after.len(), raw_before.len() + 2);
+            assert!(raw_after.iter().all(|item| !matches!(
+                item,
+                siralos_core::provider::ConversationItem::HostReminder { content }
+                    if content.contains("SESSION SUMMARY")
+            )));
+
+            let captured = requests.borrow();
+            assert_eq!(captured.len(), 4);
+            assert_eq!(captured[3].messages.len(), 5);
+            assert!(matches!(
+                &captured[3].messages[1],
+                siralos_core::provider::ConversationItem::HostReminder { content }
+                    if content.contains("SESSION SUMMARY")
+            ));
+            assert!(matches!(
+                captured[3].messages.last(),
+                Some(siralos_core::provider::ConversationItem::UserMessage { content })
+                    if content == "third"
+            ));
+        },
+    )
+    .expect("compose");
+    let _ = remove_dir_all(root);
+}
+
+#[test]
+fn stdio_compact_reports_the_core_refusal_and_rejects_arguments() {
+    let root = temporary_directory("stdio-compact-empty");
+    let output = run("/compact\n/exit\n", &root, None);
+    assert!(
+        output.contains("There is no conversation context to compact."),
+        "got: {output:?}"
+    );
+    assert!(!output.contains("compact requires the session loop"));
+
+    let output = run("/compact extra\n/exit\n", &root, None);
+    assert!(
+        output.contains("unknown command - available:"),
+        "got: {output:?}"
+    );
+    assert!(!output.contains("Siralos received: /compact extra"));
     let _ = remove_dir_all(root);
 }
 
@@ -1964,6 +2086,8 @@ fn t4_dispatch_same_parse_both_loops_call() {
     // loops call — every arm maps identically for stdio and TUI.
     for (line, expected) in [
         ("/context", SlashCommand::Context),
+        ("/compact", SlashCommand::Compact),
+        ("/compact extra", SlashCommand::Prompt("/compact extra")),
         ("/tools", SlashCommand::Tools),
         ("/cost", SlashCommand::Cost),
         ("/cost extra", SlashCommand::Prompt("/cost extra")),
@@ -2347,11 +2471,12 @@ fn slash_command_catalog_lists_provider_model_evolve() {
     assert!(names.contains(&"/model <id>"));
     assert!(names.contains(&"/models"));
     assert!(names.contains(&"/context"));
+    assert!(names.contains(&"/compact"));
     assert!(names.contains(&"/new"));
     assert!(names.contains(&"/clear"));
     assert!(names.contains(&"/undo"));
     assert!(names.contains(&"/cost"));
-    assert_eq!(names.len(), 17);
+    assert_eq!(names.len(), 18);
 }
 
 #[test]
@@ -3581,6 +3706,8 @@ fn is_unknown_slash_command_shared_helper_both_loops_call() {
     assert!(via_fn_ptr("/unknown arg with spaces"));
     assert!(via_fn_ptr("  /nope  "));
     assert!(!via_fn_ptr("/context"));
+    assert!(!via_fn_ptr("/compact"));
+    assert!(via_fn_ptr("/compact extra"));
     assert!(!via_fn_ptr("/tools"));
     assert!(!via_fn_ptr("/provider"));
     assert!(!via_fn_ptr("hello"));
