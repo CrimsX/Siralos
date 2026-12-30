@@ -49,6 +49,9 @@ Startup session flags work for interactive and headless runs:
   evidence sanitization.
 - Manual `/compact` summarizes earlier provider context in the current session
   (raw history, saved threads, and undo state stay unchanged).
+- Path-scoped nested `AGENTS.md` guidance after successful built-in reads,
+  discovered root-to-leaf within the workspace, bounded, deduplicated, and
+  advisory only.
 - Provider support: deterministic fake, shared OpenAI-compatible HTTP client,
   and Anthropic Messages mapping; `/provider setup`, `/model`, `/models`.
 - Durable conversation threads containing only provider-visible history.

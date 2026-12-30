@@ -57,6 +57,7 @@ mod commands;
 mod config;
 mod display;
 mod model;
+mod nested_guidance;
 mod profile;
 mod provider_setup;
 mod session;

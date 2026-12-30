@@ -882,6 +882,108 @@ fn provider_failure_after_a_round_retains_the_paired_transcript() {
     ));
 }
 
+struct SuccessfulCallGuidance {
+    calls: Rc<RefCell<Vec<(String, Value)>>>,
+}
+
+impl SuccessfulCallGuidance {
+    fn new() -> Self {
+        Self { calls: Rc::new(RefCell::new(Vec::new())) }
+    }
+}
+
+impl crate::tool::guidance::ToolCallGuidance for SuccessfulCallGuidance {
+    fn reminders_after_success(
+        &self,
+        tool_name: &str,
+        input: &Value,
+    ) -> Vec<String> {
+        self.calls.borrow_mut().push((tool_name.to_owned(), input.clone()));
+        vec!["Host reminder: Use the scoped guide.".to_owned()]
+    }
+}
+
+#[test]
+fn successful_call_guidance_is_appended_after_results_for_the_next_request() {
+    let probe = Rc::new(SuccessfulCallGuidance::new());
+    let registry =
+        registry(vec![boxed(FixedTool::new("read", success_result()))]);
+    let provider = TurnScriptProvider::new(vec![
+        vec![
+            tool_call("c1", "read", json!({"path": "sub/file"})),
+            completed(),
+        ],
+        vec![text("done"), completed()],
+    ]);
+    let requests = provider.requests();
+    let mut app = Conversation::new(&provider, &registry, None, None)
+        .with_tool_call_guidance(
+            Rc::clone(&probe) as crate::tool::guidance::SharedToolCallGuidance
+        );
+    app.send_prompt("go".to_owned()).unwrap();
+    let events = run_to_end(&mut app);
+    assert!(events.contains(&ToolLoopEvent::ResponseCompleted));
+
+    let recorded = probe.calls.borrow();
+    assert_eq!(recorded.len(), 1);
+    assert_eq!(recorded[0].0, "read");
+    assert_eq!(recorded[0].1, json!({"path": "sub/file"}));
+    drop(recorded);
+
+    let raw = app.history();
+    assert_eq!(raw.len(), 5);
+    assert!(matches!(&raw[0], ConversationItem::UserMessage { .. }));
+    assert!(matches!(&raw[1], ConversationItem::AssistantToolCall { .. }));
+    assert!(matches!(&raw[2], ConversationItem::ToolResult { .. }));
+    assert!(matches!(
+        &raw[3],
+        ConversationItem::HostReminder { content }
+            if content == "Host reminder: Use the scoped guide."
+    ));
+    assert!(matches!(
+        &raw[4],
+        ConversationItem::AssistantMessage { content } if content == "done"
+    ));
+    let captured = requests.borrow();
+    assert_eq!(captured.len(), 2);
+    assert!(matches!(
+        captured[1].messages.last(),
+        Some(ConversationItem::HostReminder { content })
+            if content == "Host reminder: Use the scoped guide."
+    ));
+    assert_eq!(
+        crate::provider::validate_conversation_items(&captured[1].messages),
+        Ok(())
+    );
+}
+
+#[test]
+fn failed_calls_do_not_invoke_or_commit_call_guidance() {
+    let probe = Rc::new(SuccessfulCallGuidance::new());
+    let tool = FixedTool::new(
+        "read",
+        ToolExecutionResult::Failed { message: "read failed".to_owned() },
+    );
+    let registry = registry(vec![boxed(tool)]);
+    let provider = TurnScriptProvider::new(vec![
+        vec![tool_call("c1", "read", json!({})), completed()],
+        vec![text("done"), completed()],
+    ]);
+    let mut app = Conversation::new(&provider, &registry, None, None)
+        .with_tool_call_guidance(
+            Rc::clone(&probe) as crate::tool::guidance::SharedToolCallGuidance
+        );
+    app.send_prompt("go".to_owned()).unwrap();
+    let _ = run_to_end(&mut app);
+    assert!(probe.calls.borrow().is_empty());
+    assert!(
+        app.history().iter().all(|item| !matches!(
+            item,
+            ConversationItem::HostReminder { .. }
+        ))
+    );
+}
+
 fn compactable_history() -> Vec<ConversationItem> {
     vec![
         ConversationItem::HostReminder {

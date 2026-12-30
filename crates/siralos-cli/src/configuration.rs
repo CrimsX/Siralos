@@ -92,7 +92,7 @@ pub fn load_user_prompt(config_path: &Path) -> UserPromptLoad {
 /// Maximum accepted workspace-root project guidance size in bytes.
 pub const MAX_PROJECT_GUIDANCE_BYTES: usize = 64 * 1024;
 
-/// Outcome of loading the optional workspace-root `AGENTS.md`.
+/// Outcome of loading the optional workspace-root `AGENTS.md` at startup.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProjectGuidanceLoad {
     /// No `AGENTS.md` exists, or it is blank.
@@ -103,11 +103,13 @@ pub enum ProjectGuidanceLoad {
     Invalid(String),
 }
 
-/// Load optional project guidance from the workspace root only.
+/// Load optional project guidance from the workspace root at startup.
 ///
-/// Only `<workspace>/AGENTS.md` is read. Nested files, links, and reparse
-/// points are refused. A missing or blank file is the no-guidance fallback;
-/// an invalid file returns a bounded diagnostic for the startup-notice path.
+/// Only `<workspace>/AGENTS.md` is read here. Nested files are discovered at
+/// read time through the interactive session's bounded path-scoped discovery
+/// and arrive as `HostReminder` items. Links and reparse points are refused.
+/// A missing or blank file is the no-guidance fallback; an invalid file returns
+/// a bounded diagnostic for the startup-notice path.
 #[must_use]
 pub fn load_project_guidance(workspace_root: &Path) -> ProjectGuidanceLoad {
     let path = workspace_root.join("AGENTS.md");

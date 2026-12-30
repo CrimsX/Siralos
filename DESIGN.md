@@ -133,6 +133,16 @@ System guidance is built-in text followed by optional `~/.siralos/prompt.md`,
 workspace-root `AGENTS.md`, and any one-turn skill body appended last. Guidance
 is bounded and has no authority over tools.
 
+After a successful built-in `read`, the Host walks only that file's workspace
+ancestor directories and appends bounded nested `AGENTS.md` files as
+`HostReminder` items after the tool round, parent before child. Discovery is
+limited to workspace-relative target paths, skips protected control paths and
+absolute targets, accepts only bounded regular non-link files, and stops at 8
+ancestor levels, 8 files, and 64 KiB of injected nested guidance per
+conversation (32 KiB per file). Discovered paths are deduplicated and rearmed
+by `/new`, `/clear`, and a successful `/compact`. Discovery never fails the
+read and never adds authority; this stream does not reload the root guide.
+
 Folder skills are loaded at startup and rebuild validation. A local folder
 overrides a global skill with the same name. A loaded skill becomes
 `/<name> <task>`, which appends that skill's body to the projection for that

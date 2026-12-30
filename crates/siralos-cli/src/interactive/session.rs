@@ -148,6 +148,8 @@ pub(crate) struct SessionComposition<'a> {
     pub(super) workspace_access: WorkspaceAccess,
     /// In-memory read baselines shared by the built-in read/write/edit tools.
     read_baselines: ReadBaselines,
+    /// Session-local bounded discovery for path-scoped nested AGENTS.md.
+    nested_guidance: Rc<super::nested_guidance::NestedAgentsGuidance>,
     /// Shared tool registry used by the live conversation and hot reload.
     pub(super) registry: &'a ToolRegistry,
     /// Built-in tool names retained when plugin tools are replaced.
@@ -703,6 +705,7 @@ impl crate::session_worker::WorkerSession for SessionComposition<'_> {
             .clear_conversation()
             .map_err(|error| error.to_string())?;
         self.read_baselines.clear();
+        self.nested_guidance.clear();
         let mut message = String::from("Started a new conversation.\n");
         for notice in notices {
             message.push_str(&notice);
@@ -724,6 +727,7 @@ impl crate::session_worker::WorkerSession for SessionComposition<'_> {
             .clear_conversation()
             .map_err(|error| error.to_string())?;
         self.read_baselines.clear();
+        self.nested_guidance.clear();
         Ok("Cleared the current conversation.\n".to_owned())
     }
     fn poll_event(&mut self) -> Option<siralos_core::tool::ToolLoopEvent> {
@@ -787,6 +791,11 @@ impl crate::session_worker::WorkerSession for SessionComposition<'_> {
         // The summary is a provider call: attribute its reported usage and
         // round time once even when the call failed after a completed round.
         self.live_provider.harvest_round(&mut self.session_metrics);
+        if outcome.is_ok() {
+            // The summary projection replaced earlier reminders; let later
+            // successful reads inject their scoped guidance again.
+            self.nested_guidance.clear();
+        }
         outcome
             .map(|report| format!("{}\n", report.message()))
             .map_err(|error| error.message())
@@ -1563,6 +1572,11 @@ fn compose_session_inner<R>(
     let tool_definitions: Vec<
         siralos_core::tool::registry::RegisteredToolInfo,
     > = registry.definitions();
+    let nested_guidance = Rc::new(
+        super::nested_guidance::NestedAgentsGuidance::new(&workspace_root),
+    );
+    let call_guidance: siralos_core::tool::guidance::SharedToolCallGuidance =
+        nested_guidance.clone();
     let mut application = Conversation::new(
         &session_provider,
         &registry,
@@ -1575,6 +1589,7 @@ fn compose_session_inner<R>(
     )
     .with_projection(ProjectionService::new(), projection_config)
     .with_approval_mode(options.approval_mode);
+    application = application.with_tool_call_guidance(call_guidance);
     application = application.with_pre_tool_use_hooks(Rc::new(
         WorkspacePreToolUse::new(
             workspace_access.clone(),
@@ -1649,6 +1664,7 @@ fn compose_session_inner<R>(
         permission_mode: options.permission_mode,
         workspace_access,
         read_baselines,
+        nested_guidance,
         registry: &registry,
         retained_tool_names,
         configured_hooks,

@@ -6970,6 +6970,119 @@ fn rebuild_revalidates_the_workspace_document_all_or_nothing() {
     .expect("compose");
     let _ = remove_dir_all(root);
 }
+#[test]
+fn nested_agents_guidance_follows_successful_reads_and_resets_on_new_conversation()
+ {
+    use crate::session_worker::WorkerSession;
+    use siralos_core::provider::{ModelEvent, ProviderEvent, ToolCallInput};
+
+    fn read_turn(call_id: &str) -> Vec<ProviderEvent> {
+        vec![
+            ProviderEvent::Event(ModelEvent::ToolCall {
+                call_id: call_id.to_owned(),
+                tool_name: "read".to_owned(),
+                input: ToolCallInput::from_value(
+                    serde_json::json!({"path": "sub/note.txt"}),
+                ),
+            }),
+            ProviderEvent::Event(ModelEvent::Completed),
+        ]
+    }
+    fn answer_turn(text: &str) -> Vec<ProviderEvent> {
+        vec![
+            ProviderEvent::Event(ModelEvent::TextDelta {
+                text: text.to_owned(),
+            }),
+            ProviderEvent::Event(ModelEvent::Completed),
+        ]
+    }
+
+    let root = temporary_directory("nested-agents-wiring");
+    create_dir_all(root.join("sub")).expect("sub directory");
+    write(root.join("sub").join("AGENTS.md"), "NESTED RULE")
+        .expect("nested guide");
+    write(root.join("sub").join("note.txt"), "note").expect("note");
+    let config = test_config(&root);
+    write(&config, "{}").expect("config");
+    let provider = super::model::ScriptedProvider::new(vec![
+        read_turn("c1"),
+        answer_turn("one"),
+        read_turn("c2"),
+        answer_turn("two"),
+        read_turn("c3"),
+        answer_turn("three"),
+    ]);
+    let requests = provider.requests();
+    super::session::compose_session_with_provider_for_test(
+        InteractiveOptions {
+            workspace_root: Some(&root),
+            config_path: Some(&config),
+            approval_mode: siralos_core::tool::ApprovalMode::Manual,
+            permission_mode: siralos_core::tool::PermissionMode::Default,
+            read_whitelist: &[],
+            write_whitelist: &[],
+            enabled_local_plugins: &[],
+        },
+        provider,
+        |mut session| {
+            fn nested_count(session: &super::session::SessionComposition<'_>) -> usize {
+                session
+                    .application
+                    .history()
+                    .iter()
+                    .filter(|item| matches!(
+                        item,
+                        siralos_core::provider::ConversationItem::HostReminder { content }
+                            if content.contains("NESTED RULE")
+                    ))
+                    .count()
+            }
+
+            WorkerSession::send_prompt(&mut session, "read one").expect("prompt");
+            while WorkerSession::poll_event(&mut session).is_some() {}
+            WorkerSession::turn_settled(&mut session);
+            assert_eq!(nested_count(&session), 1);
+            assert!(requests.borrow()[1].messages.iter().any(|item| matches!(
+                item,
+                siralos_core::provider::ConversationItem::HostReminder { content }
+                    if content.contains("NESTED RULE")
+            )));
+
+            WorkerSession::send_prompt(&mut session, "read two").expect("prompt");
+            while WorkerSession::poll_event(&mut session).is_some() {}
+            WorkerSession::turn_settled(&mut session);
+            assert_eq!(nested_count(&session), 1, "a repeated read is deduplicated");
+            assert_eq!(requests.borrow().len(), 4);
+            assert_eq!(
+                requests.borrow()[3]
+                    .messages
+                    .iter()
+                    .filter(|item| matches!(
+                        item,
+                        siralos_core::provider::ConversationItem::HostReminder { content }
+                            if content.contains("NESTED RULE")
+                    ))
+                    .count(),
+                1
+            );
+
+            WorkerSession::begin_new_thread(&mut session).expect("new conversation");
+            assert!(session.application.history().is_empty());
+            WorkerSession::send_prompt(&mut session, "read three").expect("prompt");
+            while WorkerSession::poll_event(&mut session).is_some() {}
+            WorkerSession::turn_settled(&mut session);
+            assert_eq!(nested_count(&session), 1, "a new conversation rediscovers guidance");
+            assert_eq!(requests.borrow().len(), 6);
+            assert!(requests.borrow()[5].messages.iter().any(|item| matches!(
+                item,
+                siralos_core::provider::ConversationItem::HostReminder { content }
+                    if content.contains("NESTED RULE")
+            )));
+        },
+    )
+    .expect("compose");
+    let _ = remove_dir_all(root);
+}
 
 #[test]
 fn rebuild_preserves_configured_pre_tool_use_hook() {

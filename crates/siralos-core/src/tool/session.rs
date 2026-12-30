@@ -38,6 +38,7 @@ use crate::tool::capability::CapabilityId;
 use crate::tool::display_input::{DisplayInput, to_display_input};
 use crate::tool::events::ToolLoopEvent;
 use crate::tool::failure::{FailureLedger, FailureObservation, FailureRecord};
+use crate::tool::guidance::SharedToolCallGuidance;
 use crate::tool::hook::{PreToolUseDecision, SharedPreToolUseHooks};
 use crate::tool::permission::ApprovalMode;
 use crate::tool::registry::{ApprovedToolSurface, Tool, ToolRegistry};
@@ -133,6 +134,8 @@ impl ToolCallView<'_> {
 struct ToolCallExecution {
     events: Vec<ToolLoopEvent>,
     result: ToolExecutionResult,
+    /// Advisory reminders produced after a successful call, in source order.
+    host_reminders: Vec<String>,
 }
 
 /// Why a prompt could not be started.
@@ -543,6 +546,9 @@ struct HostToolExecutor<'a> {
     resolver: Option<SharedApprovalResolver>,
     /// Host-owned approval audit sink; `None` writes nothing.
     audit: Option<Rc<dyn ApprovalAudit>>,
+    /// Optional Host-owned source of advisory reminders after successful
+    /// calls. The caller owns their content bound; Core only transports them.
+    call_guidance: Option<SharedToolCallGuidance>,
     /// Bounded diagnostics owned by the conversation: an audit write
     /// failure is reported here and lands in the failure ledger.
     audit_diagnostics: RefCell<Vec<FailureObservation>>,
@@ -947,6 +953,7 @@ impl HostToolExecutor<'_> {
             return ToolCallExecution {
                 events,
                 result: ToolExecutionResult::Failed { message },
+                host_reminders: Vec::new(),
             };
         };
         if let Some(surface) = &self.surface {
@@ -963,6 +970,7 @@ impl HostToolExecutor<'_> {
                 return ToolCallExecution {
                     events,
                     result: ToolExecutionResult::Denied { message },
+                    host_reminders: Vec::new(),
                 };
             }
         }
@@ -981,6 +989,7 @@ impl HostToolExecutor<'_> {
             return ToolCallExecution {
                 events,
                 result: ToolExecutionResult::Denied { message },
+                host_reminders: Vec::new(),
             };
         }
         let gate = match hook_decision {
@@ -1050,6 +1059,7 @@ impl HostToolExecutor<'_> {
                 return ToolCallExecution {
                     events,
                     result: ToolExecutionResult::Denied { message },
+                    host_reminders: Vec::new(),
                 };
             }
             ApprovalGate::Cancelled { message, audit_failure } => {
@@ -1062,6 +1072,7 @@ impl HostToolExecutor<'_> {
                 return ToolCallExecution {
                     events,
                     result: ToolExecutionResult::Cancelled { message },
+                    host_reminders: Vec::new(),
                 };
             }
             ApprovalGate::Failed => {
@@ -1071,11 +1082,29 @@ impl HostToolExecutor<'_> {
                     call.tool_name,
                     &result,
                 ));
-                return ToolCallExecution { events, result };
+                return ToolCallExecution {
+                    events,
+                    result,
+                    host_reminders: Vec::new(),
+                };
             }
         };
+        let host_reminders =
+            if matches!(result, ToolExecutionResult::Success { .. }) {
+                self.call_guidance.as_ref().map_or_else(Vec::new, |guidance| {
+                    catch_unwind(AssertUnwindSafe(|| {
+                        guidance.reminders_after_success(
+                            call.tool_name,
+                            call.input,
+                        )
+                    }))
+                    .unwrap_or_default()
+                })
+            } else {
+                Vec::new()
+            };
         events.push(outcome_event(call.call_id, call.tool_name, &result));
-        ToolCallExecution { events, result }
+        ToolCallExecution { events, result, host_reminders }
     }
 }
 
@@ -1373,6 +1402,8 @@ impl<'a, P: ModelProvider> Conversation<'a, P> {
                         let cancellation = self.token.signal();
                         let execution =
                             self.host.execute_call(view, cancellation);
+                        self.round_host_reminders
+                            .extend(execution.host_reminders);
                         if let Some(reminder) = self
                             .repeat_tool_guard
                             .observe(&tool_name, input.value())
@@ -1834,6 +1865,7 @@ impl<'a, P: ModelProvider> Conversation<'a, P> {
             task_revision: None,
             resolver: None,
             audit: None,
+            call_guidance: None,
             audit_diagnostics: RefCell::new(Vec::new()),
         };
         Self {
@@ -1930,6 +1962,20 @@ impl<'a, P: ModelProvider> Conversation<'a, P> {
         }
         self.host.pre_tool_use = Some(hooks);
         Ok(())
+    }
+
+    /// Install a Host-owned source of advisory reminders after successful
+    /// tool calls. Reminders are appended as `HostReminder` history after
+    /// that round's results and before the next provider request. They grant
+    /// no authority and never change a tool result; the caller owns their
+    /// content bound and decides which successful calls contribute.
+    #[must_use]
+    pub fn with_tool_call_guidance(
+        mut self,
+        guidance: SharedToolCallGuidance,
+    ) -> Self {
+        self.host.call_guidance = Some(guidance);
+        self
     }
 
     /// Install the host-owned approval audit sink.

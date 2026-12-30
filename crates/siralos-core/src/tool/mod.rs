@@ -15,6 +15,7 @@ pub mod capability;
 pub mod display_input;
 pub mod events;
 pub mod failure;
+pub mod guidance;
 pub mod hook;
 pub mod permission;
 pub mod registry;
@@ -49,6 +50,7 @@ pub use failure::{
     FailureRecord, INVALID_INPUT_STATUS, MAX_FAILURE_DETAIL_BYTES,
     MAX_FAILURE_RECORDS, MAX_FAILURE_TOOL_NAME_BYTES, OBSERVED_FAILURE_STATUS,
 };
+pub use guidance::{SharedToolCallGuidance, ToolCallGuidance};
 pub use hook::{PreToolUseDecision, PreToolUseHooks, SharedPreToolUseHooks};
 pub use permission::{
     ApprovalMode, PermissionMode, WhitelistEntry, WorkspaceWhitelist,

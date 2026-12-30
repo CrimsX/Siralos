@@ -167,6 +167,13 @@ and oversize streams fail closed as deny. Hooks cannot rewrite tool input.
   cancelled or failed summary leaves the previous provider view intact.
 - Skills and prompts are bounded declarative guidance only. They cannot grant
   capability.
+- Nested `AGENTS.md` files discovered after successful workspace reads are
+  untrusted advisory reminders, not authority. Discovery follows only
+  workspace-relative target ancestors, skips protected control paths and
+  absolute paths, accepts bounded regular non-link files contained by the
+  workspace, and caps depth, file count, and aggregate bytes. It is
+  deduplicated per conversation, never fails the read, and is cleared by
+  `/new`, `/clear`, or a successful `/compact`.
 
 ## Known boundaries
 
