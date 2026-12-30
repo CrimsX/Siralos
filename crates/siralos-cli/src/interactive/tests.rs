@@ -279,6 +279,15 @@ fn the_dispatcher_asks_the_worker_and_renders_its_answer() {
             "Compacted context: summarized 2 earlier items.",
         ),
         (
+            SlashCommand::Sessions,
+            crate::session_worker::WorkerCommand::SessionsReport,
+            crate::session_worker::WorkerEvent::Report(
+                "Saved conversations (newest first):\n  (none saved)\n"
+                    .to_owned(),
+            ),
+            "Saved conversations (newest first):",
+        ),
+        (
             SlashCommand::Tools,
             crate::session_worker::WorkerCommand::ToolsReport,
             crate::session_worker::WorkerEvent::Report(
@@ -319,6 +328,42 @@ fn the_dispatcher_asks_the_worker_and_renders_its_answer() {
             "{command:?} renders the worker's answer, got {:?}",
             tui.transcript()
         );
+    }
+    let _ = remove_dir_all(root);
+}
+
+#[test]
+fn resume_and_rewind_reports_replace_the_visible_transcript() {
+    let root = temporary_directory("session-commands-ui");
+    for (command, request, report, marker) in [
+        (
+            SlashCommand::Resume("th_abc"),
+            crate::session_worker::WorkerCommand::ResumeConversation(
+                "th_abc".to_owned(),
+            ),
+            "Resumed conversation th_abc.\nYou: earlier\n",
+            "You: earlier",
+        ),
+        (
+            SlashCommand::Rewind(1),
+            crate::session_worker::WorkerCommand::RewindConversation(1),
+            "Rewound 1 conversation turn(s); 2 items removed. Files and undo entries are unchanged.\nYou: kept\n",
+            "You: kept",
+        ),
+    ] {
+        let mut tui = ScriptedTui::new();
+        tui.state.borrow_mut().transcript_lines =
+            vec!["stale line".to_owned()];
+        tui.answer(vec![crate::session_worker::WorkerEvent::Report(
+            report.to_owned(),
+        )]);
+        let mut ticks = 0usize;
+        let exit = tui.dispatch(&command, &root, &mut ticks);
+        assert!(!exit, "{command:?} is not an exit");
+        assert_eq!(tui.command(), Some(request));
+        let transcript = tui.transcript();
+        assert!(!transcript.contains("stale line"), "{transcript}");
+        assert!(transcript.contains(marker), "{transcript}");
     }
     let _ = remove_dir_all(root);
 }
@@ -2088,6 +2133,18 @@ fn t4_dispatch_same_parse_both_loops_call() {
         ("/context", SlashCommand::Context),
         ("/compact", SlashCommand::Compact),
         ("/compact extra", SlashCommand::Prompt("/compact extra")),
+        ("/sessions", SlashCommand::Sessions),
+        ("/sessions extra", SlashCommand::Prompt("/sessions extra")),
+        ("/resume", SlashCommand::ResumeUsage),
+        (
+            "/resume th_0123456789abcdef0123456789abcdef",
+            SlashCommand::Resume("th_0123456789abcdef0123456789abcdef"),
+        ),
+        ("/resume ../escape", SlashCommand::Resume("../escape")),
+        ("/rewind", SlashCommand::RewindUsage),
+        ("/rewind 2", SlashCommand::Rewind(2)),
+        ("/rewind 0", SlashCommand::RewindUsage),
+        ("/rewind 99", SlashCommand::RewindUsage),
         ("/tools", SlashCommand::Tools),
         ("/cost", SlashCommand::Cost),
         ("/cost extra", SlashCommand::Prompt("/cost extra")),
@@ -2472,11 +2529,14 @@ fn slash_command_catalog_lists_provider_model_evolve() {
     assert!(names.contains(&"/models"));
     assert!(names.contains(&"/context"));
     assert!(names.contains(&"/compact"));
+    assert!(names.contains(&"/sessions"));
+    assert!(names.contains(&"/resume <id>"));
+    assert!(names.contains(&"/rewind <turns>"));
     assert!(names.contains(&"/new"));
     assert!(names.contains(&"/clear"));
     assert!(names.contains(&"/undo"));
     assert!(names.contains(&"/cost"));
-    assert_eq!(names.len(), 18);
+    assert_eq!(names.len(), 21);
 }
 
 #[test]
@@ -3707,6 +3767,9 @@ fn is_unknown_slash_command_shared_helper_both_loops_call() {
     assert!(via_fn_ptr("  /nope  "));
     assert!(!via_fn_ptr("/context"));
     assert!(!via_fn_ptr("/compact"));
+    assert!(!via_fn_ptr("/sessions"));
+    assert!(!via_fn_ptr("/resume"));
+    assert!(!via_fn_ptr("/rewind"));
     assert!(via_fn_ptr("/compact extra"));
     assert!(!via_fn_ptr("/tools"));
     assert!(!via_fn_ptr("/provider"));
@@ -8108,4 +8171,166 @@ fn rebuild_revalidates_plugins_all_or_nothing() {
     )
     .expect("compose");
     let _ = remove_dir_all(root);
+}
+
+#[test]
+fn session_listing_resume_and_rewind_are_conversation_scoped() {
+    use crate::session_worker::WorkerSession;
+    use siralos_core::provider::{ModelEvent, ProviderEvent};
+
+    fn answer(text: &str) -> Vec<ProviderEvent> {
+        vec![
+            ProviderEvent::Event(ModelEvent::TextDelta {
+                text: text.to_owned(),
+            }),
+            ProviderEvent::Event(ModelEvent::Completed),
+        ]
+    }
+
+    let root = temporary_directory("session-management");
+    let state = temporary_directory("session-management-state");
+    let config = test_config(&root);
+    write(&config, "{}").expect("config");
+    let provider = super::model::ScriptedProvider::new(vec![
+        answer("answer1"),
+        answer("answer2"),
+        answer("answer3"),
+        answer("answer4"),
+    ]);
+    let requests = provider.requests();
+    super::session::compose_session_with_provider_and_state_for_test(
+        InteractiveOptions {
+            workspace_root: Some(&root),
+            config_path: Some(&config),
+            approval_mode: siralos_core::tool::ApprovalMode::Manual,
+            permission_mode: siralos_core::tool::PermissionMode::Default,
+            read_whitelist: &[],
+            write_whitelist: &[],
+            enabled_local_plugins: &[],
+        },
+        provider,
+        state.clone(),
+        |mut session| {
+            for prompt in ["first", "second"] {
+                WorkerSession::send_prompt(&mut session, prompt)
+                    .expect("prompt");
+                while WorkerSession::poll_event(&mut session).is_some() {}
+                WorkerSession::turn_settled(&mut session);
+            }
+            let first_thread = session
+                .threads
+                .as_ref()
+                .expect("threads enabled")
+                .thread_id()
+                .to_owned();
+            assert_eq!(session.application.history().len(), 4);
+
+            let rewound =
+                WorkerSession::rewind_conversation(&mut session, 1)
+                    .expect("rewind");
+            assert!(rewound.contains("Rewound 1 conversation turn(s); 2 items removed."), "{rewound}");
+            assert!(rewound.contains("Files and undo entries are unchanged"), "{rewound}");
+            assert!(rewound.contains("You: first"), "{rewound}");
+            assert!(rewound.contains("Assistant: answer1"), "{rewound}");
+            assert!(!rewound.contains("answer2"), "{rewound}");
+            assert_eq!(session.application.history().len(), 2);
+
+            WorkerSession::begin_new_thread(&mut session).expect("new thread");
+            assert!(session.application.history().is_empty());
+            WorkerSession::send_prompt(&mut session, "other").expect("prompt");
+            while WorkerSession::poll_event(&mut session).is_some() {}
+            WorkerSession::turn_settled(&mut session);
+
+            let sessions = WorkerSession::sessions_report(&session);
+            assert!(sessions.contains(&first_thread), "{sessions}");
+            assert!(sessions.contains("items 2"), "{sessions}");
+            let resumed = WorkerSession::resume_conversation(
+                &mut session,
+                &first_thread,
+            )
+            .expect("resume");
+            assert!(
+                resumed.contains(&format!("Resumed conversation {first_thread}.")),
+                "{resumed}"
+            );
+            assert!(resumed.contains("You: first"), "{resumed}");
+            assert!(!resumed.contains("other"), "{resumed}");
+            assert_eq!(session.application.history().len(), 2);
+
+            WorkerSession::send_prompt(&mut session, "fourth").expect("prompt");
+            while WorkerSession::poll_event(&mut session).is_some() {}
+            WorkerSession::turn_settled(&mut session);
+            let captured = requests.borrow();
+            assert_eq!(captured.len(), 4);
+            let last = &captured[3];
+            assert_eq!(last.messages.len(), 3);
+            assert!(matches!(
+                &last.messages[0],
+                siralos_core::provider::ConversationItem::UserMessage { content }
+                    if content == "first"
+            ));
+            assert!(matches!(
+                &last.messages[1],
+                siralos_core::provider::ConversationItem::AssistantMessage { content }
+                    if content == "answer1"
+            ));
+            assert!(matches!(
+                &last.messages[2],
+                siralos_core::provider::ConversationItem::UserMessage { content }
+                    if content == "fourth"
+            ));
+            drop(captured);
+            assert_eq!(session.application.history().len(), 4);
+        },
+    )
+    .expect("compose");
+    let _ = remove_dir_all(root);
+    let _ = remove_dir_all(state);
+}
+
+#[test]
+fn stdio_session_commands_report_refusals_and_usage() {
+    let root = temporary_directory("stdio-session-commands");
+    let state = temporary_directory("stdio-session-state");
+    let config = test_config(&root);
+    write(&config, "{}").expect("config");
+    let output = SharedOutput::default();
+    run_interactive_session_with_options(
+        Cursor::new(
+            "/sessions\n/resume\n/resume ../bad\n/resume th_missing\n/rewind\n/rewind 0\n/rewind 1\n/exit\n"
+                .as_bytes()
+                .to_vec(),
+        ),
+        output.clone(),
+        InteractiveOptions {
+            workspace_root: Some(&root),
+            config_path: Some(&config),
+            approval_mode: siralos_core::tool::ApprovalMode::Manual,
+            permission_mode: siralos_core::tool::PermissionMode::Default,
+            read_whitelist: &[],
+            write_whitelist: &[],
+            enabled_local_plugins: &[],
+        },
+        Some(state.clone()),
+    )
+    .expect("session");
+    let output = String::from_utf8(output.bytes()).expect("utf-8");
+    assert!(
+        output.contains("Saved conversations (newest first):"),
+        "{output}"
+    );
+    assert!(output.contains("usage: /resume <id>"), "{output}");
+    assert!(output.contains("usage: /rewind <turns>"), "{output}");
+    assert!(output.contains("saved conversation id is invalid"), "{output}");
+    assert!(
+        output.contains("the saved conversation was not found"),
+        "{output}"
+    );
+    assert!(
+        output.contains("There are no conversation turns to rewind."),
+        "{output}"
+    );
+    assert!(!output.contains("requires the session loop"), "{output}");
+    let _ = remove_dir_all(root);
+    let _ = remove_dir_all(state);
 }

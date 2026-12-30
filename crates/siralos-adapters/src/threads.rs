@@ -140,6 +140,30 @@ pub struct ThreadNewOutcome {
     pub notices: Vec<String>,
 }
 
+/// One bounded, path-free saved-conversation summary.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ThreadSummary {
+    /// Stable saved-thread id.
+    pub id: String,
+    /// Creation timestamp in Unix milliseconds.
+    pub created_at_ms: u64,
+    /// Last update timestamp in Unix milliseconds.
+    pub updated_at_ms: u64,
+    /// Number of provider-visible history items.
+    pub item_count: usize,
+}
+
+/// Bounded listing of saved conversations for one workspace.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ThreadListing {
+    /// Readable saved conversations, newest update first.
+    pub summaries: Vec<ThreadSummary>,
+    /// Entries skipped as unreadable, invalid, or unsupported.
+    pub skipped: usize,
+    /// The directory contained more entries than the listing inspected.
+    pub truncated: bool,
+}
+
 fn is_valid_thread_id(value: &str) -> bool {
     !value.is_empty()
         && value != "active"
@@ -649,6 +673,7 @@ fn encode_thread(
 
 struct ValidThread {
     created_at_ms: u64,
+    updated_at_ms: u64,
     items: Vec<ConversationItem>,
 }
 
@@ -707,9 +732,11 @@ fn parse_thread(raw: &[u8], expected_id: &str) -> ParsedThread {
     else {
         return ParsedThread::Corrupt;
     };
-    if object.get("updated_at_ms").and_then(Value::as_u64).is_none() {
+    let Some(updated_at_ms) =
+        object.get("updated_at_ms").and_then(Value::as_u64)
+    else {
         return ParsedThread::Corrupt;
-    }
+    };
     let Some(item_values) = object.get("items").and_then(Value::as_array)
     else {
         return ParsedThread::Corrupt;
@@ -732,7 +759,7 @@ fn parse_thread(raw: &[u8], expected_id: &str) -> ParsedThread {
             return ParsedThread::Corrupt;
         }
     }
-    ParsedThread::Valid(ValidThread { created_at_ms, items })
+    ParsedThread::Valid(ValidThread { created_at_ms, updated_at_ms, items })
 }
 
 fn encode_active_pointer(thread_id: &str) -> Vec<u8> {
@@ -862,6 +889,68 @@ impl ThreadStore {
     /// Report-safe output must never include this value.
     pub fn store_directory(&self) -> &Path {
         &self.store_dir
+    }
+    /// List readable saved conversations without exposing store paths.
+    ///
+    /// The directory is inspected up to twice the retention count plus two
+    /// entries. Active-pointer and unknown names are skipped; unreadable or
+    /// corrupt snapshots are counted as skipped rather than failing the list.
+    pub fn list_threads(&self) -> Result<ThreadListing, String> {
+        let entries = match fs::read_dir(&self.store_dir) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == ErrorKind::NotFound => {
+                return Ok(ThreadListing::default());
+            }
+            Err(_) => {
+                return Err(
+                    "saved conversations could not be listed".to_owned()
+                );
+            }
+        };
+        let limit = MAX_THREAD_FILES * 2 + 2;
+        let mut inspected = 0usize;
+        let mut skipped = 0usize;
+        let mut truncated = false;
+        let mut summaries = Vec::new();
+        for entry in entries {
+            if inspected >= limit {
+                truncated = true;
+                break;
+            }
+            let Ok(entry) = entry else {
+                skipped += 1;
+                continue;
+            };
+            inspected += 1;
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name == ACTIVE_FILE {
+                continue;
+            }
+            let Some(id) = name.strip_suffix(THREAD_SUFFIX) else {
+                skipped += 1;
+                continue;
+            };
+            if !is_valid_thread_id(id) {
+                skipped += 1;
+                continue;
+            }
+            match self.load_thread(id) {
+                LoadedThread::Valid(valid) => summaries.push(ThreadSummary {
+                    id: id.to_owned(),
+                    created_at_ms: valid.created_at_ms,
+                    updated_at_ms: valid.updated_at_ms,
+                    item_count: valid.items.len(),
+                }),
+                _ => skipped += 1,
+            }
+        }
+        summaries.sort_by(|left, right| {
+            right
+                .updated_at_ms
+                .cmp(&left.updated_at_ms)
+                .then_with(|| left.id.cmp(&right.id))
+        });
+        Ok(ThreadListing { summaries, skipped, truncated })
     }
 
     fn threads_root(&self) -> PathBuf {
@@ -1101,6 +1190,59 @@ impl ThreadSession {
     /// The current thread id (existing when resumed, otherwise prospective).
     pub fn thread_id(&self) -> &str {
         &self.current.id
+    }
+
+    /// List saved conversations for this session's workspace.
+    pub fn list_threads(&self) -> Result<ThreadListing, String> {
+        self.store.list_threads()
+    }
+
+    /// Switch to another saved conversation when idle.
+    ///
+    /// The thread is fully validated and the active pointer is moved before
+    /// the in-memory current id changes. Returns the restored provider-visible
+    /// history; the caller owns applying it to the live conversation.
+    ///
+    /// # Errors
+    ///
+    /// Returns a path-free refusal when the id is invalid, the thread is
+    /// missing, unreadable, unsupported, or the active pointer cannot move.
+    pub fn resume_thread(
+        &mut self,
+        thread_id: &str,
+    ) -> Result<Vec<ConversationItem>, String> {
+        if !is_valid_thread_id(thread_id) {
+            return Err("saved conversation id is invalid".to_owned());
+        }
+        match self.store.load_thread(thread_id) {
+            LoadedThread::Valid(valid) => {
+                if self.store.write_active_pointer(thread_id).is_err() {
+                    return Err(
+                        "the active conversation pointer could not be updated"
+                            .to_owned(),
+                    );
+                }
+                self.current = CurrentThread {
+                    id: thread_id.to_owned(),
+                    created_at_ms: Some(valid.created_at_ms),
+                };
+                self.resumed_history = Some(valid.items.clone());
+                Ok(valid.items)
+            }
+            LoadedThread::Missing => {
+                Err("the saved conversation was not found".to_owned())
+            }
+            LoadedThread::Invalid
+            | LoadedThread::TooLarge
+            | LoadedThread::Corrupt => Err(
+                "the saved conversation is unreadable and was left untouched"
+                    .to_owned(),
+            ),
+            LoadedThread::Unsupported => Err(
+                "the saved conversation uses an unsupported format and was left untouched"
+                    .to_owned(),
+            ),
+        }
     }
 
     /// Save one settled turn's provider-visible history.
@@ -1977,5 +2119,56 @@ mod tests {
         assert!(is_valid_thread_id("th_0123456789abcdef0123456789abcdef"));
         assert!(!is_valid_thread_id("../escape"));
         assert!(!is_valid_thread_id("a/b"));
+    }
+
+    #[test]
+    fn listing_reports_valid_threads_newest_first_and_counts_skips() {
+        let scratch = Scratch::new("listing");
+        let store = scratch.store();
+        write_thread(&store, "th_a", 100, &simple_items());
+        write_thread(&store, "th_b", 200, &simple_items());
+        store.ensure_directories().expect("store directories");
+        fs::write(store.thread_path("th_bad"), b"not json").expect("bad file");
+        fs::write(store.store_dir.join("junk.txt"), b"junk")
+            .expect("junk file");
+        write_active(&store, "th_a");
+        let listing = store.list_threads().expect("listing");
+        assert_eq!(listing.summaries.len(), 2);
+        assert_eq!(listing.summaries[0].id, "th_b");
+        assert_eq!(listing.summaries[0].updated_at_ms, 200);
+        assert_eq!(listing.summaries[0].item_count, 2);
+        assert_eq!(listing.summaries[1].id, "th_a");
+        assert_eq!(listing.skipped, 2, "bad thread plus junk entry");
+        assert!(!listing.truncated);
+    }
+
+    #[test]
+    fn resume_switches_the_active_thread_and_refuses_unknown_ids() {
+        let scratch = Scratch::new("resume");
+        let store = scratch.store();
+        write_thread(&store, "th_a", 100, &simple_items());
+        write_thread(&store, "th_b", 200, &simple_items());
+        write_active(&store, "th_a");
+        let (mut session, _) = ThreadSession::resume(store.clone());
+        assert_eq!(session.thread_id(), "th_a");
+
+        let history = session.resume_thread("th_b").expect("resume");
+        assert_eq!(history, simple_items());
+        assert_eq!(session.thread_id(), "th_b");
+        let (reopened, _) = ThreadSession::resume(store.clone());
+        assert_eq!(reopened.thread_id(), "th_b");
+        assert_eq!(
+            reopened.resumed_history(),
+            Some(simple_items().as_slice())
+        );
+
+        let invalid =
+            session.resume_thread("../escape").expect_err("invalid id");
+        assert!(invalid.contains("id is invalid"), "{invalid}");
+        let missing =
+            session.resume_thread("th_missing").expect_err("missing thread");
+        assert!(missing.contains("not found"), "{missing}");
+        assert_eq!(session.thread_id(), "th_b");
+        assert!(!invalid.contains("th_b"));
     }
 }

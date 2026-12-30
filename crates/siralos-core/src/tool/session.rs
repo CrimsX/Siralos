@@ -286,6 +286,70 @@ impl fmt::Display for CompactionError {
 
 impl std::error::Error for CompactionError {}
 
+/// Maximum user turns one manual conversation rewind may remove.
+pub const MAX_REWIND_TURNS: usize = 32;
+
+/// Result of one successful conversation-only rewind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RewindReport {
+    /// User turns removed from the tail of the raw history.
+    pub removed_turns: usize,
+    /// Provider-visible raw items removed with those turns.
+    pub removed_items: usize,
+    /// Raw items retained after the rewind.
+    pub remaining_items: usize,
+    /// User turns retained after the rewind.
+    pub remaining_turns: usize,
+}
+
+/// Why a conversation rewind was refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RewindError {
+    /// Another prompt response is still active.
+    AlreadyResponding,
+    /// A rewind must remove at least one user turn.
+    ZeroTurns,
+    /// The conversation has fewer recorded user turns than requested.
+    NotEnoughTurns {
+        /// Turns requested by the caller.
+        requested: usize,
+        /// User turns currently recorded.
+        available: usize,
+    },
+}
+
+impl RewindError {
+    /// The path-free user-facing refusal.
+    #[must_use]
+    pub fn message(&self) -> String {
+        match self {
+            Self::AlreadyResponding => {
+                "Cannot rewind while Siralos is responding to a prompt."
+                    .to_owned()
+            }
+            Self::ZeroTurns => {
+                "At least one conversation turn must be rewound.".to_owned()
+            }
+            Self::NotEnoughTurns { requested, available } => {
+                if *available == 0 {
+                    "There are no conversation turns to rewind.".to_owned()
+                } else {
+                    format!(
+                        "Cannot rewind {requested} turns: only {available} user turns are recorded."
+                    )
+                }
+            }
+        }
+    }
+}
+
+impl fmt::Display for RewindError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(&self.message())
+    }
+}
+
+impl std::error::Error for RewindError {}
 /// Why a seeded conversation history was refused.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HistorySeedError {
@@ -2197,6 +2261,61 @@ impl<'a, P: ModelProvider> Conversation<'a, P> {
         Ok(report)
     }
 
+    /// Remove complete user turns from the tail of authoritative history.
+    ///
+    /// This is conversation-only: files, undo entries, the failure ledger,
+    /// and saved snapshots remain at the owning layer until the caller
+    /// persists the rewound history. Complete user turns are removed as a
+    /// unit, so no tool call loses its result. Compaction indices and the
+    /// per-prompt repeat guard are invalidated; seeding clears per-conversation
+    /// failure and round state for a resumed thread.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RewindError`] without changing history while responding,
+    /// when `turns` is zero, or when fewer user turns are available.
+    pub fn rewind_turns(
+        &mut self,
+        turns: usize,
+    ) -> Result<RewindReport, RewindError> {
+        if self.responding {
+            return Err(RewindError::AlreadyResponding);
+        }
+        if turns == 0 {
+            return Err(RewindError::ZeroTurns);
+        }
+        let user_positions: Vec<usize> = self
+            .history
+            .iter()
+            .enumerate()
+            .filter_map(|(index, item)| {
+                matches!(item, ConversationItem::UserMessage { .. })
+                    .then_some(index)
+            })
+            .collect();
+        let available = user_positions.len();
+        if turns > available {
+            return Err(RewindError::NotEnoughTurns {
+                requested: turns,
+                available,
+            });
+        }
+        let start = user_positions[available - turns];
+        let removed_items = self.history.len().saturating_sub(start);
+        self.history.truncate(start);
+        self.compaction = None;
+        self.repeat_tool_guard.clear();
+        self.round_host_reminders.clear();
+        self.attempted_tool_rounds = 0;
+        self.completed_tool_rounds = 0;
+        Ok(RewindReport {
+            removed_turns: turns,
+            removed_items,
+            remaining_items: self.history.len(),
+            remaining_turns: available - turns,
+        })
+    }
+
     /// Detached last projection snapshot (disposable, for CLI observability).
     pub fn last_projection(&self) -> Option<&LastProjection> {
         self.projection_service.as_ref().and_then(|svc| svc.last_projection())
@@ -2337,7 +2456,9 @@ impl<'a, P: ModelProvider> Conversation<'a, P> {
     /// conversation uses for live history; an invalid or oversized seed is
     /// refused whole and the existing history is left untouched. Seeding is
     /// only allowed while idle. Seeded items are untrusted provider-visible
-    /// data: they grant no approval, capability, or authority.
+    /// data: they grant no approval, capability, or authority. A successful
+    /// seed starts a fresh conversation context: prior compaction projection,
+    /// the failure ledger, repeat guard state, and round counters are dropped.
     ///
     /// # Errors
     ///
@@ -2355,6 +2476,13 @@ impl<'a, P: ModelProvider> Conversation<'a, P> {
         validate_history_seed(&items)?;
         self.history = items;
         self.compaction = None;
+        // A seed starts a different conversation: do not leak the previous
+        // conversation's failure ledger, guard state, or round counters.
+        self.failures.clear();
+        self.repeat_tool_guard.clear();
+        self.round_host_reminders.clear();
+        self.completed_tool_rounds = 0;
+        self.attempted_tool_rounds = 0;
         Ok(())
     }
 

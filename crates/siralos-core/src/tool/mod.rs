@@ -61,5 +61,6 @@ pub use registry::{
 };
 pub use session::{
     CompactionError, CompactionReport, Conversation, HistorySeedError,
-    MAX_COMPACTION_SUMMARY_BYTES, PromptStartError, validate_history_seed,
+    MAX_COMPACTION_SUMMARY_BYTES, MAX_REWIND_TURNS, PromptStartError,
+    RewindError, RewindReport, validate_history_seed,
 };

@@ -801,6 +801,112 @@ impl crate::session_worker::WorkerSession for SessionComposition<'_> {
             .map_err(|error| error.message())
     }
 
+    fn sessions_report(&self) -> String {
+        let Some(threads) = self.threads.as_ref() else {
+            return "Saved conversations are unavailable in this session.\n"
+                .to_owned();
+        };
+        let listing = match threads.list_threads() {
+            Ok(listing) => listing,
+            Err(error) => {
+                return format!(
+                    "Saved conversations could not be listed: {error}\n"
+                );
+            }
+        };
+        let current = threads.thread_id();
+        let mut out = String::from("Saved conversations (newest first):\n");
+        if listing.summaries.is_empty() {
+            out.push_str("  (none saved)\n");
+        }
+        for item in &listing.summaries {
+            let active = if item.id == current { "  [active]" } else { "" };
+            out.push_str(&format!(
+                "  {}  items {}  updated_at_ms {}{active}\n",
+                item.id, item.item_count, item.updated_at_ms
+            ));
+        }
+        if listing.skipped > 0 {
+            out.push_str(&format!(
+                "  {} entries skipped as unreadable or unrelated\n",
+                listing.skipped
+            ));
+        }
+        if listing.truncated {
+            out.push_str("  (listing truncated at the inspection bound)\n");
+        }
+        out
+    }
+
+    fn resume_conversation(&mut self, id: &str) -> Result<String, String> {
+        if self.application.is_responding() {
+            return Err(
+                "Siralos is already responding to a prompt.".to_owned()
+            );
+        }
+        self.settle_skill_turn();
+        let history = {
+            let Some(threads) = self.threads.as_mut() else {
+                return Err(
+                    "saved conversations are unavailable in this session"
+                        .to_owned(),
+                );
+            };
+            threads.resume_thread(id)?
+        };
+        self.application.seed_history(history.clone()).map_err(|error| {
+            format!("the saved conversation was not resumed: {error}")
+        })?;
+        self.read_baselines.clear();
+        self.nested_guidance.clear();
+        let lines = render_thread_transcript(&history);
+        self.restored_transcript = lines.clone();
+        let mut report = format!("Resumed conversation {id}.\n");
+        for line in lines {
+            report.push_str(&line);
+            report.push('\n');
+        }
+        Ok(report)
+    }
+
+    fn rewind_conversation(&mut self, turns: usize) -> Result<String, String> {
+        if self.application.is_responding() {
+            return Err(
+                "Siralos is already responding to a prompt.".to_owned()
+            );
+        }
+        self.settle_skill_turn();
+        let report = self
+            .application
+            .rewind_turns(turns)
+            .map_err(|error| error.message())?;
+        self.read_baselines.clear();
+        self.nested_guidance.clear();
+        let mut notices = Vec::new();
+        if let Some(threads) = self.threads.as_mut() {
+            let outcome = threads.save_snapshot(
+                self.application.history(),
+                thread_clock_millis(),
+            );
+            notices.extend(outcome.notices);
+        }
+        let lines = render_thread_transcript(self.application.history());
+        self.restored_transcript = lines.clone();
+        let mut out = format!(
+            "Rewound {} conversation turn(s); {} items removed. Files and undo entries are unchanged.\n",
+            report.removed_turns, report.removed_items
+        );
+        for notice in notices {
+            out.push_str(&notice);
+            out.push('\n');
+        }
+        for line in lines {
+            out.push_str(&line);
+            out.push('\n');
+        }
+        Ok(out)
+    }
+
     fn tools_report(&self) -> String {
         // Registration-ordered active definitions live here; the registry is
         // borrowed by the application and is not `Clone`.

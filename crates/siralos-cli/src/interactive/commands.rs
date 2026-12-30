@@ -14,6 +14,16 @@ pub(super) enum SlashCommand<'a> {
     Context,
     /// `/compact` — manually summarize earlier provider context while idle.
     Compact,
+    /// `/sessions` — list saved conversations for this workspace.
+    Sessions,
+    /// `/resume` without an id.
+    ResumeUsage,
+    /// `/resume <id>` — switch to a saved conversation.
+    Resume(&'a str),
+    /// `/rewind` without a valid turn count.
+    RewindUsage,
+    /// `/rewind <turns>` — remove recent conversation turns; files remain.
+    Rewind(usize),
     /// `/tools` — no arguments.
     Tools,
     /// `/cost` — no arguments: this session's provider-reported token use.
@@ -79,6 +89,9 @@ pub fn slash_command_catalog() -> Vec<(&'static str, &'static str)> {
         ("/help", "Show available commands"),
         ("/context", "Show context projection"),
         ("/compact", "Compact earlier context into a session-local summary"),
+        ("/sessions", "List saved conversations"),
+        ("/resume <id>", "Resume a saved conversation"),
+        ("/rewind <turns>", "Remove recent conversation turns (files remain)"),
         ("/tools", "List available tools"),
         ("/cost", "Show this session's provider-reported token usage"),
         ("/plugins", "List installed plugins"),
@@ -136,6 +149,9 @@ pub(super) fn is_builtin_command_name(name: &str) -> bool {
         "help"
             | "context"
             | "compact"
+            | "sessions"
+            | "resume"
+            | "rewind"
             | "tools"
             | "cost"
             | "plugins"
@@ -162,6 +178,9 @@ pub(super) fn parse_slash_command(input: &str) -> SlashCommand<'_> {
         "/help" => SlashCommand::Help,
         "/context" => SlashCommand::Context,
         "/compact" => SlashCommand::Compact,
+        "/sessions" => SlashCommand::Sessions,
+        "/resume" => SlashCommand::ResumeUsage,
+        "/rewind" => SlashCommand::RewindUsage,
         "/tools" => SlashCommand::Tools,
         "/cost" => SlashCommand::Cost,
         "/plugins" => SlashCommand::Plugins,
@@ -188,6 +207,25 @@ pub(super) fn parse_slash_command(input: &str) -> SlashCommand<'_> {
                 SlashCommand::Prompt(input)
             } else if input.starts_with("/models") {
                 SlashCommand::Prompt(input)
+            } else if let Some(id) = input.strip_prefix("/resume ") {
+                let id = id.trim();
+                if id.is_empty() {
+                    SlashCommand::ResumeUsage
+                } else {
+                    SlashCommand::Resume(id)
+                }
+            } else if let Some(turns) = input.strip_prefix("/rewind ") {
+                let turns = turns.trim();
+                match turns.parse::<usize>() {
+                    Ok(value)
+                        if value > 0
+                            && value
+                                <= siralos_core::tool::MAX_REWIND_TURNS =>
+                    {
+                        SlashCommand::Rewind(value)
+                    }
+                    _ => SlashCommand::RewindUsage,
+                }
             } else if let Some(id) = input.strip_prefix("/model ") {
                 SlashCommand::Model(Some(id))
             } else if let Some(path) = input.strip_prefix("/permissions read ")

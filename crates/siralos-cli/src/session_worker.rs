@@ -84,6 +84,12 @@ pub enum WorkerCommand {
     ContextReport,
     /// `/compact`: summarize earlier provider context while idle.
     Compact,
+    /// `/sessions`: list saved conversations for this workspace.
+    SessionsReport,
+    /// `/resume <id>`: switch to another saved conversation while idle.
+    ResumeConversation(String),
+    /// `/rewind <turns>`: remove recent complete turns from the conversation.
+    RewindConversation(usize),
     /// Display-only: the tool projection behind \`/tools\`.
     ToolsReport,
     /// Display-only: the plugin view behind \`/plugins\`, from session state.
@@ -425,6 +431,21 @@ pub trait WorkerSession {
     /// is path-free; a refusal leaves provider context unchanged.
     fn compact_history(&mut self) -> Result<String, String> {
         Err("context compaction is unavailable in this session".to_owned())
+    }
+    /// `/sessions`: list saved conversations for this workspace.
+    fn sessions_report(&self) -> String {
+        "Saved conversations are unavailable in this session.\n".to_owned()
+    }
+    /// `/resume <id>`: switch to another saved conversation while idle.
+    fn resume_conversation(&mut self, _id: &str) -> Result<String, String> {
+        Err("session resume is unavailable in this session".to_owned())
+    }
+    /// `/rewind <turns>`: remove recent complete turns conversation-only.
+    fn rewind_conversation(
+        &mut self,
+        _turns: usize,
+    ) -> Result<String, String> {
+        Err("conversation rewind is unavailable in this session".to_owned())
     }
     /// The tool projection report behind `/tools`.
     fn tools_report(&self) -> String;
@@ -933,6 +954,30 @@ fn run_worker_loop_with_stop<S: WorkerSession>(
                 // the summary read; never carry that bit into the next turn.
                 cancel.clear();
             }
+            WorkerCommand::SessionsReport => {
+                let report = session.sessions_report();
+                let _ = events.send(WorkerEvent::Report(report));
+            }
+            WorkerCommand::ResumeConversation(id) => {
+                match session.resume_conversation(&id) {
+                    Ok(report) => {
+                        let _ = events.send(WorkerEvent::Report(report));
+                    }
+                    Err(message) => {
+                        let _ = events.send(WorkerEvent::Failed(message));
+                    }
+                }
+            }
+            WorkerCommand::RewindConversation(turns) => {
+                match session.rewind_conversation(turns) {
+                    Ok(report) => {
+                        let _ = events.send(WorkerEvent::Report(report));
+                    }
+                    Err(message) => {
+                        let _ = events.send(WorkerEvent::Failed(message));
+                    }
+                }
+            }
             WorkerCommand::ToolsReport => {
                 let report = session.tools_report();
                 let _ = events.send(WorkerEvent::Report(report));
@@ -1130,11 +1175,14 @@ impl WorkerHandle {
             }
             WorkerCommand::Skill { task, .. } => Some(task.len()),
             WorkerCommand::AllowWhitelist { path, .. } => Some(path.len()),
+            WorkerCommand::ResumeConversation(value) => Some(value.len()),
             WorkerCommand::Cancel
             | WorkerCommand::NewConversation
             | WorkerCommand::ClearThread
             | WorkerCommand::ContextReport
             | WorkerCommand::Compact
+            | WorkerCommand::SessionsReport
+            | WorkerCommand::RewindConversation(_)
             | WorkerCommand::ToolsReport
             | WorkerCommand::PluginsReport
             | WorkerCommand::Rebuild
@@ -2429,6 +2477,18 @@ mod loop_tests {
         fn compact_history(&mut self) -> Result<String, String> {
             Ok("compacted\n".to_owned())
         }
+        fn sessions_report(&self) -> String {
+            "saved threads\n".to_owned()
+        }
+        fn resume_conversation(&mut self, id: &str) -> Result<String, String> {
+            Ok(format!("resumed {id}\n"))
+        }
+        fn rewind_conversation(
+            &mut self,
+            turns: usize,
+        ) -> Result<String, String> {
+            Ok(format!("rewound {turns}\n"))
+        }
         fn status(&self) -> SessionStatus {
             if let Some(snapshot) = &self.status_snapshot {
                 return snapshot.clone();
@@ -2504,6 +2564,27 @@ mod loop_tests {
             "got: {events:?}"
         );
         assert!(!cancel.is_requested());
+    }
+
+    #[test]
+    fn session_commands_are_relayed_truthfully() {
+        let mut session = FakeSession::default();
+        let cancel = CancelFlag::new();
+        let events = run(
+            vec![
+                WorkerCommand::SessionsReport,
+                WorkerCommand::ResumeConversation("th_abc".to_owned()),
+                WorkerCommand::RewindConversation(2),
+            ],
+            &mut session,
+            &cancel,
+        );
+        for report in ["saved threads\n", "resumed th_abc\n", "rewound 2\n"] {
+            assert!(
+                events.contains(&WorkerEvent::Report(report.to_owned())),
+                "got: {events:?}"
+            );
+        }
     }
 
     #[test]

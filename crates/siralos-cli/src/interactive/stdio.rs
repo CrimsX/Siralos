@@ -323,6 +323,63 @@ where
                             .map_err(InteractiveError::Io)?;
                         continue;
                     }
+                    if matches!(command, SlashCommand::Sessions) {
+                        let rendered =
+                            sanitize_for_display(&crate::session_worker::WorkerSession::sessions_report(&session));
+                        writer
+                            .borrow_mut()
+                            .write_all(rendered.as_bytes())
+                            .map_err(InteractiveError::Io)?;
+                        continue;
+                    }
+                    if let SlashCommand::Resume(id) = &command {
+                        let text = match crate::session_worker::WorkerSession::resume_conversation(
+                            &mut session,
+                            id,
+                        ) {
+                            Ok(message) => message,
+                            Err(message) => format!("{message}\n"),
+                        };
+                        let rendered = sanitize_for_display(&text);
+                        writer
+                            .borrow_mut()
+                            .write_all(rendered.as_bytes())
+                            .map_err(InteractiveError::Io)?;
+                        continue;
+                    }
+                    if matches!(command, SlashCommand::ResumeUsage) {
+                        let rendered =
+                            sanitize_for_display("usage: /resume <id>\n");
+                        writer
+                            .borrow_mut()
+                            .write_all(rendered.as_bytes())
+                            .map_err(InteractiveError::Io)?;
+                        continue;
+                    }
+                    if let SlashCommand::Rewind(turns) = &command {
+                        let text = match crate::session_worker::WorkerSession::rewind_conversation(
+                            &mut session,
+                            *turns,
+                        ) {
+                            Ok(message) => message,
+                            Err(message) => format!("{message}\n"),
+                        };
+                        let rendered = sanitize_for_display(&text);
+                        writer
+                            .borrow_mut()
+                            .write_all(rendered.as_bytes())
+                            .map_err(InteractiveError::Io)?;
+                        continue;
+                    }
+                    if matches!(command, SlashCommand::RewindUsage) {
+                        let rendered =
+                            sanitize_for_display("usage: /rewind <turns>\n");
+                        writer
+                            .borrow_mut()
+                            .write_all(rendered.as_bytes())
+                            .map_err(InteractiveError::Io)?;
+                        continue;
+                    }
                     if matches!(command, SlashCommand::Rebuild) {
                         let text =
                             match crate::session_worker::WorkerSession::rebuild(
@@ -521,6 +578,36 @@ where
             writer
                 .borrow_mut()
                 .write_all(b"compact requires the session loop\n")
+                .map_err(InteractiveError::Io)?;
+        }
+        SlashCommand::Sessions => {
+            writer
+                .borrow_mut()
+                .write_all(b"sessions requires the session loop\n")
+                .map_err(InteractiveError::Io)?;
+        }
+        SlashCommand::ResumeUsage => {
+            writer
+                .borrow_mut()
+                .write_all(b"usage: /resume <id>\n")
+                .map_err(InteractiveError::Io)?;
+        }
+        SlashCommand::Resume(_) => {
+            writer
+                .borrow_mut()
+                .write_all(b"resume requires the session loop\n")
+                .map_err(InteractiveError::Io)?;
+        }
+        SlashCommand::RewindUsage => {
+            writer
+                .borrow_mut()
+                .write_all(b"usage: /rewind <turns>\n")
+                .map_err(InteractiveError::Io)?;
+        }
+        SlashCommand::Rewind(_) => {
+            writer
+                .borrow_mut()
+                .write_all(b"rewind requires the session loop\n")
                 .map_err(InteractiveError::Io)?;
         }
         SlashCommand::Tools => {

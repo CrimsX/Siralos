@@ -172,6 +172,69 @@ pub(super) fn dispatch_tui_command(
             )?;
             render_answer(answer, sink)?;
         }
+        SlashCommand::Sessions => {
+            let answer = ask_worker(
+                worker,
+                sink,
+                state,
+                pane,
+                progress,
+                reasoning,
+                WorkerCommand::SessionsReport,
+                Until::Answer,
+            )?;
+            render_answer(answer, sink)?;
+        }
+        SlashCommand::ResumeUsage => {
+            let rendered = sanitize_for_display("usage: /resume <id>\n");
+            let _ = sink.write_all(rendered.as_bytes());
+        }
+        SlashCommand::Resume(id) => {
+            let effects = ask_worker_effects(
+                worker,
+                sink,
+                state,
+                pane,
+                progress,
+                reasoning,
+                WorkerCommand::ResumeConversation((*id).to_owned()),
+                Until::Answer,
+            )?;
+            match effects.answer {
+                Some(WorkerEvent::Report(text)) => {
+                    state.borrow_mut().begin_fresh_conversation();
+                    let rendered = sanitize_for_display(&text);
+                    sink.write_all(rendered.as_bytes())
+                        .map_err(InteractiveError::Io)?;
+                }
+                other => render_answer(other, sink)?,
+            }
+        }
+        SlashCommand::RewindUsage => {
+            let rendered = sanitize_for_display("usage: /rewind <turns>\n");
+            let _ = sink.write_all(rendered.as_bytes());
+        }
+        SlashCommand::Rewind(turns) => {
+            let effects = ask_worker_effects(
+                worker,
+                sink,
+                state,
+                pane,
+                progress,
+                reasoning,
+                WorkerCommand::RewindConversation(*turns),
+                Until::Answer,
+            )?;
+            match effects.answer {
+                Some(WorkerEvent::Report(text)) => {
+                    state.borrow_mut().begin_fresh_conversation();
+                    let rendered = sanitize_for_display(&text);
+                    sink.write_all(rendered.as_bytes())
+                        .map_err(InteractiveError::Io)?;
+                }
+                other => render_answer(other, sink)?,
+            }
+        }
         SlashCommand::Tools => {
             let answer = ask_worker(
                 worker,

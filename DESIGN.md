@@ -208,6 +208,18 @@ User state is private under the platform state directory
 entries, conversation threads, and user-installed plugins. Threads
 persist provider-visible history only and restore no authority.
 
+Saved-session management is bounded and path-free. `/sessions` lists readable
+thread ids, timestamps, item counts, and the active marker, inspecting at most
+twice the retention count plus two entries. `/resume <id>` validates the id and
+snapshot, moves the active pointer, and seeds the conversation with the saved
+provider-visible history while idle; it clears read baselines, nested-guidance
+dedupe, compaction, round counters, and the failure ledger, and restores no
+authority. `/rewind <turns>` (1-32) removes that many complete trailing user
+turns and their paired items from authoritative history, invalidates
+compaction, the repeat guard, read baselines, and nested-guidance dedupe, and
+saves the rewound snapshot for the active thread. Files and undo entries are
+never touched by a conversation rewind.
+
 ## Planned extensions
 
 The retired Wasm plugin platform is replaced by trusted out-of-process JSON-RPC

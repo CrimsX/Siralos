@@ -29,7 +29,7 @@ use crate::tool::permission::ApprovalMode;
 use crate::tool::registry::{ApprovedToolSurface, Tool, ToolRegistry};
 use crate::tool::session::{
     ApplicationProjectionConfig, CompactionError, Conversation,
-    MAX_COMPACTION_SUMMARY_BYTES,
+    MAX_COMPACTION_SUMMARY_BYTES, RewindError,
 };
 
 fn capability(value: &str) -> CapabilityId {
@@ -2948,4 +2948,73 @@ fn pre_tool_use_allow_still_requires_manual_approval() {
         result_in_history(app.history(), "c1"),
         Some(ToolExecutionResult::Success { .. })
     ));
+}
+
+#[test]
+fn rewind_removes_complete_user_turns_and_keeps_pairs() {
+    let provider = TurnScriptProvider::new(vec![]);
+    let registry = registry(vec![]);
+    let mut app = Conversation::new(&provider, &registry, None, None);
+    let raw = compactable_history();
+    app.seed_history(raw.clone()).unwrap();
+
+    assert_eq!(app.rewind_turns(0), Err(RewindError::ZeroTurns));
+    assert_eq!(
+        app.rewind_turns(7),
+        Err(RewindError::NotEnoughTurns { requested: 7, available: 6 })
+    );
+
+    let report = app.rewind_turns(2).expect("two complete turns");
+    assert_eq!(report.removed_turns, 2);
+    assert_eq!(report.removed_items, 4);
+    assert_eq!(report.remaining_items, 11);
+    assert_eq!(report.remaining_turns, 4);
+    assert_eq!(app.history(), &raw[..11]);
+    assert_eq!(
+        crate::provider::validate_conversation_items(app.history()),
+        Ok(())
+    );
+}
+
+#[test]
+fn rewind_refuses_while_a_response_is_active() {
+    let provider =
+        TurnScriptProvider::new(vec![vec![text("answer"), completed()]]);
+    let registry = registry(vec![]);
+    let mut app = Conversation::new(&provider, &registry, None, None);
+    app.seed_history(compactable_history()).unwrap();
+    app.send_prompt("busy".to_owned()).unwrap();
+    assert_eq!(app.rewind_turns(1), Err(RewindError::AlreadyResponding));
+    let _ = run_to_end(&mut app);
+}
+
+#[test]
+fn seeding_another_thread_resets_per_conversation_ledger_and_rounds() {
+    let tool = FixedTool::new(
+        "read",
+        ToolExecutionResult::Denied { message: "read denied".to_owned() },
+    );
+    let registry = registry(vec![boxed(tool)]);
+    let provider = TurnScriptProvider::new(vec![
+        vec![tool_call("c1", "read", json!({})), completed()],
+        vec![text("done"), completed()],
+    ]);
+    let mut app = Conversation::new(&provider, &registry, None, None);
+    app.seed_history(compactable_history()).unwrap();
+    app.send_prompt("go".to_owned()).unwrap();
+    let _ = run_to_end(&mut app);
+    assert_eq!(app.failures().len(), 1);
+    assert_eq!(app.completed_tool_rounds(), 1);
+
+    app.seed_history(vec![
+        ConversationItem::UserMessage { content: "resumed".to_owned() },
+        ConversationItem::AssistantMessage { content: "earlier".to_owned() },
+    ])
+    .unwrap();
+    assert!(
+        app.failures().is_empty(),
+        "a resumed thread starts a fresh ledger"
+    );
+    assert_eq!(app.completed_tool_rounds(), 0);
+    assert_eq!(app.history().len(), 2);
 }

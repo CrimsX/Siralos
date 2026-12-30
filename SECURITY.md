@@ -160,6 +160,14 @@ and oversize streams fail closed as deny. Hooks cannot rewrite tool input.
   compare-and-swap checks; legacy checkpoint directories are never modified.
 - Conversation threads store only provider-visible history. They restore no
   grants, approvals, or filesystem authority and use last-writer-wins saves.
+- `/sessions` exposes bounded thread ids, timestamps, item counts, and the
+  active marker, never store paths or conversation content. `/resume <id>`
+  validates the id and transcript, moves the active pointer, and seeds only
+  provider-visible history while idle; it clears read baselines, nested-guidance
+  dedupe, compaction, failure, and round state. `/rewind <turns>` removes only
+  complete conversation turns (1-32 inside the command); file contents and undo
+  entries remain untouched, and the rewound snapshot is saved for the current
+  thread.
 - `/compact` sends the provider the same projected context as a normal request
   and stores only its bounded text reply as an untrusted, non-authoritative
   HostReminder for that session. The summary call offers no tools, is never

@@ -61,6 +61,10 @@ Startup session flags work for interactive and headless runs:
   transient 429/5xx statuses and transport failures, with capped exponential
   backoff and a bounded `Retry-After`, never after a stream starts.
 - Durable conversation threads containing only provider-visible history.
+  `/sessions` lists bounded, path-free saved-thread summaries; `/resume <id>`
+  validates and switches to a saved thread while idle; `/rewind <turns>` removes
+  recent complete user turns from the conversation only (files and undo entries
+  remain).
 - Trusted user configuration at `~/.siralos/config.json` with `provider` and
   `hooks` sections; workspace `siralos.toml` accepts only `[context]`.
 - Out-of-process JSON-RPC plugins for the tool, stable prompt-guidance,
