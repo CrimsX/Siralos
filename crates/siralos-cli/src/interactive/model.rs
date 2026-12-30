@@ -56,6 +56,15 @@ impl ScriptedProvider {
         std::rc::Rc::clone(&self.requests)
     }
 
+    /// Script each response from the request it answers (test-only seam).
+    pub(super) fn with_responder(
+        mut self,
+        responder: ScriptedResponder,
+    ) -> Self {
+        self.responder = Some(responder);
+        self
+    }
+
     fn next_events(
         &self,
         request: &siralos_core::provider::ModelRequest,

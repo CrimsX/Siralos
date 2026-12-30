@@ -2133,6 +2133,8 @@ fn t4_dispatch_same_parse_both_loops_call() {
         ("/context", SlashCommand::Context),
         ("/compact", SlashCommand::Compact),
         ("/compact extra", SlashCommand::Prompt("/compact extra")),
+        ("/init", SlashCommand::Init),
+        ("/init extra", SlashCommand::Prompt("/init extra")),
         ("/sessions", SlashCommand::Sessions),
         ("/sessions extra", SlashCommand::Prompt("/sessions extra")),
         ("/resume", SlashCommand::ResumeUsage),
@@ -2529,6 +2531,7 @@ fn slash_command_catalog_lists_provider_model_evolve() {
     assert!(names.contains(&"/models"));
     assert!(names.contains(&"/context"));
     assert!(names.contains(&"/compact"));
+    assert!(names.contains(&"/init"));
     assert!(names.contains(&"/sessions"));
     assert!(names.contains(&"/resume <id>"));
     assert!(names.contains(&"/rewind <turns>"));
@@ -2536,7 +2539,7 @@ fn slash_command_catalog_lists_provider_model_evolve() {
     assert!(names.contains(&"/clear"));
     assert!(names.contains(&"/undo"));
     assert!(names.contains(&"/cost"));
-    assert_eq!(names.len(), 21);
+    assert_eq!(names.len(), 22);
 }
 
 #[test]
@@ -6114,6 +6117,13 @@ fn queued_chat_prompts_wait_for_approval() {
             modal: crate::tui::ApprovalModal::new(vec!["req".to_owned()]),
             exchange_id: 9,
         });
+    assert_eq!(super::tui_loop::take_queued_prompt(&state, &mut queue), None);
+    assert_eq!(queue.len(), 1);
+
+    // An `/init` draft review owns the next decision too: queued prompts wait
+    // for an explicit write or discard of the preview.
+    state.borrow_mut().pending_approval = None;
+    state.borrow_mut().init_confirmation = Some(3);
     assert_eq!(super::tui_loop::take_queued_prompt(&state, &mut queue), None);
     assert_eq!(queue.len(), 1);
 }

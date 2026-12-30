@@ -323,6 +323,10 @@ where
                             .map_err(InteractiveError::Io)?;
                         continue;
                     }
+                    if matches!(command, SlashCommand::Init) {
+                        run_init_command(&mut session, &reader, &writer)?;
+                        continue;
+                    }
                     if matches!(command, SlashCommand::Sessions) {
                         let rendered =
                             sanitize_for_display(&crate::session_worker::WorkerSession::sessions_report(&session));
@@ -462,6 +466,79 @@ where
 /// Plan one undo restore, prompt for confirmation on the input
 /// queue, and execute on approval: the stdio shape of the
 /// confirmation gate (mirrors the provider-removal prompt).
+/// Show one complete `/init` draft, then require an explicit stdio `y`.
+///
+/// The draft is produced by the same host-side `/init` path the TUI worker
+/// uses. A decline or unreadable answer discards the preview and writes
+/// nothing; an approval writes only through the host's verified atomic path.
+pub(super) fn run_init_command<S, R, W>(
+    session: &mut S,
+    reader: &Rc<RefCell<R>>,
+    writer: &Rc<RefCell<W>>,
+) -> Result<(), InteractiveError>
+where
+    S: crate::session_worker::WorkerSession,
+    R: BufRead,
+    W: Write,
+{
+    let (preview_id, content, replaces_existing) =
+        match crate::session_worker::WorkerSession::draft_agents_file(session)
+        {
+            Ok(draft) => draft,
+            Err(message) => {
+                let rendered = sanitize_for_display(&format!("{message}\n"));
+                writer
+                    .borrow_mut()
+                    .write_all(rendered.as_bytes())
+                    .map_err(InteractiveError::Io)?;
+                return Ok(());
+            }
+        };
+    let mut text =
+        super::agents_init::preview_document(&content, replaces_existing);
+    text.push('\n');
+    text.push_str(super::agents_init::STDIO_INIT_CONFIRM_PROMPT);
+    let rendered = sanitize_for_display(&text);
+    writer
+        .borrow_mut()
+        .write_all(rendered.as_bytes())
+        .map_err(InteractiveError::Io)?;
+    writer.borrow_mut().flush().map_err(InteractiveError::Io)?;
+    let decision =
+        match read_approval_via_input_queue(&mut *reader.borrow_mut()) {
+            Ok(decision) => decision,
+            Err(error) => {
+                crate::session_worker::WorkerSession::discard_agents_file(
+                    session, preview_id,
+                );
+                return Err(error);
+            }
+        };
+    if decision == crate::tui::ApprovalDecision::Approve {
+        let text =
+            match crate::session_worker::WorkerSession::confirm_agents_file(
+                session, preview_id,
+            ) {
+                Ok(message) => message,
+                Err(message) => format!("{message}\n"),
+            };
+        let rendered = sanitize_for_display(&text);
+        writer
+            .borrow_mut()
+            .write_all(rendered.as_bytes())
+            .map_err(InteractiveError::Io)?;
+    } else {
+        crate::session_worker::WorkerSession::discard_agents_file(
+            session, preview_id,
+        );
+        writer
+            .borrow_mut()
+            .write_all(b"AGENTS.md not written.\n")
+            .map_err(InteractiveError::Io)?;
+    }
+    Ok(())
+}
+
 fn run_stdio_undo_for_id<W, R>(
     writer: &Rc<RefCell<W>>,
     reader: &Rc<RefCell<R>>,
@@ -578,6 +655,12 @@ where
             writer
                 .borrow_mut()
                 .write_all(b"compact requires the session loop\n")
+                .map_err(InteractiveError::Io)?;
+        }
+        SlashCommand::Init => {
+            writer
+                .borrow_mut()
+                .write_all(b"init requires the session loop\n")
                 .map_err(InteractiveError::Io)?;
         }
         SlashCommand::Sessions => {

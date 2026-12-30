@@ -187,6 +187,23 @@ and oversize streams fail closed as deny. Hooks cannot rewrite tool input.
   HostReminder for that session. The summary call offers no tools, is never
   written to raw history or saved threads, and cannot grant approvals. A
   cancelled or failed summary leaves the previous provider view intact.
+- `/init` drafts root `AGENTS.md` in a fresh provider conversation with only
+  default-mode workspace-contained `list`/`read`/`search` tools, no live
+  history, personal or project guidance, skills, plugins, hooks, session
+  whitelist, or FullAccess widening, and at most eight tool rounds. Existing
+  protected `AGENTS.md` content is refused by the default read rule and is
+  never sent. The host normalizes and sanitizes the bounded draft (64 KiB and
+  900 lines) before showing the complete text, and the worker writes only
+  after an explicit frontend confirmation of that preview id. Confirmation
+  is required in every permission mode, including FullAccess. It re-observes
+  root `AGENTS.md`, refuses symlinks, special files, and changed absence or
+  content, stages the hardcoded root name with the shared atomic writer,
+  commits after its advisory compare-and-swap check and atomic rename (the
+  writer's documented residual check-to-rename race applies), and verifies the
+  bytes. Failure exposes no
+  partial target and leaves the previous file intact. This host-only path is
+  unreachable from model tools or plugins and creates no undo entry; decline,
+  Esc, cancellation, and provider failure write nothing.
 - Skills and prompts are bounded declarative guidance only. They cannot grant
   capability.
 - Nested `AGENTS.md` files discovered after successful workspace reads are

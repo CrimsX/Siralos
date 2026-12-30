@@ -52,6 +52,12 @@ Startup session flags work for interactive and headless runs:
   evidence sanitization.
 - Manual `/compact` summarizes earlier provider context in the current session
   (raw history, saved threads, and undo state stay unchanged).
+- Interactive `/init` drafts root `AGENTS.md` with the active provider through
+  an isolated, workspace-contained `list`/`read`/`search` pass. The complete
+  sanitized draft (at most 64 KiB and 900 lines) is shown before confirmation;
+  creating or replacing `AGENTS.md` is atomic, rechecks the previewed target,
+  and leaves ordinary default-mode protected-path tool behavior unchanged.
+  Restart the session to apply the written guidance.
 - Path-scoped nested `AGENTS.md` guidance after successful built-in reads,
   discovered root-to-leaf within the workspace, bounded, deduplicated, and
   advisory only.

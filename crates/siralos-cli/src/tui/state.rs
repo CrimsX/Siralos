@@ -138,6 +138,14 @@ pub struct TuiState {
     /// over a dimmed transcript (T2). `None` whenever no approval
     /// suspends a turn or arms a confirmation.
     pub pending_approval: Option<PendingApproval>,
+    /// Preview id of a printed `/init` `AGENTS.md` draft that still needs a
+    /// `y`/`n` answer. The whole draft is in the scrollable transcript; while
+    /// this is set, review keys never enter the input line.
+    pub init_confirmation: Option<u64>,
+    /// The exact sanitized `/init` preview placed at the transcript tail;
+    /// review scrolling measures its wrapped rows so the complete draft stays
+    /// reachable even when one line wraps across many terminal rows.
+    pub init_preview_text: String,
     /// Whether the current frame can show every approval-decision line.
     /// Set by the renderer; `y` is ignored while false.
     pub approval_fits: std::cell::Cell<bool>,
@@ -261,6 +269,8 @@ impl Default for TuiState {
             status: String::from("ready"),
             scroll_offset: 0,
             pending_approval: None,
+            init_confirmation: None,
+            init_preview_text: String::new(),
             approval_fits: std::cell::Cell::new(true),
             palette: None,
             palette_selected: None,
@@ -343,6 +353,8 @@ impl TuiState {
         self.status = "ready".to_owned();
         self.scroll_offset = 0;
         self.pending_approval = None;
+        self.init_confirmation = None;
+        self.init_preview_text.clear();
         self.approval_fits.set(true);
         self.palette = None;
         self.palette_selected = None;

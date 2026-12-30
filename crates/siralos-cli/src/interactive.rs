@@ -52,6 +52,7 @@ use crate::session_worker::{
 // Submodules hold the implementation; this module root keeps the
 // public surface at `crate::interactive::*` through explicit
 // re-exports below.
+mod agents_init;
 mod approval;
 mod commands;
 mod config;
@@ -157,5 +158,7 @@ use worker::pump_worker;
 use worker::relay_suspended_turn;
 use worker::spawn_tui_worker;
 
+#[cfg(test)]
+mod agents_init_tests;
 #[cfg(test)]
 mod tests;

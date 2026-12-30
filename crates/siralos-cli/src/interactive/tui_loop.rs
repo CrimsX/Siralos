@@ -48,7 +48,10 @@ pub(super) fn take_queued_prompt(
     state: &Rc<RefCell<TuiState>>,
     queued: &mut std::collections::VecDeque<String>,
 ) -> Option<String> {
-    if awaiting_user_input_state(&state.borrow()) {
+    let state = state.borrow();
+    // An `/init` review owns the next decision; previously queued prompts
+    // wait until the user writes or discards the draft.
+    if awaiting_user_input_state(&state) || state.init_confirmation.is_some() {
         None
     } else {
         queued.pop_front()
@@ -171,6 +174,48 @@ pub(super) fn dispatch_tui_command(
                 Until::Answer,
             )?;
             render_answer(answer, sink)?;
+        }
+        SlashCommand::Init => {
+            let effects = ask_worker_effects(
+                worker,
+                sink,
+                state,
+                pane,
+                progress,
+                reasoning,
+                WorkerCommand::InitDraft,
+                Until::Answer,
+            )?;
+            match effects.answer {
+                Some(WorkerEvent::InitDraft {
+                    preview_id,
+                    content,
+                    replaces_existing,
+                }) => {
+                    let mut text = super::agents_init::preview_document(
+                        &content,
+                        replaces_existing,
+                    );
+                    text.push('\n');
+                    text.push_str(super::agents_init::TUI_INIT_REVIEW_HINT);
+                    // The TuiSink goes through the shared terminal sanitizer,
+                    // bounds each stored line, and makes the complete bounded
+                    // draft scrollable in the transcript. Keep the exact
+                    // displayed text so review scrolling can measure wrapped
+                    // rows without rescanning the whole transcript.
+                    let displayed = sanitize_for_display(&text);
+                    sink.write_all(displayed.as_bytes())
+                        .map_err(InteractiveError::Io)?;
+                    let mut view = state.borrow_mut();
+                    view.input.clear();
+                    view.palette = None;
+                    view.palette_selected = None;
+                    view.scroll_offset = 0;
+                    view.init_preview_text = displayed;
+                    view.init_confirmation = Some(preview_id);
+                }
+                other => render_answer(other, sink)?,
+            }
         }
         SlashCommand::Sessions => {
             let answer = ask_worker(
@@ -1092,6 +1137,88 @@ fn run_interactive_tui_inner(
                                         }
                                     }
                                     _ => {}
+                                }
+                            } else if tui_state
+                                .borrow()
+                                .init_confirmation
+                                .is_some()
+                            {
+                                let size =
+                                    terminal.borrow().size().map_err(|e| {
+                                        InteractiveError::Io(io::Error::other(
+                                            e.to_string(),
+                                        ))
+                                    })?;
+                                // The transcript loses the fixed pane width when
+                                // it is shown, and one row when busy. Review has
+                                // no busy row, but measure the rendered window
+                                // instead of assuming so a resize remains exact.
+                                let width = if pane_cache.borrow().is_some() {
+                                    size.width.saturating_sub(
+                                        crate::tui::CONTEXT_PANE_WIDTH,
+                                    )
+                                } else {
+                                    size.width
+                                };
+                                let busy_rows = u16::from(
+                                    tui_state.borrow().busy_since.is_some(),
+                                );
+                                let height = size
+                                    .height
+                                    .saturating_sub(2)
+                                    .saturating_sub(busy_rows);
+                                // Only the classifier can approve: scroll keys
+                                // adjust the wrapped-row view, and every other
+                                // key is consumed without touching the draft or
+                                // the input line.
+                                let action =
+                                    super::agents_init::apply_init_review_key(
+                                        &mut tui_state.borrow_mut(),
+                                        key,
+                                        width.max(1),
+                                        height,
+                                    );
+                                match action {
+                                    Some(
+                                        super::agents_init::InitReviewAction::Approve(
+                                            preview_id,
+                                        ),
+                                    ) => {
+                                        let effects = ask_worker_effects(
+                                            worker.source(),
+                                            &mut sink,
+                                            &tui_state,
+                                            &pane_cache,
+                                            &mut progress,
+                                            &mut reasoning_sink,
+                                            WorkerCommand::ConfirmInit(
+                                                preview_id,
+                                            ),
+                                            Until::Answer,
+                                        )?;
+                                        render_answer(
+                                            effects.answer,
+                                            &mut sink,
+                                        )?;
+                                    }
+                                    Some(
+                                        super::agents_init::InitReviewAction::Deny(
+                                            preview_id,
+                                        ),
+                                    ) => {
+                                        let _ = worker.source().send(
+                                            WorkerCommand::DiscardInit(
+                                                preview_id,
+                                            ),
+                                        );
+                                        let _ = sink.write_all(
+                                            sanitize_for_display(
+                                                "AGENTS.md not written.\n",
+                                            )
+                                            .as_bytes(),
+                                        );
+                                    }
+                                    None => {}
                                 }
                             } else if tui_state
                                 .borrow()

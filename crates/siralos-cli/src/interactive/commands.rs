@@ -14,6 +14,9 @@ pub(super) enum SlashCommand<'a> {
     Context,
     /// `/compact` — manually summarize earlier provider context while idle.
     Compact,
+    /// `/init` — draft the root AGENTS.md with the active provider and write
+    /// it only after explicit confirmation.
+    Init,
     /// `/sessions` — list saved conversations for this workspace.
     Sessions,
     /// `/resume` without an id.
@@ -89,6 +92,10 @@ pub fn slash_command_catalog() -> Vec<(&'static str, &'static str)> {
         ("/help", "Show available commands"),
         ("/context", "Show context projection"),
         ("/compact", "Compact earlier context into a session-local summary"),
+        (
+            "/init",
+            "Draft AGENTS.md from the repository and write it after confirmation",
+        ),
         ("/sessions", "List saved conversations"),
         ("/resume <id>", "Resume a saved conversation"),
         ("/rewind <turns>", "Remove recent conversation turns (files remain)"),
@@ -149,6 +156,7 @@ pub(super) fn is_builtin_command_name(name: &str) -> bool {
         "help"
             | "context"
             | "compact"
+            | "init"
             | "sessions"
             | "resume"
             | "rewind"
@@ -178,6 +186,7 @@ pub(super) fn parse_slash_command(input: &str) -> SlashCommand<'_> {
         "/help" => SlashCommand::Help,
         "/context" => SlashCommand::Context,
         "/compact" => SlashCommand::Compact,
+        "/init" => SlashCommand::Init,
         "/sessions" => SlashCommand::Sessions,
         "/resume" => SlashCommand::ResumeUsage,
         "/rewind" => SlashCommand::RewindUsage,

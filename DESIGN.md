@@ -182,6 +182,39 @@ trims while preserving message/tool pairs, and sanitizes tool evidence before
 sending it to a provider. Projection produces a provider-neutral request and a
 detached last-projection snapshot for `/context`, `/tools`, and the footer.
 
+## Repository initialization
+
+`/init` is an idle-only interactive TUI command with no arguments; the
+repository's test-only stdio driver mirrors the same flow. It asks the
+active provider for a root `AGENTS.md` in a fresh `Conversation` that has no
+access to the live conversation, personal or project guidance, skills, plugin
+tools, hooks, approvals, or session whitelists. Its private ToolRegistry
+contains only default-mode, workspace-contained built-in `list`, `search`, and
+`read`, and the projection allows only those names; the pass is bounded to
+eight provider tool rounds and its provider usage is harvested into the normal
+session metrics. Raw history and saved threads are untouched. Existing
+`AGENTS.md` content is refused by the default protected-path read rule and is
+never part of the draft request; only its preview digest is held host-side.
+
+The host removes at most one outer Markdown fence, normalizes CRLF, applies the
+shared terminal sanitizer before approval so the written bytes match the
+displayed draft, requires non-empty content, and enforces 64 KiB and 900
+lines. The complete sanitized draft and a clear replacement notice are shown
+before confirmation. Decline, Esc, cancellation, provider or tool-loop
+failure, or an invalid draft leaves the target untouched.
+
+The worker keeps one pending preview id. Confirmation re-observes root
+`AGENTS.md` (absence or a regular file only), requires the same digest or
+absence, stages the bytes with the shared atomic writer, commits after its
+advisory compare-and-swap check and atomic rename (the atomic module's
+documented residual check-to-rename pathname race applies), and verifies the
+written bytes. This dedicated host-only
+path is hardcoded to root `AGENTS.md`, is unreachable as a model tool, and
+creates no undo entry. The success report tells the user to restart to apply
+the guidance. Ordinary `write`/`edit` retain their existing protected-path
+behavior, including the FullAccess exception. Nested `AGENTS.md` generation
+and desktop UI support are out of scope.
+
 ## Context compaction
 
 `/compact` is explicit, idle-only, and session-local. It makes one tool-free

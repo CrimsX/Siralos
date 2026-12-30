@@ -84,6 +84,13 @@ pub enum WorkerCommand {
     ContextReport,
     /// `/compact`: summarize earlier provider context while idle.
     Compact,
+    /// `/init`: draft the root AGENTS.md with the active provider using only
+    /// an isolated read-only repository tool pass.
+    InitDraft,
+    /// `/init`: write one previewed draft after explicit user confirmation.
+    ConfirmInit(u64),
+    /// `/init`: drop a previewed draft when the user cancels.
+    DiscardInit(u64),
     /// `/sessions`: list saved conversations for this workspace.
     SessionsReport,
     /// `/resume <id>`: switch to another saved conversation while idle.
@@ -153,6 +160,15 @@ pub enum WorkerEvent {
     Pane(crate::tui::ContextPaneData),
     /// A display report answering one of the request commands.
     Report(String),
+    /// A validated root `AGENTS.md` draft awaiting explicit confirmation.
+    InitDraft {
+        /// Preview id returned with the confirmation command.
+        preview_id: u64,
+        /// Complete bounded draft Markdown.
+        content: String,
+        /// Whether the root `AGENTS.md` existed when the preview was prepared.
+        replaces_existing: bool,
+    },
     /// A command failed. The text is for a frontend to render truthfully;
     /// failing a command must never look like success.
     Failed(String),
@@ -432,6 +448,24 @@ pub trait WorkerSession {
     fn compact_history(&mut self) -> Result<String, String> {
         Err("context compaction is unavailable in this session".to_owned())
     }
+    /// `/init`: draft the root AGENTS.md from an isolated read-only pass.
+    ///
+    /// Returns `(preview_id, content, replaces_existing)`. The draft is not
+    /// written until [`WorkerSession::confirm_agents_file`] receives that id.
+    fn draft_agents_file(&mut self) -> Result<(u64, String, bool), String> {
+        Err("AGENTS.md initialization is unavailable in this session"
+            .to_owned())
+    }
+    /// `/init`: write the previewed draft only after explicit confirmation.
+    fn confirm_agents_file(
+        &mut self,
+        _preview_id: u64,
+    ) -> Result<String, String> {
+        Err("AGENTS.md initialization is unavailable in this session"
+            .to_owned())
+    }
+    /// `/init`: discard one previewed draft after a declined confirmation.
+    fn discard_agents_file(&mut self, _preview_id: u64) {}
     /// `/sessions`: list saved conversations for this workspace.
     fn sessions_report(&self) -> String {
         "Saved conversations are unavailable in this session.\n".to_owned()
@@ -954,6 +988,44 @@ fn run_worker_loop_with_stop<S: WorkerSession>(
                 // the summary read; never carry that bit into the next turn.
                 cancel.clear();
             }
+            WorkerCommand::InitDraft => {
+                if cancel.is_requested() {
+                    let _ = events.send(WorkerEvent::Failed(
+                        "AGENTS.md drafting was cancelled; no file was written."
+                            .to_owned(),
+                    ));
+                    cancel.clear();
+                    continue;
+                }
+                match session.draft_agents_file() {
+                    Ok((preview_id, content, replaces_existing)) => {
+                        let _ = events.send(WorkerEvent::InitDraft {
+                            preview_id,
+                            content,
+                            replaces_existing,
+                        });
+                    }
+                    Err(message) => {
+                        let _ = events.send(WorkerEvent::Failed(message));
+                    }
+                }
+                // The draft may have observed a frontend cancel while the
+                // provider or a read was running; never carry it forward.
+                cancel.clear();
+            }
+            WorkerCommand::ConfirmInit(preview_id) => {
+                match session.confirm_agents_file(preview_id) {
+                    Ok(report) => {
+                        let _ = events.send(WorkerEvent::Report(report));
+                    }
+                    Err(message) => {
+                        let _ = events.send(WorkerEvent::Failed(message));
+                    }
+                }
+            }
+            WorkerCommand::DiscardInit(preview_id) => {
+                session.discard_agents_file(preview_id);
+            }
             WorkerCommand::SessionsReport => {
                 let report = session.sessions_report();
                 let _ = events.send(WorkerEvent::Report(report));
@@ -1181,6 +1253,9 @@ impl WorkerHandle {
             | WorkerCommand::ClearThread
             | WorkerCommand::ContextReport
             | WorkerCommand::Compact
+            | WorkerCommand::InitDraft
+            | WorkerCommand::ConfirmInit(_)
+            | WorkerCommand::DiscardInit(_)
             | WorkerCommand::SessionsReport
             | WorkerCommand::RewindConversation(_)
             | WorkerCommand::ToolsReport
@@ -1782,6 +1857,15 @@ pub fn apply_worker_event<W: std::io::Write>(
             let safe = crate::sanitize::sanitize_for_display(&text);
             writer.write_all(safe.as_bytes())?;
         }
+        WorkerEvent::InitDraft { .. } => {
+            // A relay claims this event before it reaches the shared bridge.
+            // Reaching here means no frontend accepted the draft; fail loud
+            // and never print the unreviewed content as if it were approved.
+            writer.write_all(sanitizer.flush().as_bytes())?;
+            writer.write_all(
+                b"AGENTS.md draft was not claimed by a frontend\n",
+            )?;
+        }
         WorkerEvent::ApprovalRequest { tool_name, .. } => {
             // The shared bridge never drives modals: relays divert
             // approval requests before they arrive here. This arm is
@@ -2363,6 +2447,16 @@ mod loop_tests {
         thread_flush_notices: Vec<String>,
         /// Current approval behavior for the toggle test.
         approval_mode: siralos_core::tool::ApprovalMode,
+        /// Scripted `/init` draft answer; the default is a fresh preview.
+        init_draft: Option<Result<(u64, String, bool), String>>,
+        /// Scripted `/init` confirmation report.
+        init_confirm: Option<Result<String, String>>,
+        /// Number of `/init` draft requests the loop reached the session with.
+        init_drafts: usize,
+        /// Preview ids the loop asked the session to confirm.
+        init_confirmed: Vec<u64>,
+        /// Preview ids the loop asked the session to discard.
+        init_discarded: Vec<u64>,
     }
 
     impl WorkerSession for FakeSession {
@@ -2477,6 +2571,26 @@ mod loop_tests {
         fn compact_history(&mut self) -> Result<String, String> {
             Ok("compacted\n".to_owned())
         }
+        fn draft_agents_file(
+            &mut self,
+        ) -> Result<(u64, String, bool), String> {
+            self.init_drafts += 1;
+            self.init_draft
+                .clone()
+                .unwrap_or_else(|| Ok((7, "# Draft\n".to_owned(), false)))
+        }
+        fn confirm_agents_file(
+            &mut self,
+            preview_id: u64,
+        ) -> Result<String, String> {
+            self.init_confirmed.push(preview_id);
+            self.init_confirm
+                .clone()
+                .unwrap_or_else(|| Ok(format!("wrote {preview_id}\n")))
+        }
+        fn discard_agents_file(&mut self, preview_id: u64) {
+            self.init_discarded.push(preview_id);
+        }
         fn sessions_report(&self) -> String {
             "saved threads\n".to_owned()
         }
@@ -2564,6 +2678,70 @@ mod loop_tests {
             "got: {events:?}"
         );
         assert!(!cancel.is_requested());
+    }
+
+    #[test]
+    fn init_draft_confirm_and_discard_are_relayed_truthfully() {
+        let mut session = FakeSession {
+            init_draft: Some(Ok((17, "# Draft\n".to_owned(), true))),
+            init_confirm: Some(Ok("wrote 17\n".to_owned())),
+            ..FakeSession::default()
+        };
+        let cancel = CancelFlag::new();
+        let events = run(
+            vec![
+                WorkerCommand::InitDraft,
+                WorkerCommand::ConfirmInit(17),
+                WorkerCommand::DiscardInit(17),
+            ],
+            &mut session,
+            &cancel,
+        );
+        assert!(
+            events.contains(&WorkerEvent::InitDraft {
+                preview_id: 17,
+                content: "# Draft\n".to_owned(),
+                replaces_existing: true,
+            }),
+            "got: {events:?}"
+        );
+        assert!(
+            events.contains(&WorkerEvent::Report("wrote 17\n".to_owned())),
+            "got: {events:?}"
+        );
+        assert_eq!(session.init_drafts, 1);
+        assert_eq!(session.init_confirmed, vec![17]);
+        assert_eq!(session.init_discarded, vec![17]);
+        assert!(!cancel.is_requested());
+    }
+
+    #[test]
+    fn init_draft_refusal_and_cancelled_start_are_not_silent() {
+        let mut session = FakeSession {
+            init_draft: Some(Err("draft failed".to_owned())),
+            ..FakeSession::default()
+        };
+        let cancel = CancelFlag::new();
+        let events =
+            run(vec![WorkerCommand::InitDraft], &mut session, &cancel);
+        assert!(
+            events.contains(&WorkerEvent::Failed("draft failed".to_owned())),
+            "got: {events:?}"
+        );
+
+        session.init_drafts = 0;
+        cancel.request();
+        let events =
+            run(vec![WorkerCommand::InitDraft], &mut session, &cancel);
+        assert!(
+            events.contains(&WorkerEvent::Failed(
+                "AGENTS.md drafting was cancelled; no file was written."
+                    .to_owned()
+            )),
+            "got: {events:?}"
+        );
+        assert_eq!(session.init_drafts, 0, "cancel precedes the session call");
+        assert!(!cancel.is_requested(), "the stale flag is cleared");
     }
 
     #[test]

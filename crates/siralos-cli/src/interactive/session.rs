@@ -150,6 +150,12 @@ pub(crate) struct SessionComposition<'a> {
     read_baselines: ReadBaselines,
     /// Session-local bounded discovery for path-scoped nested AGENTS.md.
     nested_guidance: Rc<super::nested_guidance::NestedAgentsGuidance>,
+    /// Shared worker cancel flag observed by the isolated `/init` draft pass.
+    external_cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    /// Validated `/init` preview awaiting explicit confirmation.
+    pending_agents_init: Option<super::agents_init::AgentsInitPending>,
+    /// Monotonic preview id for `/init`.
+    next_agents_init_id: u64,
     /// Shared tool registry used by the live conversation and hot reload.
     pub(super) registry: &'a ToolRegistry,
     /// Built-in tool names retained when plugin tools are replaced.
@@ -266,6 +272,7 @@ impl<'a> SessionComposition<'a> {
         &mut self,
         flag: std::sync::Arc<std::sync::atomic::AtomicBool>,
     ) {
+        self.external_cancel = Some(std::sync::Arc::clone(&flag));
         self.application.set_external_cancel_flag(flag);
     }
 
@@ -799,6 +806,87 @@ impl crate::session_worker::WorkerSession for SessionComposition<'_> {
         outcome
             .map(|report| format!("{}\n", report.message()))
             .map_err(|error| error.message())
+    }
+
+    fn draft_agents_file(&mut self) -> Result<(u64, String, bool), String> {
+        if self.authority_revoked {
+            return Err(
+                "session authority was revoked by reload; restart required"
+                    .to_owned(),
+            );
+        }
+        if self.application.is_responding() {
+            return Err(
+                "Siralos is already responding to a prompt.".to_owned()
+            );
+        }
+        // A newer preview always replaces an older one.
+        self.pending_agents_init = None;
+        // Refuse a symlink, special file, or over-large target before
+        // spending a provider request on a draft that could not be written.
+        super::agents_init::observe_target(&self.workspace_root)?;
+        let cancelled = self.external_cancel.clone().unwrap_or_else(|| {
+            std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false))
+        });
+        let content = super::agents_init::draft_content(
+            self.live_provider,
+            &mut self.session_metrics,
+            &self.workspace_root,
+            cancelled,
+        )?;
+        // Observe again AFTER the draft: the preview the user reviews binds
+        // this state, which confirmation must still find.
+        let target_sha256 =
+            super::agents_init::observe_target(&self.workspace_root)?;
+        let preview_id = self.next_agents_init_id.wrapping_add(1).max(1);
+        self.next_agents_init_id = preview_id;
+        let replaces_existing = target_sha256.is_some();
+        self.pending_agents_init =
+            Some(super::agents_init::AgentsInitPending {
+                preview_id,
+                content: content.clone(),
+                target_sha256,
+            });
+        Ok((preview_id, content, replaces_existing))
+    }
+
+    fn confirm_agents_file(
+        &mut self,
+        preview_id: u64,
+    ) -> Result<String, String> {
+        if self.authority_revoked {
+            return Err(
+                "session authority was revoked by reload; restart required"
+                    .to_owned(),
+            );
+        }
+        if self.application.is_responding() {
+            return Err(
+                "Siralos is already responding to a prompt.".to_owned()
+            );
+        }
+        let Some(pending) = self.pending_agents_init.take() else {
+            return Err("There is no AGENTS.md draft awaiting confirmation."
+                .to_owned());
+        };
+        if pending.preview_id != preview_id {
+            self.pending_agents_init = Some(pending);
+            return Err(
+                "That AGENTS.md draft is no longer awaiting confirmation; nothing was written."
+                    .to_owned(),
+            );
+        }
+        super::agents_init::write_confirmed(&self.workspace_root, &pending)
+    }
+
+    fn discard_agents_file(&mut self, preview_id: u64) {
+        if self
+            .pending_agents_init
+            .as_ref()
+            .is_some_and(|pending| pending.preview_id == preview_id)
+        {
+            self.pending_agents_init = None;
+        }
     }
 
     fn sessions_report(&self) -> String {
@@ -1771,6 +1859,9 @@ fn compose_session_inner<R>(
         workspace_access,
         read_baselines,
         nested_guidance,
+        external_cancel: None,
+        pending_agents_init: None,
+        next_agents_init_id: 0,
         registry: &registry,
         retained_tool_names,
         configured_hooks,

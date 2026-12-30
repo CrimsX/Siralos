@@ -249,6 +249,20 @@ pub(super) fn pump_worker(
             // A TURN and a DRAIN have no caller to hand one to, so their
             // answers fall through to the shared bridge below and are rendered:
             // an answer is never swallowed, whichever relay saw it.
+            // `/init` answers a request command with the bounded draft itself;
+            // only the caller owns preview rendering and confirmation.
+            WorkerEvent::InitDraft {
+                preview_id,
+                content,
+                replaces_existing,
+            } if until == Until::Answer => {
+                effects.answer = Some(WorkerEvent::InitDraft {
+                    preview_id,
+                    content,
+                    replaces_existing,
+                });
+                stop = true;
+            }
             WorkerEvent::Report(text)
                 if matches!(until, Until::Answer | Until::Status) =>
             {
@@ -656,6 +670,7 @@ pub(super) fn await_worker_ready(
                     WorkerEvent::ApprovalRequest { .. } => {
                         "an approval request"
                     }
+                    WorkerEvent::InitDraft { .. } => "an AGENTS.md draft",
                 };
                 let detail = match worker
                     .shutdown_bounded(std::time::Duration::from_secs(2))
