@@ -1,16 +1,24 @@
 //! Headless frontend (`--print`): one prompt, one turn, no interactive surface.
 //!
 //! Headless composes the same session the interactive frontends compose and
-//! drains exactly one turn through the shared `turn_runner::drive_turn` runner,
-//! so the two paths cannot drift and the same event and wall-time bounds apply.
+//! drains exactly one turn through the shared `turn_runner` runner (with an
+//! event observer in stream mode), so the paths cannot drift and the same event
+//! and wall-time bounds apply.
+//!
+//! # Output modes
+//!
+//! Plain output is the sanitized answer text. `--json` is one final structured
+//! record. `--stream` adds one bounded NDJSON record per accepted tool-loop
+//! event, ending with a `final` record; it is mutually exclusive with `--json`.
+//! Structured stdout is protocol-only and startup notices go to stderr.
 //!
 //! # Trust posture
 //!
 //! The completion is untrusted data. Printing it is *display*, not recording:
 //! it goes to stdout through the terminal sanitizer (the repository single
-//! output boundary) and is never written into a record, a digest, or host
-//! evidence. Provider and failure diagnostics go to stderr so stdout stays
-//! scriptable.
+//! output boundary) and is never written into host evidence, threads, digests,
+//! or approval records. Provider and failure diagnostics go to stderr so
+//! stdout stays scriptable.
 //!
 //! # Authority
 //!
@@ -27,12 +35,38 @@ use crate::interactive::{
     InteractiveOptions, compose_session, render_startup_notices,
     safe_alias_for_display,
 };
-use crate::sanitize::sanitize_for_display;
+use crate::sanitize::{TerminalSanitizer, sanitize_for_display};
 use crate::session_worker::WorkerSession;
 use crate::turn_runner::{
-    DEFAULT_TURN_TIMEOUT, TurnOutcome, TurnRunError, bounded_failure,
-    drive_turn, json_optional_string, json_string,
+    DEFAULT_TURN_TIMEOUT, MAX_ANSWER_BYTES, TurnOutcome, TurnRunError,
+    bounded_failure, drive_turn, drive_turn_observed, json_optional_string,
+    json_string,
 };
+use siralos_core::text::truncate_utf8_bytes;
+use siralos_core::tool::ToolLoopEvent;
+
+/// Maximum UTF-8 bytes of one bounded streamed metadata/string field.
+const MAX_STREAM_STRING_BYTES: usize = 4 * 1024;
+/// Maximum UTF-8 bytes of one sanitized text or reasoning chunk.
+const MAX_STREAM_CHUNK_BYTES: usize = 8 * 1024;
+/// Maximum UTF-8 bytes of one non-final streamed JSON line.
+const MAX_STREAM_LINE_BYTES: usize = 32 * 1024;
+/// Maximum raw reasoning bytes streamed for one turn.
+const MAX_STREAM_REASONING_BYTES: usize = 64 * 1024;
+
+/// The additive headless output modes. `--json` remains one final record.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OutputMode {
+    Text,
+    Json,
+    Stream,
+}
+
+impl OutputMode {
+    fn protocol_only(self) -> bool {
+        matches!(self, Self::Json | Self::Stream)
+    }
+}
 
 /// Why a headless run did not complete successfully.
 #[derive(Debug)]
@@ -155,6 +189,33 @@ pub fn run_headless_with_settings<W: Write>(
     )
 }
 
+/// Headless run with NDJSON event output and startup session settings.
+///
+/// Each accepted `ToolLoopEvent` becomes one bounded JSON line followed by a
+/// final record. Startup notices go to stderr so stdout is protocol-only.
+///
+/// # Errors
+///
+/// Same failures as [`run_headless`], plus stream-write failures.
+#[allow(clippy::too_many_arguments)]
+pub fn run_headless_streaming_with_settings<W: Write>(
+    prompt: &str,
+    workspace_root: Option<&Path>,
+    approval_audit_root: Option<std::path::PathBuf>,
+    startup: &SessionStartup,
+    out: &mut W,
+) -> Result<(), HeadlessError> {
+    run_headless_mode(
+        prompt,
+        OutputMode::Stream,
+        workspace_root,
+        None,
+        approval_audit_root,
+        startup,
+        out,
+    )
+}
+
 /// The same run under an explicit trusted configuration.
 ///
 /// The binary entry resolves the default user configuration itself; this seam
@@ -192,6 +253,28 @@ fn run_headless_with_config_and_startup<W: Write>(
     startup: &SessionStartup,
     out: &mut W,
 ) -> Result<(), HeadlessError> {
+    let mode = if json { OutputMode::Json } else { OutputMode::Text };
+    run_headless_mode(
+        prompt,
+        mode,
+        workspace_root,
+        config_path,
+        approval_audit_root,
+        startup,
+        out,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_headless_mode<W: Write>(
+    prompt: &str,
+    mode: OutputMode,
+    workspace_root: Option<&Path>,
+    config_path: Option<&Path>,
+    approval_audit_root: Option<std::path::PathBuf>,
+    startup: &SessionStartup,
+    out: &mut W,
+) -> Result<(), HeadlessError> {
     compose_session(
         InteractiveOptions {
             config_path,
@@ -206,13 +289,12 @@ fn run_headless_with_config_and_startup<W: Write>(
         |mut session| {
             // Degraded-surface notices go to the owned writer through the
             // sanitizer before the turn runs (headless dispatches tools, so a
-            // read-only degradation is material to the outcome). JSON mode
-            // keeps stdout to exactly one record, so those notices go to
-            // stderr instead of preceding the record on stdout.
+            // read-only degradation is material to the outcome). Protocol
+            // modes keep stdout machine-only, so those notices go to stderr.
             let notices = render_startup_notices(&session.startup_notices);
             if let Err(error) = write_startup_notices(
                 &notices,
-                json,
+                mode.protocol_only(),
                 out,
                 &mut std::io::stderr(),
             ) {
@@ -224,6 +306,66 @@ fn run_headless_with_config_and_startup<W: Write>(
                 .clone()
                 .unwrap_or_else(|| "(unconfigured)".to_owned());
             let model = status.model.clone();
+            if mode == OutputMode::Stream {
+                let mut stream =
+                    StreamWriter::new(out, &provider, model.as_deref());
+                let mut stream_error: Option<std::io::Error> = None;
+                let turn_result = {
+                    let mut observe =
+                        |event: &ToolLoopEvent| match stream.observe(event) {
+                            Ok(()) => true,
+                            Err(error) => {
+                                stream_error = Some(error);
+                                false
+                            }
+                        };
+                    drive_turn_observed(
+                        &mut session,
+                        prompt,
+                        DEFAULT_TURN_TIMEOUT,
+                        &mut observe,
+                    )
+                };
+                if let Some(error) = stream_error {
+                    // The output failure caused the observer stop. Keep an
+                    // independent drain/quiesce failure when the runner also
+                    // reports one; its induced cancellation is not a second
+                    // user-visible failure.
+                    let turn_error = match turn_result {
+                        Err(error) => Some(map_turn_error(error)),
+                        Ok(_) => None,
+                    };
+                    return final_causes(
+                        turn_error,
+                        Some(HeadlessError::Prompt(error.to_string())),
+                    );
+                }
+                let turn = match turn_result {
+                    Ok(turn) => turn,
+                    Err(error) => {
+                        let turn_error = map_turn_error(error);
+                        let failure = bounded_failure(&turn_error.to_string());
+                        if let Err(write_error) =
+                            stream.finish_failure(&failure)
+                        {
+                            let output_error =
+                                HeadlessError::Prompt(write_error.to_string());
+                            return final_causes(
+                                Some(turn_error),
+                                Some(output_error),
+                            );
+                        }
+                        return final_causes(Some(turn_error), None);
+                    }
+                };
+                let turn_error = turn_error_for(&turn);
+                if let Err(error) = stream.finish(&turn) {
+                    let output_error =
+                        HeadlessError::Prompt(error.to_string());
+                    return final_causes(turn_error, Some(output_error));
+                }
+                return final_causes(turn_error, None);
+            }
             // The turn and the finalizer are independent observations; preserve
             // both causes if either side failed.
             let turn_result =
@@ -238,16 +380,10 @@ fn run_headless_with_config_and_startup<W: Write>(
             // The turn's OWN outcome is read before anything else can fail. A broken
             // output stream must not erase "the turn failed" -- the two are
             // independent observations and both are reported.
-            let turn_error = if let Some(failure) = &turn.failure {
-                Some(HeadlessError::Turn(bounded_failure(failure)))
-            } else if turn.cancelled {
-                Some(HeadlessError::Cancelled)
-            } else {
-                None
-            };
+            let turn_error = turn_error_for(&turn);
 
             let answer = sanitize_for_display(&turn.answer);
-            let rendered = if json {
+            let rendered = if mode == OutputMode::Json {
                 record(&provider, model.as_deref(), &answer, &turn)
             } else {
                 format!("{answer}\n")
@@ -266,16 +402,287 @@ fn run_headless_with_config_and_startup<W: Write>(
     .and_then(std::convert::identity)
 }
 
-/// Write startup notices before the turn without ever contaminating the JSON
-/// record. JSON mode keeps stdout to one record and sends the notices to
-/// stderr; the plain text mode keeps them on stdout ahead of the answer.
+/// Map a finished turn outcome to its headless error observation.
+fn turn_error_for(turn: &TurnOutcome) -> Option<HeadlessError> {
+    if let Some(failure) = &turn.failure {
+        Some(HeadlessError::Turn(bounded_failure(failure)))
+    } else if turn.cancelled {
+        Some(HeadlessError::Cancelled)
+    } else {
+        None
+    }
+}
+
+/// Append a bounded, terminal-sanitized metadata field.
+fn bounded_stream_text(value: &str) -> String {
+    let safe = sanitize_for_display(value);
+    if safe.len() <= MAX_STREAM_STRING_BYTES {
+        return safe;
+    }
+    let mut bounded =
+        truncate_utf8_bytes(&safe, MAX_STREAM_STRING_BYTES.saturating_sub(3));
+    bounded.push_str("...");
+    bounded
+}
+
+/// Longest valid UTF-8 prefix no longer than `limit` bytes.
+fn stream_chunk_end(text: &str, limit: usize) -> usize {
+    let mut end = text.len().min(limit);
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    end
+}
+
+/// NDJSON writer for one streamed headless turn.
+struct StreamWriter<'a, W: Write> {
+    out: &'a mut W,
+    provider: String,
+    model: Option<String>,
+    text_sanitizer: TerminalSanitizer,
+    reasoning_sanitizer: TerminalSanitizer,
+    text_raw_seen: usize,
+    reasoning_raw_seen: usize,
+    text_done: bool,
+    reasoning_done: bool,
+    answer_truncated_notified: bool,
+    reasoning_truncated_notified: bool,
+}
+
+impl<'a, W: Write> StreamWriter<'a, W> {
+    fn new(out: &'a mut W, provider: &str, model: Option<&str>) -> Self {
+        Self {
+            out,
+            provider: safe_alias_for_display(provider),
+            model: model.map(safe_alias_for_display),
+            text_sanitizer: TerminalSanitizer::new(),
+            reasoning_sanitizer: TerminalSanitizer::new(),
+            text_raw_seen: 0,
+            reasoning_raw_seen: 0,
+            text_done: false,
+            reasoning_done: false,
+            answer_truncated_notified: false,
+            reasoning_truncated_notified: false,
+        }
+    }
+
+    fn write_event(&mut self, line: &str) -> std::io::Result<()> {
+        if line.len() > MAX_STREAM_LINE_BYTES {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "headless stream event exceeds the line bound",
+            ));
+        }
+        self.out.write_all(line.as_bytes())?;
+        self.out.write_all(b"\n")?;
+        self.out.flush()
+    }
+
+    fn write_kind(&mut self, kind: &str) -> std::io::Result<()> {
+        let line = format!("{{\"type\":\"{kind}\"}}");
+        self.write_event(&line)
+    }
+
+    fn write_strings_event(
+        &mut self,
+        kind: &str,
+        fields: &[(&str, &str)],
+    ) -> std::io::Result<()> {
+        let mut line = format!("{{\"type\":\"{kind}\"");
+        for (name, value) in fields {
+            let bounded = bounded_stream_text(value);
+            line.push_str(&format!(",\"{name}\":{}", json_string(&bounded)));
+        }
+        line.push('}');
+        self.write_event(&line)
+    }
+
+    fn write_chunks(&mut self, kind: &str, text: &str) -> std::io::Result<()> {
+        let mut rest = text;
+        while !rest.is_empty() {
+            let end = stream_chunk_end(rest, MAX_STREAM_CHUNK_BYTES);
+            let chunk = &rest[..end];
+            let line = format!(
+                "{{\"type\":\"{kind}\",\"text\":{}}}",
+                json_string(chunk)
+            );
+            self.write_event(&line)?;
+            rest = &rest[end..];
+        }
+        Ok(())
+    }
+
+    fn observe_text(&mut self, text: &str) -> std::io::Result<()> {
+        if self.text_done || text.is_empty() {
+            return Ok(());
+        }
+        let remaining = MAX_ANSWER_BYTES.saturating_sub(self.text_raw_seen);
+        let (chunk, overflow) = if text.len() > remaining {
+            (truncate_utf8_bytes(text, remaining), true)
+        } else {
+            (text.to_owned(), false)
+        };
+        self.text_raw_seen = self.text_raw_seen.saturating_add(chunk.len());
+        let safe = self.text_sanitizer.push(&chunk);
+        self.write_chunks("text_delta", &safe)?;
+        if overflow {
+            self.text_done = true;
+            if !self.answer_truncated_notified {
+                self.answer_truncated_notified = true;
+                self.write_kind("answer_truncated")?;
+            }
+        }
+        Ok(())
+    }
+
+    fn observe_reasoning(&mut self, text: &str) -> std::io::Result<()> {
+        if self.reasoning_done || text.is_empty() {
+            return Ok(());
+        }
+        let remaining =
+            MAX_STREAM_REASONING_BYTES.saturating_sub(self.reasoning_raw_seen);
+        let (chunk, overflow) = if text.len() > remaining {
+            (truncate_utf8_bytes(text, remaining), true)
+        } else {
+            (text.to_owned(), false)
+        };
+        self.reasoning_raw_seen =
+            self.reasoning_raw_seen.saturating_add(chunk.len());
+        let safe = self.reasoning_sanitizer.push(&chunk);
+        self.write_chunks("reasoning_delta", &safe)?;
+        if overflow {
+            self.reasoning_done = true;
+            if !self.reasoning_truncated_notified {
+                self.reasoning_truncated_notified = true;
+                self.write_kind("reasoning_truncated")?;
+            }
+        }
+        Ok(())
+    }
+
+    fn observe(&mut self, event: &ToolLoopEvent) -> std::io::Result<()> {
+        match event {
+            ToolLoopEvent::ResponseStarted => {
+                self.write_kind("response_started")
+            }
+            ToolLoopEvent::TextDelta { text } => self.observe_text(text),
+            ToolLoopEvent::ProviderPending => {
+                self.write_kind("provider_pending")
+            }
+            ToolLoopEvent::ReasoningDelta { text } => {
+                self.observe_reasoning(text)
+            }
+            ToolLoopEvent::ResponseCompleted => {
+                self.write_kind("response_completed")
+            }
+            ToolLoopEvent::ResponseCancelled => {
+                self.write_kind("response_cancelled")
+            }
+            ToolLoopEvent::ResponseFailed { message } => self
+                .write_strings_event(
+                    "response_failed",
+                    &[("message", message)],
+                ),
+            ToolLoopEvent::ToolStarted {
+                call_id,
+                tool_name,
+                display_input,
+            } => {
+                let display = String::from_utf16_lossy(display_input.units());
+                self.write_strings_event(
+                    "tool_started",
+                    &[
+                        ("callId", call_id),
+                        ("toolName", tool_name),
+                        ("displayInput", &display),
+                    ],
+                )
+            }
+            ToolLoopEvent::ToolCompleted { call_id, tool_name, summary } => {
+                self.write_strings_event(
+                    "tool_completed",
+                    &[
+                        ("callId", call_id),
+                        ("toolName", tool_name),
+                        ("summary", summary),
+                    ],
+                )
+            }
+            ToolLoopEvent::ToolFailed { call_id, tool_name, message } => self
+                .write_strings_event(
+                    "tool_failed",
+                    &[
+                        ("callId", call_id),
+                        ("toolName", tool_name),
+                        ("message", message),
+                    ],
+                ),
+            ToolLoopEvent::ToolCancelled { call_id, tool_name } => self
+                .write_strings_event(
+                    "tool_cancelled",
+                    &[("callId", call_id), ("toolName", tool_name)],
+                ),
+            ToolLoopEvent::ContextPressure {
+                state,
+                estimated_tokens,
+                working_maximum,
+            } => {
+                let state = bounded_stream_text(state);
+                let line = format!(
+                    "{{\"type\":\"context_pressure\",\"state\":{},\"estimatedTokens\":{estimated_tokens},\"workingMaximum\":{working_maximum}}}",
+                    json_string(&state)
+                );
+                self.write_event(&line)
+            }
+        }
+    }
+
+    fn write_final(
+        &mut self,
+        answer: &str,
+        failure: Option<&str>,
+        tool_rounds: usize,
+        cancelled: bool,
+        answer_truncated: bool,
+    ) -> std::io::Result<()> {
+        let line = format!(
+            "{{\"type\":\"final\",\"provider\":{},\"model\":{},\"answer\":{},\"toolRounds\":{tool_rounds},\"cancelled\":{cancelled},\"failure\":{},\"answerTruncated\":{answer_truncated}}}",
+            json_string(&self.provider),
+            json_optional_string(self.model.as_deref()),
+            json_string(answer),
+            json_optional_string(failure),
+        );
+        self.out.write_all(line.as_bytes())?;
+        self.out.write_all(b"\n")?;
+        self.out.flush()
+    }
+
+    fn finish(&mut self, turn: &TurnOutcome) -> std::io::Result<()> {
+        let answer = sanitize_for_display(&turn.answer);
+        let failure = turn.failure.as_deref().map(bounded_failure);
+        self.write_final(
+            &answer,
+            failure.as_deref(),
+            turn.tool_rounds,
+            turn.cancelled,
+            turn.answer_truncated,
+        )
+    }
+
+    fn finish_failure(&mut self, failure: &str) -> std::io::Result<()> {
+        self.write_final("", Some(failure), 0, false, false)
+    }
+}
+
+/// Structured stdout is protocol-only, so JSON and stream modes send notices
+/// to stderr; plain text keeps them on stdout ahead of the answer.
 fn write_startup_notices<W: Write>(
     notices: &str,
-    json: bool,
+    protocol_only: bool,
     out: &mut W,
     err: &mut dyn Write,
 ) -> std::io::Result<()> {
-    if json {
+    if protocol_only {
         err.write_all(notices.as_bytes())
     } else {
         out.write_all(notices.as_bytes())
@@ -346,6 +753,7 @@ fn record(
 #[cfg(test)]
 mod tests {
     use super::{HeadlessError, final_causes, run_headless_with_config};
+    use siralos_core::tool::ToolLoopEvent;
     use std::path::{Path, PathBuf};
 
     /// A workspace whose trusted route selects the deterministic fake
@@ -388,6 +796,23 @@ mod tests {
             Some(root),
             Some(&root.join(".test-user-config.json")),
             Some(root.join(".test-approval-audit")),
+            &mut out,
+        );
+        (result, String::from_utf8(out).expect("utf-8 output"))
+    }
+
+    fn run_stream(
+        root: &Path,
+        prompt: &str,
+    ) -> (Result<(), HeadlessError>, String) {
+        let mut out = Vec::new();
+        let result = super::run_headless_mode(
+            prompt,
+            super::OutputMode::Stream,
+            Some(root),
+            Some(&root.join(".test-user-config.json")),
+            Some(root.join(".test-approval-audit")),
+            &crate::SessionStartup::default(),
             &mut out,
         );
         (result, String::from_utf8(out).expect("utf-8 output"))
@@ -656,6 +1081,203 @@ mod tests {
             rendered.contains("headless prompt"),
             "the output cause must survive: {rendered}"
         );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn stream_mode_emits_ndjson_events_and_a_final_record() {
+        let root = workspace("stream");
+        let (result, out) = run_stream(&root, "hello");
+        assert!(result.is_ok(), "{result:?}");
+        let lines: Vec<&str> = out.lines().collect();
+        assert!(lines.len() >= 4, "expected event records: {out}");
+        let values: Vec<serde_json::Value> = lines
+            .iter()
+            .map(|line| {
+                serde_json::from_str(line).expect("one JSON object per line")
+            })
+            .collect();
+        assert_eq!(values[0]["type"], "response_started");
+        assert!(values.iter().any(|value| value["type"] == "text_delta"));
+        assert!(
+            values.iter().any(|value| value["type"] == "response_completed")
+        );
+        let streamed: String = values
+            .iter()
+            .filter(|value| value["type"] == "text_delta")
+            .filter_map(|value| value["text"].as_str())
+            .collect();
+        assert_eq!(streamed, "Siralos received: hello");
+        let final_record = values.last().expect("final record");
+        assert_eq!(final_record["type"], "final");
+        assert_eq!(final_record["provider"], "deterministic-fake");
+        assert_eq!(final_record["model"], "echo");
+        assert_eq!(final_record["answer"], streamed);
+        assert_eq!(final_record["toolRounds"], 0);
+        assert_eq!(final_record["cancelled"], false);
+        assert!(final_record["failure"].is_null());
+        assert_eq!(final_record["answerTruncated"], false);
+        assert!(out.ends_with('\n'));
+        for line in &lines[..lines.len() - 1] {
+            assert!(line.len() <= super::MAX_STREAM_LINE_BYTES);
+        }
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn stream_mode_surfaces_tool_round_events() {
+        let root = workspace("stream-tool");
+        let (result, out) = run_stream(&root, "list files");
+        assert!(result.is_ok(), "{result:?}");
+        let values: Vec<serde_json::Value> = out
+            .lines()
+            .map(|line| serde_json::from_str(line).expect("JSON line"))
+            .collect();
+        assert!(values.iter().any(|value| value["type"] == "tool_started"));
+        assert!(values.iter().any(|value| value["type"] == "tool_completed"));
+        let final_record = values.last().expect("final");
+        assert_eq!(final_record["type"], "final");
+        assert!(
+            final_record["toolRounds"]
+                .as_u64()
+                .is_some_and(|rounds| rounds >= 1)
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn stream_mode_keeps_startup_notices_off_stdout() {
+        let root = notified_workspace("stream-notices");
+        let (result, out) = run_stream(&root, "hello");
+        assert!(result.is_ok(), "{result:?}");
+        for line in out.lines() {
+            let value: serde_json::Value =
+                serde_json::from_str(line).expect("protocol-only stdout");
+            assert!(value["type"].is_string());
+        }
+        assert!(!out.contains("AGENTS.md not applied"), "{out}");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn stream_writer_bounds_fields_chunks_reasoning_and_sanitizes_text() {
+        let mut out = Vec::new();
+        {
+            let mut writer = super::StreamWriter::new(
+                &mut out,
+                "deterministic-fake",
+                Some("echo"),
+            );
+            writer
+                .observe(&ToolLoopEvent::ResponseStarted)
+                .expect("response started");
+            writer
+                .observe(&ToolLoopEvent::TextDelta {
+                    text: "\u{1b}[31mred\u{1b}[0m ".to_owned(),
+                })
+                .expect("first text");
+            writer
+                .observe(&ToolLoopEvent::TextDelta { text: "done".to_owned() })
+                .expect("second text");
+            writer
+                .observe(&ToolLoopEvent::ReasoningDelta {
+                    text: "r".repeat(super::MAX_STREAM_REASONING_BYTES + 10),
+                })
+                .expect("reasoning");
+            writer
+                .observe(&ToolLoopEvent::ToolStarted {
+                    call_id: "c".repeat(20_000),
+                    tool_name: "t".repeat(20_000),
+                    display_input: siralos_core::tool::to_display_input(
+                        "{\"path\":\"a\"}",
+                    ),
+                })
+                .expect("tool started");
+            writer
+                .observe(&ToolLoopEvent::ContextPressure {
+                    state: "\u{1b}[31mwarn".to_owned(),
+                    estimated_tokens: 1,
+                    working_maximum: 2,
+                })
+                .expect("pressure");
+            writer
+                .observe(&ToolLoopEvent::ResponseCompleted)
+                .expect("completed");
+            let turn = super::TurnOutcome {
+                answer: "final answer".to_owned(),
+                tool_rounds: 1,
+                cancelled: false,
+                answer_truncated: false,
+                failure: None,
+            };
+            writer.finish(&turn).expect("final");
+        }
+        let text = String::from_utf8(out).expect("utf-8");
+        assert!(!text.contains('\u{1b}'), "escapes must be sanitized");
+        let lines: Vec<&str> = text.lines().collect();
+        let values: Vec<serde_json::Value> = lines
+            .iter()
+            .map(|line| serde_json::from_str(line).expect("JSON line"))
+            .collect();
+        let streamed: String = values
+            .iter()
+            .filter(|value| value["type"] == "text_delta")
+            .filter_map(|value| value["text"].as_str())
+            .collect();
+        assert_eq!(streamed, "red done");
+        assert!(
+            values.iter().any(|value| value["type"] == "reasoning_truncated")
+        );
+        let reasoning_bytes: usize = values
+            .iter()
+            .filter(|value| value["type"] == "reasoning_delta")
+            .filter_map(|value| value["text"].as_str())
+            .map(str::len)
+            .sum();
+        assert!(reasoning_bytes <= super::MAX_STREAM_REASONING_BYTES);
+        let tool = values
+            .iter()
+            .find(|value| value["type"] == "tool_started")
+            .expect("tool event");
+        let call_id = tool["callId"].as_str().expect("call id");
+        assert!(call_id.len() <= super::MAX_STREAM_STRING_BYTES);
+        assert!(call_id.ends_with("..."));
+        assert!(
+            tool["toolName"].as_str().expect("tool name").len()
+                <= super::MAX_STREAM_STRING_BYTES
+        );
+        for line in &lines[..lines.len() - 1] {
+            assert!(line.len() <= super::MAX_STREAM_LINE_BYTES);
+        }
+        assert_eq!(values.last().expect("final")["type"], "final");
+    }
+
+    #[test]
+    fn stream_mode_reports_the_output_write_failure_without_cancellation_noise()
+     {
+        struct BrokenWriter;
+        impl std::io::Write for BrokenWriter {
+            fn write(&mut self, _buffer: &[u8]) -> std::io::Result<usize> {
+                Err(std::io::Error::other("no space left"))
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let root = workspace("stream-write-failure");
+        let mut out = BrokenWriter;
+        let result = super::run_headless_mode(
+            "hello",
+            super::OutputMode::Stream,
+            Some(&root),
+            Some(&root.join(".test-user-config.json")),
+            Some(root.join(".test-approval-audit")),
+            &crate::SessionStartup::default(),
+            &mut out,
+        );
+        let rendered = result.expect_err("broken output").to_string();
+        assert!(rendered.contains("headless prompt"), "{rendered}");
+        assert!(!rendered.contains("cancelled"), "{rendered}");
         let _ = std::fs::remove_dir_all(root);
     }
 

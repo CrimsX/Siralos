@@ -19,7 +19,7 @@ pub(crate) const DEFAULT_TURN_TIMEOUT: Duration = Duration::from_secs(120);
 /// Event budget for ONE prompt turn.
 const MAX_TURN_EVENTS: usize = 4096;
 /// Aggregate UTF-8 byte budget for the answer collected from one turn.
-const MAX_ANSWER_BYTES: usize = 64 * 1024;
+pub(crate) const MAX_ANSWER_BYTES: usize = 64 * 1024;
 /// Marker appended when the aggregate answer budget is exceeded. It is part
 /// of the byte budget, so the resulting string is always within the cap.
 const ANSWER_TRUNCATION_MARKER: &str = "...[truncated]";
@@ -168,13 +168,33 @@ pub(crate) fn drive_turn<S: WorkerSession>(
     prompt: &str,
     timeout: Duration,
 ) -> Result<TurnOutcome, TurnRunError> {
-    drive_turn_inner(session, Some(prompt), timeout)
+    drive_turn_inner(session, Some(prompt), timeout, None)
+}
+
+/// Send one prompt and observe each accepted event before it is consumed.
+///
+/// The observer runs only after the event-count and wall-time gates accept
+/// the event. Returning `false` cancels the turn and stops observation; the
+/// caller retains the cause of the stop (for example an output-write error).
+/// Bounds and terminal precedence are identical to [`drive_turn`].
+pub(crate) fn drive_turn_observed<S: WorkerSession, F>(
+    session: &mut S,
+    prompt: &str,
+    timeout: Duration,
+    observe: &mut F,
+) -> Result<TurnOutcome, TurnRunError>
+where
+    F: FnMut(&ToolLoopEvent) -> bool,
+{
+    let observer: &mut dyn FnMut(&ToolLoopEvent) -> bool = observe;
+    drive_turn_inner(session, Some(prompt), timeout, Some(observer))
 }
 
 fn drive_turn_inner<S: WorkerSession>(
     session: &mut S,
     prompt: Option<&str>,
     timeout: Duration,
+    mut observer: Option<&mut dyn FnMut(&ToolLoopEvent) -> bool>,
 ) -> Result<TurnOutcome, TurnRunError> {
     let mut outcome = TurnOutcome::default();
     // Start the clock before the fallible/blocking start operation. A transport
@@ -243,6 +263,16 @@ fn drive_turn_inner<S: WorkerSession>(
                         "turn exceeded {MAX_TURN_EVENTS} events and was cancelled"
                     ));
                 }
+                quiesce_required = true;
+                break;
+            }
+            let keep_going = match &mut observer {
+                Some(observe) => (**observe)(&event),
+                None => true,
+            };
+            if !keep_going {
+                session.cancel();
+                outcome.cancelled = true;
                 quiesce_required = true;
                 break;
             }
@@ -582,5 +612,59 @@ mod tests {
         let failure = turn.failure.expect("truncation is an explicit error");
         assert!(failure.contains("aggregate cap"), "{failure}");
         assert!(failure.contains("truncated"), "{failure}");
+    }
+
+    #[test]
+    fn observer_sees_accepted_events_and_can_stop_before_consumption() {
+        let mut session = stubborn(false);
+        session.events.push_back(ToolLoopEvent::ResponseStarted);
+        session
+            .events
+            .push_back(ToolLoopEvent::TextDelta { text: "a".to_owned() });
+        session.events.push_back(ToolLoopEvent::ResponseCompleted);
+        let mut seen: Vec<ToolLoopEvent> = Vec::new();
+        let turn = drive_turn_observed(
+            &mut session,
+            "prompt",
+            Duration::from_secs(1),
+            &mut |event| {
+                seen.push(event.clone());
+                true
+            },
+        )
+        .expect("the turn is driven");
+        assert_eq!(
+            seen,
+            vec![
+                ToolLoopEvent::ResponseStarted,
+                ToolLoopEvent::TextDelta { text: "a".to_owned() },
+                ToolLoopEvent::ResponseCompleted,
+            ]
+        );
+        assert_eq!(turn.answer, "a");
+        assert!(session.settled);
+
+        let mut stopping = stubborn(false);
+        stopping.events.push_back(ToolLoopEvent::ResponseStarted);
+        stopping
+            .events
+            .push_back(ToolLoopEvent::TextDelta { text: "a".to_owned() });
+        stopping.events.push_back(ToolLoopEvent::ResponseCompleted);
+        let mut stopped_seen: Vec<ToolLoopEvent> = Vec::new();
+        let turn = drive_turn_observed(
+            &mut stopping,
+            "prompt",
+            Duration::from_secs(1),
+            &mut |event| {
+                stopped_seen.push(event.clone());
+                stopped_seen.len() < 2
+            },
+        )
+        .expect("the stopped turn quiesces");
+        assert_eq!(stopped_seen.len(), 2);
+        assert!(turn.cancelled, "the observer stop cancels the turn");
+        assert!(turn.answer.is_empty(), "the rejected event was not consumed");
+        assert!(stopping.cancelled);
+        assert!(stopping.settled);
     }
 }

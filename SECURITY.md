@@ -174,6 +174,12 @@ and oversize streams fail closed as deny. Hooks cannot rewrite tool input.
   workspace, and caps depth, file count, and aggregate bytes. It is
   deduplicated per conversation, never fails the read, and is cleared by
   `/new`, `/clear`, or a successful `/compact`.
+- Headless `--stream` emits accepted tool-loop events as NDJSON display data:
+  model text, reasoning, tool names, bounded tool display inputs, summaries,
+  and failures. Fields are sanitized and bounded, protocol stdout stays
+  machine-only, and startup notices go to stderr. These events are untrusted
+  observations, never authority or evidence of execution beyond what the
+  final outcome and exit status report.
 
 ## Known boundaries
 

@@ -25,7 +25,10 @@ Startup session flags work for interactive and headless runs:
 ## What is implemented
 
 - Interactive TUI and one-turn headless `--print` using the same session
-  composition and tool loop.
+  composition and tool loop. Headless output is plain sanitized answer text by
+  default, one `--json` record, or additive `--stream` NDJSON events closed by
+  a `final` record (protocol-only stdout; notices go to stderr in both
+  structured modes).
 - Workspace tools `list`, `read`, `search`, `write`, and `edit`, plus the
   permission-only `bash` tool. Deletion is not offered.
 - A per-session read baseline for built-in edits: the built-in `read` tool

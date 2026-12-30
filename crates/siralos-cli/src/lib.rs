@@ -61,6 +61,7 @@ pub enum Command {
 pub struct HeadlessArgs {
     prompt: String,
     json: bool,
+    stream: bool,
     workspace_root: Option<PathBuf>,
     startup: SessionStartup,
 }
@@ -76,6 +77,12 @@ impl HeadlessArgs {
     #[must_use]
     pub fn json(&self) -> bool {
         self.json
+    }
+
+    /// Emit NDJSON events as they happen instead of a final record or text.
+    #[must_use]
+    pub fn stream(&self) -> bool {
+        self.stream
     }
 
     /// The workspace root, or `None` for the process working directory.
@@ -97,12 +104,13 @@ impl HeadlessArgs {
 ///
 /// ```text
 /// siralos [--help | --version]
-/// siralos --print <prompt> [--json] [--cwd <dir>] [session options]
+/// siralos --print <prompt> [--json | --stream] [--cwd <dir>] [session options]
 /// ```
 ///
 /// `--print` takes the following argument verbatim as its prompt, so a flag
 /// written after a completed prompt is still a flag. Repeating `--print`,
-/// `--cwd` or `--json` is a usage error rather than last-wins. `--` ends flag
+/// `--cwd`, `--json`, or `--stream` is a usage error rather than last-wins.
+/// `--json` and `--stream` cannot be combined. `--` ends flag
 /// parsing; the grammar has no positional arguments, so a token after `--` is
 /// a usage error. Inspection flags never combine with headless flags.
 ///
@@ -119,6 +127,7 @@ where
     let mut inspection: Option<Command> = None;
     let mut prompt: Option<String> = None;
     let mut json = false;
+    let mut stream = false;
     let mut workspace_root: Option<PathBuf> = None;
     let mut startup = SessionStartup::default();
     let mut approval_flag_seen = false;
@@ -165,6 +174,14 @@ where
                     ));
                 }
                 json = true;
+            }
+            "--stream" => {
+                if stream {
+                    return Err(UsageError::new(
+                        "`--stream` was given more than once",
+                    ));
+                }
+                stream = true;
             }
             "--auto" | "--manual" => {
                 if approval_flag_seen {
@@ -221,26 +238,35 @@ where
     if inspection.is_some()
         && (prompt.is_some()
             || json
+            || stream
             || workspace_root.is_some()
             || has_startup_options)
     {
         return Err(UsageError::new(
-            "`--help` and `--version` cannot be combined with `--print`, `--json`, `--cwd`, or session options",
+            "`--help` and `--version` cannot be combined with `--print`, `--json`, `--stream`, `--cwd`, or session options",
         ));
     }
     if let Some(command) = inspection {
         return Ok(command);
     }
     if let Some(prompt) = prompt {
+        if json && stream {
+            return Err(UsageError::new(
+                "`--json` and `--stream` cannot be combined",
+            ));
+        }
         return Ok(Command::Headless(HeadlessArgs {
             prompt,
             json,
+            stream,
             workspace_root,
             startup,
         }));
     }
-    if json || workspace_root.is_some() {
-        return Err(UsageError::new("`--json` and `--cwd` require `--print`"));
+    if json || stream || workspace_root.is_some() {
+        return Err(UsageError::new(
+            "`--json`, `--stream`, and `--cwd` require `--print`",
+        ));
     }
     Ok(Command::Interactive(startup))
 }
@@ -564,6 +590,47 @@ mod tests {
             assert!(
                 parse_args(args(&input)).is_err(),
                 "must reject {input:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn stream_is_headless_only_and_mutually_exclusive_with_json() {
+        match parse_args(args(&["--stream", "-p", "hello"]))
+            .expect("streaming headless invocation")
+        {
+            Command::Headless(headless) => {
+                assert!(headless.stream());
+                assert!(!headless.json());
+                assert_eq!(headless.prompt(), "hello");
+            }
+            other => panic!("expected headless, got {other:?}"),
+        }
+        for input in [
+            vec!["--stream"],
+            vec!["--stream", "--stream", "-p", "hello"],
+            vec!["--stream", "--json", "-p", "hello"],
+            vec!["--help", "--stream"],
+        ] {
+            assert!(
+                parse_args(args(&input)).is_err(),
+                "must reject {input:?}"
+            );
+        }
+        let error = parse_args(args(&["--stream", "--json", "-p", "hello"]))
+            .expect_err("mutually exclusive modes");
+        assert!(
+            error.detail().contains("cannot be combined"),
+            "{}",
+            error.detail()
+        );
+        for input in [vec!["--json"], vec!["--stream"], vec!["--cwd", "x"]] {
+            let error = parse_args(args(&input))
+                .expect_err("headless flag without print");
+            assert!(
+                error.detail().contains("require `--print`"),
+                "{}",
+                error.detail()
             );
         }
     }

@@ -36,6 +36,21 @@ One session composition is shared by the TUI and headless runs. The TUI runs it
 on a worker thread and exchanges plain display commands/events with the frontend
 so the UI clock stays responsive.
 
+## Headless output
+
+Headless `--print` keeps its default sanitized answer text and its one-record
+`--json` shape. An additive `--stream` mode (mutually exclusive with `--json`)
+writes one NDJSON object per accepted `ToolLoopEvent` as it is drained, ending
+with a `final` record. JSON and stream stdout are protocol-only; startup notices
+go to stderr. Stream metadata fields are terminal-sanitized and bounded to
+4 KiB, text/reasoning chunks to 8 KiB, each non-final line to 32 KiB, streamed
+answer text to the 64 KiB turn budget, and streamed reasoning to 64 KiB per
+turn; truncation is signalled by `answer_truncated`/`reasoning_truncated`.
+The closing `final` record carries the turn's bounded answer and authoritative
+outcome and is exempt from the non-final line bound. A stream write failure
+stops the observed drain, cancels the turn, and is reported as a headless
+output failure.
+
 ## Tools and effects
 
 The default registry contains `list`, `read`, `search`, `write`, `edit`,

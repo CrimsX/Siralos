@@ -55,14 +55,25 @@ fn main() -> ExitCode {
         Ok(Command::Headless(args)) => {
             // One prompt, one turn, no interactive frontend (headless mode).
             let mut stdout = std::io::stdout();
-            match siralos_cli::headless::run_headless_with_settings(
-                args.prompt(),
-                args.json(),
-                args.workspace_root(),
-                approval_audit_root,
-                args.startup(),
-                &mut stdout,
-            ) {
+            let result = if args.stream() {
+                siralos_cli::headless::run_headless_streaming_with_settings(
+                    args.prompt(),
+                    args.workspace_root(),
+                    approval_audit_root,
+                    args.startup(),
+                    &mut stdout,
+                )
+            } else {
+                siralos_cli::headless::run_headless_with_settings(
+                    args.prompt(),
+                    args.json(),
+                    args.workspace_root(),
+                    approval_audit_root,
+                    args.startup(),
+                    &mut stdout,
+                )
+            };
+            match result {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(error) => {
                     eprintln!(
@@ -117,7 +128,7 @@ fn print_usage() -> ExitCode {
          USAGE:\n\
          \x20   siralos [--help | --version]\n\
          \x20   siralos [session options]\n\
-         \x20   siralos --print <prompt> [--json] [--cwd <dir>] [session options]\n\
+         \x20   siralos --print <prompt> [--json | --stream] [--cwd <dir>] [session options]\n\
          \n\
          OPTIONS:\n\
          \x20   -h, --help      Print this usage information\n\
@@ -125,6 +136,7 @@ fn print_usage() -> ExitCode {
          \x20   -p, --print <prompt>\n\
          \x20                   Send one prompt, print the answer, and exit without an interactive frontend\n\
          \x20       --json      With --print, emit one structured record instead of the answer text\n\
+         \x20       --stream    With --print, emit NDJSON events as they happen (not with --json)\n\
          \x20       --cwd <dir> With --print, use <dir> as the workspace root (default: the working directory)\n\
          \x20       --auto      Auto approval mode (manual is the default)\n\
          \x20       --manual    Require host approval for reviewable actions (default)\n\
