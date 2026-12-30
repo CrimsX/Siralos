@@ -8,7 +8,7 @@ description = "WIT component host for the domain-ABI prototype (assurance contra
 [workspace]
 
 [dependencies]
-wasmtime = { version = "=47.0.3", default-features = false, features = [
+wasmtime = { version = "=49.0.7", default-features = false, features = [
     "component-model",
     "cranelift",
     "runtime",
