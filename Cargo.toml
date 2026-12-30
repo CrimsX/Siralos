@@ -5,6 +5,7 @@ members = [
     "crates/siralos-adapters",
     "crates/siralos-cli",
     "crates/siralos-plugin-sdk",
+    "crates/siralos-plugin-mcp",
 ]
 [workspace.package]
 version = "0.0.0"

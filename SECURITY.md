@@ -110,6 +110,20 @@ grant authority. Any transport failure, timeout, cancellation, malformed
 reply, invalid decision, or hook error denies the call; hook invocation is
 bounded to 5 seconds and cancellation terminates the plugin process.
 
+The optional `siralos-plugin-mcp` bridge is itself a trusted plugin executable.
+Its local `mcp.json` is user-installed configuration (64 KiB bound, strict
+unknown-field refusal): it starts local stdio server commands with arguments
+and explicit per-server environment additions, then forwards tools as ordinary
+plugin tools. The bridge inherits only the host's credential-free allowlisted
+plugin environment; configured MCP servers receive that environment plus the
+user's explicit `env` entries, and the host still controls all approvals,
+permissions, cancellation, and error display. Only stdio JSON-RPC and
+initialize/tools-list/tools-call are supported; MCP HTTP/SSE, OAuth, resources,
+prompts, sampling, roots, and server-initiated requests are not. Server
+catalogs are bounded to 32 exposed tools, each response waits at most 10
+seconds, lines to 1 MiB, and tool outputs to 256 KiB. MCP code and MCP servers
+are trusted local processes, not sandboxed extensions.
+
 Plugins may advertise at most 8 background services each and 32 across all
 loaded plugins. The host starts every advertised service during plugin startup;
 a service-start error refuses the session. Services run as trusted local code

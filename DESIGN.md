@@ -142,6 +142,18 @@ Only tools, stable prompt guidance, contextual/volatile context contributions,
 PreToolUse hooks, services, and plugin providers are exposed in these phases.
 Plugins are trusted local code rather than sandboxed extensions.
 
+The separate `siralos-plugin-mcp` crate is a stdio-only MCP bridge implemented
+as a trusted plugin executable, not as a core MCP client. It reads a bounded
+`mcp.json` in its plugin folder, starts configured local MCP server processes,
+performs the initialize/tools-list handshake with 10-second response waits, and
+publishes at most 32 MCP tools through the normal plugin tool catalog. Tool
+names are normalized and collision-suffixed under `<server>.<tool>`; the host
+still adds its plugin namespace, approval gate, evidence projection, and error
+bounds. Config supports up to 8 servers, an optional per-server tool allowlist,
+and explicit env additions. MCP output is limited to 256 KiB, response lines to
+1 MiB, and there are no HTTP/SSE, OAuth, resources, prompts, sampling, roots, or
+server-initiated requests.
+
 ## Guidance and skills
 
 System guidance is built-in text followed by optional `~/.siralos/prompt.md`,

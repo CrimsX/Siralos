@@ -39,6 +39,8 @@ npm run check:secrets
 - `crates/siralos-plugin-sdk` — standalone plugin-facing JSON-RPC protocol
   for tools, prompt guidance, context contributions, PreToolUse hooks,
   services, and plugin providers, serve loop, and reference echo executable.
+- `crates/siralos-plugin-mcp` — trusted plugin executable bridging bounded
+  stdio MCP servers into the normal plugin tool phase; not part of core.
 - `crates/siralos-cli` — TUI, headless mode, worker bridge, commands, session
   composition, and tests.
 

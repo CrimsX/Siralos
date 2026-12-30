@@ -1,0 +1,20 @@
+[package]
+name = "siralos-plugin-mcp"
+description = "Trusted stdio MCP bridge plugin for Siralos"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+siralos-plugin-sdk = { workspace = true }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[[bin]]
+name = "siralos-plugin-mcp"
+path = "src/main.rs"
+
+[lints]
+workspace = true

@@ -1958,6 +1958,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "siralos-plugin-mcp"
+version = "0.0.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "siralos-plugin-sdk",
+]
+
+[[package]]
 name = "siralos-plugin-sdk"
 version = "0.0.0"
 dependencies = [

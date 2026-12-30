@@ -125,6 +125,43 @@ provider id; the configured model must be one of the route's advertised models
 credential and endpoint settings, report the protocol label `plugin`, and
 participate in `/models` and `/model` for their advertised models.
 
+### MCP bridge plugin
+
+The separate `siralos-plugin-mcp` crate is a trusted Siralos plugin executable
+that bridges stdio Model Context Protocol servers into the normal plugin tool
+phase. Build it with
+`cargo build -p siralos-plugin-mcp --bin siralos-plugin-mcp`, then copy the
+executable into a plugin folder (for example
+`~/.siralos/plugins/mcp/siralos-plugin-mcp`) with a strict `plugin.toml` whose
+`command` names it. The bridge reads a bounded `mcp.json` from that same plugin
+folder:
+
+```json
+{
+  "servers": [
+    {
+      "name": "local",
+      "command": "my-mcp-server",
+      "args": ["--stdio"],
+      "env": {},
+      "tools": ["example_tool"]
+    }
+  ]
+}
+```
+
+`tools` is an optional allowlist; without it every server tool is exposed up to
+the bridge limit of 32. Tools appear under the plugin namespace, for example
+`<plugin>.<server>.<tool>`. The bridge supports stdio JSON-RPC MCP servers and
+text/structured tool results only: there is no HTTP/SSE transport, OAuth,
+remote installation, resources, prompts, sampling, roots, or server-initiated
+request support. Up to 8 servers and 32 tools are accepted; config is bounded
+to 64 KiB, outgoing/incoming lines to 1 MiB, each response wait to 10 seconds,
+and each tool output to 256 KiB. MCP tool calls still require the host's normal
+approval and permissions; MCP servers are trusted local processes and the
+host's allowlisted child environment is inherited, with only explicitly
+configured per-server `env` additions. No MCP code runs in Siralos core.
+
 `/rebuild` reloads plugin code into the current session while idle. It loads and
 validates a fresh plugin set, then atomically replaces plugin tools,
 guidance/context segments, hooks, services, and plugin-provider behavior. A
