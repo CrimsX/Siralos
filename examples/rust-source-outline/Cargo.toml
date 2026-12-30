@@ -12,7 +12,7 @@ description = "Standalone Rust source outline parser for the reference plugin (P
 syn = { version = "=2.0.119", features = ["full"] }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
-wit-bindgen = "=0.55.0"
+wit-bindgen = "=0.64.1"
 
 [lib]
 crate-type = ["cdylib", "rlib"]
