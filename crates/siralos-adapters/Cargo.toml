@@ -62,7 +62,7 @@ tokio = { version = "1", features = ["rt", "time", "net"] }
 [target.'cfg(unix)'.dependencies]
 # Component bytes are opened with O_NOFOLLOW/O_NONBLOCK so a link or FIFO
 # inserted between validation and open cannot be followed or block the host.
-libc = "=0.2.189"
+libc = "=0.2.192"
 
 [target.'cfg(windows)'.dependencies]
 # Handle-relative, no-follow opens and handle-derived names for the
