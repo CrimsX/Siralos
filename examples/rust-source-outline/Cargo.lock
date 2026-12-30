@@ -180,7 +180,7 @@ dependencies = [
 name = "siralos-rust-source-outline"
 version = "0.0.0"
 dependencies = [
- "syn 2.0.119",
+ "syn 3.0.5",
  "wit-bindgen",
 ]
 

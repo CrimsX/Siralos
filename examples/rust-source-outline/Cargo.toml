@@ -9,7 +9,7 @@ description = "Standalone Rust source outline parser for the reference plugin (P
 [workspace]
 
 [dependencies]
-syn = { version = "=2.0.119", features = ["full"] }
+syn = { version = "=3.0.5", features = ["full"] }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 wit-bindgen = "=0.55.0"
